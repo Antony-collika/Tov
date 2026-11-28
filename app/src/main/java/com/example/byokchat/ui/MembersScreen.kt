@@ -92,8 +92,11 @@ private enum class MemberTab { Available, Working }
  * (Available first and open by default, Working second), one member
  * row per agent in the open tab, and a Token budget card at the bottom.
  * Journal UI and the Safety ceilings block are gone. Tapping anywhere
- * on a member's row opens that agent's settings; tapping Main's avatar
- * opens the session's Request Control Panel instead.
+ * on a member's row opens that agent's settings — except Main, whose
+ * whole row opens the session's Request Control Panel instead (Main is
+ * not a sub-agent, so it has no agent-settings screen; 28/11/2026, Duy:
+ * tapping Main's row used to open agent-settings/main and show
+ * "Unknown agent 'main'.").
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -202,7 +205,15 @@ fun MembersScreen(
                         member = member,
                         now = now,
                         isWorkingTab = selectedTab == MemberTab.Working,
-                        onOpenSettings = { onAgentSettings(member.id) },
+                        // Main has no agent-settings screen (it is not in
+                        // agents.json, so agent-settings/main shows
+                        // "Unknown agent 'main'"): its whole row opens the
+                        // Request Control Panel instead. Subs keep opening
+                        // their agent settings.
+                        onOpenSettings = {
+                            if (member.id == "main") onRequestPanel()
+                            else onAgentSettings(member.id)
+                        },
                         onOpenRequestPanel = onRequestPanel,
                         // Main has no sub-run, so stopSub("main") would be a no-op:
                         // Main's Stop stops Main's current streaming reply only
