@@ -107,6 +107,9 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
     var stopText by remember(cardId) { mutableStateOf(savedMetadata.stopSequences.joinToString("\n")) }
     var keepSignature by remember(cardId) { mutableStateOf(savedMetadata.keepThoughtSignature) }
     var replayReasoning by remember(cardId) { mutableStateOf(savedMetadata.replayReasoning) }
+    // Đặt tên + icon tự động (28/11/2026): option toàn app, mặc định tắt,
+    // lưu ở SettingsRepository (không phải trong thẻ — thẻ chỉ là chỗ mở màn).
+    var autoName by remember(cardId) { mutableStateOf(container.settings.autoNameConversations.value) }
     var maxTokens by remember(cardId) { mutableStateOf((currentProvider?.maxOutputTokens ?: 8192).toString()) }
     val stopLines = stopText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
     val stopsValid = stopLines.size <= 4
@@ -166,6 +169,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
             effort != savedMetadata.effort || stopText != savedMetadata.stopSequences.joinToString("\n") ||
             keepSignature != savedMetadata.keepThoughtSignature ||
             replayReasoning != savedMetadata.replayReasoning ||
+            autoName != container.settings.autoNameConversations.value ||
             (currentProvider != null && maxTokens != currentProvider.maxOutputTokens.toString())
         )
     val saveValid = (card?.kind != CardKind.HISTORY || policy != HistoryPolicy.LAST_N || lastTurnsValid) && stopsValid && maxTokensValid
@@ -235,6 +239,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                     replayReasoning = replayReasoning,
                 )
             )
+            container.settings.setAutoNameConversations(autoName)
             val cfg = currentProvider
             val max = maxTokens.toIntOrNull()
             if (cfg != null && max != null && max >= 256 && max != cfg.maxOutputTokens) {
@@ -421,6 +426,16 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                             onChange = { replayReasoning = it },
                         )
                     }
+                    // Đặt tên + icon tự động (28/11/2026): chỉ có tác dụng
+                    // với hội thoại mới tạo sau khi bật; hội thoại cũ giữ
+                    // nguyên tên. Tên + icon do model gợi ý ở lượt đầu,
+                    // dòng gợi ý bị cắt khỏi câu trả lời; lỗi thì giữ tên tạm.
+                    SwitchRow(
+                        title = "Auto-name new chats",
+                        desc = "Asks the AI in the first reply of a new chat to suggest a short title and one emoji icon. The suggestion is removed from the reply. Off by default.",
+                        checked = autoName,
+                        onChange = { autoName = it },
+                    )
                 }
                 CardKind.SYSTEM -> {
                     // Đợt 8: ô Name (lưu vào label đã có; tên hiện trên Panel).

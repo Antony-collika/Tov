@@ -32,6 +32,13 @@ data class ConversationEntity(
     val parentId: String? = null,
     /** Pinned conversations show a pin icon instead of the chat bubble. */
     @ColumnInfo(defaultValue = "0") val pinned: Boolean = false,
+    /**
+     * Icon emoji tự động của hội thoại (28/11/2026): một emoji đơn do
+     * model gợi ý ở lượt đầu khi option auto-name bật, hiện thay cho icon
+     * bong bóng ở hàng Drawer. Null = chưa có (hội thoại cũ, option tắt,
+     * hoặc model không trả icon hợp lệ). Hội thoại ghim vẫn hiện icon ghim.
+     */
+    val iconEmoji: String? = null,
     /** Archived conversations are hidden from the drawer and listed on the Backup screen. */
     @ColumnInfo(defaultValue = "0") val archived: Boolean = false,
     /**

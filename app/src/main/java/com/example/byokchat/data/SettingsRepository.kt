@@ -274,6 +274,21 @@ class SettingsRepository(context: Context) {
         plain.edit().remove("provider_migration_notice").apply()
     }
 
+    /**
+     * Đặt tên + icon tự động cho hội thoại mới (28/11/2026): mặc định TẮT,
+     * hiệu lực toàn app. Khi bật, lượt đầu tiên của một hội thoại mới được
+     * inject thêm chỉ dẫn để model gợi ý tên + icon (xem
+     * ConversationNaming.AUTO_NAME_INSTRUCTION); hội thoại quá khứ không
+     * sinh lại. Lỗi parse / model không trả tên thì fallback về tên tạm.
+     */
+    private val _autoNameConversations = MutableStateFlow(plain.getBoolean("auto_name_conversations", false))
+    val autoNameConversations: StateFlow<Boolean> = _autoNameConversations.asStateFlow()
+
+    fun setAutoNameConversations(enabled: Boolean) {
+        _autoNameConversations.value = enabled
+        plain.edit().putBoolean("auto_name_conversations", enabled).apply()
+    }
+
     /** Nhật ký request (Đợt B): ghi mỗi lần gọi model ra file, mặc định bật. */
     private val _requestLogEnabled = MutableStateFlow(plain.getBoolean("request_log_enabled", true))
     val requestLogEnabled: StateFlow<Boolean> = _requestLogEnabled.asStateFlow()

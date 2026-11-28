@@ -43,6 +43,19 @@ interface ConversationDao {
     @Query("UPDATE conversations SET title = :title WHERE id = :id")
     suspend fun rename(id: String, title: String)
 
+    /**
+     * Đặt tên + icon tự động, chỉ khi tiêu đề hiện tại vẫn đúng như lúc
+     * lượt đầu bắt đầu (CAS như Agora, 28/11/2026): user đổi tên tay trong
+     * lúc model đang trả lời thì UPDATE không khớp dòng nào, tên tay được
+     * giữ. Trả về số dòng đã đổi (0 = không ghi, 1 = đã ghi). Icon null
+     * thì giữ icon cũ (COALESCE), không xóa icon đã có.
+     */
+    @Query(
+        "UPDATE conversations SET title = :title, iconEmoji = COALESCE(:iconEmoji, iconEmoji) " +
+            "WHERE id = :id AND title = :expectedTitle"
+    )
+    suspend fun renameIfUnchanged(id: String, expectedTitle: String, title: String, iconEmoji: String?): Int
+
     @Query("UPDATE conversations SET updatedAt = :time WHERE id = :id")
     suspend fun touch(id: String, time: Long)
 

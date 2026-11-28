@@ -98,6 +98,7 @@ fun RequestPanelScreen(
     // Đợt 6: tóm tắt thẻ Metadata cần giá trị metadata + model + max tokens
     // của provider đang dùng.
     val metadata by container.settings.metadata.collectAsState()
+    val autoNameEnabled by container.settings.autoNameConversations.collectAsState()
     val model by container.settings.currentModel.collectAsState()
     val currentProvider = container.settings.currentModelProvider()
     var confirmReset by remember { mutableStateOf(false) }
@@ -205,6 +206,7 @@ fun RequestPanelScreen(
                         summary = cardSummary(
                             card, metadata, model, currentProvider,
                             toolNames = container.registry.all.associate { it.uid to it.defaultName },
+                            autoNameEnabled = autoNameEnabled,
                         ) { cardFileNames[it] ?: fileName(it) },
                         onToggle = { store.updateCard(card.id) { it.copy(enabled = !it.enabled) } },
                         onMoveUp = { store.moveCard(card.id, up = true) },
@@ -361,12 +363,15 @@ private fun cardSummary(
     provider: com.example.byokchat.data.ProviderConfig?,
     /** Tên hiển thị của tool theo uid — để tóm tắt thẻ Tools (RCP, 17/11/2026). */
     toolNames: Map<String, String> = emptyMap(),
+    /** Đặt tên + icon tự động có đang bật không (28/11/2026) — chỉ hiện trong tóm tắt thẻ Metadata. */
+    autoNameEnabled: Boolean = false,
     /** Tên hiển thị của file thẻ trỏ tới — mặc định lấy đoạn cuối của giá trị đã lưu; màn hình truyền bản đã tra tên thật của file ngoài (I1). */
     fileDisplayName: (String) -> String = ::fileName,
 ): String = when (card.kind) {
     CardKind.METADATA -> {
         // vd "gpt-4o · effort medium · max 8192".
-        metadata.summary(model.orEmpty(), provider?.maxOutputTokens ?: 8192, provider?.type)
+        metadata.summary(model.orEmpty(), provider?.maxOutputTokens ?: 8192, provider?.type) +
+            if (autoNameEnabled) " · auto-name on" else ""
     }
     CardKind.SYSTEM -> card.file?.let { "File: ${fileDisplayName(it)}" }
         ?: card.text.lineSequence().firstOrNull()?.take(80)?.ifBlank { "(no system prompt)" }

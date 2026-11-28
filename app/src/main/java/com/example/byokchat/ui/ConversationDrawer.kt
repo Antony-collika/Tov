@@ -75,6 +75,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -405,6 +406,7 @@ fun ConversationDrawerContent(
                                     title = displayTitle(c.title),
                                     preview = previews[c.id],
                                     pinned = c.pinned,
+                                    iconEmoji = c.iconEmoji,
                                     isCurrent = c.id == currentId,
                                     working = c.id in active,
                                     selecting = selecting,
@@ -586,6 +588,8 @@ private fun ConversationRow(
     title: String,
     preview: String?,
     pinned: Boolean,
+    /** Icon emoji tự động (28/11/2026): hiện thay bong bóng khi có; ghim vẫn ưu tiên icon ghim. */
+    iconEmoji: String? = null,
     isCurrent: Boolean,
     working: Boolean,
     selecting: Boolean,
@@ -623,7 +627,13 @@ private fun ConversationRow(
             if (selecting) {
                 Checkbox(checked = checked, onCheckedChange = null)
             } else if (pinned) {
+                // Hội thoại ghim vẫn hiện icon ghim (quy tắc Drawer 28/11),
+                // không dùng icon tự động.
                 PinIcon(Modifier.size(24.dp))
+            } else if (iconEmoji != null) {
+                // Icon tự động: một emoji đơn, hiện thay cho bong bóng vẽ
+                // bằng code. Cỡ chữ 20sp cho vừa với vùng icon 24dp.
+                Text(iconEmoji, fontSize = 20.sp, textAlign = TextAlign.Center, modifier = Modifier.size(24.dp))
             } else {
                 ChatBubbleIcon(Modifier.size(24.dp))
             }

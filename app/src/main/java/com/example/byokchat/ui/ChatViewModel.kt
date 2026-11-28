@@ -17,6 +17,7 @@ import com.example.byokchat.chat.HistoryExporter
 import com.example.byokchat.chat.HistorySync
 import com.example.byokchat.chat.RepairMode
 import com.example.byokchat.chat.RequestAssembler
+import com.example.byokchat.chat.temporaryTitle
 import com.example.byokchat.chat.TokenEstimator
 import com.example.byokchat.chat.realUsedTokens
 import com.example.byokchat.data.ConversationEntity
@@ -462,8 +463,11 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             )
             val conv = db.conversations().get(conversationId)
             if (conv != null && isDefaultTitle(conv.title)) {
-                val title = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(40) ?: "Image"
-                db.conversations().rename(conversationId, title)
+                // Tên tạm cho tới khi có tên thật: 32 code point đầu của tin
+                // đầu (như Agora — đếm theo code point để không cắt dở
+                // emoji). Khi option auto-name bật, lượt đầu parse tên LLM
+                // rồi ghi đè tên tạm này bằng CAS; lỗi thì tên tạm ở lại.
+                db.conversations().rename(conversationId, temporaryTitle(text))
             }
             app.engine.start(conversationId, turnId)
         }

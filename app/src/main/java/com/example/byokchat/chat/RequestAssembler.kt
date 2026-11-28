@@ -72,6 +72,7 @@ object RequestAssembler {
         budget: Int,
         nameForUid: (String) -> String?,
         dropToolTurnId: String? = null,
+        autoName: Boolean = false,
     ): AssembledRequest = assemble(
         layout = RequestLayout.defaultLayout(systemPrompt),
         rows = rows,
@@ -80,6 +81,7 @@ object RequestAssembler {
         nameForUid = nameForUid,
         vars = emptyMap(),
         dropToolTurnId = dropToolTurnId,
+        autoName = autoName,
     )
 
     fun assemble(
@@ -95,6 +97,13 @@ object RequestAssembler {
          * thì bỏ, model trả lời từ chữ trong lịch sử). null = không bỏ gì.
          */
         dropToolTurnId: String? = null,
+        /**
+         * Đặt tên + icon tự động (28/11/2026): true thì chèn thêm
+         * [AUTO_NAME_INSTRUCTION] vào cuối system prompt, gắn nhãn
+         * APP_ADDED để Inspector hiện đúng nguồn. Chỉ ChatEngine bật ở
+         * lượt đầu khi option mở; Preview/đếm token giữ false.
+         */
+        autoName: Boolean = false,
     ): AssembledRequest {
         val historyCard = layout.historyCard()
             ?: RequestCard(RequestLayout.HISTORY_ID, CardKind.HISTORY)
@@ -149,7 +158,8 @@ object RequestAssembler {
             )
         }
 
-        val systemParts = layout.systemParts(vars)
+        val systemParts = layout.systemParts(vars) +
+            if (autoName) listOf(SystemPart(AUTO_NAME_INSTRUCTION, SystemSource.APP_ADDED)) else emptyList()
         val system = systemParts.joinToString("\n\n") { it.text }
 
         // Đi từng thẻ từ trên xuống; thẻ History đóng góp lượt bị cắt (đứng

@@ -10,7 +10,9 @@ import com.example.byokchat.ai.ProviderFactory
 import com.example.byokchat.ai.RequestLog
 import com.example.byokchat.data.AppDatabase
 import com.example.byokchat.data.MessageDao
+import com.example.byokchat.data.DEFAULT_TITLE
 import com.example.byokchat.data.displayTitle
+import com.example.byokchat.data.isDefaultTitle
 import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.ProviderType
 import com.example.byokchat.data.RequestLayout
@@ -273,6 +275,17 @@ class ChatEngine(
         // caller instead (wake, GĐ4 batch).
         val turnNo = wakeTurnNo ?: msgDao.getTurn(conversationId, turnId)
             .firstOrNull { it.role == "user" }?.turnNo ?: 0
+        // Đặt tên + icon tự động (28/11/2026): chỉ inject ở turn đầu tiên
+        // của một hội thoại mới, chỉ khi option bật, và chỉ khi tên lúc
+        // lượt bắt đầu vẫn là mặc định hoặc tên tạm từ tin đầu — tính MỘT
+        // lần ở đầu lượt chạy, như dropToolTurnId. Wake turn không có tin
+        // user nên không bao giờ đủ điều kiện.
+        val firstUserText = msgDao.getTurn(conversationId, turnId)
+            .firstOrNull { it.role == "user" }?.text.orEmpty()
+        val titleAtTurnStart = db.conversations().get(conversationId)?.title ?: DEFAULT_TITLE
+        val autoNameEligible = settings.autoNameConversations.value &&
+            wakeText == null && turnNo == 1 &&
+            (isDefaultTitle(titleAtTurnStart) || titleAtTurnStart == temporaryTitle(firstUserText))
         // Đợt E: tạo thư mục session ở lần gửi đầu tiên (như FPilot) — nếu
         // chưa có file session thì xuất trạng thái hiện tại của Room.
         historySync?.let { runCatching { it.ensureSession(conversationId) } }
@@ -395,6 +408,10 @@ class ChatEngine(
                     nameForUid = { uid -> tools.nameForUid(uid, exposed) },
                     vars = vars,
                     dropToolTurnId = dropToolTurnId,
+                    // Đặt tên + icon tự động: chỉ inject ở vòng đầu của turn
+                    // đầu — các vòng tool sau dùng chung system nhưng không
+                    // nhắc lại, để model không trả dòng tên nhiều lần.
+                    autoName = autoNameEligible && rounds == 0,
                 )
                 // Đợt 6: Metadata (một nguồn duy nhất với previewAssembled):
                 // cùng đọc settings.metadata. Tool luôn được gửi đủ, với mọi
@@ -456,6 +473,14 @@ class ChatEngine(
 
             calls = calls.map { it.copy(uid = tools.uidForName(it.name, exposed)) }
 
+            // Đặt tên + icon tự động: tách dòng [CHAT_NAME] ra khỏi câu trả
+            // lời TRƯỚC khi lưu — chữ đã cắt mới là chữ hiện trong chat,
+            // ghi vào history.md và gửi thông báo xong. Parse lỗi / không
+            // có dòng tên thì replyText = nguyên văn và parsedName = null,
+            // tên tạm ở lại (fallback).
+            val (replyText, parsedName) =
+                if (autoNameEligible) parseAutoNameReply(text.toString()) else text.toString() to null
+
             // A DB failure while persisting the answer used to escape run()
             // and end the turn silently (no error bubble, no notification).
             // Show it as the turn's error instead, and try to write it as
@@ -472,15 +497,15 @@ class ChatEngine(
                     // persists its answer.
                     if (jobs[conversationId] === myJob) {
                         // Show the complete text right away, then persist it and drop the in-memory copy.
-                        if (text.isNotEmpty()) _live.update { it + (assistantId to text.toString()) }
+                        if (replyText.isNotEmpty()) _live.update { it + (assistantId to replyText) }
                         when {
-                            error != null -> msgDao.upsert(base.copy(text = text.toString(), status = "error", error = error))
-                            text.isEmpty() && calls.isEmpty() ->
+                            error != null -> msgDao.upsert(base.copy(text = replyText, status = "error", error = error))
+                            replyText.isEmpty() && calls.isEmpty() ->
                                 if (cancelled != null) msgDao.deleteById(assistantId)
                                 else msgDao.upsert(base.copy(status = "error", error = "The AI returned no content."))
                             else -> msgDao.upsert(
                                 base.copy(
-                                    text = text.toString(),
+                                    text = replyText,
                                     toolCallsJson = if (calls.isEmpty()) null else json.encodeToString(callsSer, calls),
                                     thoughtSignature = textSignature,
                                     // Đợt provider 12/11/2026: chỉ gắn hãng khi thật
@@ -493,7 +518,15 @@ class ChatEngine(
                                 )
                             )
                         }
-                    } else if (text.isEmpty() && calls.isEmpty()) {
+                        // Đặt tên + icon tự động: chỉ ghi khi tên vẫn là
+                        // tên lúc lượt bắt đầu (mặc định hoặc tên tạm) —
+                        // user đổi tên tay trong lúc model trả lời thì CAS
+                        // không khớp, tên tay được giữ. Lỗi ghi tên không
+                        // làm hỏng lượt: bỏ qua.
+                        if (parsedName != null) {
+                            runCatching { applyAutoName(conversationId, titleAtTurnStart, firstUserText, parsedName) }
+                        }
+                    } else if (replyText.isEmpty() && calls.isEmpty()) {
                         // The settle was missed or is still running (Stop pressed
                         // a moment ago): never resurrect anything here, but do
                         // not leave a bare streaming placeholder spinning
@@ -518,7 +551,7 @@ class ChatEngine(
                     val bubbleError = error ?: "Could not save the reply: $detail"
                     runCatching {
                         withContext(NonCancellable) {
-                            msgDao.upsert(base.copy(text = text.toString(), status = "error", error = bubbleError))
+                            msgDao.upsert(base.copy(text = replyText, status = "error", error = bubbleError))
                         }
                     }.onFailure {
                         // The error bubble could not be written either: drop
@@ -535,7 +568,7 @@ class ChatEngine(
                 // No "finished" notification for a turn the user stopped or
                 // superseded — only the job that still owns the conversation
                 // reports its finish.
-                if (jobs[conversationId] === myJob) notifyFinished(conversationId, displayTitle(conv.title), success = error == null && text.isNotEmpty(), answer = text.toString())
+                if (jobs[conversationId] === myJob) notifyFinished(conversationId, displayTitle(conv.title), success = error == null && replyText.isNotEmpty(), answer = replyText)
                 // Ghi file ở nền (Đợt fix 12/11/2026 — nút gửi): trả quyền cho
                 // user ngay, không chờ ghi history.md xong mới tắt nút gửi.
                 exportHistoryInBackground(conversationId, turnNo)
@@ -877,6 +910,19 @@ class ChatEngine(
      */
     private fun exportHistoryInBackground(conversationId: String, turnNo: Int) {
         scope.launch { exportHistory(conversationId, turnNo) }
+    }
+
+    /**
+     * Ghi tên + icon tự động (28/11/2026): chỉ ghi khi tên lúc lượt bắt
+     * đầu vẫn là mặc định hoặc tên tạm từ tin đầu — nếu user đổi tên tay
+     * sau đó thì không đè. Ghi bằng CAS ở tầng DAO
+     * ([ConversationDao.renameIfUnchanged]): UPDATE chỉ khớp khi title
+     * hiện tại đúng bằng [expectedTitle], nên cả đổi tên tay trong lúc
+     * model đang trả lời cũng được giữ. Trả về true khi đã ghi.
+     */
+    private suspend fun applyAutoName(conversationId: String, expectedTitle: String, firstUserText: String, name: AutoName): Boolean {
+        if (!isDefaultTitle(expectedTitle) && expectedTitle != temporaryTitle(firstUserText)) return false
+        return db.conversations().renameIfUnchanged(conversationId, expectedTitle, name.title, name.iconEmoji) > 0
     }
 
     private fun notifyFinished(conversationId: String, title: String, success: Boolean, answer: String) {
