@@ -58,6 +58,22 @@ private data class NamingJson(val title: String? = null, val icon: String? = nul
 private val namingJson = Json { ignoreUnknownKeys = true }
 
 /**
+ * Nội dung đặt tên tối đa 500 code point (29/11/2026): khi tin đầu
+ * không có text, fallback lấy câu trả lời chính làm nội dung đặt tên,
+ * nhưng chỉ lấy 500 ký tự đầu — AI thường overview ở phần đầu trước
+ * khi đi sâu nên đoạn đầu là đủ để đặt tên, lại đỡ tốn token input.
+ * Đếm theo code point để không cắt dở emoji, như [temporaryTitle]. */
+const val NAMING_CONTENT_MAX_CODE_POINTS = 500
+
+/** Cắt nội dung đặt tên ở 500 code point, bỏ khoảng trắng đầu/cuối. */
+fun namingContentFromReply(replyText: String): String {
+    val text = replyText.trim()
+    if (text.codePointCount(0, text.length) <= NAMING_CONTENT_MAX_CODE_POINTS) return text
+    val end = text.offsetByCodePoints(0, NAMING_CONTENT_MAX_CODE_POINTS)
+    return text.substring(0, end).trimEnd()
+}
+
+/**
  * Tên tạm từ tin user đầu tiên: dòng đầu tiên không trống, gộp
  * whitespace, tối đa 32 code point (đếm theo code point để không cắt
  * dở emoji), dài hơn thì lấy 31 code point đầu + "…". Tin chỉ có ảnh

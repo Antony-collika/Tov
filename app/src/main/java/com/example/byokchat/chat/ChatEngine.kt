@@ -295,9 +295,18 @@ class ChatEngine(
         val autoNameEligible = settings.autoNameConversations.value &&
             wakeText == null && turnNo == 1 &&
             (isDefaultTitle(titleAtTurnStart) || titleAtTurnStart == temporaryTitle(firstUserText))
-        if (autoNameEligible) {
-            launchNamingRequest(conversationId, turnNo, firstUserText, titleAtTurnStart)
-        } else if (settings.autoNameConversations.value && wakeText == null && turnNo == 1) {
+        // Fallback tin đầu không có text (29/11/2026, vd chỉ gửi ảnh):
+        // tin đó có firstUserText rỗng nên KHÔNG gửi request naming với
+        // <content></content> rỗng ở đầu lượt — model không thấy ảnh,
+        // không có chữ nào để đặt tên, mà còn tự đặt tên xấu ("Empty
+        // Conversation") rồi dính luôn. Chỉ hoãn lại: đợi lượt chính
+        // trả lời xong rồi gửi naming sau, dùng câu trả lời chính làm
+        // nội dung (xem nhánh kết thúc lượt bên dưới). Tin đầu có chữ
+        // thì không hoãn — đặt tên song song ngay như cũ.
+        val deferNaming = autoNameEligible && firstUserText.isBlank()
+        if (autoNameEligible && !deferNaming) {
+            launchNamingRequest(conversationId, turnNo, firstUserText, titleAtTurnStart, namingContent = firstUserText)
+        } else if (settings.autoNameConversations.value && wakeText == null && turnNo == 1 && !deferNaming) {
             // Option bật, đúng lượt đầu, không phải wake turn, nhưng tên
             // lúc lượt bắt đầu đã không còn mặc định/tạm (đã có tên thật
             // hoặc user đổi tên tay) nên không đặt tên nữa — ghi thẻ log
@@ -581,6 +590,29 @@ class ChatEngine(
                 // superseded — only the job that still owns the conversation
                 // reports its finish.
                 if (jobs[conversationId] === myJob) notifyFinished(conversationId, displayTitle(conv.title), success = error == null && replyText.isNotEmpty(), answer = replyText)
+                // Fallback đặt tên cho tin đầu không có text (29/11/2026):
+                // lượt chính đã trả lời xong, giờ mới có chữ để đặt tên.
+                // Chỉ job còn sở hữu hội thoại mới gửi — lượt bị supersede
+                // thì thôi. Lỗi hoặc câu trả lời cũng không có chữ (chỉ
+                // tool call) thì không gửi request rỗng, giữ tên tạm
+                // "Image" và ghi thẻ log "not sent" nói rõ lý do.
+                if (deferNaming && jobs[conversationId] === myJob) {
+                    if (error == null && replyText.isNotBlank()) {
+                        launchNamingRequest(
+                            conversationId, turnNo, firstUserText, titleAtTurnStart,
+                            namingContent = namingContentFromReply(replyText),
+                        )
+                    } else {
+                        val (namingProvider, namingModel) = settings.effectiveNamingModel()
+                            ?.let { (pid, m) -> (settings.provider(pid)?.name ?: pid) to m }
+                            ?: ("—" to "—")
+                        logNamingNotSent(
+                            conversationId, turnNo, namingProvider, namingModel,
+                            if (error != null) "main turn ended with an error — no reply text to name from"
+                            else "main reply has no text — first message had no text, so there is nothing to name from",
+                        )
+                    }
+                }
                 // Ghi file ở nền (Đợt fix 12/11/2026 — nút gửi): trả quyền cho
                 // user ngay, không chờ ghi history.md xong mới tắt nút gửi.
                 exportHistoryInBackground(conversationId, turnNo)
@@ -950,12 +982,21 @@ class ChatEngine(
      * Dùng effort của lượt chính thì naming chạy được ở đúng những chỗ
      * lượt chính chạy được. maxOutputTokens 1024 thay cho 256: token suy
      * luận tính vào cap này ở model reasoning, 256 có thể cắt mất JSON.
+     *
+     * [namingContent] là nội dung đưa vào prompt — thường là tin user
+     * đầu tiên, nhưng ở fallback tin đầu không có text thì là 500 ký tự
+     * đầu của câu trả lời chính. Tách riêng khỏi [firstUserText] vì
+     * [firstUserText] còn dùng để kiểm tra CAS trong [applyAutoName]
+     * (tên tạm tính từ tin đầu): thay nó bằng câu trả lời thì CAS kiểm
+     * tra temporaryTitle(câu trả lời) != "Image" nên tên không bao giờ
+     * được áp.
      */
     private fun launchNamingRequest(
         conversationId: String,
         turnNo: Int,
         firstUserText: String,
         titleAtTurnStart: String,
+        namingContent: String,
     ) {
         val naming = settings.effectiveNamingModel()
         if (naming == null) {
@@ -990,7 +1031,7 @@ class ChatEngine(
                 val request = AiRequest(
                     model = naming.second,
                     system = NAMING_SYSTEM_PROMPT,
-                    messages = listOf(AiMessage(Role.USER, namingUserPrompt(firstUserText))),
+                    messages = listOf(AiMessage(Role.USER, namingUserPrompt(namingContent))),
                     tools = emptyList(),
                     maxOutputTokens = 1024,
                     metadata = MetadataParams(

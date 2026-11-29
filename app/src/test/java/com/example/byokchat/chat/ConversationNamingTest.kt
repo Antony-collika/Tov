@@ -82,4 +82,24 @@ class ConversationNamingTest {
         assertFalse(isSingleEmoji("A"))
         assertFalse(isSingleEmoji(""))
     }
+
+    @Test
+    fun namingContentFromReplyCapsAt500CodePoints() {
+        // Fallback tin đầu không có text (29/11/2026): chỉ lấy 500 ký
+        // tự đầu của câu trả lời chính — AI overview ở phần đầu nên đủ
+        // để đặt tên, lại đỡ tốn token input.
+        assertEquals("short reply", namingContentFromReply("  short reply\n"))
+        val long = "a".repeat(600)
+        val capped = namingContentFromReply(long)
+        assertEquals("a".repeat(500), capped)
+        assertEquals(500, capped.codePointCount(0, capped.length))
+    }
+
+    @Test
+    fun namingContentFromReplyDoesNotSplitEmoji() {
+        val text = "🎹".repeat(600)
+        val capped = namingContentFromReply(text)
+        assertEquals("🎹".repeat(500), capped)
+        assertEquals(500, capped.codePointCount(0, capped.length))
+    }
 }
