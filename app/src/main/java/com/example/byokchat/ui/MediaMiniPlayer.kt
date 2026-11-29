@@ -44,15 +44,16 @@ import com.example.byokchat.media.formatMediaTime
 import com.example.byokchat.ui.theme.TovColors
 
 /**
- * Màu thanh trượt theo mẫu "Gradient" Duy duyệt 2026-11-13: giữ nguyên
- * gradient hồng → tím → xanh như mẫu, KHÔNG chỉnh về tông tím của app
- * (Duy: sau này làm theme cho app, tạm để gradient vậy đã).
+ * Màu thanh trượt: gradient thép (sáng → vừa → đậm). Trước đây là hồng →
+ * tím → xanh theo mẫu "Gradient" Duy duyệt 2026-11-13, nhưng đợt theme mới
+ * 30/11 bỏ hết màu tím (tím chỉ là nhiễm từ app cũ) nên gradient đổi sang
+ * thép, theo đúng 1 màu nhấn duy nhất của theme mới.
  */
-private val GradientPink = TovColors.PlayerGradientPink
-private val GradientPurple = TovColors.PlayerGradientPurple
-private val GradientBlue = TovColors.PlayerGradientBlue
+private val GradientStart = TovColors.PlayerGradientLight
+private val GradientMid = TovColors.PlayerGradientMid
+private val GradientEnd = TovColors.PlayerGradientDark
 private val SliderTrackUnplayed = TovColors.PlayerTrackUnplayed
-private val SliderThumbBlue = TovColors.PlayerGradientBlue
+private val SliderThumb = TovColors.PlayerThumb
 
 /**
  * Thanh mini-player (kế hoạch media player, Đợt 3): chỉ đúng một hàng
@@ -140,7 +141,7 @@ fun MediaMiniPlayerBar(
                     Box(
                         Modifier
                             .size(20.dp)
-                            .background(SliderThumbBlue, CircleShape)
+                            .background(SliderThumb, CircleShape)
                             .border(2.dp, Color.White, CircleShape)
                     )
                 },
@@ -164,7 +165,7 @@ fun MediaMiniPlayerBar(
                         if (centerX > 0f) {
                             drawRoundRect(
                                 brush = Brush.horizontalGradient(
-                                    colors = listOf(GradientPink, GradientPurple, GradientBlue),
+                                    colors = listOf(GradientStart, GradientMid, GradientEnd),
                                     startX = 0f,
                                     endX = centerX,
                                 ),

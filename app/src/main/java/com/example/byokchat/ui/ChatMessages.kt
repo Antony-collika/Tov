@@ -406,7 +406,7 @@ internal fun AssistantMessage(
                     Text(
                         formatClock(m.createdAt),
                         fontSize = 12.sp,
-                        color = TovColors.MutedGrey,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 workSegments.forEach { segment ->
@@ -567,13 +567,13 @@ private fun FileCard(path: String, onOpen: () -> Unit) {
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(TovColors.FileIconBackground),
+                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     Icons.Default.Description,
                     contentDescription = null,
-                    tint = TovColors.FileIconBlue,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp),
                 )
             }

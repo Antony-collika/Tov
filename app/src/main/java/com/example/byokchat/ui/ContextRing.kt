@@ -56,7 +56,6 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.byokchat.data.ContextLimits
 import java.util.Locale
 import kotlin.math.roundToInt
-import com.example.byokchat.ui.theme.TovColors
 
 /** Số token viết đầy đủ, kiểu "1,000" / "100,000" (khác formatTokens: "1k" làm tròn quá thô cho hộp này). */
 private fun formatExactTokens(n: Int): String = String.format(Locale.US, "%,d", n)
@@ -122,8 +121,8 @@ fun ChatMemoryDialog(
     val available = maxOf(limit - used, 0)
     val usedPct = String.format(Locale.US, "(%.1f%%)", used.toFloat() / limit.toFloat() * 100)
     val availablePct = String.format(Locale.US, "(%.1f%%)", available.toFloat() / limit.toFloat() * 100)
-    val usedColor = TovColors.ContextRingUsed
-    val availableColor = TovColors.ContextRingAvailable
+    val usedColor = MaterialTheme.colorScheme.error
+    val availableColor = MaterialTheme.colorScheme.primaryContainer
     val stops = ContextLimits.STOPS
     val stopIndex = stops.indices.minByOrNull { kotlin.math.abs(stops[it] - limit) } ?: 2
     val primary = MaterialTheme.colorScheme.primary
@@ -151,7 +150,7 @@ fun ChatMemoryDialog(
                         "Context window",
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Black,
-                        color = Color.Black,
+                        color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                     )
                     // 48dp touch target (trial mobile-app-design): the
@@ -213,7 +212,7 @@ fun ChatMemoryDialog(
                             Text(
                                 formatExactTokens(used),
                                 fontWeight = FontWeight.Black,
-                                color = Color.Black,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 20.sp,
                                 maxLines = 1,
                             )
@@ -256,7 +255,7 @@ fun ChatMemoryDialog(
                         "Context window length",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Black,
-                        color = Color.Black,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     // (22/11/2026, Duy): chỉ một dòng ngắn, không còn câu
                     // dài 3 dòng "Pick a reference length..." nữa.
@@ -396,7 +395,7 @@ private fun LegendRow(dotColor: Color, label: String, value: String, pct: String
                 fontSize = 12.sp,
                 lineHeight = 14.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = Color.Black,
+                color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.End,
                 maxLines = 1,
             )
@@ -483,7 +482,7 @@ private fun ReferenceSlider(
                     formatShortTokens(stops[stopIndex]),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(primary)

@@ -161,7 +161,7 @@ fun groupMembers(members: List<GroupMember>): List<MemberGroup> {
 fun memberStatusColor(status: MemberStatus): Color = when (status) {
     MemberStatus.WORKING -> TovColors.WorkingYellow
     MemberStatus.IDLE -> TovColors.AvailableGreen
-    MemberStatus.WAITING -> TovColors.SectionPurple
+    MemberStatus.WAITING -> TovColors.StatusWaiting
     MemberStatus.DONE -> TovColors.AvailableGreen
     MemberStatus.NEEDS_INPUT -> TovColors.NeedsInputRed
 }
@@ -179,7 +179,7 @@ fun memberStatusLabel(status: MemberStatus): String = when (status) {
 // it only depends on the member id, so later sub-agents get one too).
 private val AVATAR_COLORS = listOf(
     TovColors.AvatarBlue,
-    TovColors.SectionPurple,
+    TovColors.AvatarSlate,
     TovColors.AvatarTeal,
     TovColors.AvatarOrange,
     TovColors.AvatarBrown,
@@ -192,7 +192,7 @@ private fun avatarColorFor(id: String): Color {
 
 /**
  * A member's colour: the same fixed colour as its avatar (Main is
- * purple, Monica orange — both are the letter M, so colour is what
+ * slate grey, Monica orange — both are the letter M, so colour is what
  * tells them apart). Used for the sender name inside a text bubble
  * (Telegram style, 18/11/2026).
  */

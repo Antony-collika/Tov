@@ -31,7 +31,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,13 +44,6 @@ import com.example.byokchat.ui.theme.TovColors
 
 // Colours hardcoded from the Settings mockup (04-settings.png) for now —
 // the theme system comes in a later stage, do not build it here.
-private val SettingsWhite = TovColors.White
-private val SettingsInk = TovColors.Ink
-private val SettingsSummary = TovColors.SummaryGrey
-private val SettingsSectionPurple = TovColors.SectionPurple
-private val SettingsCardBorder = TovColors.CardBorder
-private val SettingsDivider = TovColors.TopBarDivider
-private val SettingsChevron = TovColors.MutedGrey
 private val SettingsBadgeBackground = TovColors.BadgeBackground
 private val SettingsBadgeText = TovColors.BadgeText
 
@@ -101,7 +93,7 @@ fun SettingsScreen(
     val enabledToolCount = container.registry.all.count { container.registry.mode(it) != ToolMode.OFF }
 
     Scaffold(
-        containerColor = SettingsWhite,
+        containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             // Status-bar inset: the title row must not sit tight against
             // the phone status bar (on-device check 27/11/2026).
@@ -114,7 +106,7 @@ fun SettingsScreen(
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = SettingsInk,
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(26.dp),
                         )
                     }
@@ -122,16 +114,16 @@ fun SettingsScreen(
                         "Settings",
                         fontSize = 21.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = SettingsInk,
+                        color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(start = 8.dp),
                     )
                 }
-                HorizontalDivider(color = SettingsDivider, thickness = 1.dp)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
             }
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().background(SettingsWhite).padding(padding)
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).padding(padding)
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
@@ -202,7 +194,7 @@ fun SettingsScreen(
     }
 }
 
-/** A Settings group title: 13sp bold purple, 18dp above, 8dp below. */
+/** A Settings group title: 13sp bold, in the theme accent colour, 18dp above, 8dp below. */
 @Composable
 private fun SettingsSectionTitle(text: String) {
     Text(
@@ -210,7 +202,7 @@ private fun SettingsSectionTitle(text: String) {
         fontSize = 13.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 0.4.sp,
-        color = SettingsSectionPurple,
+        color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp),
     )
 }
@@ -233,8 +225,8 @@ private fun SettingsCard(title: String, summary: String, badge: String? = null, 
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
         shape = RoundedCornerShape(16.dp),
-        color = SettingsWhite,
-        border = BorderStroke(1.dp, SettingsCardBorder),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(Modifier.padding(start = 16.dp, top = 14.dp, bottom = 14.dp)) {
             Column(Modifier.weight(1f)) {
@@ -246,7 +238,7 @@ private fun SettingsCard(title: String, summary: String, badge: String? = null, 
                         title,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
-                        color = SettingsInk,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
@@ -267,7 +259,7 @@ private fun SettingsCard(title: String, summary: String, badge: String? = null, 
                     summary,
                     fontSize = 13.sp,
                     lineHeight = 16.9.sp,
-                    color = SettingsSummary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
@@ -278,7 +270,7 @@ private fun SettingsCard(title: String, summary: String, badge: String? = null, 
                 Icon(
                     Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = SettingsChevron,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
                 )
             }

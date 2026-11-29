@@ -36,6 +36,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,20 +68,8 @@ import kotlinx.coroutines.delay
 import com.example.byokchat.ui.theme.TovColors
 
 // Palette for the redesigned Members screen (dac-ta-members.md).
-private val Ink = TovColors.Ink
-private val SubGrey = TovColors.SummaryGrey
-private val BrandBlue = TovColors.BrandBlue
-private val StopRed = TovColors.StopRed
-private val TokenCardBg = TovColors.TokenCardBackground
-private val TokenTrack = TovColors.TokenTrack
 private val RunningBg = TovColors.BadgeBackground
 private val RunningText = TovColors.BadgeText
-private val TimerGrey = TovColors.MutedGrey
-private val RowLine = TovColors.RowDivider
-private val SessionBorder = TovColors.CardBorder
-private val TopBarLine = TovColors.TopBarDivider
-private val RoundsText = TovColors.RoundsText
-private val MemberBarTrack = TovColors.MemberBarTrack
 
 private fun formatGrouped(value: Int): String =
     NumberFormat.getNumberInstance(Locale.US).format(value)
@@ -130,12 +119,12 @@ fun MembersScreen(
     val anyWorking = workingMembers.isNotEmpty()
 
     Scaffold(
-        containerColor = Color.White,
+        containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             Column {
                 TopAppBar(
                     title = {
-                        Text("Members", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                        Text("Members", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                     },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
@@ -146,8 +135,8 @@ fun MembersScreen(
                         Button(
                             onClick = onAddAgent,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = BrandBlue,
-                                contentColor = Color.White,
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
                             ),
                             shape = RoundedCornerShape(20.dp),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -158,9 +147,9 @@ fun MembersScreen(
                             Text("Invite", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                 )
-                HorizontalDivider(color = TopBarLine, thickness = 1.dp)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
             }
         },
     ) { padding ->
@@ -182,7 +171,7 @@ fun MembersScreen(
                     HorizontalDivider(
                         Modifier.align(Alignment.BottomCenter),
                         thickness = 1.dp,
-                        color = TopBarLine,
+                        color = MaterialTheme.colorScheme.outlineVariant,
                     )
                     Row(verticalAlignment = Alignment.Bottom) {
                         MemberTabItem(
@@ -222,7 +211,7 @@ fun MembersScreen(
                         onStop = { if (member.id == "main") vm.stop() else vm.stopSub(member.id) },
                     )
                     Spacer(Modifier.height(4.dp))
-                    HorizontalDivider(thickness = 1.dp, color = RowLine)
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
             sessionInfo?.let { info ->
@@ -246,7 +235,7 @@ private fun MemberTabItem(title: String, selected: Boolean, onClick: () -> Unit)
         title,
         fontSize = 16.sp,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        color = if (selected) BrandBlue else SubGrey,
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier
             .clickable(onClick = onClick)
             .padding(bottom = 10.dp)
@@ -255,7 +244,7 @@ private fun MemberTabItem(title: String, selected: Boolean, onClick: () -> Unit)
                     val stroke = 2.dp.toPx()
                     val y = size.height - stroke / 2
                     drawLine(
-                        color = BrandBlue,
+                        color = MaterialTheme.colorScheme.primary,
                         start = Offset(0f, y),
                         end = Offset(size.width, y),
                         strokeWidth = stroke,
@@ -268,19 +257,19 @@ private fun MemberTabItem(title: String, selected: Boolean, onClick: () -> Unit)
 @Composable
 private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorking: Boolean) {
     Surface(
-        color = Color.White,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(16.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, SessionBorder),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Session ID", fontSize = 13.sp, color = SubGrey)
+                Text("Session ID", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.weight(1f))
                 Icon(
                     Icons.Outlined.AccessTime,
                     contentDescription = null,
-                    tint = Ink,
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(Modifier.width(4.dp))
@@ -288,7 +277,7 @@ private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorki
                     formatElapsed(now - info.startedAt),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Ink,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 if (anyWorking) {
                     Spacer(Modifier.width(8.dp))
@@ -308,29 +297,29 @@ private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorki
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
-                color = Ink,
+                color = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(Modifier.height(8.dp))
             Text(
                 "Started ${formatClock(info.startedAt)} · $memberCount members · Peak: ${info.peakMembers} members",
                 fontSize = 13.5.sp,
-                color = SubGrey,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
-            HorizontalDivider(Modifier.padding(vertical = 12.dp), thickness = 1.dp, color = RowLine)
+            HorizontalDivider(Modifier.padding(vertical = 12.dp), thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SessionStat(
                     value = "${info.messageCount}",
                     label = "Messages",
                     modifier = Modifier.weight(1f),
                 )
-                Box(Modifier.width(1.dp).height(40.dp).background(RowLine))
+                Box(Modifier.width(1.dp).height(40.dp).background(MaterialTheme.colorScheme.outlineVariant))
                 SessionStat(
                     value = "$memberCount",
                     label = "Members",
                     modifier = Modifier.weight(1f),
                 )
-                Box(Modifier.width(1.dp).height(40.dp).background(RowLine))
+                Box(Modifier.width(1.dp).height(40.dp).background(MaterialTheme.colorScheme.outlineVariant))
                 SessionStat(
                     value = "${sessionTokenPercent(info.sessionTokensUsed, info.sessionTokenBudget)}%",
                     label = "Token budget",
@@ -344,8 +333,8 @@ private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorki
 @Composable
 private fun SessionStat(value: String, label: String, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Ink)
-        Text(label, fontSize = 12.sp, color = SubGrey)
+        Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -375,26 +364,26 @@ private fun MemberRow(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(member.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                Text(member.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                 if (!member.enabled) {
                     Spacer(Modifier.width(8.dp))
-                    Text("Off", fontSize = 12.sp, color = SubGrey)
+                    Text("Off", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (member.startedAt != null) {
                     Spacer(Modifier.width(8.dp))
                     Text(
                         formatElapsed(now - member.startedAt),
                         fontSize = 12.sp,
-                        color = TimerGrey,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
             if (isWorkingTab) {
                 if (member.currentTask != null) {
-                    Text(member.currentTask, fontSize = 13.5.sp, color = SubGrey)
+                    Text(member.currentTask, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
-                Text(member.role, fontSize = 13.5.sp, color = SubGrey)
+                Text(member.role, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (member.roundsUsed != null && member.roundCap != null &&
                 member.tokensUsed != null && member.tokenBudget != null
@@ -402,7 +391,7 @@ private fun MemberRow(
                 Text(
                     "Round ${member.roundsUsed}/${member.roundCap} · Tokens ~${formatGrouped(member.tokensUsed)} / ${formatGrouped(member.tokenBudget)}",
                     fontSize = 13.5.sp,
-                    color = RoundsText,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(Modifier.height(4.dp))
                 Box(
@@ -410,7 +399,7 @@ private fun MemberRow(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(MemberBarTrack),
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 ) {
                     Box(
                         Modifier
@@ -427,7 +416,7 @@ private fun MemberRow(
         if (isWorkingTab) {
             Surface(
                 onClick = onStop,
-                color = StopRed,
+                color = MaterialTheme.colorScheme.error,
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.align(Alignment.CenterVertically),
             ) {
@@ -435,7 +424,7 @@ private fun MemberRow(
                     "Stop",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
@@ -463,7 +452,7 @@ private fun MemberRowAvatar(member: GroupMember, onAvatarClick: (() -> Unit)?) {
                     member.name.firstOrNull()?.uppercase().orEmpty(),
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onPrimary,
                 )
             }
         }
@@ -489,12 +478,12 @@ private fun CoinsIcon(modifier: Modifier = Modifier) {
         for (i in 2 downTo 0) {
             val top = i * 5.dp.toPx()
             drawOval(
-                color = TokenCardBg,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 topLeft = Offset(0f, top),
                 size = Size(coinWidth, coinHeight),
             )
             drawOval(
-                color = Ink,
+                color = MaterialTheme.colorScheme.onSurface,
                 topLeft = Offset(0f, top),
                 size = Size(coinWidth, coinHeight),
                 style = Stroke(width = stroke),
@@ -506,7 +495,7 @@ private fun CoinsIcon(modifier: Modifier = Modifier) {
 @Composable
 private fun TokenBudgetCard(info: SessionInfo) {
     Surface(
-        color = TokenCardBg,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -517,12 +506,12 @@ private fun TokenBudgetCard(info: SessionInfo) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CoinsIcon()
                 Spacer(Modifier.width(8.dp))
-                Text("Token budget", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Ink)
+                Text("Token budget", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(Modifier.width(8.dp))
                 Icon(
                     Icons.Outlined.Info,
                     contentDescription = null,
-                    tint = SubGrey,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -532,23 +521,23 @@ private fun TokenBudgetCard(info: SessionInfo) {
                         formatGrouped(info.sessionTokensUsed),
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Ink,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         " / ${formatGrouped(info.sessionTokenBudget)} tokens",
                         fontSize = 14.sp,
-                        color = SubGrey,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             } else {
-                Text("no agent budget set", fontSize = 14.sp, color = SubGrey)
+                Text("no agent budget set", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Box(
                 Modifier
                     .fillMaxWidth()
                     .height(8.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(TokenTrack),
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             ) {
                 val fraction = if (info.sessionTokenBudget > 0) {
                     (info.sessionTokensUsed.toFloat() / info.sessionTokenBudget).coerceIn(0f, 1f)
@@ -560,7 +549,7 @@ private fun TokenBudgetCard(info: SessionInfo) {
                         .fillMaxWidth(fraction)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(4.dp))
-                        .background(BrandBlue),
+                        .background(MaterialTheme.colorScheme.primary),
                 )
             }
         }

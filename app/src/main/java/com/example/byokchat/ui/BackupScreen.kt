@@ -57,7 +57,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -93,7 +92,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import com.example.byokchat.ui.theme.TovColors
 
 /**
  * Backup and restore (17/11/2026): one encrypted file, no online sync.
@@ -757,7 +755,7 @@ private fun ArchivedSection(
                 onDelete = { onDelete(listOf(c.id)) },
             )
             if (index != archived.lastIndex) {
-                HorizontalDivider(color = TovColors.RowDivider)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
     }
@@ -803,7 +801,7 @@ private fun ArchivedRow(
                 displayTitle(conversation.title),
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = TovColors.Ink,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -811,7 +809,7 @@ private fun ArchivedRow(
                 Text(
                     preview,
                     fontSize = 14.sp,
-                    color = TovColors.SummaryGrey,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -820,7 +818,7 @@ private fun ArchivedRow(
         if (!selecting) {
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Options") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Color.White) {
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                     DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; onRename() })
                     DropdownMenuItem(
                         text = { Text(if (conversation.pinned) "Unpin" else "Pin") },
