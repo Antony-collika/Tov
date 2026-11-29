@@ -90,7 +90,7 @@ class SettingsRepository(context: Context) {
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
 
     private val _theme = MutableStateFlow(
-        runCatching { ThemeMode.valueOf(plain.getString("theme", "SYSTEM")!!) }.getOrDefault(ThemeMode.SYSTEM)
+        runCatching { ThemeMode.valueOf(plain.getString("theme", "LIGHT")!!) }.getOrDefault(ThemeMode.LIGHT)
     )
     val themeMode: StateFlow<ThemeMode> = _theme.asStateFlow()
 

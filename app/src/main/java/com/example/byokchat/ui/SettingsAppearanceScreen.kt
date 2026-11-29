@@ -49,12 +49,17 @@ fun SettingsAppearanceScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState()),
         ) {
             Text("Theme", style = MaterialTheme.typography.titleSmall)
+            // App-owned themes (Duy 29/11/2026): only Light/Dark are offered.
+            // The old System choice is gone — the app's colours never follow
+            // the Android system mode. A stored SYSTEM value still maps to
+            // Light in MainActivity, so existing installs keep working.
+            val appModes = ThemeMode.entries.filter { it != ThemeMode.SYSTEM }
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                ThemeMode.entries.forEachIndexed { index, mode ->
+                appModes.forEachIndexed { index, mode ->
                     SegmentedButton(
                         selected = theme == mode,
                         onClick = { settings.setThemeMode(mode) },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = ThemeMode.entries.size),
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = appModes.size),
                         label = { Text(mode.label) },
                     )
                 }
