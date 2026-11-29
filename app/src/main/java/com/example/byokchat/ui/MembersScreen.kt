@@ -409,7 +409,7 @@ private fun MemberRow(
                     Modifier
                         .fillMaxWidth()
                         .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
+                        .clip(RoundedCornerShape(4.dp))
                         .background(MemberBarTrack),
                 ) {
                     Box(
@@ -418,7 +418,7 @@ private fun MemberRow(
                                 (member.tokensUsed.toFloat() / member.tokenBudget.coerceAtLeast(1)).coerceIn(0f, 1f),
                             )
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(2.dp))
+                            .clip(RoundedCornerShape(4.dp))
                             .background(memberColor(member)),
                     )
                 }

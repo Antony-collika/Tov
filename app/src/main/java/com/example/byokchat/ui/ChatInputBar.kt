@@ -84,7 +84,7 @@ internal fun InputBar(
                                 model = File(path),
                                 contentDescription = "Image waiting to be sent",
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.align(Alignment.BottomStart).size(64.dp).clip(RoundedCornerShape(10.dp)).clickable { viewerIndex = idx },
+                                modifier = Modifier.align(Alignment.BottomStart).size(64.dp).clip(RoundedCornerShape(12.dp)).clickable { viewerIndex = idx },
                             )
                             IconButton(
                                 onClick = { onRemoveImage(path) },
@@ -163,7 +163,7 @@ internal fun InputBar(
                         // new message in the same tap.
                         if (generating && draft.isBlank() && images.isEmpty()) {
                             FilledIconButton(onClick = onStop) {
-                                Box(Modifier.size(14.dp).background(MaterialTheme.colorScheme.onPrimary, RoundedCornerShape(3.dp)))
+                                Box(Modifier.size(14.dp).background(MaterialTheme.colorScheme.onPrimary, RoundedCornerShape(4.dp)))
                             }
                         } else {
                             FilledIconButton(onClick = onSend, enabled = draft.isNotBlank() || images.isNotEmpty()) {

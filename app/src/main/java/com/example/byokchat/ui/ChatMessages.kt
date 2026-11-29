@@ -216,7 +216,7 @@ internal fun UserMessage(
                                     model = File(path),
                                     contentDescription = "Attached image",
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(96.dp).clip(RoundedCornerShape(10.dp)).clickable { viewerIndex = idx },
+                                    modifier = Modifier.size(96.dp).clip(RoundedCornerShape(12.dp)).clickable { viewerIndex = idx },
                                 )
                             }
                         }
@@ -567,7 +567,7 @@ private fun FileCard(path: String, onOpen: () -> Unit) {
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(TovColors.FileIconBackground),
+                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(TovColors.FileIconBackground),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

@@ -485,7 +485,7 @@ private fun ReferenceSlider(
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(primary)
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 )
