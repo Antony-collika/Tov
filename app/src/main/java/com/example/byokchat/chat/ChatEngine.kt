@@ -9,6 +9,7 @@ import com.example.byokchat.ai.MetadataParams
 import com.example.byokchat.ai.ReasoningEffort
 import com.example.byokchat.ai.Role
 import com.example.byokchat.ai.ProviderFactory
+import com.example.byokchat.ai.REQUEST_LOG_KIND_NAMING
 import com.example.byokchat.ai.RequestLog
 import com.example.byokchat.data.AppDatabase
 import com.example.byokchat.data.MessageDao
@@ -922,6 +923,9 @@ class ChatEngine(
      * Lỗi ở đây không bao giờ làm hỏng lượt chính: mọi exception đều
      * nuốt, tên tạm ở lại (fallback). Chữ trả về không ghi vào chat,
      * history hay thông báo — chỉ parse JSON rồi ghi tên/icon bằng CAS.
+     * Nhưng lỗi KHÔNG nuốt lặng nữa (29/11/2026): kết quả parse / lỗi
+     * request đều ghi vào note của chính thẻ log naming
+     * ([recordNamingOutcome]) để debug được lúc được lúc không.
      */
     private fun launchNamingRequest(
         conversationId: String,
@@ -934,6 +938,15 @@ class ChatEngine(
         if (cfg.apiKey.isBlank() && cfg.type != ProviderType.CUSTOM) return
         if (!cfg.effectiveBaseUrl().startsWith("http")) return
         scope.launch {
+            // Ghi mốc thời gian TRƯỚC khi stream chạy: thẻ log được tạo
+            // trong provider (beginRequest) lúc request thực sự gửi đi,
+            // nên tìm lại thẻ theo mốc này thì đúng thẻ này, không nhầm
+            // sang request naming của lượt regenerate (nếu có).
+            val launchedAt = System.currentTimeMillis()
+            var rawText = ""
+            var parsed: AutoName? = null
+            var applied = false
+            var failure: Throwable? = null
             runCatching {
                 val text = StringBuilder()
                 val request = AiRequest(
@@ -949,13 +962,59 @@ class ChatEngine(
                     ),
                     sessionId = conversationId,
                     turnNo = turnNo,
+                    logKind = REQUEST_LOG_KIND_NAMING,
                 )
                 ProviderFactory.create(cfg, requestLog).stream(request).collect { ev ->
                     if (ev is AiEvent.Text) text.append(ev.delta)
                 }
-                parseAutoNameJson(text.toString())?.let { parsed ->
-                    applyAutoName(conversationId, titleAtTurnStart, firstUserText, parsed)
-                }
+                rawText = text.toString()
+                parsed = parseAutoNameJson(rawText)
+                parsed?.let { applied = applyAutoName(conversationId, titleAtTurnStart, firstUserText, it) }
+            }.onFailure { failure = it }
+            recordNamingOutcome(conversationId, turnNo, launchedAt, rawText, parsed, applied, failure)
+        }
+    }
+
+    /**
+     * Ghi kết quả của request phụ đặt tên vào note của chính thẻ log
+     * naming của nó (29/11/2026 — để debug lúc được lúc không):
+     * - request lỗi → message của exception (provider đã ghi HTTP /
+     *   response thô / usage vào thẻ, đây chỉ thêm dòng kết luận);
+     * - parse được → tên + icon đã lấy, và tên có được áp dụng không
+     *   (false = user đã đổi tên tay trong lúc model trả lời, CAS giữ
+     *   tên tay — không phải lỗi);
+     * - parse không được → chữ thô model trả về (cắt 500 ký tự) để thấy
+     *   nó trả sai format ở đâu; tên tạm ở lại.
+     * Tìm thẻ theo kind + turnNo + mốc thời gian gửi: mỗi hội thoại chỉ
+     * có tối đa một request naming đang chạy nên không nhầm thẻ khác.
+     * Log tắt / không tìm thấy thẻ (vd provider lỗi trước khi gửi, chưa
+     * có request nào) thì bỏ qua — log không bao giờ làm hỏng lượt chính.
+     */
+    private suspend fun recordNamingOutcome(
+        conversationId: String,
+        turnNo: Int,
+        launchedAt: Long,
+        rawText: String,
+        parsed: AutoName?,
+        applied: Boolean,
+        failure: Throwable?,
+    ) {
+        val log = requestLog ?: return
+        val note = when {
+            failure != null -> "Naming result: request failed — ${failure.message ?: failure::class.simpleName}"
+            parsed != null -> buildString {
+                append("Naming result: title=\"${parsed.title}\" icon=${parsed.iconEmoji ?: "(none)"}")
+                append(if (applied) " — applied." else " — not applied (title changed meanwhile, kept as is).")
+            }
+            rawText.isBlank() -> "Naming result: no text received — model returned no content (see raw response in this entry)."
+            else -> "Naming result: could not parse JSON from: ${rawText.take(500)}"
+        }
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val entry = log.entries(conversationId).firstOrNull {
+                    it.kind == REQUEST_LOG_KIND_NAMING && it.turnNo == turnNo && it.timeMillis >= launchedAt
+                } ?: return@runCatching
+                log.setNote(entry, note)
             }
         }
     }

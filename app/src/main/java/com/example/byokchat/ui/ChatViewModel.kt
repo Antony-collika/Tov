@@ -11,6 +11,7 @@ import com.example.byokchat.AppContainer
 import com.example.byokchat.ai.ImageStore
 import com.example.byokchat.ai.MetadataParams
 import com.example.byokchat.ai.ProviderFactory
+import com.example.byokchat.ai.REQUEST_LOG_KIND_NAMING
 import com.example.byokchat.chat.AssembledRequest
 import com.example.byokchat.chat.ContextBuilder
 import com.example.byokchat.chat.HistoryExporter
@@ -353,7 +354,10 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
         val cfgName = providers.value.firstOrNull { it.id == currentModelProviderId.value }?.name
         val entry = withContext(Dispatchers.IO) { app.requestLog.entries(conversationId) }
             .firstOrNull {
-                it.usage?.inputTokens != null && it.model == model &&
+                // Thẻ naming (29/11/2026) không phải lượt Main: token của
+                // nó (tối đa 256) không được tính là số thật của lượt vừa rồi.
+                it.kind != REQUEST_LOG_KIND_NAMING &&
+                    it.usage?.inputTokens != null && it.model == model &&
                     (cfgName == null || it.provider == cfgName)
             }
             ?: return assembled.historyTokens to true

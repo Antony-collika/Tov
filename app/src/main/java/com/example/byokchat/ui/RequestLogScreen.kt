@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import com.example.byokchat.ai.REQUEST_LOG_KIND_NAMING
 import com.example.byokchat.ai.RequestLogEntry
 import com.example.byokchat.ai.toMarkdown
 import com.example.byokchat.container
@@ -196,6 +197,11 @@ private fun EntryCard(
         Column(Modifier.padding(12.dp)) {
             Text(
                 buildString {
+                    // Thẻ naming riêng (29/11/2026): "Naming · Turn 1 · …"
+                    // để phân biệt với thẻ lượt chính cùng Turn 1. Vị trí
+                    // thẻ không hardcode — danh sách đã xếp mới nhất trước
+                    // theo thời điểm gửi (entries() sort theo id).
+                    if (entry.kind == REQUEST_LOG_KIND_NAMING) append("Naming · ")
                     if (entry.turnNo != null) append("Turn ${entry.turnNo} · ")
                     append("${fmtTime(entry.timeMillis)} · ${entry.provider} · ${entry.model}")
                 },
@@ -207,6 +213,9 @@ private fun EntryCard(
             )
             if (entry.error != null) {
                 Text("Error: ${entry.error}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            if (entry.note != null) {
+                Text(entry.note, style = MaterialTheme.typography.bodySmall)
             }
             if (expanded) {
                 Spacer(Modifier.height(8.dp))
