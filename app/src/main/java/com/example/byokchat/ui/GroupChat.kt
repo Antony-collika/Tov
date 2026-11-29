@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.byokchat.ui.theme.TovColors
 
 // ============ Group chat members (Phase 3: full session info) ============
 //
@@ -158,11 +159,11 @@ fun groupMembers(members: List<GroupMember>): List<MemberGroup> {
 
 /** Status-dot colour: working is yellow, as in the group-chat design. */
 fun memberStatusColor(status: MemberStatus): Color = when (status) {
-    MemberStatus.WORKING -> Color(0xFFF9A825)
-    MemberStatus.IDLE -> Color(0xFF43A047)
-    MemberStatus.WAITING -> Color(0xFF7E57C2)
-    MemberStatus.DONE -> Color(0xFF43A047)
-    MemberStatus.NEEDS_INPUT -> Color(0xFFE53935)
+    MemberStatus.WORKING -> TovColors.WorkingYellow
+    MemberStatus.IDLE -> TovColors.AvailableGreen
+    MemberStatus.WAITING -> TovColors.SectionPurple
+    MemberStatus.DONE -> TovColors.AvailableGreen
+    MemberStatus.NEEDS_INPUT -> TovColors.NeedsInputRed
 }
 
 /** Small label for a status, shown under the member's name. */
@@ -177,11 +178,11 @@ fun memberStatusLabel(status: MemberStatus): String = when (status) {
 // A fixed palette so each member keeps its own colour (stable across runs:
 // it only depends on the member id, so later sub-agents get one too).
 private val AVATAR_COLORS = listOf(
-    Color(0xFF5B8DEF),
-    Color(0xFF7E57C2),
-    Color(0xFF26A69A),
-    Color(0xFFEF6C00),
-    Color(0xFF8D6E63),
+    TovColors.AvatarBlue,
+    TovColors.SectionPurple,
+    TovColors.AvatarTeal,
+    TovColors.AvatarOrange,
+    TovColors.AvatarBrown,
 )
 
 private fun avatarColorFor(id: String): Color {

@@ -64,22 +64,23 @@ import com.example.byokchat.container
 import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.delay
+import com.example.byokchat.ui.theme.TovColors
 
 // Palette for the redesigned Members screen (dac-ta-members.md).
-private val Ink = Color(0xFF191C20)
-private val SubGrey = Color(0xFF6B7280)
-private val BrandBlue = Color(0xFF2563EB)
-private val StopRed = Color(0xFFD32F2F)
-private val TokenCardBg = Color(0xFFEEF2FF)
-private val TokenTrack = Color(0xFFDCE3F5)
-private val RunningBg = Color(0xFFE6F4EA)
-private val RunningText = Color(0xFF137333)
-private val TimerGrey = Color(0xFF8A8D94)
-private val RowLine = Color(0xFFF2F2F5)
-private val SessionBorder = Color(0xFFE6E4EA)
-private val TopBarLine = Color(0xFFF0F0F3)
-private val RoundsText = Color(0xFF33383F)
-private val MemberBarTrack = Color(0xFFECECF1)
+private val Ink = TovColors.Ink
+private val SubGrey = TovColors.SummaryGrey
+private val BrandBlue = TovColors.BrandBlue
+private val StopRed = TovColors.StopRed
+private val TokenCardBg = TovColors.TokenCardBackground
+private val TokenTrack = TovColors.TokenTrack
+private val RunningBg = TovColors.BadgeBackground
+private val RunningText = TovColors.BadgeText
+private val TimerGrey = TovColors.MutedGrey
+private val RowLine = TovColors.RowDivider
+private val SessionBorder = TovColors.CardBorder
+private val TopBarLine = TovColors.TopBarDivider
+private val RoundsText = TovColors.RoundsText
+private val MemberBarTrack = TovColors.MemberBarTrack
 
 private fun formatGrouped(value: Int): String =
     NumberFormat.getNumberInstance(Locale.US).format(value)
@@ -408,7 +409,7 @@ private fun MemberRow(
                     Modifier
                         .fillMaxWidth()
                         .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
+                        .clip(RoundedCornerShape(4.dp))
                         .background(MemberBarTrack),
                 ) {
                     Box(
@@ -417,7 +418,7 @@ private fun MemberRow(
                                 (member.tokensUsed.toFloat() / member.tokenBudget.coerceAtLeast(1)).coerceIn(0f, 1f),
                             )
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(2.dp))
+                            .clip(RoundedCornerShape(4.dp))
                             .background(memberColor(member)),
                     )
                 }

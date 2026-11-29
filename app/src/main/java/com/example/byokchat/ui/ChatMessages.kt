@@ -78,6 +78,7 @@ import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.images
 import com.example.byokchat.util.TextUtil
 import java.io.File
+import com.example.byokchat.ui.theme.TovColors
 
 internal data class EditState(val messageId: String, val turnId: String, val text: String, val regen: Boolean, val allowBlank: Boolean)
 
@@ -113,7 +114,7 @@ private fun highlighted(text: String, hl: Highlight?): AnnotatedString {
     return buildAnnotatedString {
         append(text)
         hits.forEachIndexed { i, s ->
-            val c = if (i == hl.currentOccurrence) Color(0xFFFF9800) else Color(0x99FFEB3B)
+            val c = if (i == hl.currentOccurrence) TovColors.SearchCurrentHighlight else TovColors.SearchHighlight
             addStyle(SpanStyle(background = c, color = Color.Black), s, minOf(text.length, s + hl.query.length))
         }
     }
@@ -215,7 +216,7 @@ internal fun UserMessage(
                                     model = File(path),
                                     contentDescription = "Attached image",
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(96.dp).clip(RoundedCornerShape(10.dp)).clickable { viewerIndex = idx },
+                                    modifier = Modifier.size(96.dp).clip(RoundedCornerShape(12.dp)).clickable { viewerIndex = idx },
                                 )
                             }
                         }
@@ -405,7 +406,7 @@ internal fun AssistantMessage(
                     Text(
                         formatClock(m.createdAt),
                         fontSize = 12.sp,
-                        color = Color(0xFF8A8D94),
+                        color = TovColors.MutedGrey,
                     )
                 }
                 workSegments.forEach { segment ->
@@ -466,7 +467,7 @@ internal fun AssistantMessage(
                             // 28/11/2026): hides this card for this session
                             // — no retry, nothing deleted, the message
                             // itself is untouched.
-                            IconButton(onClick = { onDismissError?.invoke() }, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = { onDismissError?.invoke() }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Default.Close, contentDescription = "Dismiss error", modifier = Modifier.size(20.dp))
                             }
                         }
@@ -566,13 +567,13 @@ private fun FileCard(path: String, onOpen: () -> Unit) {
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFFEAF2FF)),
+                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(TovColors.FileIconBackground),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     Icons.Default.Description,
                     contentDescription = null,
-                    tint = Color(0xFF2B7FFF),
+                    tint = TovColors.FileIconBlue,
                     modifier = Modifier.size(20.dp),
                 )
             }

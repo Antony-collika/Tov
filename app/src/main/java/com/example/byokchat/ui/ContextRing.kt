@@ -56,6 +56,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.byokchat.data.ContextLimits
 import java.util.Locale
 import kotlin.math.roundToInt
+import com.example.byokchat.ui.theme.TovColors
 
 /** Số token viết đầy đủ, kiểu "1,000" / "100,000" (khác formatTokens: "1k" làm tròn quá thô cho hộp này). */
 private fun formatExactTokens(n: Int): String = String.format(Locale.US, "%,d", n)
@@ -121,8 +122,8 @@ fun ChatMemoryDialog(
     val available = maxOf(limit - used, 0)
     val usedPct = String.format(Locale.US, "(%.1f%%)", used.toFloat() / limit.toFloat() * 100)
     val availablePct = String.format(Locale.US, "(%.1f%%)", available.toFloat() / limit.toFloat() * 100)
-    val usedColor = Color(0xFFE85D5D)
-    val availableColor = Color(0xFFBFE6F2)
+    val usedColor = TovColors.ContextRingUsed
+    val availableColor = TovColors.ContextRingAvailable
     val stops = ContextLimits.STOPS
     val stopIndex = stops.indices.minByOrNull { kotlin.math.abs(stops[it] - limit) } ?: 2
     val primary = MaterialTheme.colorScheme.primary
@@ -153,19 +154,28 @@ fun ChatMemoryDialog(
                         color = Color.Black,
                         modifier = Modifier.weight(1f),
                     )
+                    // 48dp touch target (trial mobile-app-design): the
+                    // visible grey circle stays 32dp, only the hit area
+                    // grows — the look does not change.
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .size(48.dp)
                             .clickable(onClick = onDismiss),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Close",
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Close",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
 
@@ -475,7 +485,7 @@ private fun ReferenceSlider(
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(primary)
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 )

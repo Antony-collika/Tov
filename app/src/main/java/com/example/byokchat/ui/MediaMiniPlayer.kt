@@ -41,17 +41,18 @@ import androidx.compose.ui.unit.dp
 import com.example.byokchat.AppContainer
 import com.example.byokchat.media.MediaState
 import com.example.byokchat.media.formatMediaTime
+import com.example.byokchat.ui.theme.TovColors
 
 /**
  * Màu thanh trượt theo mẫu "Gradient" Duy duyệt 2026-11-13: giữ nguyên
  * gradient hồng → tím → xanh như mẫu, KHÔNG chỉnh về tông tím của app
  * (Duy: sau này làm theme cho app, tạm để gradient vậy đã).
  */
-private val GradientPink = Color(0xFFEC4899)
-private val GradientPurple = Color(0xFF8B5CF6)
-private val GradientBlue = Color(0xFF4F46E5)
-private val SliderTrackUnplayed = Color(0xFFE4E1F0)
-private val SliderThumbBlue = Color(0xFF4F46E5)
+private val GradientPink = TovColors.PlayerGradientPink
+private val GradientPurple = TovColors.PlayerGradientPurple
+private val GradientBlue = TovColors.PlayerGradientBlue
+private val SliderTrackUnplayed = TovColors.PlayerTrackUnplayed
+private val SliderThumbBlue = TovColors.PlayerGradientBlue
 
 /**
  * Thanh mini-player (kế hoạch media player, Đợt 3): chỉ đúng một hàng

@@ -41,18 +41,19 @@ import com.example.byokchat.container
 import com.example.byokchat.tools.ToolMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.example.byokchat.ui.theme.TovColors
 
 // Colours hardcoded from the Settings mockup (04-settings.png) for now —
 // the theme system comes in a later stage, do not build it here.
-private val SettingsWhite = Color(0xFFFFFFFF)
-private val SettingsInk = Color(0xFF191C20)
-private val SettingsSummary = Color(0xFF6B7280)
-private val SettingsSectionPurple = Color(0xFF7E57C2)
-private val SettingsCardBorder = Color(0xFFE6E4EA)
-private val SettingsDivider = Color(0xFFF0F0F3)
-private val SettingsChevron = Color(0xFF8A8D94)
-private val SettingsBadgeBackground = Color(0xFFE6F4EA)
-private val SettingsBadgeText = Color(0xFF137333)
+private val SettingsWhite = TovColors.White
+private val SettingsInk = TovColors.Ink
+private val SettingsSummary = TovColors.SummaryGrey
+private val SettingsSectionPurple = TovColors.SectionPurple
+private val SettingsCardBorder = TovColors.CardBorder
+private val SettingsDivider = TovColors.TopBarDivider
+private val SettingsChevron = TovColors.MutedGrey
+private val SettingsBadgeBackground = TovColors.BadgeBackground
+private val SettingsBadgeText = TovColors.BadgeText
 
 /**
  * Settings (UI round 27/11/2026, per dac-ta-settings.md): grouped cards —
@@ -109,7 +110,7 @@ fun SettingsScreen(
                     Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
