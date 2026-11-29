@@ -159,11 +159,11 @@ fun groupMembers(members: List<GroupMember>): List<MemberGroup> {
 
 /** Status-dot colour: working is yellow, as in the group-chat design. */
 fun memberStatusColor(status: MemberStatus): Color = when (status) {
-    MemberStatus.WORKING -> TovColors.WorkingYellow
-    MemberStatus.IDLE -> TovColors.AvailableGreen
+    MemberStatus.WORKING -> TovColors.StatusWorking
+    MemberStatus.IDLE -> TovColors.StatusAvailable
     MemberStatus.WAITING -> TovColors.StatusWaiting
-    MemberStatus.DONE -> TovColors.AvailableGreen
-    MemberStatus.NEEDS_INPUT -> TovColors.NeedsInputRed
+    MemberStatus.DONE -> TovColors.StatusAvailable
+    MemberStatus.NEEDS_INPUT -> TovColors.StatusNeedsInput
 }
 
 /** Small label for a status, shown under the member's name. */

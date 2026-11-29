@@ -231,6 +231,9 @@ fun MembersScreen(
  */
 @Composable
 private fun MemberTabItem(title: String, selected: Boolean, onClick: () -> Unit) {
+    // Hoisted out of drawBehind: MaterialTheme is @Composable, the draw
+    // scope is not, so the colour must be read here first.
+    val primary = MaterialTheme.colorScheme.primary
     Text(
         title,
         fontSize = 16.sp,
@@ -244,7 +247,7 @@ private fun MemberTabItem(title: String, selected: Boolean, onClick: () -> Unit)
                     val stroke = 2.dp.toPx()
                     val y = size.height - stroke / 2
                     drawLine(
-                        color = MaterialTheme.colorScheme.primary,
+                        color = primary,
                         start = Offset(0f, y),
                         end = Offset(size.width, y),
                         strokeWidth = stroke,
@@ -470,6 +473,9 @@ private fun MemberRowAvatar(member: GroupMember, onAvatarClick: (() -> Unit)?) {
 /** Stack of three coins, drawn with Canvas (no such icon in Material). */
 @Composable
 private fun CoinsIcon(modifier: Modifier = Modifier) {
+    // Hoisted out of the Canvas draw scope (not a @Composable context).
+    val coinFill = MaterialTheme.colorScheme.surfaceContainerLow
+    val coinStroke = MaterialTheme.colorScheme.onSurface
     Canvas(modifier.size(18.dp, 16.dp)) {
         val coinWidth = size.width
         val coinHeight = 6.dp.toPx()
@@ -478,12 +484,12 @@ private fun CoinsIcon(modifier: Modifier = Modifier) {
         for (i in 2 downTo 0) {
             val top = i * 5.dp.toPx()
             drawOval(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = coinFill,
                 topLeft = Offset(0f, top),
                 size = Size(coinWidth, coinHeight),
             )
             drawOval(
-                color = MaterialTheme.colorScheme.onSurface,
+                color = coinStroke,
                 topLeft = Offset(0f, top),
                 size = Size(coinWidth, coinHeight),
                 style = Stroke(width = stroke),
