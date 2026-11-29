@@ -321,11 +321,20 @@ fun ChatScreen(
     // turn (txt.create / txt.write) show as cards under the turn's last
     // text message — or under the segment's anchor message when the turn
     // has no text at all. Paths are deduplicated, in call order.
+    // Only a write that really succeeded gets a card (29/11/2026, Duy):
+    // a step counts only when its tool result exists and is not an
+    // error — before this the card was drawn from the call's arguments
+    // alone, so a failed write (e.g. Bob's wrong-path write of
+    // weather_hanoi_2026-11-29.txt) still showed a card that opens
+    // nothing. A failed write shows only its error line, no card.
+    // While the tool is still running (no result yet) there is no card
+    // yet; it appears once the write succeeds.
     val fileCardsByMessageId = remember(chrono, segments) {
         buildMap<String, List<String>> {
             for (segment in segments) {
                 val paths = segment.toolSteps
                     .filter { it.call.uid == "txt.create" || it.call.uid == "txt.write" }
+                    .filter { it.result != null && !it.result.toolIsError }
                     .mapNotNull { stepTarget(it) }
                     .distinct()
                 if (paths.isEmpty()) continue

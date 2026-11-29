@@ -9,48 +9,49 @@ import org.junit.Test
 class ConversationNamingTest {
 
     @Test
-    fun parseValidLineStripsItAndReturnsTitleAndIcon() {
-        val reply = "Here is your playlist.\n[CHAT_NAME] Relaxing piano music | 🎹"
-        val (cleaned, name) = parseAutoNameReply(reply)
-        assertEquals("Here is your playlist.", cleaned)
+    fun parseValidJsonReturnsTitleAndIcon() {
+        val name = parseAutoNameJson("{\"title\": \"Relaxing piano music\", \"icon\": \"🎹\"}")
         assertEquals(AutoName("Relaxing piano music", "🎹"), name)
     }
 
     @Test
-    fun parseWithoutMarkerLeavesTextUntouched() {
-        val reply = "Hello.\nThe [CHAT_NAME] tag is just text here, not at line start."
-        val (cleaned, name) = parseAutoNameReply(reply)
-        assertEquals(reply, cleaned)
-        assertNull(name)
+    fun parseJsonWithFenceReturnsTitleAndIcon() {
+        val name = parseAutoNameJson("```json\n{\"title\": \"Tìm nhạc vui\", \"icon\": \"🎵\"}\n```")
+        assertEquals(AutoName("Tìm nhạc vui", "🎵"), name)
+    }
+
+    @Test
+    fun parseJsonIgnoresSurroundingText() {
+        val name = parseAutoNameJson("Here is the name:\n{\"title\": \"Football news\", \"icon\": \"⚽\"}\nDone.")
+        assertEquals(AutoName("Football news", "⚽"), name)
     }
 
     @Test
     fun parseInvalidIconKeepsTitle() {
-        val (_, name) = parseAutoNameReply("Answer.\n[CHAT_NAME] Football news | abc")
+        val name = parseAutoNameJson("{\"title\": \"Football news\", \"icon\": \"abc\"}")
         assertEquals(AutoName("Football news", null), name)
     }
 
     @Test
-    fun parseEmptyTitleReturnsNullButStillStripsLine() {
-        val (cleaned, name) = parseAutoNameReply("Answer.\n[CHAT_NAME] | 🎹")
-        assertEquals("Answer.", cleaned)
-        assertNull(name)
-    }
-
-    @Test
-    fun parseStripsRepeatedMarkerLines() {
-        val (cleaned, name) = parseAutoNameReply(
-            "Answer.\n[CHAT_NAME] First title | 🎵\n[CHAT_NAME] Second title | ⚽",
-        )
-        assertEquals("Answer.", cleaned)
-        assertEquals(AutoName("First title", "🎵"), name)
+    fun parseEmptyTitleReturnsNull() {
+        assertNull(parseAutoNameJson("{\"title\": \"\", \"icon\": \"🎹\"}"))
+        assertNull(parseAutoNameJson("not json at all"))
+        assertNull(parseAutoNameJson(""))
     }
 
     @Test
     fun parseTitleIsCappedAt60CodePoints() {
         val long = "a".repeat(100)
-        val (_, name) = parseAutoNameReply("Answer.\n[CHAT_NAME] $long | 🎹")
+        val name = parseAutoNameJson("{\"title\": \"$long\", \"icon\": \"🎹\"}")
         assertEquals("a".repeat(60), name?.title)
+    }
+
+    @Test
+    fun parseIconAcceptsVariationSelectorEmoji() {
+        // ☢️ and 🎙️ were dropped before (29/11/2026) because the old
+        // parser required exactly 1 code point; both carry U+FE0F.
+        assertEquals(AutoName("Cuộc đua điện hạt nhân", "☢️"), parseAutoNameJson("{\"title\": \"Cuộc đua điện hạt nhân\", \"icon\": \"☢️\"}"))
+        assertEquals(AutoName("Tìm phần mềm lồng tiếng", "🎙️"), parseAutoNameJson("{\"title\": \"Tìm phần mềm lồng tiếng\", \"icon\": \"🎙️\"}"))
     }
 
     @Test
@@ -73,6 +74,9 @@ class ConversationNamingTest {
     fun isSingleEmojiAcceptsOneEmojiOnly() {
         assertTrue(isSingleEmoji("🎹"))
         assertTrue(isSingleEmoji("⭐"))
+        // One grapheme cluster with a variation selector is one emoji.
+        assertTrue(isSingleEmoji("☢️"))
+        assertTrue(isSingleEmoji("🎙️"))
         assertFalse(isSingleEmoji("ab"))
         assertFalse(isSingleEmoji("🎹🎵"))
         assertFalse(isSingleEmoji("A"))

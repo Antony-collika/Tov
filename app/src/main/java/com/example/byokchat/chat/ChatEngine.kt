@@ -5,6 +5,8 @@ import com.example.byokchat.ai.AiException
 import com.example.byokchat.ai.AiMessage
 import com.example.byokchat.ai.AiRequest
 import com.example.byokchat.ai.AiToolCall
+import com.example.byokchat.ai.MetadataParams
+import com.example.byokchat.ai.ReasoningEffort
 import com.example.byokchat.ai.Role
 import com.example.byokchat.ai.ProviderFactory
 import com.example.byokchat.ai.RequestLog
@@ -275,17 +277,25 @@ class ChatEngine(
         // caller instead (wake, GĐ4 batch).
         val turnNo = wakeTurnNo ?: msgDao.getTurn(conversationId, turnId)
             .firstOrNull { it.role == "user" }?.turnNo ?: 0
-        // Đặt tên + icon tự động (28/11/2026): chỉ inject ở turn đầu tiên
-        // của một hội thoại mới, chỉ khi option bật, và chỉ khi tên lúc
-        // lượt bắt đầu vẫn là mặc định hoặc tên tạm từ tin đầu — tính MỘT
-        // lần ở đầu lượt chạy, như dropToolTurnId. Wake turn không có tin
-        // user nên không bao giờ đủ điều kiện.
+        // Đặt tên + icon tự động (28/11/2026, làm lại 29/11/2026 theo
+        // Agora): một request PHỤ riêng, chạy song song với lượt trả lời
+        // chính, chỉ dùng tin user đầu tiên. Chỉ đủ điều kiện ở turn đầu
+        // tiên của một hội thoại mới, chỉ khi option bật, và chỉ khi tên
+        // lúc lượt bắt đầu vẫn là mặc định hoặc tên tạm từ tin đầu —
+        // tính MỘT lần ở đầu lượt chạy, như dropToolTurnId. Wake turn
+        // không có tin user nên không bao giờ đủ điều kiện. Không còn
+        // inject gì vào lượt trả lời chính nữa: lượt có tool call / giao
+        // việc cho sub cũng vẫn đặt tên được, vì request phụ không phụ
+        // thuộc vào câu trả lời chính.
         val firstUserText = msgDao.getTurn(conversationId, turnId)
             .firstOrNull { it.role == "user" }?.text.orEmpty()
         val titleAtTurnStart = db.conversations().get(conversationId)?.title ?: DEFAULT_TITLE
         val autoNameEligible = settings.autoNameConversations.value &&
             wakeText == null && turnNo == 1 &&
             (isDefaultTitle(titleAtTurnStart) || titleAtTurnStart == temporaryTitle(firstUserText))
+        if (autoNameEligible) {
+            launchNamingRequest(conversationId, turnNo, firstUserText, titleAtTurnStart)
+        }
         // Đợt E: tạo thư mục session ở lần gửi đầu tiên (như FPilot) — nếu
         // chưa có file session thì xuất trạng thái hiện tại của Room.
         historySync?.let { runCatching { it.ensureSession(conversationId) } }
@@ -408,10 +418,6 @@ class ChatEngine(
                     nameForUid = { uid -> tools.nameForUid(uid, exposed) },
                     vars = vars,
                     dropToolTurnId = dropToolTurnId,
-                    // Đặt tên + icon tự động: chỉ inject ở vòng đầu của turn
-                    // đầu — các vòng tool sau dùng chung system nhưng không
-                    // nhắc lại, để model không trả dòng tên nhiều lần.
-                    autoName = autoNameEligible && rounds == 0,
                 )
                 // Đợt 6: Metadata (một nguồn duy nhất với previewAssembled):
                 // cùng đọc settings.metadata. Tool luôn được gửi đủ, với mọi
@@ -473,13 +479,10 @@ class ChatEngine(
 
             calls = calls.map { it.copy(uid = tools.uidForName(it.name, exposed)) }
 
-            // Đặt tên + icon tự động: tách dòng [CHAT_NAME] ra khỏi câu trả
-            // lời TRƯỚC khi lưu — chữ đã cắt mới là chữ hiện trong chat,
-            // ghi vào history.md và gửi thông báo xong. Parse lỗi / không
-            // có dòng tên thì replyText = nguyên văn và parsedName = null,
-            // tên tạm ở lại (fallback).
-            val (replyText, parsedName) =
-                if (autoNameEligible) parseAutoNameReply(text.toString()) else text.toString() to null
+            // Câu trả lời chính giờ là nguyên văn, không còn dòng đặt tên
+            // nào để tách (29/11/2026): tên + icon do request phụ riêng
+            // sinh, không dính vào chữ này nữa.
+            val replyText = text.toString()
 
             // A DB failure while persisting the answer used to escape run()
             // and end the turn silently (no error bubble, no notification).
@@ -518,14 +521,9 @@ class ChatEngine(
                                 )
                             )
                         }
-                        // Đặt tên + icon tự động: chỉ ghi khi tên vẫn là
-                        // tên lúc lượt bắt đầu (mặc định hoặc tên tạm) —
-                        // user đổi tên tay trong lúc model trả lời thì CAS
-                        // không khớp, tên tay được giữ. Lỗi ghi tên không
-                        // làm hỏng lượt: bỏ qua.
-                        if (parsedName != null) {
-                            runCatching { applyAutoName(conversationId, titleAtTurnStart, firstUserText, parsedName) }
-                        }
+                        // Tên + icon do request phụ riêng ghi (xem
+                        // launchNamingRequest), không ghi ở đây nữa.
+
                     } else if (replyText.isEmpty() && calls.isEmpty()) {
                         // The settle was missed or is still running (Stop pressed
                         // a moment ago): never resurrect anything here, but do
@@ -910,6 +908,56 @@ class ChatEngine(
      */
     private fun exportHistoryInBackground(conversationId: String, turnNo: Int) {
         scope.launch { exportHistory(conversationId, turnNo) }
+    }
+
+    /**
+     * Request phụ đặt tên + icon (29/11/2026, theo Agora): chạy song
+     * song với lượt trả lời chính, trong scope của engine nên không
+     * chặn lượt chính và không bị lượt chính chặn. Chỉ dùng tin user
+     * đầu tiên, model đặt tên đã chọn (mặc định = model chính), không
+     * tool, effort NONE, max 256 token — chỉ đủ cho một JSON object.
+     * Wording prompt JSON cuối cùng Duy chốt 29/11/2026, xem
+     * [NAMING_SYSTEM_PROMPT]/[namingUserPrompt]: tin user bọc trong cặp
+     * thẻ XML <content>...</content>.
+     * Lỗi ở đây không bao giờ làm hỏng lượt chính: mọi exception đều
+     * nuốt, tên tạm ở lại (fallback). Chữ trả về không ghi vào chat,
+     * history hay thông báo — chỉ parse JSON rồi ghi tên/icon bằng CAS.
+     */
+    private fun launchNamingRequest(
+        conversationId: String,
+        turnNo: Int,
+        firstUserText: String,
+        titleAtTurnStart: String,
+    ) {
+        val naming = settings.effectiveNamingModel() ?: return
+        val cfg = settings.provider(naming.first) ?: return
+        if (cfg.apiKey.isBlank() && cfg.type != ProviderType.CUSTOM) return
+        if (!cfg.effectiveBaseUrl().startsWith("http")) return
+        scope.launch {
+            runCatching {
+                val text = StringBuilder()
+                val request = AiRequest(
+                    model = naming.second,
+                    system = NAMING_SYSTEM_PROMPT,
+                    messages = listOf(AiMessage(Role.USER, namingUserPrompt(firstUserText))),
+                    tools = emptyList(),
+                    maxOutputTokens = 256,
+                    metadata = MetadataParams(
+                        effort = ReasoningEffort.NONE,
+                        keepThoughtSignature = false,
+                        replayReasoning = false,
+                    ),
+                    sessionId = conversationId,
+                    turnNo = turnNo,
+                )
+                ProviderFactory.create(cfg, requestLog).stream(request).collect { ev ->
+                    if (ev is AiEvent.Text) text.append(ev.delta)
+                }
+                parseAutoNameJson(text.toString())?.let { parsed ->
+                    applyAutoName(conversationId, titleAtTurnStart, firstUserText, parsed)
+                }
+            }
+        }
     }
 
     /**

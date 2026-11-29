@@ -110,6 +110,11 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
     // Đặt tên + icon tự động (28/11/2026): option toàn app, mặc định tắt,
     // lưu ở SettingsRepository (không phải trong thẻ — thẻ chỉ là chỗ mở màn).
     var autoName by remember(cardId) { mutableStateOf(container.settings.autoNameConversations.value) }
+    // Model cho request phụ đặt tên (29/11/2026, Duy): null = theo model
+    // chính đang chọn (mặc định); chọn tay thì lưu cặp (provider, model).
+    var namingModel by remember(cardId) { mutableStateOf(container.settings.namingModel.value) }
+    var showNamingModelPicker by remember(cardId) { mutableStateOf(false) }
+    val providers by container.settings.providers.collectAsState()
     var maxTokens by remember(cardId) { mutableStateOf((currentProvider?.maxOutputTokens ?: 8192).toString()) }
     val stopLines = stopText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
     val stopsValid = stopLines.size <= 4
@@ -170,6 +175,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
             keepSignature != savedMetadata.keepThoughtSignature ||
             replayReasoning != savedMetadata.replayReasoning ||
             autoName != container.settings.autoNameConversations.value ||
+            namingModel != container.settings.namingModel.value ||
             (currentProvider != null && maxTokens != currentProvider.maxOutputTokens.toString())
         )
     val saveValid = (card?.kind != CardKind.HISTORY || policy != HistoryPolicy.LAST_N || lastTurnsValid) && stopsValid && maxTokensValid
@@ -240,6 +246,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                 )
             )
             container.settings.setAutoNameConversations(autoName)
+            container.settings.setNamingModel(namingModel?.first, namingModel?.second)
             val cfg = currentProvider
             val max = maxTokens.toIntOrNull()
             if (cfg != null && max != null && max >= 256 && max != cfg.maxOutputTokens) {
@@ -426,16 +433,63 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                             onChange = { replayReasoning = it },
                         )
                     }
-                    // Đặt tên + icon tự động (28/11/2026): chỉ có tác dụng
-                    // với hội thoại mới tạo sau khi bật; hội thoại cũ giữ
-                    // nguyên tên. Tên + icon do model gợi ý ở lượt đầu,
-                    // dòng gợi ý bị cắt khỏi câu trả lời; lỗi thì giữ tên tạm.
+                    // Đặt tên + icon tự động (28/11/2026, làm lại
+                    // 29/11/2026 theo Agora): một request phụ riêng sinh
+                    // tên + icon bằng JSON từ tin đầu; chỉ có tác dụng
+                    // với hội thoại mới tạo sau khi bật, hội thoại cũ giữ
+                    // nguyên tên, lỗi thì giữ tên tạm. Đoạn giải thích
+                    // dài cũ đã bỏ (Duy 29/11/2026) — thay bằng chỗ
+                    // chọn naming model ngay dưới toggle.
                     SwitchRow(
                         title = "Auto-name new chats",
-                        desc = "Asks the AI in the first reply of a new chat to suggest a short title and one emoji icon. The suggestion is removed from the reply. Off by default.",
+                        desc = "Off by default.",
                         checked = autoName,
                         onChange = { autoName = it },
                     )
+                    // Model cho request phụ đặt tên (29/11/2026, Duy):
+                    // chỉ hiện khi toggle bật; mặc định = model chính
+                    // đang chọn. Bấm để mở ModelPickerSheet, chọn
+                    // "Follow Main's model" để quay về mặc định.
+                    if (autoName) {
+                        val namingLabel = namingModel?.let { (pid, m) ->
+                            container.settings.provider(pid)?.let { "${it.name} — $m" } ?: m
+                        } ?: "Same as main model" + (currentModel?.let { " ($it)" } ?: "")
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Naming model", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    namingLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = { showNamingModelPicker = true }) { Text("Change") }
+                        }
+                    }
+                    if (showNamingModelPicker) {
+                        ModelPickerSheet(
+                            providers = providers,
+                            providerId = namingModel?.first ?: currentProvider?.id ?: "",
+                            model = namingModel?.second ?: currentModel ?: "",
+                            refreshing = false,
+                            onSelect = { pid, m -> namingModel = pid to m; showNamingModelPicker = false },
+                            onTogglePin = { pid, m ->
+                                val cfg = container.settings.provider(pid)
+                                if (cfg != null) {
+                                    val pinned = if (m in cfg.pinnedModels) cfg.pinnedModels - m else cfg.pinnedModels + m
+                                    container.settings.saveProvider(cfg.copy(pinnedModels = pinned))
+                                }
+                            },
+                            onConnect = { showNamingModelPicker = false },
+                            onDismiss = { showNamingModelPicker = false },
+                            onFollowMain = { namingModel = null; showNamingModelPicker = false },
+                            followMainSelected = namingModel == null,
+                        )
+                    }
                 }
                 CardKind.SYSTEM -> {
                     // Đợt 8: ô Name (lưu vào label đã có; tên hiện trên Panel).

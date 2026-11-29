@@ -275,11 +275,11 @@ class SettingsRepository(context: Context) {
     }
 
     /**
-     * Đặt tên + icon tự động cho hội thoại mới (28/11/2026): mặc định TẮT,
-     * hiệu lực toàn app. Khi bật, lượt đầu tiên của một hội thoại mới được
-     * inject thêm chỉ dẫn để model gợi ý tên + icon (xem
-     * ConversationNaming.AUTO_NAME_INSTRUCTION); hội thoại quá khứ không
-     * sinh lại. Lỗi parse / model không trả tên thì fallback về tên tạm.
+     * Đặt tên + icon tự động cho hội thoại mới (28/11/2026, làm lại
+     * 29/11/2026 theo Agora): mặc định TẮT, hiệu lực toàn app. Khi bật,
+     * một request phụ riêng (xem ChatEngine) sinh tên + icon bằng JSON
+     * từ tin user đầu tiên; hội thoại quá khứ không sinh lại. Lỗi parse
+     * / model không trả tên thì fallback về tên tạm.
      */
     private val _autoNameConversations = MutableStateFlow(plain.getBoolean("auto_name_conversations", false))
     val autoNameConversations: StateFlow<Boolean> = _autoNameConversations.asStateFlow()
@@ -288,6 +288,43 @@ class SettingsRepository(context: Context) {
         _autoNameConversations.value = enabled
         plain.edit().putBoolean("auto_name_conversations", enabled).apply()
     }
+
+    /**
+     * Model dùng cho request phụ đặt tên (29/11/2026, Duy): cặp
+     * (providerId, model) trên cùng provider chính; null = theo model
+     * chính đang chọn (mặc định). Lưu riêng 2 key để đổi model chính
+     * không làm mất lựa chọn đặt tên đã chọn tay.
+     */
+    private val _namingModel = MutableStateFlow<Pair<String, String>?>(
+        run {
+            val pid = plain.getString("naming_model_provider", null)
+            val model = plain.getString("naming_model", null)
+            if (pid.isNullOrBlank() || model.isNullOrBlank()) null else pid to model
+        },
+    )
+    val namingModel: StateFlow<Pair<String, String>?> = _namingModel.asStateFlow()
+
+    fun setNamingModel(providerId: String?, model: String?) {
+        val value = if (providerId.isNullOrBlank() || model.isNullOrBlank()) null else providerId to model
+        _namingModel.value = value
+        plain.edit().apply {
+            if (value == null) {
+                remove("naming_model_provider")
+                remove("naming_model")
+            } else {
+                putString("naming_model_provider", value.first)
+                putString("naming_model", value.second)
+            }
+        }.apply()
+    }
+
+    /** Model thật sự dùng để đặt tên: đã chọn tay thì dùng nó, không thì model chính đang chọn. */
+    fun effectiveNamingModel(): Pair<String, String>? =
+        _namingModel.value ?: run {
+            val pid = _currentModelProviderId.value
+            val model = _currentModel.value
+            if (pid.isNullOrBlank() || model.isNullOrBlank()) null else pid to model
+        }
 
     /** Nhật ký request (Đợt B): ghi mỗi lần gọi model ra file, mặc định bật. */
     private val _requestLogEnabled = MutableStateFlow(plain.getBoolean("request_log_enabled", true))
