@@ -467,7 +467,7 @@ internal fun AssistantMessage(
                             // 28/11/2026): hides this card for this session
                             // — no retry, nothing deleted, the message
                             // itself is untouched.
-                            IconButton(onClick = { onDismissError?.invoke() }, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = { onDismissError?.invoke() }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Default.Close, contentDescription = "Dismiss error", modifier = Modifier.size(20.dp))
                             }
                         }

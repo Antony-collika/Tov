@@ -316,7 +316,7 @@ fun ConversationDrawerContent(
                         )
                         if (query.isNotEmpty()) {
                             Box(
-                                Modifier.size(36.dp).clickable { vm.setQuery("") },
+                                Modifier.size(48.dp).clickable { vm.setQuery("") },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
