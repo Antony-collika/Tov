@@ -140,12 +140,31 @@ class RequestLogTest {
         val id = log.beginRequest("Groq", "m", body(), sessionId = "chat-a", turnNo = 1, kind = REQUEST_LOG_KIND_NAMING)
         log.finishRequest(id, 200, "{\"title\": \"Piano\"}", Usage(50, 40, 10, null), null)
         val entry = log.entries("chat-a")[0]
-        log.setNote(entry, "Naming result: title=\"Piano\" icon=🎹 — applied.")
+        log.setNote(entry.id, entry.sessionId, "Naming result: title=\"Piano\" icon=🎹 — applied.")
         val updated = log.entries("chat-a")[0]
         assertEquals("Naming result: title=\"Piano\" icon=🎹 — applied.", updated.note)
         val md = updated.toMarkdown()
         assertTrue(md.contains("Naming — Turn 1"))
         assertTrue(md.contains("Naming result: title=\"Piano\""))
+    }
+
+    @Test
+    fun notSentNamingEntryExplainsWhy() {
+        // Thẻ "not sent" (29/11/2026): request naming không gửi được thì
+        // vẫn có thẻ log nói rõ lý do, thay vì im lặng.
+        val log = RequestLog(dir)
+        val body = buildJsonObject {
+            put("naming", "not sent")
+            put("reason", "API key is blank for provider \"Groq\"")
+        }
+        val id = log.beginRequest("Groq", "gpt-oss-120b", body, sessionId = "chat-a", turnNo = 1, kind = REQUEST_LOG_KIND_NAMING)
+        log.setNote(id, "chat-a", "Naming result: not sent — API key is blank for provider \"Groq\"")
+        val e = log.entries("chat-a")[0]
+        assertEquals(REQUEST_LOG_KIND_NAMING, e.kind)
+        assertNull(e.httpStatus)
+        assertTrue(e.requestBody.contains("not sent"))
+        assertTrue((e.note ?: "").contains("not sent"))
+        assertTrue(e.toMarkdown().contains("Naming — Turn 1"))
     }
 
     @Test

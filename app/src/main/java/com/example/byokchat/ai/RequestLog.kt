@@ -119,13 +119,12 @@ class RequestLog(
 
     /**
      * Ghi thêm ghi chú vào một mục đã xong (29/11/2026): request naming
-     * ghi kết quả parse vào thẻ log của chính nó. Tìm theo [entry] đã đọc
-     * (có sẵn sessionId + id) nên không nhầm sang mục khác; mục đã bị
-     * xóa / log tắt thì bỏ qua lặng lẽ — log không bao giờ làm hỏng chat.
+     * ghi kết quả parse vào thẻ log của chính nó. Mục đã bị xóa / log
+     * tắt thì bỏ qua lặng lẽ — log không bao giờ làm hỏng chat.
      */
-    fun setNote(entry: RequestLogEntry, note: String) {
+    fun setNote(id: Long, sessionId: String?, note: String) {
         synchronized(lock) {
-            val file = entryFile(entry.id, entry.sessionId)
+            val file = entryFile(id, sessionId)
             if (!file.exists()) return
             val current = runCatching { json.decodeFromString<RequestLogEntry>(file.readText()) }.getOrNull() ?: return
             writeEntry(current.copy(note = note))

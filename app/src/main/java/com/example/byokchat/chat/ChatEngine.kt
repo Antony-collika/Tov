@@ -6,7 +6,6 @@ import com.example.byokchat.ai.AiMessage
 import com.example.byokchat.ai.AiRequest
 import com.example.byokchat.ai.AiToolCall
 import com.example.byokchat.ai.MetadataParams
-import com.example.byokchat.ai.ReasoningEffort
 import com.example.byokchat.ai.Role
 import com.example.byokchat.ai.ProviderFactory
 import com.example.byokchat.ai.REQUEST_LOG_KIND_NAMING
@@ -43,6 +42,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -296,6 +297,18 @@ class ChatEngine(
             (isDefaultTitle(titleAtTurnStart) || titleAtTurnStart == temporaryTitle(firstUserText))
         if (autoNameEligible) {
             launchNamingRequest(conversationId, turnNo, firstUserText, titleAtTurnStart)
+        } else if (settings.autoNameConversations.value && wakeText == null && turnNo == 1) {
+            // Option bật, đúng lượt đầu, không phải wake turn, nhưng tên
+            // lúc lượt bắt đầu đã không còn mặc định/tạm (đã có tên thật
+            // hoặc user đổi tên tay) nên không đặt tên nữa — ghi thẻ log
+            // nói rõ lý do, thay vì im lặng như trước (29/11/2026).
+            val (namingProvider, namingModel) = settings.effectiveNamingModel()
+                ?.let { (pid, m) -> (settings.provider(pid)?.name ?: pid) to m }
+                ?: ("—" to "—")
+            logNamingNotSent(
+                conversationId, turnNo, namingProvider, namingModel,
+                "title is already \"$titleAtTurnStart\" — naming only runs while the title is still the default or the temporary title",
+            )
         }
         // Đợt E: tạo thư mục session ở lần gửi đầu tiên (như FPilot) — nếu
         // chưa có file session thì xuất trạng thái hiện tại của Room.
@@ -925,7 +938,18 @@ class ChatEngine(
      * history hay thông báo — chỉ parse JSON rồi ghi tên/icon bằng CAS.
      * Nhưng lỗi KHÔNG nuốt lặng nữa (29/11/2026): kết quả parse / lỗi
      * request đều ghi vào note của chính thẻ log naming
-     * ([recordNamingOutcome]) để debug được lúc được lúc không.
+     * ([recordNamingOutcome]) để debug được lúc được lúc không; request
+     * không gửi được thì ghi thẻ log nói rõ lý do ([logNamingNotSent]).
+     *
+     * Effort của request naming (sửa 29/11/2026 — lỗi compatibility với
+     * OpenAI-compatible): dùng đúng effort user chọn ở thẻ Metadata, như
+     * lượt chính, KHÔNG ép NONE nữa. Ép NONE gửi `reasoning_effort:
+     * "none"` sang Custom — Groq từ chối với 400 vì gpt-oss-120b chỉ
+     * nhận low/medium/high ("none" chỉ Qwen 3 mới nhận; tài liệu Groq),
+     * trong khi Gemini bỏ qua trường này nên chỉ dòng Gemini chạy được.
+     * Dùng effort của lượt chính thì naming chạy được ở đúng những chỗ
+     * lượt chính chạy được. maxOutputTokens 1024 thay cho 256: token suy
+     * luận tính vào cap này ở model reasoning, 256 có thể cắt mất JSON.
      */
     private fun launchNamingRequest(
         conversationId: String,
@@ -933,10 +957,24 @@ class ChatEngine(
         firstUserText: String,
         titleAtTurnStart: String,
     ) {
-        val naming = settings.effectiveNamingModel() ?: return
-        val cfg = settings.provider(naming.first) ?: return
-        if (cfg.apiKey.isBlank() && cfg.type != ProviderType.CUSTOM) return
-        if (!cfg.effectiveBaseUrl().startsWith("http")) return
+        val naming = settings.effectiveNamingModel()
+        if (naming == null) {
+            logNamingNotSent(conversationId, turnNo, "—", "—", "no naming model selected — no main model chosen")
+            return
+        }
+        val cfg = settings.provider(naming.first)
+        if (cfg == null) {
+            logNamingNotSent(conversationId, turnNo, naming.first, naming.second, "naming provider \"${naming.first}\" not found")
+            return
+        }
+        if (cfg.apiKey.isBlank() && cfg.type != ProviderType.CUSTOM) {
+            logNamingNotSent(conversationId, turnNo, cfg.name, naming.second, "API key is blank for provider \"${cfg.name}\"")
+            return
+        }
+        if (!cfg.effectiveBaseUrl().startsWith("http")) {
+            logNamingNotSent(conversationId, turnNo, cfg.name, naming.second, "base URL \"${cfg.effectiveBaseUrl()}\" is not http(s)")
+            return
+        }
         scope.launch {
             // Ghi mốc thời gian TRƯỚC khi stream chạy: thẻ log được tạo
             // trong provider (beginRequest) lúc request thực sự gửi đi,
@@ -954,9 +992,9 @@ class ChatEngine(
                     system = NAMING_SYSTEM_PROMPT,
                     messages = listOf(AiMessage(Role.USER, namingUserPrompt(firstUserText))),
                     tools = emptyList(),
-                    maxOutputTokens = 256,
+                    maxOutputTokens = 1024,
                     metadata = MetadataParams(
-                        effort = ReasoningEffort.NONE,
+                        effort = settings.metadata.value.effort,
                         keepThoughtSignature = false,
                         replayReasoning = false,
                     ),
@@ -971,7 +1009,32 @@ class ChatEngine(
                 parsed = parseAutoNameJson(rawText)
                 parsed?.let { applied = applyAutoName(conversationId, titleAtTurnStart, firstUserText, it) }
             }.onFailure { failure = it }
-            recordNamingOutcome(conversationId, turnNo, launchedAt, rawText, parsed, applied, failure)
+            recordNamingOutcome(conversationId, turnNo, launchedAt, cfg.name, naming.second, rawText, parsed, applied, failure)
+        }
+    }
+
+    /**
+     * Ghi một thẻ log khi request naming KHÔNG được gửi (29/11/2026):
+     * thẻ "Naming · Turn N" với body `{"naming": "not sent", "reason":
+     * ...}` và note nói rõ lý do — để debug được request có gửi hay
+     * không, và nếu không thì vì sao, thay vì im lặng. Chỉ ghi khi user
+     * đã bật auto-name và đang ở lượt đầu (là lúc naming được trông đợi);
+     * các lượt sau không ghi để khỏi spam log. Chạy nền, không chặn lượt
+     * chính; log tắt thì không ghi gì.
+     */
+    private fun logNamingNotSent(conversationId: String, turnNo: Int, provider: String, model: String, reason: String) {
+        val log = requestLog ?: return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val body = buildJsonObject {
+                        put("naming", "not sent")
+                        put("reason", reason)
+                    }
+                    val id = log.beginRequest(provider, model, body, sessionId = conversationId, turnNo = turnNo, kind = REQUEST_LOG_KIND_NAMING)
+                    if (id >= 0) log.setNote(id, conversationId, "Naming result: not sent — $reason")
+                }
+            }
         }
     }
 
@@ -987,13 +1050,18 @@ class ChatEngine(
      *   nó trả sai format ở đâu; tên tạm ở lại.
      * Tìm thẻ theo kind + turnNo + mốc thời gian gửi: mỗi hội thoại chỉ
      * có tối đa một request naming đang chạy nên không nhầm thẻ khác.
-     * Log tắt / không tìm thấy thẻ (vd provider lỗi trước khi gửi, chưa
-     * có request nào) thì bỏ qua — log không bao giờ làm hỏng lượt chính.
+     * Không tìm thấy thẻ mà request đã lỗi trước khi gửi (vd provider
+     * kiểm tra effort rồi ném lỗi trước cả beginRequest) thì ghi một thẻ
+     * "not sent" nói rõ lỗi đó — trường hợp này không có request nào
+     * được gửi nên không thể có thẻ thường. Log tắt thì bỏ qua — log
+     * không bao giờ làm hỏng lượt chính.
      */
     private suspend fun recordNamingOutcome(
         conversationId: String,
         turnNo: Int,
         launchedAt: Long,
+        provider: String,
+        model: String,
         rawText: String,
         parsed: AutoName?,
         applied: Boolean,
@@ -1013,8 +1081,14 @@ class ChatEngine(
             runCatching {
                 val entry = log.entries(conversationId).firstOrNull {
                     it.kind == REQUEST_LOG_KIND_NAMING && it.turnNo == turnNo && it.timeMillis >= launchedAt
-                } ?: return@runCatching
-                log.setNote(entry, note)
+                }
+                if (entry != null) {
+                    log.setNote(entry.id, entry.sessionId, note)
+                } else if (failure != null) {
+                    // Lỗi trước khi provider kịp ghi log (chưa gửi gì) —
+                    // vẫn phải để lại dấu vết, không nuốt lặng.
+                    logNamingNotSent(conversationId, turnNo, provider, model, "request failed before send — ${failure.message ?: failure::class.simpleName}")
+                }
             }
         }
     }
