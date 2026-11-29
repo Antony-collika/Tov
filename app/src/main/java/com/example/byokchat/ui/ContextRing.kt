@@ -56,6 +56,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.byokchat.data.ContextLimits
 import java.util.Locale
 import kotlin.math.roundToInt
+import com.example.byokchat.ui.theme.TovColors
 
 /** Số token viết đầy đủ, kiểu "1,000" / "100,000" (khác formatTokens: "1k" làm tròn quá thô cho hộp này). */
 private fun formatExactTokens(n: Int): String = String.format(Locale.US, "%,d", n)
@@ -121,8 +122,8 @@ fun ChatMemoryDialog(
     val available = maxOf(limit - used, 0)
     val usedPct = String.format(Locale.US, "(%.1f%%)", used.toFloat() / limit.toFloat() * 100)
     val availablePct = String.format(Locale.US, "(%.1f%%)", available.toFloat() / limit.toFloat() * 100)
-    val usedColor = Color(0xFFE85D5D)
-    val availableColor = Color(0xFFBFE6F2)
+    val usedColor = TovColors.ContextRingUsed
+    val availableColor = TovColors.ContextRingAvailable
     val stops = ContextLimits.STOPS
     val stopIndex = stops.indices.minByOrNull { kotlin.math.abs(stops[it] - limit) } ?: 2
     val primary = MaterialTheme.colorScheme.primary

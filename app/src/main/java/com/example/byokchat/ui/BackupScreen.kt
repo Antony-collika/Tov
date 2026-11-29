@@ -93,6 +93,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.example.byokchat.ui.theme.TovColors
 
 /**
  * Backup and restore (17/11/2026): one encrypted file, no online sync.
@@ -756,7 +757,7 @@ private fun ArchivedSection(
                 onDelete = { onDelete(listOf(c.id)) },
             )
             if (index != archived.lastIndex) {
-                HorizontalDivider(color = Color(0xFFF2F2F5))
+                HorizontalDivider(color = TovColors.RowDivider)
             }
         }
     }
@@ -802,7 +803,7 @@ private fun ArchivedRow(
                 displayTitle(conversation.title),
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Color(0xFF191C20),
+                color = TovColors.Ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -810,7 +811,7 @@ private fun ArchivedRow(
                 Text(
                     preview,
                     fontSize = 14.sp,
-                    color = Color(0xFF6B7280),
+                    color = TovColors.SummaryGrey,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
