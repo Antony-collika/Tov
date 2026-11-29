@@ -389,7 +389,12 @@ fun ConversationDrawerContent(
                         Text("No pinned conversations.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+                // Drawer 29/11/2026: bỏ lề trái/phải của LazyColumn để nền
+                // hàng đang mở (#FFF1E6) tràn hết chiều ngang ngăn Drawer,
+                // không hở trắng hai bên; 20dp chuyển vào trong từng hàng /
+                // tiêu đề nhóm / divider bên dưới để nội dung vẫn thẳng
+                // hàng với ô tìm kiếm ở trên.
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
                     groups.forEach { (bucket, list) ->
                         item(key = "h_" + bucket.name) {
                             Text(
@@ -397,7 +402,7 @@ fun ConversationDrawerContent(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF6B7280),
-                                modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
+                                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp),
                             )
                         }
                         list.forEachIndexed { index, c ->
@@ -428,9 +433,10 @@ fun ConversationDrawerContent(
                                 )
                             }
                             // A thin divider after every row except the last row of its group.
+                            // Giữ thụt 20dp hai bên như trước để thẳng hàng với nội dung hàng.
                             if (index != list.lastIndex) {
                                 item(key = "d_" + c.id) {
-                                    HorizontalDivider(color = Color(0xFFF2F2F5))
+                                    HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = Color(0xFFF2F2F5))
                                 }
                             }
                         }
@@ -621,7 +627,10 @@ private fun ConversationRow(
             ),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(vertical = 11.dp),
+            // 20dp ngang chuyển từ contentPadding của LazyColumn vào đây:
+            // nền hàng (Box ngoài) tràn hết chiều ngang, nội dung vẫn
+            // thẳng hàng với ô tìm kiếm / tiêu đề nhóm (20dp).
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (selecting) {
