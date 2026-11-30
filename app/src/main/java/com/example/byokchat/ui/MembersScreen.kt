@@ -51,7 +51,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -465,7 +464,7 @@ private fun MemberRowAvatar(member: GroupMember, onAvatarClick: (() -> Unit)?) {
                 .size(12.dp)
                 .clip(CircleShape)
                 .background(memberStatusColor(member.status))
-                .border(2.dp, Color.White, CircleShape),
+                .border(2.dp, TovColors.RingWhite, CircleShape),
         )
     }
 }

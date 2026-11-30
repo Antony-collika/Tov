@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.byokchat.data.ContextLimits
+import com.example.byokchat.ui.theme.TovColors
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -532,7 +533,7 @@ private fun ReferenceSlider(
                     .shadow(4.dp, CircleShape)
                     .size(24.dp)
                     .clip(CircleShape)
-                    .background(Color.White),
+                    .background(TovColors.RingWhite),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(

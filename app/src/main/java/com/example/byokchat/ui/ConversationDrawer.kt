@@ -726,6 +726,6 @@ private fun Snippet.toAnnotated(prefix: String): AnnotatedString = buildAnnotate
     val offset = length
     append(text)
     highlights.forEach { r ->
-        addStyle(SpanStyle(background = TovColors.SearchHighlight, color = Color.Black), offset + r.first, offset + r.last + 1)
+        addStyle(SpanStyle(background = TovColors.SearchHighlight, color = TovColors.OnSearchHighlight), offset + r.first, offset + r.last + 1)
     }
 }

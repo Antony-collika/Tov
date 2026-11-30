@@ -36,7 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.AppContainer
 import com.example.byokchat.media.MediaState
@@ -142,7 +141,7 @@ fun MediaMiniPlayerBar(
                         Modifier
                             .size(20.dp)
                             .background(SliderThumb, CircleShape)
-                            .border(2.dp, Color.White, CircleShape)
+                            .border(2.dp, TovColors.RingWhite, CircleShape)
                     )
                 },
                 track = { sliderState ->

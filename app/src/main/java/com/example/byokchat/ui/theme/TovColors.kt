@@ -44,6 +44,26 @@ object TovColors {
     // Search highlight — functional, same in both themes.
     val SearchHighlight = Color(0x99FFEB3B)
     val SearchCurrentHighlight = Color(0xFFFF9800)
+    // Text on the search highlight — the highlight itself is a fixed
+    // yellow/orange, so the text on it stays black in both themes (no
+    // scheme role is black in Light and Dark).
+    val OnSearchHighlight = Color(0xFF000000)
+
+    // Image viewer — full-screen photo backdrop, black in both themes: no
+    // scheme role is pure black in Light and Dark (Light inverseSurface
+    // is #2E3134, Dark background #17191C), and a photo viewer is black
+    // by convention. The close icon on it stays white for the same reason.
+    val ViewerBackground = Color(0xFF000000)
+    val OnViewerBackground = Color(0xFFFFFFFF)
+
+    // Initial letter on a member's fixed avatar colour — stays white in
+    // both themes (the avatar colours are theme-independent).
+    val OnAvatarColor = Color(0xFFFFFFFF)
+
+    // White ring separating a small coloured element from what sits
+    // behind it (slider thumb, status dot, context-ring thumb) — stays
+    // white in both themes.
+    val RingWhite = Color(0xFFFFFFFF)
 
     // Mini-player slider — a steel tonal gradient (was pink → purple → blue;
     // purple is gone). Values are fixed because the gradient is drawn from

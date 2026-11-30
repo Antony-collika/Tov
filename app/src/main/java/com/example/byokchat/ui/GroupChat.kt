@@ -223,7 +223,7 @@ fun MemberAvatar(
                 Text(
                     member.name.firstOrNull()?.uppercase().orEmpty(),
                     style = MaterialTheme.typography.labelLarge,
-                    color = Color.White,
+                    color = TovColors.OnAvatarColor,
                 )
             }
         }
