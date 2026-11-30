@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.tools.Tool
@@ -98,7 +99,11 @@ fun ToolPickerSheet(
     onSelectionChange: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // Cơ chế y hệt WorkDetailSheet (WorkPill.kt): skipPartiallyExpanded
+    // = false — sheet mở ở nấc 50%, kéo lên được tới 100%, kéo xuống
+    // về 50%, kéo nữa mới đóng.
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         var query by remember { mutableStateOf("") }
         val q = query.trim()
@@ -109,7 +114,7 @@ fun ToolPickerSheet(
         val groups = groupTools(tools)
         val allUids = tools.map { it.uid }
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            Modifier.fillMaxWidth().heightIn(min = screenHeight * 0.5f).padding(horizontal = 16.dp).navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("Choose tools", style = MaterialTheme.typography.titleMedium)
