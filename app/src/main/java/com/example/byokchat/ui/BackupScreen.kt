@@ -799,7 +799,7 @@ private fun ArchivedRow(
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
             Text(
                 displayTitle(conversation.title),
-                style = MaterialTheme.typography.titleMedium,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -808,7 +808,7 @@ private fun ArchivedRow(
             if (!preview.isNullOrEmpty()) {
                 Text(
                     preview,
-                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 14.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

@@ -123,7 +123,7 @@ fun MembersScreen(
             Column {
                 TopAppBar(
                     title = {
-                        Text("Members", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                        Text("Members", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                     },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
@@ -232,7 +232,7 @@ private fun MemberTabItem(title: String, selected: Boolean, onClick: () -> Unit)
     val primary = MaterialTheme.colorScheme.primary
     Text(
         title,
-        style = MaterialTheme.typography.titleMedium,
+        fontSize = 16.sp,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier
@@ -263,7 +263,7 @@ private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorki
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Session ID", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Session ID", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.weight(1f))
                 Icon(
                     Icons.Outlined.AccessTime,
@@ -274,7 +274,7 @@ private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorki
                 Spacer(Modifier.width(4.dp))
                 Text(
                     formatElapsed(now - info.startedAt),
-                    style = MaterialTheme.typography.labelLarge,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -283,7 +283,7 @@ private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorki
                     Surface(color = RunningBg, shape = TovShapes.medium) {
                         Text(
                             "● Running",
-                            style = MaterialTheme.typography.labelLarge,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = RunningText,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -293,7 +293,7 @@ private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorki
             }
             Text(
                 info.sessionShortId,
-                style = MaterialTheme.typography.labelLarge,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -301,7 +301,7 @@ private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorki
             Spacer(Modifier.height(8.dp))
             Text(
                 "Started ${formatClock(info.startedAt)} · $memberCount members · Peak: ${info.peakMembers} members",
-                style = MaterialTheme.typography.bodyMedium,
+                fontSize = 13.5.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
@@ -332,8 +332,8 @@ private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorki
 @Composable
 private fun SessionStat(value: String, label: String, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -363,33 +363,33 @@ private fun MemberRow(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(member.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                Text(member.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                 if (!member.enabled) {
                     Spacer(Modifier.width(8.dp))
-                    Text("Off", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Off", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (member.startedAt != null) {
                     Spacer(Modifier.width(8.dp))
                     Text(
                         formatElapsed(now - member.startedAt),
-                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
             if (isWorkingTab) {
                 if (member.currentTask != null) {
-                    Text(member.currentTask, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(member.currentTask, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
-                Text(member.role, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(member.role, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (member.roundsUsed != null && member.roundCap != null &&
                 member.tokensUsed != null && member.tokenBudget != null
             ) {
                 Text(
                     "Round ${member.roundsUsed}/${member.roundCap} · Tokens ~${formatGrouped(member.tokensUsed)} / ${formatGrouped(member.tokenBudget)}",
-                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 13.5.sp,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(Modifier.height(4.dp))
@@ -451,7 +451,7 @@ private fun MemberRowAvatar(member: GroupMember, onAvatarClick: (() -> Unit)?) {
             Box(contentAlignment = Alignment.Center) {
                 Text(
                     member.name.firstOrNull()?.uppercase().orEmpty(),
-                    style = MaterialTheme.typography.titleMedium,
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimary,
                 )
@@ -510,7 +510,7 @@ private fun TokenBudgetCard(info: SessionInfo) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CoinsIcon()
                 Spacer(Modifier.width(8.dp))
-                Text("Token budget", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                Text("Token budget", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(Modifier.width(8.dp))
                 Icon(
                     Icons.Outlined.Info,
@@ -523,18 +523,18 @@ private fun TokenBudgetCard(info: SessionInfo) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         formatGrouped(info.sessionTokensUsed),
-                        style = MaterialTheme.typography.titleLarge,
+                        fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         " / ${formatGrouped(info.sessionTokenBudget)} tokens",
-                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = 14.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             } else {
-                Text("no agent budget set", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("no agent budget set", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Box(
                 Modifier

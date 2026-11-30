@@ -112,7 +112,7 @@ fun SettingsScreen(
                     }
                     Text(
                         "Settings",
-                        style = MaterialTheme.typography.titleLarge,
+                        fontSize = 21.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(start = 8.dp),
@@ -199,7 +199,7 @@ fun SettingsScreen(
 private fun SettingsSectionTitle(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.labelLarge,
+        fontSize = 13.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 0.4.sp,
         color = MaterialTheme.colorScheme.primary,
@@ -236,7 +236,7 @@ private fun SettingsCard(title: String, summary: String, badge: String? = null, 
                 ) {
                     Text(
                         title,
-                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -246,7 +246,7 @@ private fun SettingsCard(title: String, summary: String, badge: String? = null, 
                     if (badge != null) {
                         Text(
                             badge,
-                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = SettingsBadgeText,
                             maxLines = 1,
@@ -257,7 +257,7 @@ private fun SettingsCard(title: String, summary: String, badge: String? = null, 
                 }
                 Text(
                     summary,
-                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 13.sp,
                     lineHeight = 16.9.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp),
