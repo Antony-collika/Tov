@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -26,7 +27,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.tools.Tool
 import com.example.byokchat.tools.ToolGroup
@@ -99,6 +103,39 @@ fun ToolPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val listState = rememberLazyListState()
+    // Vuốt-đóng sheet theo vạch đỏ (Duy, 30/11/2026): vạch đỏ là ranh
+    // giới giữa phần đầu sheet (tiêu đề + ô tìm kiếm) với danh sách bên
+    // dưới. Vuốt xuống ở phần đầu thì sheet đóng như thường (phần đó
+    // không cuộn được, cử chỉ đi thẳng vào sheet). Trong vùng danh sách:
+    // danh sách còn cuộn được thì vuốt chỉ cuộn danh sách; chỉ khi danh
+    // sách đã ở đầu thì vuốt xuống mới đóng sheet. Cái hay hỏng là ĐÀ
+    // vuốt (fling): đà bắt đầu giữa danh sách, danh sách trôi tới đầu rồi
+    // đà còn sót chuyển sang sheet làm sheet đóng — nên chặn riêng đà ở
+    // đây, không chặn kéo chậm (kéo chậm vốn đã đúng: danh sách ăn hết
+    // cử chỉ khi còn cuộn được, chỉ nhả cho sheet khi đã ở đầu).
+    // Không dùng confirmValueChange chặn Hidden — cách đó giết hẳn
+    // vuốt-đóng, còn Duy muốn GIỮ vuốt-đóng.
+    val listNestedScroll = remember(listState) {
+        object : NestedScrollConnection {
+            // Danh sách có đang ở đầu lúc đà vuốt bắt đầu không.
+            var flingStartedAtTop = true
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                flingStartedAtTop = listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset == 0
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                // Đà vuốt xuống còn sót sau khi danh sách đã dừng: chỉ
+                // cho chuyển sang sheet (đóng sheet) khi đà bắt đầu lúc
+                // danh sách đã ở đầu. Đà bắt đầu giữa danh sách rồi mới
+                // trôi tới đầu thì nuốt hết — sheet ở yên.
+                return if (!flingStartedAtTop && available.y > 0) available else Velocity.Zero
+            }
+        }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         var query by remember { mutableStateOf("") }
         val q = query.trim()
@@ -120,7 +157,10 @@ fun ToolPickerSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.heightIn(max = 420.dp).nestedScroll(listNestedScroll),
+            ) {
                 if (shown.isEmpty()) {
                     item(key = "empty") {
                         Text(
