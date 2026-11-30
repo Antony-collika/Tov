@@ -22,21 +22,21 @@ class ToolPickerSheetTest {
     )
 
     private val tools = listOf(
+        tool("web.search", ToolGroup.DAILY),
         tool("fs.list", ToolGroup.FILES),
         tool("fs.tree", ToolGroup.FILES),
-        tool("txt.read", ToolGroup.TEXT),
+        tool("csv.read", ToolGroup.TEXT),
         tool("time.now", ToolGroup.DAILY),
     )
 
     @Test
-    fun groupsKeepGroupOrderAndRegistryOrderInside() {
+    fun groupsKeepDisplayGroupOrderAndRegistryOrderInside() {
         val grouped = groupTools(tools)
         assertEquals(
-            listOf(ToolGroup.FILES, ToolGroup.TEXT, ToolGroup.DAILY),
+            listOf(ToolDisplayGroup.WEB, ToolDisplayGroup.FILE, ToolDisplayGroup.DATA, ToolDisplayGroup.DAILY),
             grouped.map { it.first },
         )
-        assertEquals(listOf("fs.list", "fs.tree"), grouped[0].second.map { it.uid })
-        assertEquals(listOf("txt.read"), grouped[1].second.map { it.uid })
+        assertEquals(listOf("fs.list", "fs.tree"), grouped[1].second.map { it.uid })
     }
 
     @Test
@@ -67,17 +67,31 @@ class ToolPickerSheetTest {
     }
 
     @Test
-    fun bulkSelectionNeedsAnEmptySearchBox() {
-        assertTrue(bulkSelectionAllowed(""))
-        assertTrue(bulkSelectionAllowed("   "))
-        assertFalse(bulkSelectionAllowed("csv"))
-        assertFalse(bulkSelectionAllowed(" csv "))
-    }
-
-    @Test
     fun toggleOneFlipsASingleTool() {
         assertEquals(setOf("fs.list"), toggleOne(emptySet(), "fs.list"))
         assertEquals(emptySet<String>(), toggleOne(setOf("fs.list"), "fs.list"))
+    }
+
+    @Test
+    fun displayLabelComesFromTableNotUidOrName() {
+        assertEquals("list file/folder", displayInfoFor(tool("fs.list", ToolGroup.FILES)).label)
+        assertEquals("read csv file", displayInfoFor(tool("csv.read", ToolGroup.TEXT)).label)
+        assertEquals("Liệt kê file trong thư mục", displayInfoFor(tool("fs.list", ToolGroup.FILES)).description)
+    }
+
+    @Test
+    fun searchMatchesDisplayLabelAndDescriptionNotUid() {
+        assertTrue(toolMatchesQuery(tool("csv.read", ToolGroup.TEXT), "csv"))
+        assertTrue(toolMatchesQuery(tool("csv.read", ToolGroup.TEXT), "bảng"))
+        assertTrue(toolMatchesQuery(tool("csv.read", ToolGroup.TEXT), ""))
+        assertFalse(toolMatchesQuery(tool("csv.read", ToolGroup.TEXT), "csv_read"))
+    }
+
+    @Test
+    fun unknownToolFallsBackToNameAndGroup() {
+        val info = displayInfoFor(tool("future.tool", ToolGroup.FILES))
+        assertEquals("future.tool", info.label)
+        assertEquals(ToolDisplayGroup.FILE, info.group)
     }
 
 

@@ -412,7 +412,7 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
             )
             TextButton(onClick = { showToolPicker = true }) { Text("Choose tools") }
             if (showToolPicker) {
-                ToolPickerDialog(
+                ToolPickerSheet(
                     tools = pickableTools,
                     selected = toolUids,
                     onSelectionChange = { toolUids = it },

@@ -646,7 +646,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                     // tick rồi Save thì không offer tool nào (như tắt thẻ).
                     TextButton(onClick = { showToolPicker = true }) { Text("Choose tools") }
                     if (showToolPicker) {
-                        ToolPickerDialog(
+                        ToolPickerSheet(
                             // 19/11/2026: tools are one shared pool — the
                             // whole registry is offered here; who holds
                             // what is the user's choice, never hardcoded.
