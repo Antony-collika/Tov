@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.container
@@ -325,7 +326,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                 },
                 actions = {
                     if (hasSave) {
-                        TextButton(enabled = dirty && saveValid, onClick = ::save) { Text("Save") }
+                        TextButton(enabled = dirty && saveValid, onClick = ::save) { Text("Save", fontWeight = FontWeight.Bold) }
                     }
                 },
             )

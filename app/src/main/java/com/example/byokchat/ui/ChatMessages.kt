@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -624,7 +623,7 @@ private fun MessageEditor(
             TextButton(onClick = { full = true }) { Text("Expand") }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onCancel) { Text("Cancel") }
-            Button(onClick = { onSave(state) }, enabled = canSave) { Text(saveLabel) }
+            TextButton(onClick = { onSave(state) }, enabled = canSave) { Text(saveLabel, fontWeight = FontWeight.Bold) }
         }
     }
     if (full) {
@@ -641,7 +640,7 @@ private fun MessageEditor(
                     OutlinedTextField(value = state.text, onValueChange = onChange, modifier = Modifier.weight(1f).fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.align(Alignment.End)) {
                         TextButton(onClick = { full = false; onCancel() }) { Text("Cancel") }
-                        Button(onClick = { full = false; onSave(state) }, enabled = canSave) { Text(saveLabel) }
+                        TextButton(onClick = { full = false; onSave(state) }, enabled = canSave) { Text(saveLabel, fontWeight = FontWeight.Bold) }
                     }
                 }
             }

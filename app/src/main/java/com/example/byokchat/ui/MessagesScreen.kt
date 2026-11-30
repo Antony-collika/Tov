@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -352,7 +353,7 @@ private fun TurnCard(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.align(Alignment.End)) {
                             TextButton(onClick = onEditCancel) { Text("Cancel") }
-                            Button(onClick = { onEditSave(edit) }, enabled = edit.text.isNotBlank() || edit.allowBlank) { Text("Save") }
+                            TextButton(onClick = { onEditSave(edit) }, enabled = edit.text.isNotBlank() || edit.allowBlank) { Text("Save", fontWeight = FontWeight.Bold) }
                         }
                     } else if (m.text.isNotBlank()) {
                         ExpandableText(m.text)
