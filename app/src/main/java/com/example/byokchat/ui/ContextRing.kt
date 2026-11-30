@@ -149,7 +149,7 @@ fun ChatMemoryDialog(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "Context window",
-                        fontSize = 22.sp,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Black,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
@@ -214,12 +214,12 @@ fun ChatMemoryDialog(
                                 formatExactTokens(used),
                                 fontWeight = FontWeight.Black,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 20.sp,
+                                style = MaterialTheme.typography.titleLarge,
                                 maxLines = 1,
                             )
                             Text(
                                 "/ ${formatExactTokens(limit)}",
-                                fontSize = 11.sp,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = onSurfaceVariant,
                                 maxLines = 1,
                             )
@@ -254,7 +254,7 @@ fun ChatMemoryDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         "Context window length",
-                        fontSize = 16.sp,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Black,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -262,7 +262,7 @@ fun ChatMemoryDialog(
                     // dài 3 dòng "Pick a reference length..." nữa.
                     Text(
                         "Reference only",
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         color = onSurfaceVariant,
                         maxLines = 1,
                     )
@@ -275,13 +275,13 @@ fun ChatMemoryDialog(
                     Row(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             formatShortTokens(stops.first()),
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.bodySmall,
                             color = onSurfaceVariant,
                         )
                         Spacer(modifier = Modifier.weight(1f))
                         Text(
                             formatShortTokens(stops.last()),
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.bodySmall,
                             color = onSurfaceVariant,
                         )
                     }
@@ -305,7 +305,7 @@ fun ChatMemoryDialog(
                     )
                     Text(
                         "A larger context window can handle longer conversations but may use more memory.",
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         lineHeight = 16.sp,
                         color = onSurfaceVariant,
                         // Không giới hạn số dòng: câu này cần 3 dòng ở bề
@@ -318,13 +318,13 @@ fun ChatMemoryDialog(
                     if (dropped > 0) {
                         Text(
                             "The oldest turns are no longer sent to the AI, so the chat fits the limit.",
-                            fontSize = 11.sp,
+                            style = MaterialTheme.typography.labelSmall,
                         )
                     }
                     Text(
                         if (isEstimate) "This is an estimate."
                         else "Counted by the provider on the last turn.",
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelSmall,
                         color = onSurfaceVariant,
                     )
                 }
@@ -386,14 +386,14 @@ private fun LegendRow(dotColor: Color, label: String, value: String, pct: String
         Text(
             label,
             modifier = Modifier.weight(1f),
-            fontSize = 13.sp,
+            style = MaterialTheme.typography.bodyMedium,
             maxLines = 1,
         )
         Spacer(modifier = Modifier.width(6.dp))
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 value,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.bodySmall,
                 lineHeight = 14.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -402,7 +402,7 @@ private fun LegendRow(dotColor: Color, label: String, value: String, pct: String
             )
             Text(
                 pct,
-                fontSize = 10.sp,
+                style = MaterialTheme.typography.labelSmall,
                 lineHeight = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.End,
@@ -481,7 +481,7 @@ private fun ReferenceSlider(
             ) {
                 Text(
                     formatShortTokens(stops[stopIndex]),
-                    fontSize = 12.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier

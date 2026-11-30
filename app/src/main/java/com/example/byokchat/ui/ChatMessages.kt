@@ -391,7 +391,7 @@ internal fun AssistantMessage(
                         // Main's inbox — same as [onAvatarClick].
                         Text(
                             senderMember.name,
-                            fontSize = 15.sp,
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = memberColor(senderMember),
                             maxLines = 1,
@@ -404,7 +404,7 @@ internal fun AssistantMessage(
                     }
                     Text(
                         formatClock(m.createdAt),
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -580,13 +580,13 @@ private fun FileCard(path: String, onOpen: () -> Unit) {
                 Text(
                     name,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
+                    style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     typeLabel,
-                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

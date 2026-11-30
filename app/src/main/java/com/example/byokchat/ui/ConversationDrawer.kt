@@ -296,8 +296,7 @@ fun ConversationDrawerContent(
                             value = query,
                             onValueChange = { vm.setQuery(it) },
                             singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = 15.sp,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                             ),
                             modifier = Modifier.weight(1f).padding(start = 8.dp),
@@ -306,7 +305,7 @@ fun ConversationDrawerContent(
                                     if (query.isEmpty()) {
                                         Text(
                                             "Search chats",
-                                            fontSize = 15.sp,
+                                            style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
@@ -400,7 +399,7 @@ fun ConversationDrawerContent(
                         item(key = "h_" + bucket.name) {
                             Text(
                                 bucket.label,
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp),
@@ -461,7 +460,7 @@ fun ConversationDrawerContent(
                     Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(20.dp))
                     Text(
                         "Setting",
-                        fontSize = 15.sp,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(start = 8.dp),
                     )
@@ -475,7 +474,7 @@ fun ConversationDrawerContent(
                     Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(20.dp))
                     Text(
                         "New Chat",
-                        fontSize = 15.sp,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(start = 8.dp),
                     )
@@ -582,7 +581,7 @@ private fun FilterChip(
         Text(
             text = label,
             color = contentColor,
-            fontSize = 14.sp,
+            style = MaterialTheme.typography.labelLarge,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
             modifier = Modifier.padding(start = 6.dp),
         )
@@ -642,15 +641,15 @@ private fun ConversationRow(
                 PinIcon(Modifier.size(24.dp))
             } else if (iconEmoji != null) {
                 // Icon tự động: một emoji đơn, hiện thay cho bong bóng vẽ
-                // bằng code. Cỡ chữ 20sp cho vừa với vùng icon 24dp.
-                Text(iconEmoji, fontSize = 20.sp, textAlign = TextAlign.Center, modifier = Modifier.size(24.dp))
+                // bằng code. Cỡ chữ titleLarge (22sp) cho vừa với vùng icon 24dp.
+                Text(iconEmoji, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, modifier = Modifier.size(24.dp))
             } else {
                 ChatBubbleIcon(Modifier.size(24.dp))
             }
             Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
                 Text(
                     title,
-                    fontSize = 16.sp,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -659,7 +658,7 @@ private fun ConversationRow(
                 if (!preview.isNullOrEmpty()) {
                     Text(
                         preview,
-                        fontSize = 14.sp,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

@@ -58,7 +58,7 @@ fun CodeBlock(language: String, code: String, modifier: Modifier = Modifier) {
             Text(
                 code,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 13.sp,
+                style = MaterialTheme.typography.bodyMedium,
                 softWrap = false,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
