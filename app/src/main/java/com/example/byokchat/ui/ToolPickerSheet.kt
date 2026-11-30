@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,12 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.tools.Tool
 import com.example.byokchat.tools.ToolGroup
@@ -105,79 +99,6 @@ fun ToolPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val listState = rememberLazyListState()
-    // Vuốt-đóng sheet theo vạch đỏ (Duy, 30/11/2026): vạch đỏ là ranh
-    // giới giữa phần đầu sheet (tiêu đề + ô tìm kiếm) với danh sách bên
-    // dưới. Vuốt xuống ở phần đầu thì sheet đóng như thường (phần đó
-    // không cuộn được, cử chỉ đi thẳng vào sheet). Trong vùng danh sách:
-    // danh sách còn cuộn được thì vuốt chỉ cuộn danh sách; chỉ khi danh
-    // sách đã ở đầu thì vuốt xuống mới đóng sheet.
-    //
-    // Cái hay hỏng là ĐÀ vuốt (fling): đà bắt đầu giữa danh sách, danh
-    // sách trôi tới đầu rồi đà còn sót làm sheet đóng. Cách chặn cũ ở
-    // onPostFling không đủ: mỗi khung hình của đà vuốt, delta cuộn đi qua
-    // dispatchScroll (preScroll → danh sách tự cuộn → postScroll) và
-    // sheet đã ăn delta ở postScroll từng khung hình, trước khi onPostFling
-    // (chỉ chạy một lần lúc đà kết thúc) kịp nuốt — sheet bị kéo xuống
-    // từng chút rồi đóng, và cảm giác cuộn nặng như ma sát. Vì vậy chặn
-    // SỚM ở onPreScroll: trong cùng một khung hình, onPreScroll chạy
-    // trước khi danh sách tự cuộn và trước postScroll của sheet, nên ăn
-    // hết delta đi xuống ở đây thì sheet không bao giờ thấy gì. (Connection
-    // của sheet không ăn delta đi xuống ở onPreScroll, nên thứ tự gọi
-    // giữa hai connection trong preScroll không ảnh hưởng tới cách chặn
-    // này.)
-    // Không dùng confirmValueChange chặn Hidden — cách đó giết hẳn
-    // vuốt-đóng, còn Duy muốn GIỮ vuốt-đóng.
-    val listNestedScroll = remember(listState) {
-        object : NestedScrollConnection {
-            // Có đang trong một đà vuốt không, và đà đó bắt đầu lúc danh
-            // sách đã ở đầu không.
-            var flingInProgress = false
-            var flingStartedAtTop = true
-
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                flingStartedAtTop = listState.firstVisibleItemIndex == 0 &&
-                    listState.firstVisibleItemScrollOffset == 0
-                flingInProgress = true
-                return Velocity.Zero
-            }
-
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                // Chỉ chặn đúng một trường hợp: đang có đà vuốt, đà bắt
-                // đầu giữa danh sách (không phải ở đầu), delta đi xuống,
-                // và danh sách hiện đã ở đầu. Ăn hết delta đi xuống thì
-                // sheet không thấy gì nên ở yên; đà vuốt vẫn trôi hết
-                // theo quán tính nên cảm giác cuộn nhẹ như thường.
-                // Mọi trường hợp khác không chặn gì: kéo tay thường
-                // (source != Fling) vốn đã đúng, đà bắt đầu ở đầu thì
-                // sheet đóng như thường, danh sách còn cuộn được thì để
-                // danh sách cuộn tự do không ma sát. (Điều kiện source ==
-                // Fling cũng là chốt an toàn: nếu cờ flingInProgress có
-                // kẹt lại sau một đà vuốt bị ngắt, kéo tay vẫn không bị
-                // chặn nên vuốt-đóng bằng tay không bao giờ mất.)
-                return if (
-                    flingInProgress &&
-                    !flingStartedAtTop &&
-                    source == NestedScrollSource.Fling &&
-                    available.y > 0 &&
-                    listState.firstVisibleItemIndex == 0 &&
-                    listState.firstVisibleItemScrollOffset == 0
-                ) {
-                    Offset(x = 0f, y = available.y)
-                } else {
-                    Offset.Zero
-                }
-            }
-
-            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                flingInProgress = false
-                // Chốt chặn cuối: đà vuốt xuống còn sót sau khi danh sách
-                // đã dừng — chỉ cho chuyển sang sheet (đóng sheet) khi
-                // đà bắt đầu lúc danh sách đã ở đầu.
-                return if (!flingStartedAtTop && available.y > 0) available else Velocity.Zero
-            }
-        }
-    }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         var query by remember { mutableStateOf("") }
         val q = query.trim()
@@ -199,10 +120,7 @@ fun ToolPickerSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.heightIn(max = 420.dp).nestedScroll(listNestedScroll),
-            ) {
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
                 if (shown.isEmpty()) {
                     item(key = "empty") {
                         Text(
