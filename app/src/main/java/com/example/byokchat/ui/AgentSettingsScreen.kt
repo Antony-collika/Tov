@@ -120,7 +120,7 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
      * bottom Save button did. It now lives as text in the top bar
      * (Duy 30/11/2026: Save is text at the top right, unified across
      * all screens, colour + bold, standard touch area). */
-    val saveAgent = {
+    val saveAgent: () -> Unit = {
         val updated = formConfig()
         val result = if (isNew) store.addAgent(updated) else store.updateAgent(updated)
         if (result.isFailure) {
