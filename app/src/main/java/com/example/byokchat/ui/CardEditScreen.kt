@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -675,13 +676,32 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
         }
     }
 
+    // Hộp hỏi khi Back mà chưa lưu (Duy, 30/11/2026): 3 lựa chọn —
+    // Save (lưu rồi thoát), Discard (thoát không lưu), Cancel (ở lại
+    // sửa tiếp). Chạm ngoài hộp / nút Back của máy = Cancel (ở lại).
+    // Nút Save khóa khi chưa hợp lệ, giống nút Save góc phải trên, nên
+    // không bao giờ lưu trạng thái sai hay thoát mà chưa lưu xong; ô
+    // nào sai đã đánh dấu đỏ trong form. Tiêu đề và câu mô tả giữ
+    // nguyên.
     if (confirmDiscard) {
-        ConfirmDialog(
-            title = "Discard changes?",
-            message = "Your edits to this card have not been saved.",
-            confirmLabel = "Discard",
-            onConfirm = { confirmDiscard = false; onBack() },
-            onDismiss = { confirmDiscard = false },
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Discard changes?") },
+            text = { Text("Your edits to this card have not been saved.") },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        enabled = saveValid,
+                        onClick = { confirmDiscard = false; save() },
+                    ) { Text("Save", fontWeight = FontWeight.Bold) }
+                    TextButton(onClick = { confirmDiscard = false; onBack() }) {
+                        Text("Discard")
+                    }
+                    TextButton(onClick = { confirmDiscard = false }) {
+                        Text("Cancel")
+                    }
+                }
+            },
         )
     }
 }
