@@ -26,7 +26,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -35,6 +34,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TopAppBarDefaults
@@ -77,7 +77,7 @@ private enum class MemberTab { Available, Working }
 
 /**
  * Members screen (UI/UX redesign 27/11/2026, per dac-ta-members.md):
- * top bar with a blue Invite button, a Session card, two tabs
+ * top bar with an Invite text action, a Session card, two tabs
  * (Available first and open by default, Working second), one member
  * row per agent in the open tab, and a Token budget card at the bottom.
  * Journal UI and the Safety ceilings block are gone. Tapping anywhere
@@ -131,19 +131,16 @@ fun MembersScreen(
                         }
                     },
                     actions = {
-                        Button(
+                        // Invite is text only (Duy 30/11/2026): no pill
+                        // container, just the accent colour + semibold text.
+                        // TextButton keeps the standard 48dp touch target.
+                        TextButton(
                             onClick = onAddAgent,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                            shape = TovShapes.button,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                             modifier = Modifier.padding(end = 12.dp),
                         ) {
                             Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Invite", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Invite", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -416,18 +413,20 @@ private fun MemberRow(
             }
         }
         if (isWorkingTab) {
-            Surface(
+            // Stop is text only (Duy 30/11/2026), like Invite: no pill
+            // container, just red + bold text. TextButton keeps the
+            // standard 48dp touch target.
+            TextButton(
                 onClick = onStop,
-                color = MaterialTheme.colorScheme.error,
-                shape = TovShapes.button,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error,
+                ),
                 modifier = Modifier.align(Alignment.CenterVertically),
             ) {
                 Text(
                     "Stop",
-                    fontSize = 14.sp,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
         }
