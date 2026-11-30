@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -152,7 +152,7 @@ private fun PickerBody(
                 item(key = "follow-main") {
                     Row(
                         Modifier.fillMaxWidth()
-                            .background(if (followMainSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, RoundedCornerShape(12.dp))
+                            .background(if (followMainSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, TovShapes.medium)
                             .clickable(onClick = onFollowMain)
                             .padding(start = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -347,7 +347,7 @@ private fun ProviderSectionHeader(name: String, count: Int, expanded: Boolean, o
 private fun ModelRow(model: String, subtitle: String?, selected: Boolean, pinned: Boolean, onClick: () -> Unit, onTogglePin: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
-            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, RoundedCornerShape(12.dp))
+            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent, TovShapes.medium)
             .clickable(onClick = onClick)
             .padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
@@ -84,7 +84,7 @@ internal fun InputBar(
                                 model = File(path),
                                 contentDescription = "Image waiting to be sent",
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.align(Alignment.BottomStart).size(64.dp).clip(RoundedCornerShape(12.dp)).clickable { viewerIndex = idx },
+                                modifier = Modifier.align(Alignment.BottomStart).size(64.dp).clip(TovShapes.medium).clickable { viewerIndex = idx },
                             )
                             IconButton(
                                 onClick = { onRemoveImage(path) },
@@ -108,7 +108,7 @@ internal fun InputBar(
                 }
             }
             Surface(
-                shape = RoundedCornerShape(24.dp),
+                shape = TovShapes.sheet,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -163,7 +163,7 @@ internal fun InputBar(
                         // new message in the same tap.
                         if (generating && draft.isBlank() && images.isEmpty()) {
                             FilledIconButton(onClick = onStop) {
-                                Box(Modifier.size(14.dp).background(MaterialTheme.colorScheme.onPrimary, RoundedCornerShape(4.dp)))
+                                Box(Modifier.size(14.dp).background(MaterialTheme.colorScheme.onPrimary, TovShapes.extraSmall))
                             }
                         } else {
                             FilledIconButton(onClick = onSend, enabled = draft.isNotBlank() || images.isNotEmpty()) {

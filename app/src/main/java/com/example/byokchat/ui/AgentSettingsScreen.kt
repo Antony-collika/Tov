@@ -12,7 +12,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -36,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.chat.AgentConfigMd
@@ -115,6 +115,40 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
         historyVisibility = history,
         configFile = configFile.trim().ifEmpty { null },
     )
+
+    /** Save the agent as the form stands now — the same action the old
+     * bottom Save button did. It now lives as text in the top bar
+     * (Duy 30/11/2026: Save is text at the top right, unified across
+     * all screens, colour + bold, standard touch area). */
+    val saveAgent: () -> Unit = {
+        val updated = formConfig()
+        val result = if (isNew) store.addAgent(updated) else store.updateAgent(updated)
+        if (result.isFailure) {
+            error = result.exceptionOrNull()?.message
+        } else {
+            // Saved in agents.json. When a file is linked, write
+            // the fields back to it (sync point (b)); a write
+            // failure keeps the agent saved but stays on this
+            // screen with the error shown.
+            val path = updated.configFile
+            if (path == null) {
+                onBack()
+            } else {
+                scope.launch(Dispatchers.IO) {
+                    val write = runCatching {
+                        container.fs.writeCardFile(path, AgentConfigMd.serialize(updated))
+                    }
+                    withContext(Dispatchers.Main) {
+                        write.onSuccess { onBack() }
+                            .onFailure {
+                                error = "Saved, but could not write back to the linked file: " +
+                                    (it.message ?: it.javaClass.simpleName)
+                            }
+                    }
+                }
+            }
+        }
+    }
 
     /** Fill the form from a parsed config file (only the fields the file has). */
     fun applyParsed(p: ParsedAgentConfig) {
@@ -258,6 +292,9 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
+                },
+                actions = {
+                    TextButton(onClick = saveAgent) { Text(if (isNew) "Add agent" else "Save", fontWeight = FontWeight.Bold) }
                 },
             )
         },
@@ -442,38 +479,6 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
             if (error != null) {
                 Text(error!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
-            Button(
-                onClick = {
-                    val updated = formConfig()
-                    val result = if (isNew) store.addAgent(updated) else store.updateAgent(updated)
-                    if (result.isFailure) {
-                        error = result.exceptionOrNull()?.message
-                    } else {
-                        // Saved in agents.json. When a file is linked, write
-                        // the fields back to it (sync point (b)); a write
-                        // failure keeps the agent saved but stays on this
-                        // screen with the error shown.
-                        val path = updated.configFile
-                        if (path == null) {
-                            onBack()
-                        } else {
-                            scope.launch(Dispatchers.IO) {
-                                val write = runCatching {
-                                    container.fs.writeCardFile(path, AgentConfigMd.serialize(updated))
-                                }
-                                withContext(Dispatchers.Main) {
-                                    write.onSuccess { onBack() }
-                                        .onFailure {
-                                            error = "Saved, but could not write back to the linked file: " +
-                                                (it.message ?: it.javaClass.simpleName)
-                                        }
-                                }
-                            }
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (isNew) "Add agent" else "Save") }
             if (!isNew) {
                 TextButton(
                     onClick = { showDelete = true },

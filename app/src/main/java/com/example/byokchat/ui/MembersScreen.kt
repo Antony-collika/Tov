@@ -20,13 +20,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -35,6 +34,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TopAppBarDefaults
@@ -77,7 +77,7 @@ private enum class MemberTab { Available, Working }
 
 /**
  * Members screen (UI/UX redesign 27/11/2026, per dac-ta-members.md):
- * top bar with a blue Invite button, a Session card, two tabs
+ * top bar with an Invite text action, a Session card, two tabs
  * (Available first and open by default, Working second), one member
  * row per agent in the open tab, and a Token budget card at the bottom.
  * Journal UI and the Safety ceilings block are gone. Tapping anywhere
@@ -131,19 +131,16 @@ fun MembersScreen(
                         }
                     },
                     actions = {
-                        Button(
+                        // Invite is text only (Duy 30/11/2026): no pill
+                        // container, just the accent colour + semibold text.
+                        // TextButton keeps the standard 48dp touch target.
+                        TextButton(
                             onClick = onAddAgent,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                            shape = RoundedCornerShape(20.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                             modifier = Modifier.padding(end = 12.dp),
                         ) {
                             Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Invite", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Invite", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -260,7 +257,7 @@ private fun MemberTabItem(title: String, selected: Boolean, onClick: () -> Unit)
 private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorking: Boolean) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(16.dp),
+        shape = TovShapes.large,
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -283,7 +280,7 @@ private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorki
                 )
                 if (anyWorking) {
                     Spacer(Modifier.width(8.dp))
-                    Surface(color = RunningBg, shape = RoundedCornerShape(12.dp)) {
+                    Surface(color = RunningBg, shape = TovShapes.medium) {
                         Text(
                             "● Running",
                             fontSize = 13.sp,
@@ -400,7 +397,7 @@ private fun MemberRow(
                     Modifier
                         .fillMaxWidth()
                         .height(4.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(TovShapes.extraSmall)
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 ) {
                     Box(
@@ -409,25 +406,27 @@ private fun MemberRow(
                                 (member.tokensUsed.toFloat() / member.tokenBudget.coerceAtLeast(1)).coerceIn(0f, 1f),
                             )
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(TovShapes.extraSmall)
                             .background(memberColor(member)),
                     )
                 }
             }
         }
         if (isWorkingTab) {
-            Surface(
+            // Stop is text only (Duy 30/11/2026), like Invite: no pill
+            // container, just red + bold text. TextButton keeps the
+            // standard 48dp touch target.
+            TextButton(
                 onClick = onStop,
-                color = MaterialTheme.colorScheme.error,
-                shape = RoundedCornerShape(20.dp),
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error,
+                ),
                 modifier = Modifier.align(Alignment.CenterVertically),
             ) {
                 Text(
                     "Stop",
-                    fontSize = 14.sp,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
         }
@@ -501,7 +500,7 @@ private fun CoinsIcon(modifier: Modifier = Modifier) {
 private fun TokenBudgetCard(info: SessionInfo) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(16.dp),
+        shape = TovShapes.large,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -541,7 +540,7 @@ private fun TokenBudgetCard(info: SessionInfo) {
                 Modifier
                     .fillMaxWidth()
                     .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(TovShapes.extraSmall)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             ) {
                 val fraction = if (info.sessionTokenBudget > 0) {
@@ -553,7 +552,7 @@ private fun TokenBudgetCard(info: SessionInfo) {
                     Modifier
                         .fillMaxWidth(fraction)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(TovShapes.extraSmall)
                         .background(MaterialTheme.colorScheme.primary),
                 )
             }

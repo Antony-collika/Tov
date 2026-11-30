@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -224,7 +224,7 @@ private fun SettingsCard(title: String, summary: String, badge: String? = null, 
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = TovShapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -250,7 +250,7 @@ private fun SettingsCard(title: String, summary: String, badge: String? = null, 
                             fontWeight = FontWeight.Bold,
                             color = SettingsBadgeText,
                             maxLines = 1,
-                            modifier = Modifier.background(SettingsBadgeBackground, RoundedCornerShape(20.dp))
+                            modifier = Modifier.background(SettingsBadgeBackground, TovShapes.button)
                                 .padding(horizontal = 9.dp, vertical = 3.dp),
                         )
                     }

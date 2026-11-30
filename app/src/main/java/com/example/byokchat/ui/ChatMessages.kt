@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Autorenew
@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -197,7 +196,7 @@ internal fun UserMessage(
         } else {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
+                shape = TovShapes.bubbleMine,
                 modifier = Modifier.widthIn(max = 300.dp).combinedClickable(
                     onClick = {},
                     onLongClickLabel = "Message options",
@@ -215,7 +214,7 @@ internal fun UserMessage(
                                     model = File(path),
                                     contentDescription = "Attached image",
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(96.dp).clip(RoundedCornerShape(12.dp)).clickable { viewerIndex = idx },
+                                    modifier = Modifier.size(96.dp).clip(TovShapes.medium).clickable { viewerIndex = idx },
                                 )
                             }
                         }
@@ -444,7 +443,7 @@ internal fun AssistantMessage(
                 }
             }
             if (m.status == "error" && !errorDismissed) {
-                Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp)) {
+                Surface(color = MaterialTheme.colorScheme.errorContainer, shape = TovShapes.medium) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.Top) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -561,12 +560,12 @@ private fun FileCard(path: String, onOpen: () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(16.dp),
+        shape = TovShapes.large,
         modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer),
+                Modifier.size(40.dp).clip(TovShapes.medium).background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -624,7 +623,7 @@ private fun MessageEditor(
             TextButton(onClick = { full = true }) { Text("Expand") }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onCancel) { Text("Cancel") }
-            Button(onClick = { onSave(state) }, enabled = canSave) { Text(saveLabel) }
+            TextButton(onClick = { onSave(state) }, enabled = canSave) { Text(saveLabel, fontWeight = FontWeight.Bold) }
         }
     }
     if (full) {
@@ -641,7 +640,7 @@ private fun MessageEditor(
                     OutlinedTextField(value = state.text, onValueChange = onChange, modifier = Modifier.weight(1f).fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.align(Alignment.End)) {
                         TextButton(onClick = { full = false; onCancel() }) { Text("Cancel") }
-                        Button(onClick = { full = false; onSave(state) }, enabled = canSave) { Text(saveLabel) }
+                        TextButton(onClick = { full = false; onSave(state) }, enabled = canSave) { Text(saveLabel, fontWeight = FontWeight.Bold) }
                     }
                 }
             }
