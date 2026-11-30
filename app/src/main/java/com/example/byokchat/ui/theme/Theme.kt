@@ -10,5 +10,5 @@ fun ByokTheme(dark: Boolean, content: @Composable () -> Unit) {
     // system wallpaper palette can never override Tov's colours.
     // The schemes live in Color.kt (TovLightColorScheme / TovDarkColorScheme).
     val scheme = if (dark) TovDarkColorScheme else TovLightColorScheme
-    MaterialTheme(colorScheme = scheme, typography = TovTypography, content = content)
+    MaterialTheme(colorScheme = scheme, typography = TovTypography, shapes = TovMaterialShapes, content = content)
 }

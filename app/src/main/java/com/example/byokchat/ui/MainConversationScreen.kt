@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -97,8 +97,8 @@ fun MainConversationScreen(
                         Surface(
                             color = if (isMine) MaterialTheme.colorScheme.primaryContainer
                             else MaterialTheme.colorScheme.surfaceVariant,
-                            shape = if (isMine) RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp)
-                            else RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp),
+                            shape = if (isMine) TovShapes.bubbleMine
+                            else TovShapes.bubbleTheirs,
                         ) {
                             MarkdownBody(
                                 item.text,

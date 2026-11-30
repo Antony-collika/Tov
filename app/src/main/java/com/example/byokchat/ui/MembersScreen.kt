@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PersonAdd
@@ -137,7 +137,7 @@ fun MembersScreen(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,
                             ),
-                            shape = RoundedCornerShape(20.dp),
+                            shape = TovShapes.button,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                             modifier = Modifier.padding(end = 12.dp),
                         ) {
@@ -260,7 +260,7 @@ private fun MemberTabItem(title: String, selected: Boolean, onClick: () -> Unit)
 private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorking: Boolean) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(16.dp),
+        shape = TovShapes.large,
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -283,7 +283,7 @@ private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorki
                 )
                 if (anyWorking) {
                     Spacer(Modifier.width(8.dp))
-                    Surface(color = RunningBg, shape = RoundedCornerShape(12.dp)) {
+                    Surface(color = RunningBg, shape = TovShapes.medium) {
                         Text(
                             "● Running",
                             style = MaterialTheme.typography.labelLarge,
@@ -400,7 +400,7 @@ private fun MemberRow(
                     Modifier
                         .fillMaxWidth()
                         .height(4.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(TovShapes.extraSmall)
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 ) {
                     Box(
@@ -409,7 +409,7 @@ private fun MemberRow(
                                 (member.tokensUsed.toFloat() / member.tokenBudget.coerceAtLeast(1)).coerceIn(0f, 1f),
                             )
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(TovShapes.extraSmall)
                             .background(memberColor(member)),
                     )
                 }
@@ -419,7 +419,7 @@ private fun MemberRow(
             Surface(
                 onClick = onStop,
                 color = MaterialTheme.colorScheme.error,
-                shape = RoundedCornerShape(20.dp),
+                shape = TovShapes.button,
                 modifier = Modifier.align(Alignment.CenterVertically),
             ) {
                 Text(
@@ -501,7 +501,7 @@ private fun CoinsIcon(modifier: Modifier = Modifier) {
 private fun TokenBudgetCard(info: SessionInfo) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(16.dp),
+        shape = TovShapes.large,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -541,7 +541,7 @@ private fun TokenBudgetCard(info: SessionInfo) {
                 Modifier
                     .fillMaxWidth()
                     .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(TovShapes.extraSmall)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             ) {
                 val fraction = if (info.sessionTokenBudget > 0) {
@@ -553,7 +553,7 @@ private fun TokenBudgetCard(info: SessionInfo) {
                     Modifier
                         .fillMaxWidth(fraction)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(TovShapes.extraSmall)
                         .background(MaterialTheme.colorScheme.primary),
                 )
             }

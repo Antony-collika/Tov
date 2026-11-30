@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
@@ -135,7 +135,7 @@ fun ChatMemoryDialog(
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(0.92f),
-            shape = RoundedCornerShape(24.dp),
+            shape = TovShapes.sheet,
             color = MaterialTheme.colorScheme.surface,
             shadowElevation = 8.dp,
         ) {
@@ -291,7 +291,7 @@ fun ChatMemoryDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(TovShapes.medium)
                         .background(MaterialTheme.colorScheme.secondaryContainer)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -343,7 +343,7 @@ fun ChatMemoryDialog(
                     }
                     Button(
                         onClick = onDismiss,
-                        shape = RoundedCornerShape(20.dp),
+                        shape = TovShapes.button,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -485,7 +485,7 @@ private fun ReferenceSlider(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(TovShapes.small)
                         .background(primary)
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 )
@@ -508,7 +508,7 @@ private fun ReferenceSlider(
                     .offset { IntOffset(0, trackTopPx.roundToInt()) }
                     .fillMaxWidth()
                     .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(TovShapes.extraSmall)
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             )
             // Track: phần đã chọn (tím, từ đầu tới tâm núm).
@@ -517,7 +517,7 @@ private fun ReferenceSlider(
                     .offset { IntOffset(0, trackTopPx.roundToInt()) }
                     .width(thumbWidthDp)
                     .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(TovShapes.extraSmall)
                     .background(primary),
             )
             // Núm tròn tím 24dp, viền trắng 3dp, có bóng: vòng ngoài
