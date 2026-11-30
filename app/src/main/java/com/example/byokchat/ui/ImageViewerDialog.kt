@@ -24,7 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -35,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.byokchat.ui.theme.TovColors
 
 /** Xem ảnh toàn màn hình: vuốt để chuyển ảnh (khi chưa phóng), 2 ngón để phóng 1x–4x, kéo khi đang phóng. */
 @Composable
@@ -46,7 +46,7 @@ fun ImageViewerDialog(models: List<Any>, startIndex: Int, onDismiss: () -> Unit)
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(Modifier.fillMaxSize().background(TovColors.ViewerBackground)) {
             HorizontalPager(state = pagerState, userScrollEnabled = !zoomed, modifier = Modifier.fillMaxSize()) { page ->
                 ZoomableImage(model = models[page], onZoomChange = { zoomed = it })
             }
@@ -54,7 +54,7 @@ fun ImageViewerDialog(models: List<Any>, startIndex: Int, onDismiss: () -> Unit)
                 onClick = onDismiss,
                 modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp),
             ) {
-                Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                Icon(Icons.Default.Close, contentDescription = "Close", tint = TovColors.OnViewerBackground)
             }
         }
     }

@@ -282,7 +282,7 @@ fun ConversationDrawerContent(
                     Row(
                         Modifier.weight(1f).height(36.dp)
                             .clip(RoundedCornerShape(20.dp))
-                            .background(TovColors.RowDivider, RoundedCornerShape(20.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(20.dp))
                             .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -298,7 +298,7 @@ fun ConversationDrawerContent(
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 fontSize = 15.sp,
-                                color = TovColors.Ink,
+                                color = MaterialTheme.colorScheme.onSurface,
                             ),
                             modifier = Modifier.weight(1f).padding(start = 8.dp),
                             decorationBox = { innerTextField ->
@@ -402,7 +402,7 @@ fun ConversationDrawerContent(
                                 bucket.label,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = TovColors.SummaryGrey,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp),
                             )
                         }
@@ -437,7 +437,7 @@ fun ConversationDrawerContent(
                             // Giữ thụt 20dp hai bên như trước để thẳng hàng với nội dung hàng.
                             if (index != list.lastIndex) {
                                 item(key = "d_" + c.id) {
-                                    HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = TovColors.RowDivider)
+                                    HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outlineVariant)
                                 }
                             }
                         }
@@ -448,9 +448,9 @@ fun ConversationDrawerContent(
             // scrolls with the conversation list. Split in two halves —
             // Setting on the left, New Chat on the right — with a thin
             // vertical divider between them, on a white background.
-            HorizontalDivider(color = TovColors.DrawerDivider)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(
-                Modifier.fillMaxWidth().background(Color.White),
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
@@ -462,11 +462,11 @@ fun ConversationDrawerContent(
                     Text(
                         "Setting",
                         fontSize = 15.sp,
-                        color = TovColors.Ink,
+                        color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(start = 8.dp),
                     )
                 }
-                Box(Modifier.width(1.dp).height(24.dp).background(TovColors.DrawerDivider))
+                Box(Modifier.width(1.dp).height(24.dp).background(MaterialTheme.colorScheme.outlineVariant))
                 Row(
                     Modifier.weight(1f).clickable { onNewChat() }.padding(vertical = 12.dp),
                     horizontalArrangement = Arrangement.Center,
@@ -476,7 +476,7 @@ fun ConversationDrawerContent(
                     Text(
                         "New Chat",
                         fontSize = 15.sp,
-                        color = TovColors.Ink,
+                        color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(start = 8.dp),
                     )
                 }
@@ -508,7 +508,7 @@ private enum class ConversationFilter { ALL, PINNED }
 @Composable
 internal fun ChatBubbleIcon(
     modifier: Modifier = Modifier,
-    bubbleColor: Color = TovColors.DrawerIconGrey,
+    bubbleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     Canvas(modifier) {
         val w = size.width
@@ -541,7 +541,7 @@ internal fun ChatBubbleIcon(
 @Composable
 private fun PinIcon(
     modifier: Modifier = Modifier,
-    pinColor: Color = TovColors.DrawerIconGrey,
+    pinColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     Canvas(modifier) {
         val w = size.width
@@ -573,7 +573,7 @@ private fun FilterChip(
     onClick: () -> Unit,
     icon: @Composable (tint: Color) -> Unit,
 ) {
-    val contentColor = if (selected) TovColors.SelectedChipText else TovColors.UnselectedChipText
+    val contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -616,7 +616,7 @@ private fun ConversationRow(
     // orange background, as a plain rectangle.
     Box(
         modifier
-            .background(if (isCurrent || checked) TovColors.CurrentRowBackground else Color.White)
+            .background(if (isCurrent || checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -652,7 +652,7 @@ private fun ConversationRow(
                     title,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = TovColors.Ink,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -660,7 +660,7 @@ private fun ConversationRow(
                     Text(
                         preview,
                         fontSize = 14.sp,
-                        color = TovColors.SummaryGrey,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -674,7 +674,7 @@ private fun ConversationRow(
                     // placed at row level opens at the left edge instead of the button.
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Options") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Color.White) {
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                             DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; onRename() })
                             DropdownMenuItem(text = { Text(if (pinned) "Unpin" else "Pin") }, onClick = { menu = false; onTogglePin() })
                             DropdownMenuItem(text = { Text("Select") }, onClick = { menu = false; onStartSelecting() })
@@ -726,6 +726,6 @@ private fun Snippet.toAnnotated(prefix: String): AnnotatedString = buildAnnotate
     val offset = length
     append(text)
     highlights.forEach { r ->
-        addStyle(SpanStyle(background = TovColors.SearchHighlight, color = Color.Black), offset + r.first, offset + r.last + 1)
+        addStyle(SpanStyle(background = TovColors.SearchHighlight, color = TovColors.OnSearchHighlight), offset + r.first, offset + r.last + 1)
     }
 }

@@ -54,7 +54,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -115,7 +114,7 @@ private fun highlighted(text: String, hl: Highlight?): AnnotatedString {
         append(text)
         hits.forEachIndexed { i, s ->
             val c = if (i == hl.currentOccurrence) TovColors.SearchCurrentHighlight else TovColors.SearchHighlight
-            addStyle(SpanStyle(background = c, color = Color.Black), s, minOf(text.length, s + hl.query.length))
+            addStyle(SpanStyle(background = c, color = TovColors.OnSearchHighlight), s, minOf(text.length, s + hl.query.length))
         }
     }
 }
@@ -406,7 +405,7 @@ internal fun AssistantMessage(
                     Text(
                         formatClock(m.createdAt),
                         fontSize = 12.sp,
-                        color = TovColors.MutedGrey,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 workSegments.forEach { segment ->
@@ -567,13 +566,13 @@ private fun FileCard(path: String, onOpen: () -> Unit) {
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(TovColors.FileIconBackground),
+                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     Icons.Default.Description,
                     contentDescription = null,
-                    tint = TovColors.FileIconBlue,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp),
                 )
             }

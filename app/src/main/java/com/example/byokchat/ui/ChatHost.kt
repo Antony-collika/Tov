@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -20,7 +21,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.container
 import kotlinx.coroutines.launch
@@ -92,11 +92,11 @@ fun ChatHost(
         drawerState = drawerState,
         drawerContent = {
             // The drawer is 90% of the screen width (the chat screen peeks out
-            // behind it), with a plain white background: the default sheet colour
-            // is surfaceContainerLow, and its tonal elevation would tint white.
+            // behind it). Its container follows the theme (surfaceContainerLow),
+            // so it stays readable in both Light and Dark.
             ModalDrawerSheet(
                 modifier = Modifier.fillMaxWidth(0.9f),
-                drawerContainerColor = Color.White,
+                drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 drawerTonalElevation = 0.dp,
             ) {
                 ConversationDrawerContent(

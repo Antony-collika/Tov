@@ -159,11 +159,11 @@ fun groupMembers(members: List<GroupMember>): List<MemberGroup> {
 
 /** Status-dot colour: working is yellow, as in the group-chat design. */
 fun memberStatusColor(status: MemberStatus): Color = when (status) {
-    MemberStatus.WORKING -> TovColors.WorkingYellow
-    MemberStatus.IDLE -> TovColors.AvailableGreen
-    MemberStatus.WAITING -> TovColors.SectionPurple
-    MemberStatus.DONE -> TovColors.AvailableGreen
-    MemberStatus.NEEDS_INPUT -> TovColors.NeedsInputRed
+    MemberStatus.WORKING -> TovColors.StatusWorking
+    MemberStatus.IDLE -> TovColors.StatusAvailable
+    MemberStatus.WAITING -> TovColors.StatusWaiting
+    MemberStatus.DONE -> TovColors.StatusAvailable
+    MemberStatus.NEEDS_INPUT -> TovColors.StatusNeedsInput
 }
 
 /** Small label for a status, shown under the member's name. */
@@ -179,7 +179,7 @@ fun memberStatusLabel(status: MemberStatus): String = when (status) {
 // it only depends on the member id, so later sub-agents get one too).
 private val AVATAR_COLORS = listOf(
     TovColors.AvatarBlue,
-    TovColors.SectionPurple,
+    TovColors.AvatarSlate,
     TovColors.AvatarTeal,
     TovColors.AvatarOrange,
     TovColors.AvatarBrown,
@@ -192,7 +192,7 @@ private fun avatarColorFor(id: String): Color {
 
 /**
  * A member's colour: the same fixed colour as its avatar (Main is
- * purple, Monica orange — both are the letter M, so colour is what
+ * slate grey, Monica orange — both are the letter M, so colour is what
  * tells them apart). Used for the sender name inside a text bubble
  * (Telegram style, 18/11/2026).
  */
@@ -223,7 +223,7 @@ fun MemberAvatar(
                 Text(
                     member.name.firstOrNull()?.uppercase().orEmpty(),
                     style = MaterialTheme.typography.labelLarge,
-                    color = Color.White,
+                    color = TovColors.OnAvatarColor,
                 )
             }
         }
