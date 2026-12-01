@@ -9,21 +9,31 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -45,6 +55,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.container
 import com.example.byokchat.ai.MetadataParams
@@ -116,6 +128,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
     // chính đang chọn (mặc định); chọn tay thì lưu cặp (provider, model).
     var namingModel by remember(cardId) { mutableStateOf(container.settings.namingModel.value) }
     var showNamingModelPicker by remember(cardId) { mutableStateOf(false) }
+    var openMetadataSheet by remember(cardId) { mutableStateOf<MetadataSheet?>(null) }
     val providers by container.settings.providers.collectAsState()
     var maxTokens by remember(cardId) { mutableStateOf((currentProvider?.maxOutputTokens ?: 8192).toString()) }
     val stopLines = stopText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
@@ -343,154 +356,77 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
         ) {
             when (card.kind) {
                 CardKind.METADATA -> {
-                    // Đợt 6: model chỉ đọc (chọn ở thanh nhập chat như cũ).
-                    // Đợt fix 11/11/2026 (D1–D6): viết lại bằng tiếng thường,
-                    // không thuật ngữ API; bỏ "Tools for this request",
-                    // Structured output, Service tier và dòng Stream.
-                    Text(
-                        "Model: ${currentModel ?: "no model"}",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        "The model is chosen in the chat input bar, not here — this card only shows it.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // Đợt provider 12/11/2026: mọi hãng đều có lựa chọn mức
-                    // suy luận (OpenAI dùng Responses API — suy luận với tool
-                    // dùng chung được; máy chủ tương thích gửi lại
-                    // reasoning_content; Gemini như cũ). D3 cũ (Chat
-                    // Completions ép effort "none" cho OpenAI) đã bỏ.
-                    Text("Effort", style = MaterialTheme.typography.labelLarge)
-                    savedMetadata.effortOptionsFor(providerType).forEach { option ->
-                        PolicyOption(
-                            selected = effort == option,
-                            title = option.name.lowercase(),
-                            desc = when (option) {
-                                ReasoningEffort.NONE -> "As little thinking as the provider allows."
-                                ReasoningEffort.MINIMAL -> "The least thinking."
-                                ReasoningEffort.LOW -> "A little thinking — faster answers."
-                                ReasoningEffort.MEDIUM -> "Balanced (default)."
-                                ReasoningEffort.HIGH -> "More thinking."
-                                ReasoningEffort.XHIGH -> "Very deep thinking."
-                                ReasoningEffort.MAX -> "Maximum thinking."
-                            },
-                            onClick = { effort = option },
+                    // Metadata is a list, like the agent settings screen:
+                    // one row per setting, each opening an editor sheet.
+                    // Edits only touch the draft; the top-bar Save writes
+                    // to SettingsRepository (see save()).
+                    Column(Modifier.fillMaxWidth()) {
+                        MetadataRow(
+                            title = "Model",
+                            value = currentModel ?: "no model",
+                            sub = "Chosen in the chat input bar",
+                            onClick = null,
                         )
-                    }
-                    if (currentProvider != null) {
-                        OutlinedTextField(
-                            value = maxTokens,
-                            onValueChange = { maxTokens = it.filter { ch -> ch.isDigit() }.take(7) },
-                            label = { Text("Longest answer (tokens)") },
-                            singleLine = true,
-                            isError = !maxTokensValid,
-                            supportingText = {
-                                if (!maxTokensValid) Text("Enter a number of 256 or more.")
-                                else Text("Saved for this provider (${currentProvider.name}). At least 256.")
-                            },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.fillMaxWidth(),
+                        MetadataDivider()
+                        MetadataRow(
+                            title = "Effort",
+                            value = effort.name.lowercase(),
+                            onClick = { openMetadataSheet = MetadataSheet.EFFORT },
                         )
-                    } else {
-                        Text(
-                            "Choose a provider and model first.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    OutlinedTextField(
-                        value = stopText,
-                        onValueChange = { stopText = it },
-                        label = { Text("Stop phrases (one per line, up to 4)") },
-                        minLines = 2,
-                        maxLines = 5,
-                        isError = !stopsValid,
-                        supportingText = { if (!stopsValid) Text("At most 4 phrases.") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        "AI stop before generate one of these words. Use comma \",\" to separate. Example: \"User, politics \".",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // Đợt fix 12/11/2026 (K): công tắc chữ ký suy luận — chỉ
-                    // áp cho chữ ký của phần chữ trả lời; chữ ký của lệnh gọi
-                    // tool thì luôn gửi lại (Gemini bắt buộc).
-                    SwitchRow(
-                        title = "Keep thought signature",
-                        desc = "Sends Gemini's thought signature back with the reply, so the model keeps its train of thought. Tool signatures are always kept.",
-                        checked = keepSignature,
-                        onChange = { keepSignature = it },
-                    )
-                    // 12/11/2026: công tắc gửi lại suy luận — chỉ OpenAI
-                    // (Responses API). Tắt thì lượt thường không gửi reasoning
-                    // đã lưu; lượt có tool call vẫn gửi (OpenAI bắt buộc
-                    // reasoning đi kèm kết quả tool call).
-                    if (providerType == ProviderType.OPENAI) {
-                        SwitchRow(
-                            title = "Resend saved reasoning",
-                            desc = "Sends the saved reasoning back with the next request. Off: plain turns leave it out, but turns with tool calls still send it — OpenAI requires reasoning with tool results.",
-                            checked = replayReasoning,
-                            onChange = { replayReasoning = it },
-                        )
-                    }
-                    // Đặt tên + icon tự động (28/11/2026, làm lại
-                    // 29/11/2026 theo Agora): một request phụ riêng sinh
-                    // tên + icon bằng JSON từ tin đầu; chỉ có tác dụng
-                    // với hội thoại mới tạo sau khi bật, hội thoại cũ giữ
-                    // nguyên tên, lỗi thì giữ tên tạm. Đoạn giải thích
-                    // dài cũ đã bỏ (Duy 29/11/2026) — thay bằng chỗ
-                    // chọn naming model ngay dưới toggle.
-                    SwitchRow(
-                        title = "Auto-name new chats",
-                        desc = "Off by default.",
-                        checked = autoName,
-                        onChange = { autoName = it },
-                    )
-                    // Model cho request phụ đặt tên (29/11/2026, Duy):
-                    // chỉ hiện khi toggle bật; mặc định = model chính
-                    // đang chọn. Bấm để mở ModelPickerSheet, chọn
-                    // "Follow Main's model" để quay về mặc định.
-                    if (autoName) {
-                        val namingLabel = namingModel?.let { (pid, m) ->
-                            container.settings.provider(pid)?.let { "${it.name} — $m" } ?: m
-                        } ?: "Same as main model" + (currentModel?.let { " ($it)" } ?: "")
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Naming model", style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    namingLabel,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            TextButton(onClick = { showNamingModelPicker = true }) { Text("Change") }
+                        MetadataDivider()
+                        if (currentProvider != null) {
+                            MetadataRow(
+                                title = "Longest answer",
+                                value = "$maxTokens tokens",
+                                onClick = { openMetadataSheet = MetadataSheet.MAX_TOKENS },
+                            )
+                        } else {
+                            MetadataRow(
+                                title = "Longest answer",
+                                value = "(no provider)",
+                                onClick = null,
+                            )
                         }
-                    }
-                    if (showNamingModelPicker) {
-                        ModelPickerSheet(
-                            providers = providers,
-                            providerId = namingModel?.first ?: currentProvider?.id ?: "",
-                            model = namingModel?.second ?: currentModel ?: "",
-                            refreshing = false,
-                            onSelect = { pid, m -> namingModel = pid to m; showNamingModelPicker = false },
-                            onTogglePin = { pid, m ->
-                                val cfg = container.settings.provider(pid)
-                                if (cfg != null) {
-                                    val pinned = if (m in cfg.pinnedModels) cfg.pinnedModels - m else cfg.pinnedModels + m
-                                    container.settings.saveProvider(cfg.copy(pinnedModels = pinned))
-                                }
-                            },
-                            onConnect = { showNamingModelPicker = false },
-                            onDismiss = { showNamingModelPicker = false },
-                            onFollowMain = { namingModel = null; showNamingModelPicker = false },
-                            followMainSelected = namingModel == null,
+                        MetadataDivider()
+                        MetadataRow(
+                            title = "Stop phrases",
+                            value = stopLines.firstOrNull() ?: "(none)",
+                            onClick = { openMetadataSheet = MetadataSheet.STOP_PHRASES },
                         )
+                        MetadataDivider()
+                        SwitchRow(
+                            title = "Keep thought signature",
+                            desc = "Sends Gemini's thought signature back with the reply, so the model keeps its train of thought. Tool signatures are always kept.",
+                            checked = keepSignature,
+                            onChange = { keepSignature = it },
+                        )
+                        MetadataDivider()
+                        if (providerType == ProviderType.OPENAI) {
+                            SwitchRow(
+                                title = "Resend saved reasoning",
+                                desc = "Sends the saved reasoning back with the next request. Off: plain turns leave it out, but turns with tool calls still send it — OpenAI requires reasoning with tool results.",
+                                checked = replayReasoning,
+                                onChange = { replayReasoning = it },
+                            )
+                            MetadataDivider()
+                        }
+                        SwitchRow(
+                            title = "Auto-name new chats",
+                            desc = null,
+                            checked = autoName,
+                            onChange = { autoName = it },
+                        )
+                        if (autoName) {
+                            MetadataDivider()
+                            val namingLabel = namingModel?.let { (pid, m) ->
+                                container.settings.provider(pid)?.let { "${it.name} — $m" } ?: m
+                            } ?: "Same as main model" + (currentModel?.let { " ($it)" } ?: "")
+                            MetadataRow(
+                                title = "Naming model",
+                                value = namingLabel,
+                                onClick = { showNamingModelPicker = true },
+                            )
+                        }
                     }
                 }
                 CardKind.SYSTEM -> {
@@ -674,6 +610,58 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
             }
             Spacer(Modifier.height(24.dp))
         }
+        // Metadata editor sheets — outside the scrolling list, so the
+        // two-level text sheet gets finite screen constraints (it sizes
+        // itself from the screen height).
+        if (card.kind == CardKind.METADATA) {
+            when (openMetadataSheet) {
+                MetadataSheet.EFFORT -> EffortSheet(
+                    current = effort,
+                    options = savedMetadata.effortOptionsFor(providerType),
+                    onSelect = { effort = it; openMetadataSheet = null },
+                    onDismiss = { openMetadataSheet = null },
+                )
+                MetadataSheet.MAX_TOKENS -> MaxTokensSheet(
+                    initialMaxTokens = maxTokens,
+                    providerName = currentProvider?.name ?: "",
+                    onDone = { maxTokens = it; openMetadataSheet = null },
+                    onDismiss = { openMetadataSheet = null },
+                )
+                MetadataSheet.STOP_PHRASES -> TwoLevelTextSheet(
+                    title = "Stop phrases",
+                    initialText = stopText,
+                    placeholder = "Type a phrase…",
+                    subtitle = "One phrase per line, up to 4.",
+                    validate = { text ->
+                        val count = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.count()
+                        if (count > 4) "At most 4 phrases." else null
+                    },
+                    onDone = { stopText = it; openMetadataSheet = null },
+                    onDismiss = { openMetadataSheet = null },
+                )
+                null -> {}
+            }
+            if (showNamingModelPicker) {
+                ModelPickerSheet(
+                    providers = providers,
+                    providerId = namingModel?.first ?: currentProvider?.id ?: "",
+                    model = namingModel?.second ?: currentModel ?: "",
+                    refreshing = false,
+                    onSelect = { pid, m -> namingModel = pid to m; showNamingModelPicker = false },
+                    onTogglePin = { pid, m ->
+                        val cfg = container.settings.provider(pid)
+                        if (cfg != null) {
+                            val pinned = if (m in cfg.pinnedModels) cfg.pinnedModels - m else cfg.pinnedModels + m
+                            container.settings.saveProvider(cfg.copy(pinnedModels = pinned))
+                        }
+                    },
+                    onConnect = { showNamingModelPicker = false },
+                    onDismiss = { showNamingModelPicker = false },
+                    onFollowMain = { namingModel = null; showNamingModelPicker = false },
+                    followMainSelected = namingModel == null,
+                )
+            }
+        }
     }
 
     // Hộp hỏi khi Back mà chưa lưu (Duy, 30/11/2026): 3 lựa chọn —
@@ -721,12 +709,161 @@ private fun PolicyOption(selected: Boolean, title: String, desc: String, onClick
 }
 
 @Composable
-private fun SwitchRow(title: String, desc: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SwitchRow(title: String, desc: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     ListItem(
         headlineContent = { Text(title) },
-        supportingContent = { Text(desc) },
+        supportingContent = desc?.let { value -> { Text(value) } },
         trailingContent = { Switch(checked = checked, onCheckedChange = onChange) },
     )
+}
+
+/** Which editor sheet is open on the reorganized Metadata screen. */
+private enum class MetadataSheet { EFFORT, MAX_TOKENS, STOP_PHRASES }
+
+/** One row in the Metadata list: title + current value + chevron, no description line. */
+@Composable
+private fun MetadataRow(
+    title: String,
+    value: String,
+    onClick: (() -> Unit)?,
+    sub: String? = null,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (sub != null) {
+                Text(
+                    sub,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f),
+        )
+        if (onClick != null) {
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetadataDivider() {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+/** Effort sheet: pick one reasoning level. Selecting applies it to the draft at once. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EffortSheet(
+    current: ReasoningEffort,
+    options: List<ReasoningEffort>,
+    onSelect: (ReasoningEffort) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "Effort",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            LazyColumn(Modifier.height(420.dp)) {
+                items(options) { option ->
+                    PolicyOption(
+                        selected = current == option,
+                        title = option.name.lowercase(),
+                        desc = when (option) {
+                            ReasoningEffort.NONE -> "As little thinking as the provider allows."
+                            ReasoningEffort.MINIMAL -> "The least thinking."
+                            ReasoningEffort.LOW -> "A little thinking — faster answers."
+                            ReasoningEffort.MEDIUM -> "Balanced (default)."
+                            ReasoningEffort.HIGH -> "More thinking."
+                            ReasoningEffort.XHIGH -> "Very deep thinking."
+                            ReasoningEffort.MAX -> "Maximum thinking."
+                        },
+                        onClick = { onSelect(option) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Longest-answer sheet: one number field + Done. Only numbers of 256 or more are accepted. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MaxTokensSheet(
+    initialMaxTokens: String,
+    providerName: String,
+    onDone: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var maxTokens by remember(initialMaxTokens) { mutableStateOf(initialMaxTokens) }
+    val valid = maxTokens.toIntOrNull()?.let { it >= 256 } == true
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "Longest answer",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            OutlinedTextField(
+                value = maxTokens,
+                onValueChange = { maxTokens = it.filter { ch -> ch.isDigit() }.take(7) },
+                label = { Text("Longest answer (tokens)") },
+                singleLine = true,
+                isError = !valid,
+                supportingText = {
+                    if (!valid) Text("Enter a number of 256 or more.")
+                    else Text("Saved for this provider ($providerName). At least 256.")
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                enabled = valid,
+                onClick = { onDone(maxTokens) },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            ) { Text("Done") }
+        }
+    }
 }
 
 /**
