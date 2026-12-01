@@ -160,7 +160,7 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
      * all screens, colour + bold, standard touch area). */
     val saveAgent: () -> Unit = {
         // Unknown agent id: nothing to save (the screen only shows an error).
-        if (!isNew && agent == null) return
+        if (!isNew && agent == null) return@saveAgent
         val updated = formConfig()
         val result = if (isNew) store.addAgent(updated) else store.updateAgent(updated)
         if (result.isFailure) {
@@ -510,6 +510,7 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
             AgentSettingsSheet.FILE -> ConfigFileSheet(
                 configFile = configFile,
                 configFileName = configFileName,
+                configFileError = configFileError,
                 syncNote = syncNote,
                 onChooseFile = { pickConfigFile.launch(arrayOf("*/*")) },
                 onCreateTemplate = ::createTemplate,
