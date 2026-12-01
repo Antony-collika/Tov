@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -274,7 +274,11 @@ private fun ToolPickerBody(
                 )
             }
         }
-        LazyColumn(Modifier.heightIn(max = 420.dp)) {
+        // Chiều cao cố định 420.dp như sheet chọn model (danh sách của nó
+        // lúc nào cũng chạm mốc này nên cao thực tế luôn là 420.dp);
+        // danh sách ngắn thì chừa khoảng trắng bên dưới, chiều cao sheet
+        // không đổi khi đổi chip lọc.
+        LazyColumn(Modifier.height(420.dp)) {
             // Dòng chọn tất cả thật sự: chỉ hiện ở chip "Tất cả", bấm là
             // chọn/bỏ chọn mọi tool ở mọi nhóm (kể cả tool đang bị ẩn).
             if (!selectedOnly && groupFilter == null) {
