@@ -1,5 +1,7 @@
 package com.example.byokchat.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -15,20 +17,25 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
@@ -40,7 +47,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -70,6 +76,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.byokchat.chat.AgentConfigMd
 import com.example.byokchat.chat.HistoryVisibility
 import com.example.byokchat.chat.ParsedAgentConfig
@@ -77,6 +84,7 @@ import com.example.byokchat.chat.SubAgentConfig
 import com.example.byokchat.chat.agentIdSlug
 import com.example.byokchat.container
 import com.example.byokchat.tools.SubAgentTools
+import com.example.byokchat.ui.theme.TovColors
 import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -340,20 +348,30 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         Scaffold(
             topBar = {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                // Like the mockup: chevron-only back, "Members" centred
+                // as the title, Save at the right — all on one row, with
+                // room below the status bar (the old bar only left 4.dp,
+                // so Save sat tight against the status bar).
+                Box(
+                    Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp),
                 ) {
-                    TextButton(onClick = onBack) {
-                        Text(
-                            "‹ Members",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                    TextButton(onClick = { saveAgent() }) {
-                        Text(if (isNew) "Add agent" else "Save", fontWeight = FontWeight.Bold)
+                    Text(
+                        "Members",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Back")
+                        }
+                        TextButton(onClick = { saveAgent() }) {
+                            Text(if (isNew) "Add agent" else "Save", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             },
@@ -379,23 +397,45 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                 if (loadError != null) {
                     Text(loadError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
-                // Identity: two plain inputs, no labels above them.
-                OutlinedTextField(
-                    value = name, onValueChange = { name = it },
-                    placeholder = { Text("Name") },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true,
-                )
-                OutlinedTextField(
-                    value = role, onValueChange = { role = it },
-                    placeholder = { Text("Role") },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true,
-                )
-                if (!isNew) {
-                    Text(
-                        "Id: ${agent!!.id} (never changes)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // Identity: avatar beside the Name/Role fields, like the
+                // mockup. The avatar colour follows the same fixed rule
+                // as the Members screen (5 colours by id hash); a new
+                // agent has no id yet, so its colour follows the typed
+                // name, and it is slate while the name is blank.
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AgentAvatar(
+                        initial = name.trim().firstOrNull()?.uppercaseChar(),
+                        color = if (!isNew) agentAvatarColor(agent!!.id)
+                            else if (name.isBlank()) TovColors.AvatarSlate
+                            else agentAvatarColor(name),
+                        modifier = Modifier.size(64.dp),
                     )
+                    Column(
+                        Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = name, onValueChange = { name = it },
+                            placeholder = { Text("Name") },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        )
+                        OutlinedTextField(
+                            value = role, onValueChange = { role = it },
+                            placeholder = { Text("Role") },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        )
+                        if (!isNew) {
+                            Text(
+                                "Id: ${agent!!.id} (never changes)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
                 SectionTitle("Agent settings")
                 Surface(
@@ -532,6 +572,7 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                 TwoLevelTextSheet(
                     title = "Description for Main",
                     initialText = description,
+                    placeholder = "Describe this agent for Main",
                     onDone = { description = it; openSheet = null },
                     onDismiss = { openSheet = null },
                 )
@@ -540,6 +581,7 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                 TwoLevelTextSheet(
                     title = "System prompt",
                     initialText = systemPrompt,
+                    placeholder = "Write the system prompt",
                     onDone = { systemPrompt = it; openSheet = null },
                     onDismiss = { openSheet = null },
                 )
@@ -868,11 +910,59 @@ private fun SheetAction(
 }
 
 /**
- * Level-1 height of a two-level text sheet: the same as the Model/Tool
- * picker sheets (their list is 420.dp, so the sheets open at about this
- * height). Level 2 is the full screen height.
+ * Detent 1 of the two-level text sheet: the Tool picker's real opening
+ * height, measured from its layout (ToolPickerSheet.kt) instead of
+ * guessed — the old 600.dp did not match it on device. The Tool sheet
+ * is a ModalBottomSheet whose content is: header 40.dp (the "Xong"
+ * button) + search 56.dp + chips 32.dp + list 420.dp (fixed) + 3 gaps
+ * of 8.dp = 572.dp, plus the ModalBottomSheet drag-handle zone
+ * (~20.dp). The navigation-bar inset is read at runtime and added on
+ * top, so detent 1 matches on gesture and 3-button navigation alike.
+ * (The Model picker is 16.dp shorter — its header is a plain title —
+ * so detent 1 also reads as the same height as the Model sheet.)
+ * Level 2 is the full screen height.
  */
-private val TextSheetLevel1Height = 600.dp
+private val TextSheetDetent1ContentHeight = 572.dp
+private val ModalBottomSheetHandleHeight = 20.dp
+
+// Avatar colours: the same fixed palette as the Members screen
+// (GroupChat.kt) — 5 colours, picked by id hash. Duplicated here
+// because GroupChat's avatarColorFor is private and only this file
+// may change in this fix; keep the two lists in sync.
+private val AVATAR_COLORS = listOf(
+    TovColors.AvatarBlue,
+    TovColors.AvatarSlate,
+    TovColors.AvatarTeal,
+    TovColors.AvatarOrange,
+    TovColors.AvatarBrown,
+)
+
+/** Avatar colour for an agent id (or, for a new agent, its typed name). */
+private fun agentAvatarColor(key: String): Color {
+    val idx = (key.hashCode() and Int.MAX_VALUE) % AVATAR_COLORS.size
+    return AVATAR_COLORS[idx]
+}
+
+/**
+ * Round avatar with the agent's initial, like the mockup. Display-only:
+ * the colour comes from the id/name rule, it is not user-editable.
+ */
+@Composable
+private fun AgentAvatar(initial: Char?, color: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.background(color, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (initial != null) {
+            Text(
+                initial.toString(),
+                color = Color.White,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
 
 /**
  * Bottom sheet with two levels for editing a long text (Description for
@@ -887,6 +977,7 @@ private val TextSheetLevel1Height = 600.dp
 private fun TwoLevelTextSheet(
     title: String,
     initialText: String,
+    placeholder: String,
     onDone: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -895,9 +986,18 @@ private fun TwoLevelTextSheet(
     var dragTotalPx by remember { mutableFloatStateOf(0f) }
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
     val density = LocalDensity.current
+    // Slide-up on open, like a ModalBottomSheet: the sheet starts fully
+    // below the screen and slides in. 1f = fully below, 0f = in place.
+    // The scrim fades in with the same motion.
+    val enterProgress = remember { Animatable(1f) }
+    LaunchedEffect(Unit) {
+        enterProgress.animateTo(0f, tween(durationMillis = 350, easing = FastOutSlowInEasing))
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val screenHeight = maxHeight
-        val level1Height = TextSheetLevel1Height.coerceAtMost(screenHeight)
+        val navBottom = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+        val level1Height = (TextSheetDetent1ContentHeight + ModalBottomSheetHandleHeight + navBottom)
+            .coerceAtMost(screenHeight)
         val targetHeight = if (expanded) screenHeight else level1Height
         val height by animateDpAsState(
             targetValue = targetHeight,
@@ -908,7 +1008,7 @@ private fun TwoLevelTextSheet(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.32f))
+                .background(Color.Black.copy(alpha = 0.32f * (1f - enterProgress.value)))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -920,7 +1020,10 @@ private fun TwoLevelTextSheet(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .height(height)
-                .offset { IntOffset(0, dragOffsetPx.roundToInt()) }
+                .offset {
+                    val hPx = with(density) { height.toPx() }
+                    IntOffset(0, (enterProgress.value * hPx).roundToInt() + dragOffsetPx.roundToInt())
+                }
                 // Swallow taps on the sheet itself so they don't reach the scrim behind it.
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -998,20 +1101,17 @@ private fun TwoLevelTextSheet(
                     Text("Done", fontWeight = FontWeight.Bold)
                 }
             }
+            // Default OutlinedTextField colours (visible outline, like the
+            // Name/Role fields): the old transparent border/container
+            // made the field invisible when empty. The placeholder keeps
+            // it recognisable as a text field even with no content.
+            // The current value is the draft's (the same state the row
+            // preview reads), so it shows on open.
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
                 modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color.Transparent,
-                    unfocusedBorderColor = Color.Transparent,
-                    disabledBorderColor = Color.Transparent,
-                    errorBorderColor = Color.Transparent,
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    disabledContainerColor = Color.Transparent,
-                    errorContainerColor = Color.Transparent,
-                ),
+                placeholder = { Text(placeholder) },
             )
             Spacer(Modifier.navigationBarsPadding())
         }
