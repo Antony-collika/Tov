@@ -1,6 +1,7 @@
 package com.example.byokchat.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -890,3 +891,41 @@ private fun SheetAction(
     }
 }
 
+// Avatar colours: the same fixed palette as the Members screen
+// (GroupChat.kt) — 5 colours, picked by id hash. Duplicated here
+// because GroupChat's avatarColorFor is private and only this file
+// may change in this fix; keep the two lists in sync.
+private val AVATAR_COLORS = listOf(
+    TovColors.AvatarBlue,
+    TovColors.AvatarSlate,
+    TovColors.AvatarTeal,
+    TovColors.AvatarOrange,
+    TovColors.AvatarBrown,
+)
+
+/** Avatar colour for an agent id (or, for a new agent, its typed name). */
+private fun agentAvatarColor(key: String): Color {
+    val idx = (key.hashCode() and Int.MAX_VALUE) % AVATAR_COLORS.size
+    return AVATAR_COLORS[idx]
+}
+
+/**
+ * Round avatar with the agent's initial, like the mockup. Display-only:
+ * the colour comes from the id/name rule, it is not user-editable.
+ */
+@Composable
+private fun AgentAvatar(initial: Char?, color: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.background(color, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (initial != null) {
+            Text(
+                initial.toString(),
+                color = Color.White,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
