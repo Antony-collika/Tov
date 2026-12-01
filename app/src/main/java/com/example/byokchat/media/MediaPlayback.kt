@@ -115,7 +115,14 @@ class MediaPlayback(private val appContext: Context) {
         return playMutex.withLock {
             try {
                 withContext(Dispatchers.Main.immediate) {
-                    stopInternal()
+                    // Chỉ dừng bài cũ, KHÔNG tắt service: service sống xuyên
+                    // suốt khi chuyển bài. Tắt service ở đây rồi bật lại sau
+                    // là nguyên nhân của lỗi "chuyển bài thì lần đầu lỗi,
+                    // gọi lại mới được" — onDestroy của service cũ chạy muộn
+                    // và dừng luôn bài mới đang chuẩn bị (xem rào generation
+                    // ở MediaPlaybackService.onDestroy). Service chỉ tắt khi
+                    // nhạc thật sự hết (stopInternal).
+                    stopTrackInternal()
                     if (!requestFocus()) {
                         throw MediaPlayException(ModelFacingText.mediaFocusBusy())
                     }
@@ -286,14 +293,28 @@ class MediaPlayback(private val appContext: Context) {
         _state.update { if (it.buffering == value) it else it.copy(buffering = value) }
     }
 
-    private fun stopInternal() {
+    /**
+     * Dừng bài đang phát và xóa hàng đợi, nhưng GIỮ service nền sống.
+     * Dùng khi chuyển sang batch/bài mới (play) — service sẽ được bật lại
+     * (hoặc đã đang chạy) sau khi bài mới mở được.
+     */
+    private fun stopTrackInternal() {
         generation++
         ticker?.cancel()
         ticker = null
         releasePlayer()
         abandonFocus()
-        stopService()
         _state.value = MediaState()
+    }
+
+    /**
+     * Dừng hẳn: dừng bài (stopTrackInternal) rồi tắt service nền.
+     * Chỉ dùng khi nhạc thật sự hết: hết batch, user dừng hẳn, lỗi làm
+     * dừng hẳn hàng đợi, hoặc lượt chat bị hủy giữa lúc prepare.
+     */
+    private fun stopInternal() {
+        stopTrackInternal()
+        stopService()
     }
 
     // ---------- Audio focus + vòng đời service (Đợt 2) ----------
