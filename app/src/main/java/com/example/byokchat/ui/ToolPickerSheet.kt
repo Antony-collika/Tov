@@ -182,6 +182,9 @@ internal fun toolSelectionSummary(selected: Set<String>, namesByUid: Map<String,
     return if (names.size == 1) "1 tool: ${names[0]}" else "${names.size} tools: ${names.joinToString(", ")}"
 }
 
+/** Dòng send_message luôn bật ở cuối mục AGENTS: chỉ hiển thị, checkbox cứng luôn tích, không bỏ tích được. Không nằm trong tập chọn nên không tính vào n/m của nhóm, không bị checkbox nhóm bật/tắt theo, không tính vào tổng "N tools", không lưu vào danh sách tool của agent (runner tự thêm send_message vào mọi lượt chạy). */
+private const val SEND_MESSAGE_LABEL = "send_message — always on"
+
 /**
  * Bottom sheet chọn tool, bắt chước y hệt sheet chọn model ([ModelPickerSheet]):
  * ModalBottomSheet 2 điểm neo, không code nested-scroll tự viết, nhóm là
@@ -224,7 +227,13 @@ private fun ToolPickerBody(
         val visible = groupTools.filter { tool ->
             (!selectedOnly || tool.uid in selected) && toolMatchesQuery(tool, q)
         }
-        if (visible.isEmpty()) null else Triple(group, groupTools, visible)
+        // send_message luôn bật nên mục AGENTS hiện cả khi lọc "Đã chọn"
+        // (nó luôn nằm trong các tool đã chọn) và khi tìm kiếm khớp nhãn
+        // của nó — hàng này hiện mỗi khi mục AGENTS hiện.
+        val keep = visible.isNotEmpty() ||
+            (group == ToolGroup.AGENTS && selectedOnly) ||
+            (group == ToolGroup.AGENTS && q.isNotEmpty() && SEND_MESSAGE_LABEL.contains(q, ignoreCase = true))
+        if (!keep) null else Triple(group, groupTools, visible)
     }
 
     Column(
@@ -345,6 +354,25 @@ private fun ToolPickerBody(
                             )
                         }
                         Checkbox(checked = tool.uid in selected, onCheckedChange = null)
+                    }
+                }
+                // Hàng send_message luôn bật ở cuối mục AGENTS: chỉ hiển thị,
+                // không bấm được, checkbox cứng luôn tích. Không nằm trong
+                // tập chọn nên không tính vào n/m của nhóm.
+                if (group == ToolGroup.AGENTS) {
+                    item(key = "tool:send_message") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                SEND_MESSAGE_LABEL,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Checkbox(checked = true, enabled = false, onCheckedChange = null)
+                        }
                     }
                 }
             }

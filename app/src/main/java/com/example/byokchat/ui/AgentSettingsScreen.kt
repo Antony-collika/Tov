@@ -1,42 +1,74 @@
 package com.example.byokchat.ui
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.chat.AgentConfigMd
 import com.example.byokchat.chat.HistoryVisibility
@@ -45,19 +77,25 @@ import com.example.byokchat.chat.SubAgentConfig
 import com.example.byokchat.chat.agentIdSlug
 import com.example.byokchat.container
 import com.example.byokchat.tools.SubAgentTools
+import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
- * Agent settings screen (Phase 3): the editor for one agent in agents.json.
- * Reached by tapping an agent's avatar on the Members screen (or "Add
- * agent"). Every field of [SubAgentConfig] is editable here — name, role,
- * description, system prompt, workspace folder, tools, round cap, token
- * budget, model, on/off, history visibility — and saving writes the file
- * (the file is the source of truth; the delegate tool reads the team from
- * it on every send). The id never changes after creation; a new agent's id
- * is slugged from its name.
+ * Agent settings screen (reorganized, 01/12/2026): a list screen — the
+ * identity fields on top, then an "Agent settings" card and a "Content &
+ * files" card. Every row opens one editor (a bottom sheet, or the
+ * existing Model/Tool pickers). Draft + one Save button, exactly like the
+ * old screen; only the layout is new. The old screen's data flow (draft,
+ * validation in the store, Save, Delete, file/folder pickers, config-file
+ * sync) is kept unchanged.
+ *
+ * Layout reference only: the approved interactive prototype (Space
+ * agent-settings-prototype). Every value shown here comes from the real
+ * SubAgentConfig / store defaults — nothing from the prototype is
+ * hardcoded (no "Bob", no "GPT-5.2", no "8 tools", no "bob.md").
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,8 +130,8 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var folderError by remember { mutableStateOf<String?>(null) }
     var showDelete by remember { mutableStateOf(false) }
-    var showModelPicker by remember { mutableStateOf(false) }
-    var showToolPicker by remember { mutableStateOf(false) }
+    // One overlay at a time: opening any sheet closes the others.
+    var openSheet by remember { mutableStateOf<AgentSettingsSheet?>(null) }
     // Config file (Stage 2): an optional external file this agent's fields
     // sync with. Blank = the fields live in agents.json only.
     var configFile by remember(key) { mutableStateOf(agent?.configFile ?: "") }
@@ -104,7 +142,7 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
 
     /** The agent as the form stands now (id slugged from the name for a new agent). */
     fun formConfig() = SubAgentConfig(
-        id = if (isNew) agentIdSlug(name) else agent!!.id,
+        id = if (isNew) agentIdSlug(name) else agent?.id ?: agentIdSlug(name),
         name = name, role = role, description = description,
         systemPrompt = systemPrompt, toolUids = toolUids.toList(),
         workspaceFolder = workspaceFolder,
@@ -120,7 +158,9 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
      * bottom Save button did. It now lives as text in the top bar
      * (Duy 30/11/2026: Save is text at the top right, unified across
      * all screens, colour + bold, standard touch area). */
-    val saveAgent: () -> Unit = {
+    fun saveAgent() {
+        // Unknown agent id: nothing to save (the screen only shows an error).
+        if (!isNew && agent == null) return
         val updated = formConfig()
         val result = if (isNew) store.addAgent(updated) else store.updateAgent(updated)
         if (result.isFailure) {
@@ -271,8 +311,8 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     // recall and wake are pickable, so a sub can hand work to a peer, read
     // a peer's result back, and wake whoever needs its result next.
     // The send_message tool is added to every run by the runner, so it is
-    // not a checkbox below — it is shown as a built-in row instead (always
-    // on, Main cannot use it).
+    // not a checkbox anywhere — it is shown as a built-in row instead
+    // (always on, Main cannot use it).
     val pickableTools = container.registry.all.filter { tool ->
         !tool.uid.startsWith("sub.") ||
             tool.uid == SubAgentTools.RECRUIT_TOOL_UID ||
@@ -284,226 +324,696 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
         providers.firstOrNull { it.id == pid }?.let { "${it.name} — $m" } ?: "$pid — $m"
     } ?: "Follow Main's model"
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(if (isNew) "New agent" else agent?.name ?: "Agent") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+    // Row values, derived from the draft (same fallbacks as formConfig()).
+    val toolLabel = when (toolUids.size) {
+        0 -> "No tools"
+        1 -> "1 tool"
+        else -> "${toolUids.size} tools"
+    }
+    val roundCap = roundCapText.toIntOrNull() ?: SubAgentConfig.DEFAULT_ROUND_CAP
+    val tokenBudget = tokenBudgetText.toIntOrNull() ?: SubAgentConfig.DEFAULT_TOKEN_BUDGET
+    val limitsLabel = "$roundCap rounds · ${formatTokenBudget(tokenBudget)} tokens"
+    val historyLabel = history.label()
+    val configFileLabel = if (configFile.isBlank()) "(no file linked)" else configFileName
+    val folderLabel = if (workspaceFolder.isBlank()) "(no folder chosen)" else workspaceFolder
+
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onBack) {
+                        Text(
+                            "‹ Members",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
                     }
-                },
-                actions = {
-                    TextButton(onClick = saveAgent) { Text(if (isNew) "Add agent" else "Save", fontWeight = FontWeight.Bold) }
-                },
-            )
-        },
-    ) { padding ->
-        if (!isNew && agent == null) {
+                    TextButton(onClick = { saveAgent() }) {
+                        Text(if (isNew) "Add agent" else "Save", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+        ) { padding ->
+            if (!isNew && agent == null) {
+                Column(
+                    Modifier.fillMaxSize().padding(padding).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Unknown agent '$agentId'.", style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = onBack) { Text("Back") }
+                }
+                return@Scaffold
+            }
             Column(
-                Modifier.fillMaxSize().padding(padding).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Unknown agent '$agentId'.", style = MaterialTheme.typography.bodyMedium)
-                TextButton(onClick = onBack) { Text("Back") }
-            }
-            return@Scaffold
-        }
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (loadError != null) {
-                Text(loadError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
-            if (!isNew) {
-                Text("Id: ${agent!!.id} (never changes)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Text("Config file", style = MaterialTheme.typography.labelLarge)
-            if (configFile.isBlank()) {
-                Text("(no file linked)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                Text(configFileName, style = MaterialTheme.typography.bodyMedium)
-            }
-            Text(
-                "The fields stay in sync with the file. It is a plain markdown file — edit it in any editor.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Column {
-                TextButton(onClick = { pickConfigFile.launch(arrayOf("*/*")) }) {
-                    Text(if (configFile.isBlank()) "Choose file" else "Change file")
+                if (loadError != null) {
+                    Text(loadError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
-                if (configFile.isNotBlank()) {
-                    TextButton(onClick = {
-                        configFileError = null
-                        openFileAt(context, container.fs, configFile.trim(), onError = { configFileError = it })
-                    }) { Text("Open file") }
-                }
-                TextButton(onClick = ::createTemplate) { Text("Create template") }
-                if (configFile.isNotBlank()) {
-                    TextButton(onClick = { configFile = ""; syncNote = null }) { Text("Unlink file") }
-                }
-            }
-            if (configFileError != null) {
-                Text(configFileError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
-            if (syncNote != null) {
-                Text(syncNote!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            OutlinedTextField(
-                value = name, onValueChange = { name = it },
-                label = { Text("Name") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-            )
-            OutlinedTextField(
-                value = role, onValueChange = { role = it },
-                label = { Text("Role (shown on the Members screen)") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-            )
-            OutlinedTextField(
-                value = description, onValueChange = { description = it },
-                label = { Text("Description (Main reads this when picking an agent)") },
-                modifier = Modifier.fillMaxWidth(), minLines = 2,
-            )
-            OutlinedTextField(
-                value = systemPrompt, onValueChange = { systemPrompt = it },
-                label = { Text("System prompt") },
-                modifier = Modifier.fillMaxWidth(), minLines = 4,
-            )
-            Text("Workspace folder", style = MaterialTheme.typography.labelLarge)
-            if (workspaceFolder.isBlank()) {
-                Text("(no folder chosen)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                Text(workspaceFolder, style = MaterialTheme.typography.bodyMedium)
-            }
-            Text(
-                "The sub works inside this folder.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row {
-                TextButton(onClick = pickAgentFolder) { Text(if (workspaceFolder.isBlank()) "Choose folder" else "Change folder") }
-                if (workspaceFolder.isNotBlank()) {
-                    TextButton(onClick = { workspaceFolder = ""; folderError = null }) { Text("Clear folder") }
-                }
-            }
-            if (folderError != null) {
-                Text(folderError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
-            OutlinedTextField(
-                value = roundCapText, onValueChange = { roundCapText = it.filter { c -> c.isDigit() } },
-                label = { Text("Max rounds per run (${SubAgentConfig.MIN_ROUND_CAP}–${SubAgentConfig.MAX_ROUND_CAP})") },
-                modifier = Modifier.fillMaxWidth(), singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            )
-            OutlinedTextField(
-                value = tokenBudgetText, onValueChange = { tokenBudgetText = it.filter { c -> c.isDigit() } },
-                label = { Text("Token budget (${SubAgentConfig.MIN_TOKEN_BUDGET}–${SubAgentConfig.MAX_TOKEN_BUDGET})") },
-                modifier = Modifier.fillMaxWidth(), singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            )
-            Text("Tools", style = MaterialTheme.typography.labelLarge)
-            Text(
-                toolSelectionSummary(toolUids, pickableTools.associate { it.uid to it.defaultName }),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            TextButton(onClick = { showToolPicker = true }) { Text("Choose tools") }
-            if (showToolPicker) {
-                ToolPickerSheet(
-                    tools = pickableTools,
-                    selected = toolUids,
-                    onSelectionChange = { toolUids = it },
-                    onDismiss = { showToolPicker = false },
+                // Identity: two plain inputs, no labels above them.
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it },
+                    placeholder = { Text("Name") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
                 )
-            }
-            // Built-in, not a checkbox: the runner adds send_message to
-            // every sub run, and Main cannot use it (it is not in the tool
-            // registry). Shown so the user can see what the sub can do.
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = true, onCheckedChange = null, enabled = false)
-                Column {
-                    Text("send_message", style = MaterialTheme.typography.bodyMedium)
+                OutlinedTextField(
+                    value = role, onValueChange = { role = it },
+                    placeholder = { Text("Role") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                )
+                if (!isNew) {
                     Text(
-                        "Only the sub can use this tool to message you or Main.",
+                        "Id: ${agent!!.id} (never changes)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            }
-            Text("Model", style = MaterialTheme.typography.labelLarge)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { showModelPicker = true }) { Text(modelLabel) }
-            }
-            if (showModelPicker) {
-                ModelPickerSheet(
-                    providers = providers,
-                    providerId = modelChoice?.first ?: "",
-                    model = modelChoice?.second ?: "",
-                    refreshing = false,
-                    onSelect = { pid, m -> modelChoice = pid to m; showModelPicker = false },
-                    onTogglePin = { pid, m ->
-                        val cfg = container.settings.provider(pid)
-                        if (cfg != null) {
-                            val pinned = if (m in cfg.pinnedModels) cfg.pinnedModels - m else cfg.pinnedModels + m
-                            container.settings.saveProvider(cfg.copy(pinnedModels = pinned))
-                        }
-                    },
-                    // No provider setup flow from here — connect an AI in
-                    // Settings, then come back to pick its models.
-                    onConnect = { showModelPicker = false },
-                    onDismiss = { showModelPicker = false },
-                    onFollowMain = { modelChoice = null; showModelPicker = false },
-                    followMainSelected = modelChoice == null,
-                )
-            }
-            Text("History", style = MaterialTheme.typography.labelLarge)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = history == HistoryVisibility.BRIEF_ONLY, onClick = { history = HistoryVisibility.BRIEF_ONLY })
-                Text("Brief only", style = MaterialTheme.typography.bodyMedium)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = history == HistoryVisibility.SEES_HISTORY, onClick = { history = HistoryVisibility.SEES_HISTORY })
-                Text("Sees Main's history", style = MaterialTheme.typography.bodyMedium)
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Enabled", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = enabled, onCheckedChange = { enabled = it })
-            }
-            if (error != null) {
-                Text(error!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
-            if (!isNew) {
-                TextButton(
-                    onClick = { showDelete = true },
+                SectionTitle("Agent settings")
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Delete agent", color = MaterialTheme.colorScheme.error) }
+                    shape = TovShapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column {
+                        SettingRow(title = "Model", value = modelLabel) { openSheet = AgentSettingsSheet.MODEL }
+                        RowDivider()
+                        SettingRow(title = "Tool", value = toolLabel) { openSheet = AgentSettingsSheet.TOOL }
+                        RowDivider()
+                        SettingRow(title = "Run limits", value = limitsLabel) { openSheet = AgentSettingsSheet.LIMITS }
+                        RowDivider()
+                        SettingRow(title = "History", value = historyLabel) { openSheet = AgentSettingsSheet.HISTORY }
+                        RowDivider()
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clickable { enabled = !enabled }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Enabled",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(checked = enabled, onCheckedChange = { enabled = it })
+                        }
+                    }
+                }
+                SectionTitle("Content & files")
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = TovShapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column {
+                        SettingRow(title = "Description for Main", value = firstLinePreview(description)) {
+                            openSheet = AgentSettingsSheet.TEXT_DESC
+                        }
+                        RowDivider()
+                        SettingRow(title = "System prompt", value = firstLinePreview(systemPrompt)) {
+                            openSheet = AgentSettingsSheet.TEXT_SYS
+                        }
+                        RowDivider()
+                        SettingRow(title = "Config file", value = configFileLabel) { openSheet = AgentSettingsSheet.FILE }
+                        RowDivider()
+                        SettingRow(title = "Workspace folder", value = folderLabel) { openSheet = AgentSettingsSheet.FOLDER }
+                    }
+                }
+                if (error != null) {
+                    Text(error!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                if (!isNew) {
+                    TextButton(
+                        onClick = { showDelete = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Delete agent", color = MaterialTheme.colorScheme.error) }
+                }
             }
         }
-    }
 
-    if (showDelete && agent != null) {
-        AlertDialog(
-            onDismissRequest = { showDelete = false },
-            title = { Text("Delete ${agent.name}?") },
-            text = { Text("Main will no longer be able to call this agent. Its past messages and journal entries stay.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDelete = false
-                        store.removeAgent(agent.id)
-                            .onSuccess { onBack() }
-                            .onFailure { error = it.message }
-                    },
-                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { showDelete = false }) { Text("Cancel") } },
+        // One overlay at a time.
+        when (openSheet) {
+            AgentSettingsSheet.MODEL -> ModelPickerSheet(
+                providers = providers,
+                providerId = modelChoice?.first ?: "",
+                model = modelChoice?.second ?: "",
+                refreshing = false,
+                onSelect = { pid, m -> modelChoice = pid to m; openSheet = null },
+                onTogglePin = { pid, m ->
+                    val cfg = container.settings.provider(pid)
+                    if (cfg != null) {
+                        val pinned = if (m in cfg.pinnedModels) cfg.pinnedModels - m else cfg.pinnedModels + m
+                        container.settings.saveProvider(cfg.copy(pinnedModels = pinned))
+                    }
+                },
+                // No provider setup flow from here — connect an AI in
+                // Settings, then come back to pick its models.
+                onConnect = { openSheet = null },
+                onDismiss = { openSheet = null },
+                onFollowMain = { modelChoice = null; openSheet = null },
+                followMainSelected = modelChoice == null,
+            )
+            AgentSettingsSheet.TOOL -> ToolPickerSheet(
+                tools = pickableTools,
+                selected = toolUids,
+                onSelectionChange = { toolUids = it },
+                onDismiss = { openSheet = null },
+            )
+            AgentSettingsSheet.LIMITS -> RunLimitsSheet(
+                roundCapText = roundCapText,
+                tokenBudgetText = tokenBudgetText,
+                onDone = { rounds, budget ->
+                    roundCapText = rounds
+                    tokenBudgetText = budget
+                    openSheet = null
+                },
+                onDismiss = { openSheet = null },
+            )
+            AgentSettingsSheet.HISTORY -> HistorySheet(
+                current = history,
+                onSelect = { history = it; openSheet = null },
+                onDismiss = { openSheet = null },
+            )
+            AgentSettingsSheet.FILE -> ConfigFileSheet(
+                configFile = configFile,
+                configFileName = configFileName,
+                configFileError = configFileError,
+                syncNote = syncNote,
+                onChooseFile = { pickConfigFile.launch(arrayOf("*/*")) },
+                onCreateTemplate = ::createTemplate,
+                onOpenFile = {
+                    configFileError = null
+                    openFileAt(context, container.fs, configFile.trim(), onError = { configFileError = it })
+                },
+                onUnlinkFile = { configFile = ""; syncNote = null },
+                onDismiss = { openSheet = null },
+            )
+            AgentSettingsSheet.FOLDER -> WorkspaceFolderSheet(
+                folderName = workspaceFolder,
+                folderError = folderError,
+                onChooseFolder = pickAgentFolder,
+                onClearFolder = { workspaceFolder = ""; folderError = null },
+                onDismiss = { openSheet = null },
+            )
+            AgentSettingsSheet.TEXT_DESC -> key(AgentSettingsSheet.TEXT_DESC) {
+                TwoLevelTextSheet(
+                    title = "Description for Main",
+                    initialText = description,
+                    onDone = { description = it; openSheet = null },
+                    onDismiss = { openSheet = null },
+                )
+            }
+            AgentSettingsSheet.TEXT_SYS -> key(AgentSettingsSheet.TEXT_SYS) {
+                TwoLevelTextSheet(
+                    title = "System prompt",
+                    initialText = systemPrompt,
+                    onDone = { systemPrompt = it; openSheet = null },
+                    onDismiss = { openSheet = null },
+                )
+            }
+            null -> {}
+        }
+
+        if (showDelete && agent != null) {
+            AlertDialog(
+                onDismissRequest = { showDelete = false },
+                title = { Text("Delete ${agent.name}?") },
+                text = { Text("Main will no longer be able to call this agent. Its past messages and journal entries stay.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showDelete = false
+                            store.removeAgent(agent.id)
+                                .onSuccess { onBack() }
+                                .onFailure { error = it.message }
+                        },
+                    ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = { TextButton(onClick = { showDelete = false }) { Text("Cancel") } },
+            )
+        }
+    }
+}
+
+/** Which editor sheet is open on the reorganized agent settings screen. */
+private enum class AgentSettingsSheet {
+    MODEL, TOOL, LIMITS, HISTORY, FILE, FOLDER, TEXT_DESC, TEXT_SYS
+}
+
+/** One row in a settings card: title + current value + chevron, no description line. */
+@Composable
+private fun SettingRow(title: String, value: String, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(4.dp))
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun RowDivider() {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+private fun HistoryVisibility.label(): String = when (this) {
+    HistoryVisibility.BRIEF_ONLY -> "Brief only"
+    HistoryVisibility.SEES_HISTORY -> "Sees Main's history"
+}
+
+/** Compact token count for the Run limits row: 50000 → "50k", 8000 → "8k", 200000 → "200k". */
+private fun formatTokenBudget(n: Int): String {
+    if (n < 1000) return n.toString()
+    val tenths = (n + 50) / 100 // tenths of a thousand, rounded
+    return if (tenths % 10 == 0) "${tenths / 10}k" else "${tenths / 10}.${tenths % 10}k"
+}
+
+/** One-line preview of a long text: its first line, or "(empty)" when blank. */
+private fun firstLinePreview(text: String): String {
+    val line = text.lineSequence().firstOrNull()?.trim().orEmpty()
+    return line.ifEmpty { "(empty)" }
+}
+
+/** Run limits sheet: two number fields + Done. Values are clamped to their ranges on Done. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RunLimitsSheet(
+    roundCapText: String,
+    tokenBudgetText: String,
+    onDone: (rounds: String, budget: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var rounds by remember(roundCapText) { mutableStateOf(roundCapText) }
+    var budget by remember(tokenBudgetText) { mutableStateOf(tokenBudgetText) }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "Run limits",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            OutlinedTextField(
+                value = rounds,
+                onValueChange = { rounds = it.filter { c -> c.isDigit() } },
+                label = { Text("Max rounds (1–50)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+            OutlinedTextField(
+                value = budget,
+                onValueChange = { budget = it.filter { c -> c.isDigit() } },
+                label = { Text("Token budget (8000–200000)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            )
+            Button(
+                onClick = {
+                    val r = (rounds.toIntOrNull() ?: SubAgentConfig.DEFAULT_ROUND_CAP)
+                        .coerceIn(SubAgentConfig.MIN_ROUND_CAP, SubAgentConfig.MAX_ROUND_CAP)
+                    val b = (budget.toIntOrNull() ?: SubAgentConfig.DEFAULT_TOKEN_BUDGET)
+                        .coerceIn(SubAgentConfig.MIN_TOKEN_BUDGET, SubAgentConfig.MAX_TOKEN_BUDGET)
+                    onDone(r.toString(), b.toString())
+                },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            ) { Text("Done") }
+        }
+    }
+}
+
+/** History sheet: two choices, the current one marked with a ✓. Tapping one applies it at once. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HistorySheet(
+    current: HistoryVisibility,
+    onSelect: (HistoryVisibility) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Spacer(Modifier.width(48.dp))
+                Text(
+                    "History",
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = "Close")
+                }
+            }
+            listOf(HistoryVisibility.BRIEF_ONLY, HistoryVisibility.SEES_HISTORY).forEach { visibility ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(visibility) }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        visibility.label(),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (visibility == current) {
+                        Text(
+                            "✓",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+/** Config file sheet: the management face for the linked file. Choosing a
+ * file or creating a template uses the flows from the old screen; the
+ * sheet only shows the state and the actions. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ConfigFileSheet(
+    configFile: String,
+    configFileName: String,
+    configFileError: String?,
+    syncNote: String?,
+    onChooseFile: () -> Unit,
+    onCreateTemplate: () -> Unit,
+    onOpenFile: () -> Unit,
+    onUnlinkFile: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                "Config file",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            Text(
+                "Import agent config from file",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            Spacer(Modifier.height(8.dp))
+            if (configFile.isBlank()) {
+                Text(
+                    "(no file linked)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SheetAction("Choose file", onClick = onChooseFile)
+                SheetAction("Create template", onClick = onCreateTemplate)
+            } else {
+                Text(configFileName, style = MaterialTheme.typography.bodyMedium)
+                SheetAction("Change file", onClick = onChooseFile)
+                SheetAction("Open file", onClick = onOpenFile)
+                SheetAction(
+                    "Unlink file",
+                    color = MaterialTheme.colorScheme.error,
+                    onClick = onUnlinkFile,
+                )
+            }
+            if (configFileError != null) {
+                Text(configFileError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            if (syncNote != null) {
+                Text(syncNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+/** Workspace folder sheet: the management face for the agent's folder. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WorkspaceFolderSheet(
+    folderName: String,
+    folderError: String?,
+    onChooseFolder: () -> Unit,
+    onClearFolder: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                "Workspace folder",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            Spacer(Modifier.height(8.dp))
+            if (folderName.isBlank()) {
+                Text(
+                    "(no folder chosen)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                SheetAction("Choose folder", onClick = onChooseFolder)
+            } else {
+                Text(folderName, style = MaterialTheme.typography.bodyMedium)
+                SheetAction("Change folder", onClick = onChooseFolder)
+                SheetAction(
+                    "Clear folder",
+                    color = MaterialTheme.colorScheme.error,
+                    onClick = onClearFolder,
+                )
+            }
+            if (folderError != null) {
+                Text(folderError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+/** A full-width, left-aligned text action inside a management sheet. */
+@Composable
+private fun SheetAction(
+    text: String,
+    color: Color = MaterialTheme.colorScheme.primary,
+    onClick: () -> Unit,
+) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 8.dp),
+    ) {
+        Text(text, color = color, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/**
+ * Level-1 height of a two-level text sheet: the same as the Model/Tool
+ * picker sheets (their list is 420.dp, so the sheets open at about this
+ * height). Level 2 is the full screen height.
+ */
+private val TextSheetLevel1Height = 600.dp
+
+/**
+ * Bottom sheet with two levels for editing a long text (Description for
+ * Main, System prompt). Level 1 is the picker-sheet height; level 2 is
+ * the full screen. Tap the handle to switch levels, drag it up to expand,
+ * drag it down to shrink back to level 1 and further down to close.
+ * No autofocus: the keyboard only opens when the user taps the field
+ * (the window resizes for the keyboard — adjustResize — so the sheet
+ * rises with it on its own).
+ */
+@Composable
+private fun TwoLevelTextSheet(
+    title: String,
+    initialText: String,
+    onDone: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember(initialText) { mutableStateOf(initialText) }
+    var expanded by remember { mutableStateOf(false) }
+    var dragTotalPx by remember { mutableFloatStateOf(0f) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val screenHeight = maxHeight
+        val level1Height = TextSheetLevel1Height.coerceAtMost(screenHeight)
+        val targetHeight = if (expanded) screenHeight else level1Height
+        val height by animateDpAsState(
+            targetValue = targetHeight,
+            animationSpec = tween(300),
+            label = "textSheetHeight",
+        )
+        // Scrim.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.32f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                )
+        )
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(height)
+                .offset { IntOffset(0, dragOffsetPx.roundToInt()) }
+                // Swallow taps on the sheet itself so they don't reach the scrim behind it.
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .background(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = if (expanded) RectangleShape
+                    else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                )
+        ) {
+            // Drag handle: tap toggles the level, drag up expands, drag
+            // down shrinks to level 1 and further down closes.
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(32.dp)
+                    .pointerInput(expanded) {
+                        detectTapGestures(onTap = { expanded = !expanded })
+                    }
+                    .pointerInput(expanded) {
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                dragTotalPx = 0f
+                                dragOffsetPx = 0f
+                            },
+                            onVerticalDrag = { _, dragAmount ->
+                                dragTotalPx += dragAmount
+                                dragOffsetPx = dragTotalPx.coerceAtLeast(0f)
+                            },
+                            onDragEnd = {
+                                val upThreshold = with(density) { 60.dp.toPx() }
+                                val downThreshold = with(density) { 90.dp.toPx() }
+                                when {
+                                    dragTotalPx < -upThreshold && !expanded -> expanded = true
+                                    dragTotalPx > downThreshold -> if (expanded) expanded = false else onDismiss()
+                                }
+                                dragTotalPx = 0f
+                                dragOffsetPx = 0f
+                            },
+                            onDragCancel = {
+                                dragTotalPx = 0f
+                                dragOffsetPx = 0f
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(width = 32.dp, height = 4.dp)
+                        .background(
+                            MaterialTheme.colorScheme.outlineVariant,
+                            RoundedCornerShape(2.dp),
+                        )
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = "Close")
+                }
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                TextButton(onClick = { onDone(text) }) {
+                    Text("Done", fontWeight = FontWeight.Bold)
+                }
+            }
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent,
+                    disabledBorderColor = Color.Transparent,
+                    errorBorderColor = Color.Transparent,
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    disabledContainerColor = Color.Transparent,
+                    errorContainerColor = Color.Transparent,
+                ),
+            )
+            Spacer(Modifier.navigationBarsPadding())
+        }
     }
 }
