@@ -42,27 +42,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /**
- * Nhóm hiển thị trong sheet chọn tool — nhãn và thứ tự chip/nhóm, theo
- * mockup đã duyệt. Khác với [ToolGroup] trong registry (nhóm kỹ thuật):
- * đây là cách gom tool cho người dùng nhìn (Web, YouTube, File, Media,
- * Agent, Dữ liệu, Hàng ngày).
- */
-enum class ToolDisplayGroup(val label: String) {
-    WEB("Web"),
-    YOUTUBE("YouTube"),
-    FILE("File"),
-    MEDIA("Media"),
-    AGENT("Agent"),
-    DATA("Dữ liệu"),
-    DAILY("Hàng ngày"),
-}
-
-/**
  * Nhãn hiển thị của một tool trong sheet chọn tool — CHỈ để hiện chữ.
  * UID và Name của tool không đổi (chúng dùng cho tool call của AI).
+ * Nhóm lấy từ registry ([Tool.group]), không gán tay ở đây.
  */
 data class ToolDisplayInfo(
-    val group: ToolDisplayGroup,
     /** Cụm động từ 3–4 từ, thân thiện với người dùng (vd "list file/folder"). */
     val label: String,
     /** Mô tả ngắn bằng tiếng Việt, hiện bên dưới tên hiển thị. */
@@ -74,109 +58,88 @@ data class ToolDisplayInfo(
  * Tool nào chưa có trong bảng thì [displayInfoFor] tự suy ra từ tên và UID.
  */
 private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
-    // Web
-    "web.search" to ToolDisplayInfo(ToolDisplayGroup.WEB, "search the web", "Tìm kiếm trên web"),
-    "web.fetch" to ToolDisplayInfo(ToolDisplayGroup.WEB, "read a web page", "Đọc nội dung một trang web"),
-    "weather_forecast" to ToolDisplayInfo(ToolDisplayGroup.WEB, "check weather forecast", "Xem thời tiết và dự báo"),
-    // YouTube
-    "youtube_search" to ToolDisplayInfo(ToolDisplayGroup.YOUTUBE, "search YouTube videos", "Tìm video trên YouTube"),
-    "youtube_comments" to ToolDisplayInfo(ToolDisplayGroup.YOUTUBE, "read video comments", "Đọc bình luận của một video"),
-    "youtube_download" to ToolDisplayInfo(ToolDisplayGroup.YOUTUBE, "download from YouTube", "Tải audio, video hoặc phụ đề"),
-    "youtube.media.play" to ToolDisplayInfo(ToolDisplayGroup.YOUTUBE, "stream video audio", "Phát audio trực tuyến, không tải"),
-    // File
-    "fs.list" to ToolDisplayInfo(ToolDisplayGroup.FILE, "list file/folder", "Liệt kê file trong thư mục"),
-    "fs.tree" to ToolDisplayInfo(ToolDisplayGroup.FILE, "show folder tree", "Xem cây thư mục"),
-    "fs.info" to ToolDisplayInfo(ToolDisplayGroup.FILE, "show file information", "Xem thông tin file, thư mục"),
-    "fs.mkdir" to ToolDisplayInfo(ToolDisplayGroup.FILE, "create a folder", "Tạo thư mục mới"),
-    "fs.copy" to ToolDisplayInfo(ToolDisplayGroup.FILE, "copy file or folder", "Sao chép file hoặc thư mục"),
-    "fs.move" to ToolDisplayInfo(ToolDisplayGroup.FILE, "move or rename file", "Di chuyển / đổi tên file"),
-    "fs.rename" to ToolDisplayInfo(ToolDisplayGroup.FILE, "rename file or folder", "Đổi tên file hoặc thư mục"),
-    "fs.delete" to ToolDisplayInfo(ToolDisplayGroup.FILE, "delete file or folder", "Xoá file hoặc thư mục"),
-    "fs.find" to ToolDisplayInfo(ToolDisplayGroup.FILE, "search files by name", "Tìm file theo tên"),
-    "fs.grep" to ToolDisplayInfo(ToolDisplayGroup.FILE, "search inside text files", "Tìm nội dung trong file văn bản"),
-    "fs.zip" to ToolDisplayInfo(ToolDisplayGroup.FILE, "compress into zip", "Nén file thành file zip"),
-    "fs.unzip" to ToolDisplayInfo(ToolDisplayGroup.FILE, "extract zip archive", "Giải nén file zip"),
-    "txt.read" to ToolDisplayInfo(ToolDisplayGroup.FILE, "read file content", "Đọc nội dung file"),
-    "txt.read_many" to ToolDisplayInfo(ToolDisplayGroup.FILE, "read several files", "Đọc nhiều file cùng lúc"),
-    "txt.create" to ToolDisplayInfo(ToolDisplayGroup.FILE, "create new text file", "Tạo file văn bản mới"),
-    "txt.write" to ToolDisplayInfo(ToolDisplayGroup.FILE, "write or create file", "Ghi / tạo file mới"),
-    "txt.append" to ToolDisplayInfo(ToolDisplayGroup.FILE, "append to file", "Thêm nội dung vào cuối file"),
-    "txt.insert_lines" to ToolDisplayInfo(ToolDisplayGroup.FILE, "insert lines into file", "Chèn dòng vào file"),
-    "txt.delete_lines" to ToolDisplayInfo(ToolDisplayGroup.FILE, "delete lines from file", "Xoá một đoạn dòng trong file"),
-    "txt.replace" to ToolDisplayInfo(ToolDisplayGroup.FILE, "replace text in file", "Thay một đoạn chữ trong file"),
-    "txt.replace_many" to ToolDisplayInfo(ToolDisplayGroup.FILE, "find and replace many", "Tìm và thay hàng loạt trong nhiều file"),
-    "txt.diff" to ToolDisplayInfo(ToolDisplayGroup.FILE, "compare two text files", "So sánh hai file văn bản"),
-    "txt.count" to ToolDisplayInfo(ToolDisplayGroup.FILE, "count words in file", "Đếm chữ, dòng, ký tự trong file"),
+    // Files & folders
+    "fs.list" to ToolDisplayInfo("list file/folder", "Liệt kê file trong thư mục"),
+    "fs.tree" to ToolDisplayInfo("show folder tree", "Xem cây thư mục"),
+    "fs.info" to ToolDisplayInfo("show file information", "Xem thông tin file, thư mục"),
+    "fs.mkdir" to ToolDisplayInfo("create a folder", "Tạo thư mục mới"),
+    "fs.copy" to ToolDisplayInfo("copy file or folder", "Sao chép file hoặc thư mục"),
+    "fs.move" to ToolDisplayInfo("move or rename file", "Di chuyển / đổi tên file"),
+    "fs.rename" to ToolDisplayInfo("rename file or folder", "Đổi tên file hoặc thư mục"),
+    "fs.delete" to ToolDisplayInfo("delete file or folder", "Xoá file hoặc thư mục"),
+    "fs.find" to ToolDisplayInfo("search files by name", "Tìm file theo tên"),
+    "fs.grep" to ToolDisplayInfo("search inside text files", "Tìm nội dung trong file văn bản"),
+    "fs.zip" to ToolDisplayInfo("compress into zip", "Nén file thành file zip"),
+    "fs.unzip" to ToolDisplayInfo("extract zip archive", "Giải nén file zip"),
+    // Text files
+    "txt.read" to ToolDisplayInfo("read file content", "Đọc nội dung file"),
+    "txt.read_many" to ToolDisplayInfo("read several files", "Đọc nhiều file cùng lúc"),
+    "txt.create" to ToolDisplayInfo("create new text file", "Tạo file văn bản mới"),
+    "txt.write" to ToolDisplayInfo("write or create file", "Ghi / tạo file mới"),
+    "txt.append" to ToolDisplayInfo("append to file", "Thêm nội dung vào cuối file"),
+    "txt.insert_lines" to ToolDisplayInfo("insert lines into file", "Chèn dòng vào file"),
+    "txt.delete_lines" to ToolDisplayInfo("delete lines from file", "Xoá một đoạn dòng trong file"),
+    "txt.replace" to ToolDisplayInfo("replace text in file", "Thay một đoạn chữ trong file"),
+    "txt.replace_many" to ToolDisplayInfo("find and replace many", "Tìm và thay hàng loạt trong nhiều file"),
+    "txt.diff" to ToolDisplayInfo("compare two text files", "So sánh hai file văn bản"),
+    "txt.count" to ToolDisplayInfo("count words in file", "Đếm chữ, dòng, ký tự trong file"),
+    "csv.read" to ToolDisplayInfo("read csv file", "Đọc file CSV dạng bảng"),
+    "csv.filter" to ToolDisplayInfo("filter csv rows", "Lọc dòng trong file CSV"),
+    "csv.sort" to ToolDisplayInfo("sort csv rows", "Sắp xếp dòng trong file CSV"),
+    "csv.stats" to ToolDisplayInfo("summarize csv columns", "Thống kê các cột trong file CSV"),
+    "csv.append_row" to ToolDisplayInfo("add row to csv", "Thêm một dòng vào file CSV"),
+    "csv.update_cell" to ToolDisplayInfo("edit cell in csv", "Sửa một ô trong file CSV"),
+    "json.validate" to ToolDisplayInfo("check json is valid", "Kiểm tra file JSON hợp lệ"),
+    "json.format" to ToolDisplayInfo("format json file", "Căn lề lại file JSON"),
+    "json.get" to ToolDisplayInfo("get value from json", "Lấy giá trị trong file JSON"),
+    "json.set" to ToolDisplayInfo("set value in json", "Đặt giá trị trong file JSON"),
+    "convert.csv_to_json" to ToolDisplayInfo("convert csv to json", "Đổi file CSV sang JSON"),
+    "convert.json_to_csv" to ToolDisplayInfo("convert json to csv", "Đổi file JSON sang CSV"),
+    "convert.md_to_html" to ToolDisplayInfo("convert markdown to html", "Đổi file Markdown sang trang HTML"),
+    // Daily tools
+    "web.search" to ToolDisplayInfo("search the web", "Tìm kiếm trên web"),
+    "web.fetch" to ToolDisplayInfo("read a web page", "Đọc nội dung một trang web"),
+    "weather_forecast" to ToolDisplayInfo("check weather forecast", "Xem thời tiết và dự báo"),
+    "calc.eval" to ToolDisplayInfo("evaluate math expression", "Tính biểu thức toán học"),
+    "time.now" to ToolDisplayInfo("show current time", "Xem ngày giờ hiện tại"),
+    "time.diff" to ToolDisplayInfo("compare two dates", "Tính khoảng cách hai thời điểm"),
+    "note.save" to ToolDisplayInfo("save a note", "Lưu một ghi chú dài hạn"),
+    "note.list" to ToolDisplayInfo("list saved notes", "Liệt kê các ghi chú đã lưu"),
+    "note.get" to ToolDisplayInfo("read a note", "Đọc một ghi chú"),
+    "note.update" to ToolDisplayInfo("edit a note", "Sửa tiêu đề, nội dung ghi chú"),
+    "note.delete" to ToolDisplayInfo("delete a note", "Xoá một ghi chú"),
+    "todo.add" to ToolDisplayInfo("add a to-do", "Thêm một việc cần làm"),
+    "todo.list" to ToolDisplayInfo("show to-do list", "Xem danh sách việc cần làm"),
+    "todo.complete" to ToolDisplayInfo("mark to-do done", "Đánh dấu việc đã xong"),
+    "todo.delete" to ToolDisplayInfo("delete a to-do", "Xoá một việc cần làm"),
+    "alarm.set" to ToolDisplayInfo("schedule a reminder task", "Đặt lịch nhắc / việc lặp lại"),
+    "calendar.create" to ToolDisplayInfo("create calendar event", "Tạo sự kiện trong lịch điện thoại"),
+    "clipboard.write" to ToolDisplayInfo("copy text to clipboard", "Sao chép chữ vào clipboard"),
     // Media
-    "local.media.play" to ToolDisplayInfo(ToolDisplayGroup.MEDIA, "find and play music", "Tìm và phát nhạc trong thư mục"),
-    // Agent
-    "sub.delegate" to ToolDisplayInfo(ToolDisplayGroup.AGENT, "delegate work to sub-agent", "Giao việc cho agent con"),
-    "sub.stop" to ToolDisplayInfo(ToolDisplayGroup.AGENT, "stop working sub-agent", "Dừng agent con đang làm việc"),
-    "sub.recall" to ToolDisplayInfo(ToolDisplayGroup.AGENT, "review sub-agent work", "Xem lại một lượt làm việc của agent con"),
-    "sub.recruit" to ToolDisplayInfo(ToolDisplayGroup.AGENT, "recruit a new teammate", "Tạo thêm agent con mới"),
-    "sub.wake" to ToolDisplayInfo(ToolDisplayGroup.AGENT, "message a working sub-agent", "Nhắn thêm cho agent con đang làm"),
-    // Dữ liệu
-    "csv.read" to ToolDisplayInfo(ToolDisplayGroup.DATA, "read csv file", "Đọc file CSV dạng bảng"),
-    "csv.filter" to ToolDisplayInfo(ToolDisplayGroup.DATA, "filter csv rows", "Lọc dòng trong file CSV"),
-    "csv.sort" to ToolDisplayInfo(ToolDisplayGroup.DATA, "sort csv rows", "Sắp xếp dòng trong file CSV"),
-    "csv.stats" to ToolDisplayInfo(ToolDisplayGroup.DATA, "summarize csv columns", "Thống kê các cột trong file CSV"),
-    "csv.append_row" to ToolDisplayInfo(ToolDisplayGroup.DATA, "add row to csv", "Thêm một dòng vào file CSV"),
-    "csv.update_cell" to ToolDisplayInfo(ToolDisplayGroup.DATA, "edit cell in csv", "Sửa một ô trong file CSV"),
-    "json.validate" to ToolDisplayInfo(ToolDisplayGroup.DATA, "check json is valid", "Kiểm tra file JSON hợp lệ"),
-    "json.format" to ToolDisplayInfo(ToolDisplayGroup.DATA, "format json file", "Căn lề lại file JSON"),
-    "json.get" to ToolDisplayInfo(ToolDisplayGroup.DATA, "get value from json", "Lấy giá trị trong file JSON"),
-    "json.set" to ToolDisplayInfo(ToolDisplayGroup.DATA, "set value in json", "Đặt giá trị trong file JSON"),
-    "convert.csv_to_json" to ToolDisplayInfo(ToolDisplayGroup.DATA, "convert csv to json", "Đổi file CSV sang JSON"),
-    "convert.json_to_csv" to ToolDisplayInfo(ToolDisplayGroup.DATA, "convert json to csv", "Đổi file JSON sang CSV"),
-    "convert.md_to_html" to ToolDisplayInfo(ToolDisplayGroup.DATA, "convert markdown to html", "Đổi file Markdown sang trang HTML"),
-    // Hàng ngày
-    "calc.eval" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "evaluate math expression", "Tính biểu thức toán học"),
-    "time.now" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "show current time", "Xem ngày giờ hiện tại"),
-    "time.diff" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "compare two dates", "Tính khoảng cách hai thời điểm"),
-    "note.save" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "save a note", "Lưu một ghi chú dài hạn"),
-    "note.list" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "list saved notes", "Liệt kê các ghi chú đã lưu"),
-    "note.get" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "read a note", "Đọc một ghi chú"),
-    "note.update" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "edit a note", "Sửa tiêu đề, nội dung ghi chú"),
-    "note.delete" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "delete a note", "Xoá một ghi chú"),
-    "todo.add" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "add a to-do", "Thêm một việc cần làm"),
-    "todo.list" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "show to-do list", "Xem danh sách việc cần làm"),
-    "todo.complete" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "mark to-do done", "Đánh dấu việc đã xong"),
-    "todo.delete" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "delete a to-do", "Xoá một việc cần làm"),
-    "alarm.set" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "schedule a reminder task", "Đặt lịch nhắc / việc lặp lại"),
-    "calendar.create" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "create calendar event", "Tạo sự kiện trong lịch điện thoại"),
-    "clipboard.write" to ToolDisplayInfo(ToolDisplayGroup.DAILY, "copy text to clipboard", "Sao chép chữ vào clipboard"),
+    "youtube_search" to ToolDisplayInfo("search YouTube videos", "Tìm video trên YouTube"),
+    "youtube_comments" to ToolDisplayInfo("read video comments", "Đọc bình luận của một video"),
+    "youtube_download" to ToolDisplayInfo("download from YouTube", "Tải audio, video hoặc phụ đề"),
+    "youtube.media.play" to ToolDisplayInfo("stream video audio", "Phát audio trực tuyến, không tải"),
+    "local.media.play" to ToolDisplayInfo("find and play music", "Tìm và phát nhạc trong thư mục"),
+    // Agents
+    "sub.delegate" to ToolDisplayInfo("delegate work to sub-agent", "Giao việc cho agent con"),
+    "sub.stop" to ToolDisplayInfo("stop working sub-agent", "Dừng agent con đang làm việc"),
+    "sub.recall" to ToolDisplayInfo("review sub-agent work", "Xem lại một lượt làm việc của agent con"),
+    "sub.recruit" to ToolDisplayInfo("recruit a new teammate", "Tạo thêm agent con mới"),
+    "sub.wake" to ToolDisplayInfo("message a working sub-agent", "Nhắn thêm cho agent con đang làm"),
 )
 
-/** Nhãn hiển thị của một tool: theo bảng riêng; tool mới chưa có trong bảng thì suy ra từ UID rồi tới nhóm kỹ thuật. */
+/** Nhãn hiển thị của một tool: theo bảng riêng; tool mới chưa có trong bảng thì suy ra từ UID/name. Nhóm luôn lấy từ registry ([Tool.group]). */
 internal fun displayInfoFor(tool: Tool): ToolDisplayInfo =
     TOOL_DISPLAY[tool.uid] ?: ToolDisplayInfo(
-        group = fallbackDisplayGroup(tool),
         label = tool.defaultName.replace('_', ' '),
         description = shortDescription(tool.defaultDescription),
     )
 
-internal fun displayGroupFor(tool: Tool): ToolDisplayGroup = displayInfoFor(tool).group
-
-private fun fallbackDisplayGroup(tool: Tool): ToolDisplayGroup = when {
-    tool.uid.startsWith("youtube") -> ToolDisplayGroup.YOUTUBE
-    tool.uid.startsWith("web.") -> ToolDisplayGroup.WEB
-    tool.uid == "weather_forecast" -> ToolDisplayGroup.WEB
-    tool.uid.startsWith("fs.") || tool.uid.startsWith("txt.") -> ToolDisplayGroup.FILE
-    tool.uid.startsWith("csv.") || tool.uid.startsWith("json.") || tool.uid.startsWith("convert.") -> ToolDisplayGroup.DATA
-    tool.uid.startsWith("sub.") -> ToolDisplayGroup.AGENT
-    tool.uid.startsWith("local.media") || tool.uid.startsWith("media.") -> ToolDisplayGroup.MEDIA
-    else -> when (tool.group) {
-        ToolGroup.FILES, ToolGroup.TEXT -> ToolDisplayGroup.FILE
-        ToolGroup.DAILY -> ToolDisplayGroup.DAILY
-        ToolGroup.MEDIA -> ToolDisplayGroup.MEDIA
-        ToolGroup.AGENTS -> ToolDisplayGroup.AGENT
-    }
-}
-
-/** Gom tool theo nhóm hiển thị, giữ thứ tự nhóm và thứ tự registry trong nhóm. */
-internal fun groupTools(tools: List<Tool>): List<Pair<ToolDisplayGroup, List<Tool>>> =
-    ToolDisplayGroup.entries.mapNotNull { group ->
-        val inGroup = tools.filter { displayGroupFor(it) == group }
+/** Gom tool theo nhóm trong registry ([ToolGroup]), giữ thứ tự nhóm và thứ tự registry trong nhóm. */
+internal fun groupTools(tools: List<Tool>): List<Pair<ToolGroup, List<Tool>>> =
+    ToolGroup.entries.mapNotNull { group ->
+        val inGroup = tools.filter { it.group == group }
         if (inGroup.isEmpty()) null else group to inGroup
     }
 
@@ -249,14 +212,14 @@ private fun ToolPickerBody(
 ) {
     var query by remember { mutableStateOf("") }
     // Chip lọc: null = "Tất cả". selectedOnly = chip "Đã chọn".
-    var groupFilter by remember { mutableStateOf<ToolDisplayGroup?>(null) }
+    var groupFilter by remember { mutableStateOf<ToolGroup?>(null) }
     var selectedOnly by remember { mutableStateOf(false) }
     val q = query.trim()
     val toolUids = tools.map { it.uid }
     val selectedHere = selected.intersect(toolUids.toSet())
     val grouped = groupTools(tools)
     // Nhóm còn hiện sau khi lọc theo chip + tìm kiếm (nhóm rỗng thì ẩn hẳn).
-    val visibleGroups: List<Triple<ToolDisplayGroup, List<Tool>, List<Tool>>> = grouped.mapNotNull { (group, groupTools) ->
+    val visibleGroups: List<Triple<ToolGroup, List<Tool>, List<Tool>>> = grouped.mapNotNull { (group, groupTools) ->
         if (groupFilter != null && groupFilter != group) return@mapNotNull null
         val visible = groupTools.filter { tool ->
             (!selectedOnly || tool.uid in selected) && toolMatchesQuery(tool, q)

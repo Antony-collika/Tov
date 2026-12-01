@@ -30,13 +30,15 @@ class ToolPickerSheetTest {
     )
 
     @Test
-    fun groupsKeepDisplayGroupOrderAndRegistryOrderInside() {
+    fun groupsFollowRegistryOrderAndRegistryOrderInside() {
         val grouped = groupTools(tools)
         assertEquals(
-            listOf(ToolDisplayGroup.WEB, ToolDisplayGroup.FILE, ToolDisplayGroup.DATA, ToolDisplayGroup.DAILY),
+            listOf(ToolGroup.FILES, ToolGroup.TEXT, ToolGroup.DAILY),
             grouped.map { it.first },
         )
-        assertEquals(listOf("fs.list", "fs.tree"), grouped[1].second.map { it.uid })
+        assertEquals(listOf("fs.list", "fs.tree"), grouped[0].second.map { it.uid })
+        assertEquals(listOf("csv.read"), grouped[1].second.map { it.uid })
+        assertEquals(listOf("web.search", "time.now"), grouped[2].second.map { it.uid })
     }
 
     @Test
@@ -88,10 +90,11 @@ class ToolPickerSheetTest {
     }
 
     @Test
-    fun unknownToolFallsBackToNameAndGroup() {
+    fun unknownToolFallsBackToNameAndRegistryGroup() {
         val info = displayInfoFor(tool("future.tool", ToolGroup.FILES))
         assertEquals("future.tool", info.label)
-        assertEquals(ToolDisplayGroup.FILE, info.group)
+        val grouped = groupTools(listOf(tool("future.tool", ToolGroup.FILES)))
+        assertEquals(listOf(ToolGroup.FILES), grouped.map { it.first })
     }
 
 
