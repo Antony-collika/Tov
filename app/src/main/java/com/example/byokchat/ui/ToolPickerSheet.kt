@@ -120,7 +120,7 @@ private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
     "youtube_comments" to ToolDisplayInfo("read video comments", "Đọc bình luận của một video"),
     "youtube_download" to ToolDisplayInfo("download from YouTube", "Tải audio, video hoặc phụ đề"),
     "youtube.media.play" to ToolDisplayInfo("stream video audio", "Phát audio trực tuyến, không tải"),
-    "local.media.play" to ToolDisplayInfo("find and play music", "Tìm và phát nhạc trong thư mục"),
+    "local.media.play" to ToolDisplayInfo("play local media", "Tìm và phát nhạc trong thư mục"),
     // Agents
     "sub.delegate" to ToolDisplayInfo("delegate work to sub-agent", "Giao việc cho agent con"),
     "sub.stop" to ToolDisplayInfo("stop working sub-agent", "Dừng agent con đang làm việc"),

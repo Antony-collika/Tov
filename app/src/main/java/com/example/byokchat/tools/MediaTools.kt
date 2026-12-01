@@ -8,6 +8,7 @@ import com.example.byokchat.media.MediaPlayback
 import com.example.byokchat.media.PlayedSource
 import com.example.byokchat.media.PlayedTrack
 import com.example.byokchat.media.QueueTrack
+import com.example.byokchat.media.StartFailure
 import com.example.byokchat.media.formatMediaTime
 import com.example.byokchat.youtube.YouTubeExtractor
 import com.example.byokchat.youtube.parseVideoId
@@ -80,7 +81,9 @@ object MediaTools {
         val durationMs = try {
             media.play(tracks)
         } catch (e: MediaPlayException) {
-            return e.message ?: ModelFacingText.mediaPlayFailed(tracks[0].name)
+            // play() luôn ném kèm lý do cụ thể nên nhánh dự phòng này
+            // thực tế không tới được; giữ lại chỉ để tránh null.
+            return e.message ?: ModelFacingText.mediaPlayFailed(tracks[0].name, StartFailure.Unknown)
         }
         // Ghi vào "Recently played" của đúng cuộc trò chuyện này (chỉ ghi
         // khi đã phát được — lỗi mở bài thì không ghi). Lịch sử sống riêng
@@ -137,7 +140,7 @@ object MediaTools {
         val durationMs = try {
             container.media.play(listOf(queueTrack))
         } catch (e: MediaPlayException) {
-            throw ToolException(e.message ?: ModelFacingText.mediaPlayFailed(queueTrack.name))
+            throw ToolException(e.message ?: ModelFacingText.mediaPlayFailed(queueTrack.name, StartFailure.Unknown))
         }
         container.recentlyPlayed.record(conversationId, track)
         return ModelFacingText.mediaPlaying(queueTrack.name, formatMediaTime(durationMs), emptyList())

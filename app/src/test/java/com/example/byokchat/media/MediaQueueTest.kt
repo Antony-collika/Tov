@@ -105,7 +105,22 @@ class MediaQueueTest {
             "Đang phát: a.mp3 (3:24), tiếp theo: b.mp3, c.mp3",
             ModelFacingText.mediaPlaying("a.mp3", "3:24", listOf("b.mp3", "c.mp3")),
         )
-        assertEquals("Không phát được file 'a.mp3'.", ModelFacingText.mediaPlayFailed("a.mp3"))
+        assertEquals(
+            "Không phát được file 'a.mp3' vì hết thời gian chờ mở file (20 giây).",
+            ModelFacingText.mediaPlayFailed("a.mp3", StartFailure.PrepareTimeout),
+        )
+        assertEquals(
+            "Không phát được file 'a.mp3' vì bài bị dừng giữa chừng khi đang mở file.",
+            ModelFacingText.mediaPlayFailed("a.mp3", StartFailure.StoppedDuringPrepare),
+        )
+        assertEquals(
+            "Không phát được file 'a.mp3' vì trình phát báo lỗi (what=1, extra=-2147483648).",
+            ModelFacingText.mediaPlayFailed("a.mp3", StartFailure.PlayerError(1, -2147483648)),
+        )
+        assertEquals(
+            "Không phát được file 'a.mp3' vì không mở được file (SecurityException: Permission denied).",
+            ModelFacingText.mediaPlayFailed("a.mp3", StartFailure.OpenFailed(SecurityException("Permission denied"))),
+        )
         assertEquals("Không tìm thấy file 'Music/x.mp3'.", ModelFacingText.mediaNotFound("Music/x.mp3"))
         assertEquals("'Music' là thư mục, không phải file nhạc.", ModelFacingText.mediaIsFolder("Music"))
         assertEquals("Không phát được nhạc lúc này vì âm thanh đang bận.", ModelFacingText.mediaFocusBusy())
