@@ -29,17 +29,27 @@ import kotlinx.coroutines.launch
  * Service không giữ MediaPlayer — player ở MediaPlayback (AppContainer).
  * Service chỉ giữ vòng đời nền + thông báo; các nút thông báo gọi thẳng
  * vào controller. Nhạc dừng (hết batch, bấm X, lỗi) thì controller tự
- * tắt service; hệ thống giết service thì onDestroy dừng nhạc luôn để
- * không phát "mồ côi" không thông báo.
+ * tắt service; hệ thống giết service thì onDestroy dừng nhạc luôn (khi
+ * đúng phiên nó đang phục vụ) để không phát "mồ côi" không thông báo.
  */
 class MediaPlaybackService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var media: MediaPlayback
 
+    /**
+     * Phiên phát mà service này đang phục vụ (generation của MediaPlayback
+     * lúc service được bật cho một lần phát mới). onDestroy chỉ được dừng
+     * nhạc khi phiên này vẫn là phiên hiện tại — nếu đã có lần phát mới
+     * bắt đầu từ sau đó (generation đổi) thì cú dừng muộn này bị bỏ qua,
+     * để không tắt oan bài mới đang chuẩn bị.
+     */
+    private var servingGeneration = -1
+
     override fun onCreate() {
         super.onCreate()
         media = applicationContext.container.media
+        servingGeneration = media.currentGeneration
         ChatNotifier.createChannels(this)
         // Thông báo cập nhật khi đổi bài hoặc đổi trạng thái phát/dừng;
         // vị trí phát (đổi 2 lần/giây) không cập nhật thông báo.
@@ -59,11 +69,16 @@ class MediaPlaybackService : Service() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
         )
         when (intent?.action) {
+            ACTION_START -> {
+                // Lần phát mới: service này phục vụ đúng phiên mới này.
+                // (Các nút điều khiển không đổi phiên nên không cập nhật.)
+                servingGeneration = media.currentGeneration
+            }
             ACTION_TOGGLE -> media.toggle()
             ACTION_NEXT -> media.next()
             ACTION_PREV -> media.previous()
             ACTION_STOP -> media.stop()
-            else -> Unit // ACTION_START hoặc null: chỉ lên foreground.
+            else -> Unit // null: chỉ lên foreground.
         }
         if (!media.state.value.visible) stopSelf()
         return START_NOT_STICKY
@@ -71,8 +86,12 @@ class MediaPlaybackService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
-        // Hệ thống giết service: dừng nhạc luôn (best-effort).
-        media.stop()
+        // Hệ thống giết service: dừng nhạc luôn (best-effort) — NHƯNG chỉ
+        // khi phiên phát service này đang phục vụ vẫn là phiên hiện tại.
+        // Một onDestroy chạy muộn (vd sau khi đã phát bài mới) có
+        // servingGeneration cũ hơn generation hiện tại thì bị bỏ qua,
+        // để không tắt oan bài mới đang chuẩn bị.
+        media.stopIfGeneration(servingGeneration)
         super.onDestroy()
     }
 

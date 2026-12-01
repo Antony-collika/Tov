@@ -107,6 +107,24 @@ class MediaPlayback(private val appContext: Context) {
     private var generation = 0
 
     /**
+     * Số phiên phát hiện tại. Chỉ đọc trên luồng chính (generation chỉ đổi
+     * trên luồng chính). Service dùng số này làm token để biết cú dừng của
+     * nó có còn thuộc về phiên nó đang phục vụ không (xem stopIfGeneration).
+     */
+    val currentGeneration: Int get() = generation
+
+    /**
+     * Dừng nhạc CHỈ khi phiên phát hiện tại vẫn là [expectedGeneration].
+     * Dùng cho onDestroy của service: một service cũ (hoặc bị hệ thống
+     * giết) gọi dừng muộn thì không được giết bài mới đã bắt đầu từ sau
+     * đó — lúc đó generation đã đổi và lệnh dừng này bị bỏ qua. Lệnh dừng
+     * tường minh của user (stop()) không đi qua đây nên không bị chặn.
+     */
+    fun stopIfGeneration(expectedGeneration: Int) = scope.launch {
+        if (generation == expectedGeneration) stopInternal()
+    }
+
+    /**
      * Phát một batch mới, thay hàng đợi cũ. Trả về thời lượng (ms) của bài đầu.
      * Ném [MediaPlayException] khi không mở được bài đầu.
      */
