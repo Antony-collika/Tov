@@ -1,5 +1,7 @@
 package com.example.byokchat.chat
 
+import com.example.byokchat.media.StartFailure
+
 /**
  * Mọi chuỗi chữ mà app tự viết để gửi cho AI đều nằm ở đây, để màn
  * "Preview request" (Đợt B) hiện đúng thứ app gửi đi.
@@ -84,8 +86,26 @@ object ModelFacingText {
     /** Tool phát nhạc: không xin được audio focus (âm thanh đang bận). */
     fun mediaFocusBusy(): String = "Không phát được nhạc lúc này vì âm thanh đang bận."
 
-    /** Tool phát nhạc: không mở được file nhạc. */
-    fun mediaPlayFailed(name: String): String = "Không phát được file '$name'."
+    /**
+     * Tool phát nhạc: không mở được file nhạc — LUÔN kèm lý do cụ thể.
+     * Câu này AI đọc trực tiếp, nên phải đủ thông tin để AI quyết định
+     * nên gọi lại hay báo lại, và giải thích lại cho user bằng lời dễ
+     * hiểu. Không bao giờ trả câu chung chung không có lý do.
+     */
+    fun mediaPlayFailed(name: String, reason: StartFailure): String =
+        "Không phát được file '$name' vì ${mediaFailureReason(reason)}."
+
+    /** Lý do cụ thể khiến một bài không mở/phát được, viết cho AI đọc. */
+    fun mediaFailureReason(reason: StartFailure): String = when (reason) {
+        StartFailure.PrepareTimeout -> "hết thời gian chờ mở file (20 giây)"
+        StartFailure.StoppedDuringPrepare -> "bài bị dừng giữa chừng khi đang mở file"
+        is StartFailure.PlayerError -> "trình phát báo lỗi (what=${reason.what}, extra=${reason.extra})"
+        is StartFailure.OpenFailed -> {
+            val detail = reason.exception.message?.takeIf { it.isNotBlank() }
+            "không mở được file (${reason.exception.javaClass.simpleName}${if (detail != null) ": $detail" else ""})"
+        }
+        StartFailure.Unknown -> "không rõ lý do"
+    }
 
     /** Tool phát nhạc local: không có đường dẫn nào. */
     const val MEDIA_NEED_PATHS = "Cần ít nhất một đường dẫn file nhạc."

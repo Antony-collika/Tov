@@ -31,6 +31,32 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** Lỗi mở/phát file nhạc — câu báo đã viết sẵn cho AI (xem kế hoạch Đợt 1). */
 class MediaPlayException(message: String) : Exception(message)
 
+/**
+ * Lý do cụ thể khiến một bài không mở/phát được. startTrack trả về lý do
+ * này thay vì false trơn, để câu trả về cho AI nói rõ lý do (AI đọc rồi
+ * quyết định nên gọi lại hay báo lại, và giải thích lại cho user) thay vì
+ * câu chung chung "Không phát được file" khiến AI chỉ biết gọi lại mù.
+ */
+sealed interface StartFailure {
+    /** Mở file quá 20 giây vẫn chưa xong. */
+    data object PrepareTimeout : StartFailure
+
+    /** Bị dừng giữa chừng khi đang mở file (phiên phát cũ dừng muộn / user dừng). */
+    data object StoppedDuringPrepare : StartFailure
+
+    /** Trình phát báo lỗi khi đang mở file. */
+    data class PlayerError(val what: Int, val extra: Int) : StartFailure
+
+    /** setDataSource / prepare ném exception. */
+    data class OpenFailed(val exception: Exception) : StartFailure
+
+    /**
+     * Không rõ lý do. Chỉ dùng làm dự phòng khi MediaPlayException không
+     * mang message (play() luôn ném kèm lý do nên thực tế không tới đây).
+     */
+    data object Unknown : StartFailure
+}
+
 /** Trạng thái phát nhạc — một nguồn duy nhất cho tool, service và UI. */
 data class MediaState(
     val queue: List<QueueTrack> = emptyList(),
@@ -142,12 +168,17 @@ class MediaPlayback(private val appContext: Context) {
                     // nhạc thật sự hết (stopInternal).
                     stopTrackInternal()
                     if (!requestFocus()) {
+                        // Không xin được focus thì không phát gì cả: tắt
+                        // hẳn service (không để service chạy mồ côi trong
+                        // khi hàng đợi đã rỗng).
+                        stopInternal()
                         throw MediaPlayException(ModelFacingText.mediaFocusBusy())
                     }
                     _state.value = MediaState(queue = tracks, index = 0)
-                    if (!startTrack(0)) {
+                    val failure = startTrack(0)
+                    if (failure != null) {
                         stopInternal()
-                        throw MediaPlayException(ModelFacingText.mediaPlayFailed(tracks[0].name))
+                        throw MediaPlayException(ModelFacingText.mediaPlayFailed(tracks[0].name, failure))
                     }
                     startService()
                     _state.value.durationMs
@@ -186,14 +217,26 @@ class MediaPlayback(private val appContext: Context) {
     fun stop() = scope.launch { stopInternal() }
 
     /**
-     * Mở và phát bài ở vị trí [index]. Trả về false khi mở lỗi (để bên gọi
-     * thử bài khác hoặc dừng). Chỉ gọi trên luồng chính.
+     * Mở và phát bài ở vị trí [index]. Trả về null khi mở được, hoặc lý do
+     * lỗi cụ thể ([StartFailure]) khi không mở được — để bên gọi thử bài
+     * khác (advanceFrom/backFrom) hoặc báo rõ lý do cho AI (play). Chỉ gọi
+     * trên luồng chính.
      */
-    private suspend fun startTrack(index: Int): Boolean {
+    private suspend fun startTrack(index: Int): StartFailure? {
         releasePlayer()
-        val track = _state.value.queue.getOrNull(index) ?: return false
+        val track = _state.value.queue.getOrNull(index)
+            ?: return StartFailure.OpenFailed(IllegalStateException("No track at index $index"))
         val gen = generation
         val player = MediaPlayer()
+        // Lỗi của player khi đang prepare: ghi lại mã lỗi và đánh thức
+        // prepared ngay (fail fast) thay vì chờ hết 20 giây timeout rồi mới
+        // báo timeout — nếu không, lỗi player thật sẽ luôn bị báo nhầm
+        // thành timeout. Callback chạy trên luồng chính như startTrack nên
+        // không đua với biến này.
+        var playerError: Pair<Int, Int>? = null
+        // Khai báo trước listener: OnErrorListener hoàn thành prepared
+        // ngay khi lỗi (xem trên), nên prepared phải tồn tại trước đó.
+        val prepared = CompletableDeferred<Boolean>()
         return try {
             player.setAudioAttributes(
                 AudioAttributes.Builder()
@@ -205,6 +248,8 @@ class MediaPlayback(private val appContext: Context) {
             player.setOnCompletionListener { scope.launch { onTrackCompleted() } }
             player.setOnErrorListener { _, what, extra ->
                 Log.w("Tov", "MediaPlayer error what=$what extra=$extra track=${track.displayPath}")
+                playerError = what to extra
+                if (!prepared.isCompleted) prepared.complete(false)
                 scope.launch { stopInternal() }
                 true
             }
@@ -223,21 +268,35 @@ class MediaPlayback(private val appContext: Context) {
             // Opening a stream can take seconds on a slow network; a local
             // file prepares instantly, so it never shows the spinner.
             if (track.uri.startsWith("http")) setBuffering(true)
-            val prepared = CompletableDeferred<Boolean>()
             player.setOnPreparedListener { if (!prepared.isCompleted) prepared.complete(true) }
             player.prepareAsync()
-            val ok = withTimeoutOrNull(PREPARE_TIMEOUT_MS) { prepared.await() } ?: false
-            if (!ok || gen != generation) {
+            val ok = withTimeoutOrNull(PREPARE_TIMEOUT_MS) { prepared.await() }
+            // Thứ tự kiểm tra quan trọng: lỗi player được ưu tiên trước
+            // timeout và generation — vì OnErrorListener cũng kích hoạt
+            // stopInternal (tăng generation), nên kiểm tra generation
+            // trước sẽ báo nhầm lỗi player thành "bị dừng giữa chừng".
+            if (playerError != null) {
+                val (what, extra) = playerError!!
                 setBuffering(false)
                 runCatching { player.release() }
-                return false
+                return StartFailure.PlayerError(what, extra)
+            }
+            if (ok != true) {
+                setBuffering(false)
+                runCatching { player.release() }
+                return StartFailure.PrepareTimeout
+            }
+            if (gen != generation) {
+                setBuffering(false)
+                runCatching { player.release() }
+                return StartFailure.StoppedDuringPrepare
             }
             this.player = player
             player.setVolume(if (ducked) DUCK_VOLUME else 1f, if (ducked) DUCK_VOLUME else 1f)
             _state.update { it.copy(index = index, positionMs = 0, durationMs = player.duration, playing = true, buffering = false) }
             player.start()
             startTicker()
-            true
+            null
         } catch (e: CancellationException) {
             if (this.player === player) this.player = null
             runCatching { player.release() }
@@ -246,7 +305,7 @@ class MediaPlayback(private val appContext: Context) {
             Log.w("Tov", "Could not play ${track.displayPath}: ${e.message}")
             if (this.player === player) this.player = null
             runCatching { player.release() }
-            false
+            StartFailure.OpenFailed(e)
         }
     }
 
@@ -259,7 +318,7 @@ class MediaPlayback(private val appContext: Context) {
     private suspend fun advanceFrom(fromIndex: Int) {
         var i = fromIndex + 1
         while (i < _state.value.queue.size) {
-            if (startTrack(i)) return
+            if (startTrack(i) == null) return
             i++
         }
         stopInternal()
@@ -269,7 +328,7 @@ class MediaPlayback(private val appContext: Context) {
     private suspend fun backFrom(fromIndex: Int) {
         var i = fromIndex - 1
         while (i >= 0) {
-            if (startTrack(i)) return
+            if (startTrack(i) == null) return
             i--
         }
         stopInternal()
