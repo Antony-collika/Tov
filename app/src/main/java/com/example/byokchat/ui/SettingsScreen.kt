@@ -1,6 +1,7 @@
 package com.example.byokchat.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -31,21 +33,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.byokchat.R
 import com.example.byokchat.container
+import com.example.byokchat.data.ThemeMode
 import com.example.byokchat.tools.ToolMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.example.byokchat.ui.theme.TovColors
-
-// Colours hardcoded from the Settings mockup (04-settings.png) for now —
-// the theme system comes in a later stage, do not build it here.
-private val SettingsBadgeBackground = TovColors.BadgeBackground
-private val SettingsBadgeText = TovColors.BadgeText
+import com.example.byokchat.ui.theme.tovExtraColors
 
 /**
  * Settings (UI round 27/11/2026, per dac-ta-settings.md): grouped cards —
@@ -72,6 +75,8 @@ fun SettingsScreen(
     val container = context.container
     val settings = container.settings
     val theme by settings.themeMode.collectAsState()
+    val isOcean = theme == ThemeMode.OCEAN
+    val surface = MaterialTheme.colorScheme.surface
     val providers by settings.providers.collectAsState()
     val searchProvider by settings.searchProvider.collectAsState()
     val searchKey by settings.searchApiKey.collectAsState()
@@ -92,9 +97,33 @@ fun SettingsScreen(
     @Suppress("UNUSED_VARIABLE") val touchToolPrefs = toolPrefs.size
     val enabledToolCount = container.registry.all.count { container.registry.mode(it) != ToolMode.OFF }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
-        topBar = {
+    // Ocean: the wave band is a fixed backdrop behind the top area (spec
+    // §4). A vertical scrim fades the band's lower half into the flat
+    // surface below, so the edge is seamless. The Scaffold and the
+    // content column go transparent so the band shows through; the outer
+    // Box keeps the surface behind everything. Light/Dark are identical
+    // to before (no band, opaque surface everywhere).
+    Box(Modifier.fillMaxSize().background(surface)) {
+        if (isOcean) {
+            Image(
+                painter = painterResource(R.drawable.band_ocean),
+                contentDescription = null,
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
+                contentScale = ContentScale.FillWidth,
+            )
+            Box(
+                Modifier.fillMaxWidth().height(200.dp).align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            0.55f to Color.Transparent,
+                            1f to surface,
+                        ),
+                    ),
+            )
+        }
+        Scaffold(
+            containerColor = if (isOcean) Color.Transparent else surface,
+            topBar = {
             // Status-bar inset: the title row must not sit tight against
             // the phone status bar (on-device check 27/11/2026).
             Column(Modifier.statusBarsPadding()) {
@@ -123,7 +152,7 @@ fun SettingsScreen(
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).padding(padding)
+            Modifier.fillMaxSize().background(if (isOcean) Color.Transparent else surface).padding(padding)
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
@@ -192,6 +221,7 @@ fun SettingsScreen(
             )
         }
     }
+    }
 }
 
 /** A Settings group title: 13sp bold, in the theme accent colour, 18dp above, 8dp below. */
@@ -211,7 +241,8 @@ private fun SettingsSectionTitle(text: String) {
  * One Settings card, per the mockup: 1dp #E6E4EA border, 16dp corners,
  * 14dp vertical / 16dp left inner padding, 10dp below; title 16sp bold
  * on one line, summary 13sp #6B7280 / 1.3 line height, 2dp below the
- * title, optional green badge right after the title.
+ * title, optional badge right after the title (green in Light/Dark,
+ * blue in Ocean — from the theme's extra tokens, never hardcoded).
  *
  * The chevron lives in its own fixed 32dp zone at the card's right edge,
  * vertically centred across the full card height. The text column
@@ -221,6 +252,7 @@ private fun SettingsSectionTitle(text: String) {
  */
 @Composable
 private fun SettingsCard(title: String, summary: String, badge: String? = null, onClick: () -> Unit) {
+    val extras = tovExtraColors()
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
@@ -248,9 +280,9 @@ private fun SettingsCard(title: String, summary: String, badge: String? = null, 
                             badge,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = SettingsBadgeText,
+                            color = extras.settingsBadgeText,
                             maxLines = 1,
-                            modifier = Modifier.background(SettingsBadgeBackground, TovShapes.button)
+                            modifier = Modifier.background(extras.settingsBadgeBackground, TovShapes.button)
                                 .padding(horizontal = 9.dp, vertical = 3.dp),
                         )
                     }
