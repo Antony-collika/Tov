@@ -1,39 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="360dp" android:height="640dp"
-    android:viewportWidth="360" android:viewportHeight="640">
-    <!-- Round 2 (02/12/2026): a FULL scene at the top like the Settings
-         sample — glow disc, small sun, low wide mountains, wide sea and a
-         SMALL sailboat, fully inside the safe area (Crop cuts the sides on
-         tall phones, so nothing important sits near the edges). The old
-         band had only waves plus one big boat at the top-right corner,
-         which was cut off and looked like a floating scrap. Paler waves
-         below, same palette as chat_ocean. -->
-    <path android:fillColor="#EAF1FE"
-        android:pathData="M185,140 m-100,0 a100,100 0 1,0 200,0 a100,100 0 1,0 -200,0" />
-    <path android:fillColor="#F2C163"
-        android:pathData="M258,95 m-15,0 a15,15 0 1,0 30,0 a15,15 0 1,0 -30,0" />
-    <path android:fillColor="#90AFE5"
-        android:pathData="M-10,220 C25,198 50,182 82,180 C114,178 142,198 170,220 Z" />
-    <path android:fillColor="#A9BEEF"
-        android:pathData="M190,220 C218,196 248,176 280,174 C312,172 340,194 370,220 Z" />
-    <path android:fillColor="#97B8EE"
-        android:pathData="M-10,214 C40,208 80,222 130,216 C180,210 230,222 280,214 C320,208 350,214 370,214 L370,280 L-10,280 Z" />
-    <path android:fillColor="#B4CBF3"
-        android:pathData="M-10,244 C50,236 100,250 160,242 C220,234 280,250 370,240 L370,280 L-10,280 Z" />
-    <path android:fillColor="#0A3E63" android:pathData="M227,240 L263,240 L257,252 L233,252 Z" />
-    <path android:fillColor="#0A3E63" android:pathData="M244,206 L246.5,206 L246.5,242 L244,242 Z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M242,208 L242,238 L226,238 Z" />
-    <path android:fillColor="#7FA8D8" android:pathData="M248,208 L248,238 L264,238 Z" />
-    <path android:fillColor="#00000000" android:strokeColor="#6B8FC7" android:strokeWidth="2"
-        android:pathData="M60,70 q6,-6 12,0 q6,-6 12,0" />
-    <path android:fillColor="#00000000" android:strokeColor="#6B8FC7" android:strokeWidth="2"
-        android:pathData="M300,64 q5,-5 10,0 q5,-5 10,0" />
-    <path android:fillColor="#EDF2FE"
-        android:pathData="M-10,300 C60,282 120,316 180,298 C240,280 300,312 370,294 L370,640 L-10,640 Z" />
-    <path android:fillColor="#E4EDFB"
-        android:pathData="M-10,390 C50,368 110,404 170,384 C230,364 300,398 370,378 L370,640 L-10,640 Z" />
-    <path android:fillColor="#DCE8F8"
-        android:pathData="M-10,480 C60,456 120,492 180,472 C240,452 300,486 370,466 L370,640 L-10,640 Z" />
-    <path android:fillColor="#C9D9F1"
-        android:pathData="M-10,565 C50,542 110,576 170,556 C230,536 300,570 370,550 L370,640 L-10,640 Z" />
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="400dp" android:height="800dp"
+    android:viewportWidth="400" android:viewportHeight="800">
+
+    <path android:pathData="M0,0H400V800H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="400" android:endY="800">
+                <item android:offset="0" android:color="#EEF6FF" />
+                <item android:offset="0.5" android:color="#DCEEFF" />
+                <item android:offset="1" android:color="#D0E7FC" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Sweeping sky and distant ocean behind the toolbar. -->
+    <path android:pathData="M0,134C97,158 148,100 213,78C265,61 286,22 333,0H400V203H0Z" android:fillColor="#D4E8FF" />
+    <path android:pathData="M0,172C69,150 115,172 168,139C218,108 240,107 282,67C311,40 342,24 400,17V218H0Z" android:fillColor="#C4E0FC" android:fillAlpha="0.8" />
+    <path android:pathData="M0,190C54,173 94,143 132,157C161,167 180,184 211,171C249,153 275,140 305,154C342,171 371,158 400,150V233H0Z" android:fillColor="#A5D0F5" />
+    <path android:pathData="M0,212C63,201 105,171 150,185C202,202 234,194 271,180C321,161 356,199 400,183V250H0Z" android:fillColor="#83BDEA" />
+    <path android:pathData="M0,227C60,204 101,231 156,217C209,203 256,209 299,222C343,235 369,220 400,212V286H0Z" android:fillColor="#B8DDF9" />
+    <path android:pathData="M0,253C79,226 141,262 211,241C285,218 341,252 400,236V329C319,311 261,331 196,320C122,308 62,335 0,310Z" android:fillColor="#D8EBFD" />
+    <!-- Small sailboat in the upper-right sky. -->
+    <path
+        android:pathData="M 285.34 174.3 C 285.34 172.55 300.18 171.14 318.5 171.14 C 336.82 171.14 351.66 172.55 351.66 174.3 C 351.66 176.04 336.82 177.45 318.5 177.45 C 300.18 177.45 285.34 176.04 285.34 174.3 Z"
+        android:fillColor="#3D6E9E"
+        android:fillAlpha="0.09" />
+<path
+        android:pathData="M 296.82 173.15 C 296.82 171.72 306.52 170.56 318.5 170.56 C 330.48 170.56 340.18 171.72 340.18 173.15 C 340.18 174.58 330.48 175.73 318.5 175.73 C 306.52 175.73 296.82 174.58 296.82 173.15 Z"
+        android:fillColor="#3D6E9E"
+        android:fillAlpha="0.18" />
+<path
+        android:pathData="M 298.73 163.39 L 338.27 163.39 C 334.44 169.13 328.7 171.43 321.69 172 L 314.04 172 C 307.66 171.43 302.56 167.98 298.73 163.39 Z"
+        android:fillColor="#3D6E9E" />
+<path
+        android:pathData="M 317.86 109.43 L 317.86 163.39"
+        android:fillColor="#00000000"
+        android:strokeColor="#3D6E9E"
+        android:strokeWidth="1.26"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+<path
+        android:pathData="M 320.41 111.73 C 322.96 128.95 328.07 148.47 339.55 162.24 L 320.41 162.24 Z"
+        android:fillColor="#6EB1E5" />
+<path
+        android:pathData="M 315.31 119.77 C 314.04 133.54 308.93 150.76 300 162.24 L 315.31 162.24 Z"
+        android:fillColor="#3889C9" />
+    <path android:pathData="M214,137Q219,133 224,138Q229,133 234,135M246,111Q251,107 256,112Q261,107 266,109M268,91Q273,87 278,92Q283,87 288,89" android:fillColor="#00000000" android:strokeColor="#649AC8" android:strokeWidth="1.5" android:strokeLineCap="round" />
+    <!-- Broad, low-contrast bands remain visible between settings cards. -->
+    <path android:pathData="M0,397C72,432 119,397 190,416C273,437 334,373 400,395V496C330,471 265,508 192,482C118,456 66,491 0,466Z" android:fillColor="#B8D9F8" android:fillAlpha="0.65" />
+    <path android:pathData="M0,471C90,513 143,462 214,476C289,490 340,463 400,451V524C327,513 284,544 210,529C132,513 62,542 0,524Z" android:fillColor="#EDF6FF" android:fillAlpha="0.7" />
+    <path android:pathData="M0,603C71,578 142,633 218,602C290,574 338,577 400,550V658C334,635 270,674 191,647C114,621 57,662 0,647Z" android:fillColor="#A6CFF3" android:fillAlpha="0.7" />
+    <path android:pathData="M0,664C77,633 136,681 210,655C294,626 342,650 400,611V700C331,735 276,689 200,714C124,739 64,705 0,729Z" android:fillColor="#C2E0FA" />
+    <path android:pathData="M0,727C74,695 145,748 230,716C309,685 357,707 400,676V800H0Z" android:fillColor="#8EC2ED" android:fillAlpha="0.65" />
+    <path android:pathData="M0,771C95,743 161,784 243,755C303,734 356,752 400,734V800H0Z" android:fillColor="#D9EDFC" />
 </vector>

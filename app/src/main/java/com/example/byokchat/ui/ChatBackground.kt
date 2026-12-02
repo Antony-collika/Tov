@@ -5,18 +5,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.dp
 import com.example.byokchat.R
 import com.example.byokchat.container
 import com.example.byokchat.data.ThemeMode
@@ -29,11 +25,14 @@ import com.example.byokchat.data.ThemeMode
  * The waves are the static base: the same in the empty and the
  * conversation states, never swapped. The Welcome art (sailboat /
  * mountains / sea) is PART of this background — not a separate layer
- * in the content (D29, Duy 02/12/2026): it sits at the top of the
- * background, and it fades in/out smoothly (Crossfade) when the chat
- * goes from empty to having messages, so there is no abrupt swap, no
- * jerk and no ghost. The greeting text sits below it (the content
- * reserves the same 280dp — see ChatScreen).
+ * in the content (D29, Duy 02/12/2026): it is a FULL-SCREEN scene
+ * (Duy 02/12/2026 — the AI sets draw Welcome full-screen, so the code
+ * draws it full-screen too instead of a 280dp strip), and it fades
+ * in/out smoothly (Crossfade) when the chat goes from empty to having
+ * messages, so there is no abrupt swap, no jerk and no ghost. The
+ * greeting text sits below the scene (see ChatScreen — a spacer of
+ * ~55% of the content height, so it clears the scene's bottom edge on
+ * any screen height).
  *
  * `isEmpty` must already mean "truly empty" (messages loaded AND the
  * list empty) — the caller passes `visible.isEmpty() && messagesLoaded`,
@@ -54,14 +53,14 @@ fun ChatBackground(theme: ThemeMode, isEmpty: Boolean, modifier: Modifier = Modi
         Crossfade(
             targetState = isEmpty,
             label = "welcomeArt",
-            modifier = Modifier.fillMaxWidth().height(280.dp).align(Alignment.TopCenter),
+            modifier = Modifier.fillMaxSize(),
         ) { empty ->
             if (empty) {
                 Image(
                     painter = painterResource(R.drawable.welcome_ocean),
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.FillWidth,
+                    contentScale = ContentScale.Crop,
                 )
             }
         }

@@ -607,11 +607,11 @@ fun ChatScreen(
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 // Empty chat (spec §3, D16, D29): the Welcome art is part
-                // of the background now (top, 280dp — see ChatBackground),
-                // and the greeting sits BELOW it — never centred on top of
-                // the art. The waves background lives behind the whole
-                // Scaffold (see above), so it is the same in the empty and
-                // the conversation states.
+                // of the background now (full-screen scene — see
+                // ChatBackground), and the greeting sits BELOW it — never
+                // centred on top of the art. The waves background lives
+                // behind the whole Scaffold (see above), so it is the
+                // same in the empty and the conversation states.
                 // Round 2 (02/12/2026): only show the empty state once
                 // messages have actually loaded — before that an existing
                 // chat still looks empty and the Welcome art would flash.
@@ -621,11 +621,13 @@ fun ChatScreen(
                             Modifier.fillMaxSize(),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            // D29: the Welcome art lives in the background
-                            // now (top, 280dp). This spacer reserves the
-                            // same height below the top bar, so the greeting
-                            // sits below the art, exactly as before.
-                            Spacer(Modifier.height(280.dp - padding.calculateTopPadding()))
+                            // D29 + full-screen Welcome (02/12/2026): the
+                            // Welcome art is a full-screen scene in the
+                            // background now. This spacer reserves ~55% of
+                            // the content height, so the greeting sits
+                            // below the scene's bottom edge (~49% of the
+                            // screen) on any screen height.
+                            Spacer(Modifier.fillMaxHeight(0.55f))
                             ChatEmptyState(
                                 noProvider = providers.isEmpty(),
                                 noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
