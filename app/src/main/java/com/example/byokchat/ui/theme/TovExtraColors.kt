@@ -27,10 +27,20 @@ data class TovExtraColors(
     val membersBackgroundEnd: Color,
     /** Primary text on the Members background. */
     val membersOnBackground: Color,
+    /** Secondary text on the Members background. */
+    val membersOnBackgroundSecondary: Color,
+    /** Dividers on the Members background. */
+    val membersDivider: Color,
+    /** Progress-track background on the Members background. */
+    val membersTrack: Color,
     /** Active tab + Invite on the Members background. */
     val membersAccent: Color,
     /** Session card + Token budget card on the Members screen. */
     val membersCardBackground: Color,
+    /** Dividers inside the Members cards. */
+    val membersCardDivider: Color,
+    /** Progress-track background inside the Token budget card. */
+    val membersCardTrack: Color,
     /** Settings badges ("9 configured", "64 enabled"). */
     val settingsBadgeBackground: Color,
     val settingsBadgeText: Color,
@@ -42,8 +52,13 @@ val TovLightExtraColors = TovExtraColors(
     membersBackgroundStart = Color(0xFFFFFFFF),
     membersBackgroundEnd = Color(0xFFFFFFFF),
     membersOnBackground = Color(0xFF1F2225),
+    membersOnBackgroundSecondary = Color(0xFF5B6470),
+    membersDivider = Color(0xFFE6E6E6),
+    membersTrack = Color(0xFFE8E8E8),
     membersAccent = Color(0xFF3D5A73),
     membersCardBackground = Color(0xFFFFFFFF),
+    membersCardDivider = Color(0xFFE6E6E6),
+    membersCardTrack = Color(0xFFE8E8E8),
     settingsBadgeBackground = Color(0xFFE6F4EA),
     settingsBadgeText = Color(0xFF137333),
 )
@@ -54,8 +69,13 @@ val TovDarkExtraColors = TovExtraColors(
     membersBackgroundStart = Color(0xFF17191C),
     membersBackgroundEnd = Color(0xFF17191C),
     membersOnBackground = Color(0xFFF0F1F2),
+    membersOnBackgroundSecondary = Color(0xFFA7AEB6),
+    membersDivider = Color(0xFF2C3138),
+    membersTrack = Color(0xFF33373D),
     membersAccent = Color(0xFF8FB3CC),
     membersCardBackground = Color(0xFF212428),
+    membersCardDivider = Color(0xFF2C3138),
+    membersCardTrack = Color(0xFF33373D),
     settingsBadgeBackground = Color(0xFFE6F4EA),
     settingsBadgeText = Color(0xFF137333),
 )
@@ -66,8 +86,13 @@ val TovOceanExtraColors = TovExtraColors(
     membersBackgroundStart = Color(0xFF0D3F64),
     membersBackgroundEnd = Color(0xFF16324A),
     membersOnBackground = Color(0xFFFFFFFF),
+    membersOnBackgroundSecondary = Color(0xB3FFFFFF),
+    membersDivider = Color(0x40FFFFFF),
+    membersTrack = Color(0x26FFFFFF),
     membersAccent = Color(0xFFAFC9EA),
     membersCardBackground = Color(0xFFE7EFFA),
+    membersCardDivider = Color(0xFFC9D6E4),
+    membersCardTrack = Color(0xFFC9D6E4),
     settingsBadgeBackground = Color(0xFFDCE8F7),
     settingsBadgeText = Color(0xFF3160A8),
 )

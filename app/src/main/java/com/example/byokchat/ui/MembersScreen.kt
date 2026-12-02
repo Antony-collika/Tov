@@ -51,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -61,6 +62,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.byokchat.container
+import com.example.byokchat.ui.theme.membersBackgroundBrush
+import com.example.byokchat.ui.theme.tovExtraColors
 import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -86,6 +89,10 @@ private enum class MemberTab { Available, Working }
  * not a sub-agent, so it has no agent-settings screen; 28/11/2026, Duy:
  * tapping Main's row used to open agent-settings/main and show
  * "Unknown agent 'main'.").
+ *
+ * Ocean theme: this is the one dark screen — navy gradient background
+ * with pale-blue cards, per the Ocean Members sample (Duy 02/12/2026).
+ * Page text/dividers/tracks/accent come from the theme's extra tokens.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,14 +123,20 @@ fun MembersScreen(
     val availableMembers = members.filter { it.status != MemberStatus.WORKING }
     val visibleMembers = if (selectedTab == MemberTab.Available) availableMembers else workingMembers
     val anyWorking = workingMembers.isNotEmpty()
+    // Ocean is the one dark screen (navy gradient, per its sample — Duy
+    // 02/12/2026): page text, dividers, tracks and the accent come from
+    // the theme's extra tokens. Light/Dark values equal the scheme roles
+    // used before, so those themes are pixel-identical.
+    val extras = tovExtraColors()
 
+    Box(Modifier.fillMaxSize().background(membersBackgroundBrush())) {
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = Color.Transparent,
         topBar = {
             Column {
                 TopAppBar(
                     title = {
-                        Text("Members", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                        Text("Members", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = extras.membersOnBackground)
                     },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
@@ -136,6 +149,7 @@ fun MembersScreen(
                         // TextButton keeps the standard 48dp touch target.
                         TextButton(
                             onClick = onAddAgent,
+                            colors = ButtonDefaults.textButtonColors(contentColor = extras.membersAccent),
                             modifier = Modifier.padding(end = 12.dp),
                         ) {
                             Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -143,9 +157,13 @@ fun MembersScreen(
                             Text("Invite", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        navigationIconContentColor = extras.membersOnBackground,
+                        actionIconContentColor = extras.membersOnBackground,
+                    ),
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
+                HorizontalDivider(color = extras.membersDivider, thickness = 1.dp)
             }
         },
     ) { padding ->
@@ -167,7 +185,7 @@ fun MembersScreen(
                     HorizontalDivider(
                         Modifier.align(Alignment.BottomCenter),
                         thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
+                        color = extras.membersDivider,
                     )
                     Row(verticalAlignment = Alignment.Bottom) {
                         MemberTabItem(
@@ -207,7 +225,7 @@ fun MembersScreen(
                         onStop = { if (member.id == "main") vm.stop() else vm.stopSub(member.id) },
                     )
                     Spacer(Modifier.height(4.dp))
-                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    HorizontalDivider(thickness = 1.dp, color = extras.membersDivider)
                 }
             }
             sessionInfo?.let { info ->
@@ -215,6 +233,7 @@ fun MembersScreen(
                 item { TokenBudgetCard(info = info) }
             }
         }
+    }
     }
 }
 
@@ -227,14 +246,16 @@ fun MembersScreen(
  */
 @Composable
 private fun MemberTabItem(title: String, selected: Boolean, onClick: () -> Unit) {
-    // Hoisted out of drawBehind: MaterialTheme is @Composable, the draw
-    // scope is not, so the colour must be read here first.
-    val primary = MaterialTheme.colorScheme.primary
+    // Hoisted out of drawBehind: MaterialTheme/tovExtraColors are
+    // @Composable, the draw scope is not, so the colours must be read
+    // here first.
+    val extras = tovExtraColors()
+    val primary = extras.membersAccent
     Text(
         title,
         fontSize = 16.sp,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        color = if (selected) extras.membersAccent else extras.membersOnBackgroundSecondary,
         modifier = Modifier
             .clickable(onClick = onClick)
             .padding(bottom = 10.dp)
@@ -255,10 +276,14 @@ private fun MemberTabItem(title: String, selected: Boolean, onClick: () -> Unit)
 
 @Composable
 private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorking: Boolean) {
+    // Card text keeps the scheme roles (dark navy on the pale Ocean
+    // card, same as on the white Light card); only the card surface,
+    // border and internal dividers come from the Members tokens.
+    val extras = tovExtraColors()
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = extras.membersCardBackground,
         shape = TovShapes.large,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = androidx.compose.foundation.BorderStroke(1.dp, extras.membersCardDivider),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(16.dp)) {
@@ -305,20 +330,20 @@ private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorki
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
-            HorizontalDivider(Modifier.padding(vertical = 12.dp), thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(Modifier.padding(vertical = 12.dp), thickness = 1.dp, color = extras.membersCardDivider)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SessionStat(
                     value = "${info.messageCount}",
                     label = "Messages",
                     modifier = Modifier.weight(1f),
                 )
-                Box(Modifier.width(1.dp).height(40.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                Box(Modifier.width(1.dp).height(40.dp).background(extras.membersCardDivider))
                 SessionStat(
                     value = "$memberCount",
                     label = "Members",
                     modifier = Modifier.weight(1f),
                 )
-                Box(Modifier.width(1.dp).height(40.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                Box(Modifier.width(1.dp).height(40.dp).background(extras.membersCardDivider))
                 SessionStat(
                     value = "${sessionTokenPercent(info.sessionTokensUsed, info.sessionTokenBudget)}%",
                     label = "Token budget",
@@ -346,6 +371,9 @@ private fun MemberRow(
     onOpenRequestPanel: () -> Unit,
     onStop: () -> Unit,
 ) {
+    // Row text sits directly on the (dark, in Ocean) page background,
+    // so it reads the Members page tokens, not the scheme roles.
+    val extras = tovExtraColors()
     val tappable = !member.isUser
     Row(
         modifier = Modifier
@@ -363,26 +391,26 @@ private fun MemberRow(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(member.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                Text(member.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = extras.membersOnBackground)
                 if (!member.enabled) {
                     Spacer(Modifier.width(8.dp))
-                    Text("Off", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Off", fontSize = 12.sp, color = extras.membersOnBackgroundSecondary)
                 }
                 if (member.startedAt != null) {
                     Spacer(Modifier.width(8.dp))
                     Text(
                         formatElapsed(now - member.startedAt),
                         fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = extras.membersOnBackgroundSecondary,
                     )
                 }
             }
             if (isWorkingTab) {
                 if (member.currentTask != null) {
-                    Text(member.currentTask, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(member.currentTask, fontSize = 13.5.sp, color = extras.membersOnBackgroundSecondary)
                 }
             } else {
-                Text(member.role, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(member.role, fontSize = 13.5.sp, color = extras.membersOnBackgroundSecondary)
             }
             if (member.roundsUsed != null && member.roundCap != null &&
                 member.tokensUsed != null && member.tokenBudget != null
@@ -390,7 +418,7 @@ private fun MemberRow(
                 Text(
                     "Round ${member.roundsUsed}/${member.roundCap} · Tokens ~${formatGrouped(member.tokensUsed)} / ${formatGrouped(member.tokenBudget)}",
                     fontSize = 13.5.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = extras.membersOnBackground,
                 )
                 Spacer(Modifier.height(4.dp))
                 Box(
@@ -398,7 +426,7 @@ private fun MemberRow(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(TovShapes.extraSmall)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                        .background(extras.membersTrack),
                 ) {
                     Box(
                         Modifier
@@ -498,8 +526,12 @@ private fun CoinsIcon(modifier: Modifier = Modifier) {
 
 @Composable
 private fun TokenBudgetCard(info: SessionInfo) {
+    // Card text keeps the scheme roles (dark navy on the pale Ocean
+    // card); only the card surface and the progress track come from
+    // the Members tokens.
+    val extras = tovExtraColors()
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = extras.membersCardBackground,
         shape = TovShapes.large,
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -541,7 +573,7 @@ private fun TokenBudgetCard(info: SessionInfo) {
                     .fillMaxWidth()
                     .height(8.dp)
                     .clip(TovShapes.extraSmall)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    .background(extras.membersCardTrack),
             ) {
                 val fraction = if (info.sessionTokenBudget > 0) {
                     (info.sessionTokensUsed.toFloat() / info.sessionTokenBudget).coerceIn(0f, 1f)
