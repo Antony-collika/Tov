@@ -261,7 +261,7 @@ fun ToolsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                         val blocked = mode != ToolMode.OFF && !registry.isAvailable(t)
                         Surface(
                             onClick = { onOpen(t.uid) },
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, bottom = 10.dp),
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                             shape = TovShapes.large,
                             color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = cardAlpha),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

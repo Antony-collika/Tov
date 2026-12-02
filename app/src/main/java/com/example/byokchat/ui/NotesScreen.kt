@@ -51,7 +51,7 @@ fun NotesScreen(onBack: () -> Unit) {
                 if (todos.isEmpty()) item { Text("No to-dos yet.", modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
                 items(todos, key = { "t_" + it.id }) { t ->
                     Surface(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, bottom = 10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                         shape = TovShapes.large,
                         color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = cardAlpha),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -74,7 +74,7 @@ fun NotesScreen(onBack: () -> Unit) {
                 items(notes, key = { "n_" + it.id }) { n ->
                     Surface(
                         onClick = { openNote = n },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, bottom = 10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                         shape = TovShapes.large,
                         color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = cardAlpha),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

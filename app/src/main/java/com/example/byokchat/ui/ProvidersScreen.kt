@@ -104,7 +104,7 @@ fun ProvidersScreen(onBack: () -> Unit, onAdd: (ProviderType) -> Unit, onEdit: (
                     items(providers, key = { it.id }) { p: ProviderConfig ->
                         Surface(
                             onClick = { onEdit(p.id) },
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, bottom = 10.dp),
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                             shape = TovShapes.large,
                             color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = cardAlpha),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
