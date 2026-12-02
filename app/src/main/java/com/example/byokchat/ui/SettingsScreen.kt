@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.byokchat.R
@@ -128,7 +129,7 @@ fun SettingsScreen(
             // the phone status bar (on-device check 27/11/2026).
             Column(Modifier.statusBarsPadding()) {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                    Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
@@ -153,10 +154,12 @@ fun SettingsScreen(
     ) { padding ->
         Column(
             Modifier.fillMaxSize().background(if (isOcean) Color.Transparent else surface).padding(padding)
-                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
-            SettingsSectionTitle("Connections", isOcean)
+            // Round 2 (D28, Duy 02/12/2026): the first section sits
+            // closer to the title — 8dp above its label instead of 18dp.
+            SettingsSectionTitle("Connections", isOcean, topPadding = 8.dp)
             SettingsCard(
                 title = "AI providers",
                 icon = Icons.Filled.AutoAwesome,
@@ -233,19 +236,23 @@ fun SettingsScreen(
 }
 
 /**
- * A Settings group title: 13sp bold, 18dp above, 8dp below. Ocean
- * (D16): dark navy (onSurface), as in the sample — NOT the bright
+ * A Settings group title: 13sp bold, 16dp above (8dp for the first
+ * group, so the first card sits closer to the title), 6dp below.
+ * Ocean (D16): dark navy (onSurface), as in the sample — NOT the bright
  * primary blue the old code used. Other themes keep primary.
+ * Round 2 (D28, Duy 02/12/2026): the old 18dp above every group made
+ * the gap from the "Settings" title to the first card far larger than
+ * the 8dp the other screens use — tightened for consistency.
  */
 @Composable
-private fun SettingsSectionTitle(text: String, isOcean: Boolean = false) {
+private fun SettingsSectionTitle(text: String, isOcean: Boolean = false, topPadding: Dp = 16.dp) {
     Text(
         text,
         fontSize = 13.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 0.4.sp,
         color = if (isOcean) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp),
+        modifier = Modifier.padding(start = 4.dp, top = topPadding, bottom = 6.dp),
     )
 }
 

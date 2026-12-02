@@ -355,7 +355,10 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                 return@Scaffold
             }
             Column(
-                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+                // Round 2 (D28, Duy 02/12/2026): 8dp at the top, like the
+                // other sub-screens — the first row used to sit flush
+                // against the top bar (0dp).
+                Modifier.fillMaxSize().padding(padding).padding(start = 16.dp, end = 16.dp, top = 8.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 when (card.kind) {
