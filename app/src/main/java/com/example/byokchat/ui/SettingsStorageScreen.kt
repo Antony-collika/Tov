@@ -1,5 +1,6 @@
 package com.example.byokchat.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Column
@@ -19,13 +20,16 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -40,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.container
 import com.example.byokchat.tools.WorkspaceFs
+import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -72,6 +77,7 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val playgroundUris by settings.playgroundUris.collectAsState()
     val sessionStorageUri by settings.sessionStorageUri.collectAsState()
+    val cardAlpha by settings.cardTransparency.collectAsState()
     val accessible by container.fs.accessible.collectAsState()
     val allowedSubfolder by settings.allowedWriteSubfolder.collectAsState()
     var subfolderText by remember { mutableStateOf(allowedSubfolder) }
@@ -100,6 +106,7 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
             containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text("Storage & playground") },
                     navigationIcon = {
                         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
@@ -114,10 +121,19 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
                 // ---------- Select AI playground ----------
                 StorageSectionTitle("Select AI playground")
                 if (playgroundUris.isEmpty()) {
-                    ListItem(
-                        headlineContent = { Text("No folder chosen") },
-                        supportingContent = { Text("File tools are blocked until you add a folder.") },
-                    )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        shape = TovShapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = cardAlpha),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        ListItem(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            headlineContent = { Text("No folder chosen") },
+                            supportingContent = { Text("File tools are blocked until you add a folder.") },
+                        )
+                    }
                 } else {
                     for (entry in accessDetails) {
                         Row(
@@ -173,12 +189,21 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
 
                 // ---------- Session storage ----------
                 StorageSectionTitle("Session storage")
-                ListItem(
-                    headlineContent = { Text(sessionPath ?: "Not chosen") },
-                    supportingContent = {
-                        Text("Where the app saves your data: chats in sessions/, plus notes/, to-dos/ and template/. Separate from the playground where the AI works.")
-                    },
-                )
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    shape = TovShapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = cardAlpha),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    ListItem(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        headlineContent = { Text(sessionPath ?: "Not chosen") },
+                        supportingContent = {
+                            Text("Where the app saves your data: chats in sessions/, plus notes/, to-dos/ and template/. Separate from the playground where the AI works.")
+                        },
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = pickSession) { Text(if (sessionStorageUri == null) "Choose folder" else "Change folder") }
                     if (sessionStorageUri != null) {

@@ -1,6 +1,6 @@
 package com.example.byokchat.ui
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,11 +20,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.example.byokchat.container
 import com.example.byokchat.data.ProviderConfig
 import com.example.byokchat.data.ProviderType
+import com.example.byokchat.ui.theme.TovShapes
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -45,6 +49,7 @@ fun ProvidersScreen(onBack: () -> Unit, onAdd: (ProviderType) -> Unit, onEdit: (
     val settings = LocalContext.current.container.settings
     val providers by settings.providers.collectAsState()
     val activeId by settings.activeProviderId.collectAsState()
+    val cardAlpha by settings.cardTransparency.collectAsState()
     var addMenu by remember { mutableStateOf(false) }
 
     SettingsBackground { isOcean ->
@@ -52,6 +57,7 @@ fun ProvidersScreen(onBack: () -> Unit, onAdd: (ProviderType) -> Unit, onEdit: (
             containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text("AI providers") },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
@@ -96,16 +102,25 @@ fun ProvidersScreen(onBack: () -> Unit, onAdd: (ProviderType) -> Unit, onEdit: (
                     }
                 } else {
                     items(providers, key = { it.id }) { p: ProviderConfig ->
-                        ListItem(
-                            modifier = Modifier.fillMaxWidth().clickable { onEdit(p.id) },
-                            headlineContent = { Text(p.name + if (p.id == activeId) "  (default)" else "") },
-                            supportingContent = {
-                                Text(
-                                    p.type.label +
-                                        if (p.apiKey.isBlank() && p.type != ProviderType.CUSTOM) " · missing API key" else ""
-                                )
-                            },
-                        )
+                        Surface(
+                            onClick = { onEdit(p.id) },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, bottom = 10.dp),
+                            shape = TovShapes.large,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = cardAlpha),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            ListItem(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                headlineContent = { Text(p.name + if (p.id == activeId) "  (default)" else "") },
+                                supportingContent = {
+                                    Text(
+                                        p.type.label +
+                                            if (p.apiKey.isBlank() && p.type != ProviderType.CUSTOM) " · missing API key" else ""
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }

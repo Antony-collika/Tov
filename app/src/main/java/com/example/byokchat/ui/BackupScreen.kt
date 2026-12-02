@@ -47,6 +47,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -298,6 +299,7 @@ fun BackupScreen(onBack: () -> Unit, onOpenArchived: () -> Unit) {
             containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text("Backup") },
                     navigationIcon = {
                         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
@@ -669,6 +671,7 @@ fun ArchivedChatsScreen(onBack: () -> Unit, onOpenConversation: (String) -> Unit
             containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text("Archived chat") },
                     navigationIcon = {
                         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }

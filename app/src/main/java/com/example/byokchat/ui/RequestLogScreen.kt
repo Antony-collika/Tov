@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.ui.graphics.Color
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,12 +20,15 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,6 +46,7 @@ import com.example.byokchat.ai.REQUEST_LOG_KIND_NAMING
 import com.example.byokchat.ai.RequestLogEntry
 import com.example.byokchat.ai.toMarkdown
 import com.example.byokchat.container
+import com.example.byokchat.ui.theme.TovShapes
 import com.example.byokchat.util.fmtTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -65,6 +70,7 @@ fun RequestLogScreen(conversationId: String? = null, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val logEnabled by settings.requestLogEnabled.collectAsState()
+    val cardAlpha by settings.cardTransparency.collectAsState()
     var entries by remember { mutableStateOf<List<RequestLogEntry>>(emptyList()) }
     var expandedId by remember { mutableStateOf<Long?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -109,6 +115,7 @@ fun RequestLogScreen(conversationId: String? = null, onBack: () -> Unit) {
             containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text("Log") },
                     navigationIcon = {
                         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
@@ -131,18 +138,27 @@ fun RequestLogScreen(conversationId: String? = null, onBack: () -> Unit) {
             },
         ) { padding ->
             Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)) {
-                ListItem(
-                    headlineContent = { Text("Log") },
-                    supportingContent = {
-                        Text(
-                            if (conversationId == null) "Requests logged before chats had their own log, with the real token counts. Stored only on this device."
-                            else "Requests sent in this chat, with the real token counts. Stored only on this device.",
-                        )
-                    },
-                    trailingContent = {
-                        Switch(checked = logEnabled, onCheckedChange = { settings.setRequestLogEnabled(it) })
-                    },
-                )
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    shape = TovShapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = cardAlpha),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    ListItem(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        headlineContent = { Text("Log") },
+                        supportingContent = {
+                            Text(
+                                if (conversationId == null) "Requests logged before chats had their own log, with the real token counts. Stored only on this device."
+                                else "Requests sent in this chat, with the real token counts. Stored only on this device.",
+                            )
+                        },
+                        trailingContent = {
+                            Switch(checked = logEnabled, onCheckedChange = { settings.setRequestLogEnabled(it) })
+                        },
+                    )
+                }
                 if (!logEnabled) {
                     Text(
                         "Logging is off. Turn it on to record future requests.",

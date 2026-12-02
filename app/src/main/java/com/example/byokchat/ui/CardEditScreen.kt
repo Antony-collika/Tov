@@ -2,6 +2,7 @@ package com.example.byokchat.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -40,10 +42,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -59,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.container
 import com.example.byokchat.ai.MetadataParams
@@ -69,6 +74,7 @@ import com.example.byokchat.data.FreeRole
 import com.example.byokchat.data.HistoryPolicy
 import com.example.byokchat.data.ProviderType
 import com.example.byokchat.tools.SubAgentTools
+import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -338,6 +344,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
             containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text(card?.displayName() ?: "Card") },
                     navigationIcon = {
                         IconButton(onClick = goBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
@@ -406,22 +413,23 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                                 desc = "Sends Gemini's thought signature back with the reply, so the model keeps its train of thought. Tool signatures are always kept.",
                                 checked = keepSignature,
                                 onChange = { keepSignature = it },
+                                bottomPadding = 10.dp,
                             )
-                            MetadataDivider()
                             if (providerType == ProviderType.OPENAI) {
                                 SwitchRow(
                                     title = "Resend saved reasoning",
                                     desc = "Sends the saved reasoning back with the next request. Off: plain turns leave it out, but turns with tool calls still send it — OpenAI requires reasoning with tool results.",
                                     checked = replayReasoning,
                                     onChange = { replayReasoning = it },
+                                    bottomPadding = 10.dp,
                                 )
-                                MetadataDivider()
                             }
                             SwitchRow(
                                 title = "Auto-name new chats",
                                 desc = null,
                                 checked = autoName,
                                 onChange = { autoName = it },
+                                bottomPadding = 10.dp,
                             )
                             if (autoName) {
                                 MetadataDivider()
@@ -717,12 +725,28 @@ private fun PolicyOption(selected: Boolean, title: String, desc: String, onClick
 }
 
 @Composable
-private fun SwitchRow(title: String, desc: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
-    ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = desc?.let { value -> { Text(value) } },
-        trailingContent = { Switch(checked = checked, onCheckedChange = onChange) },
-    )
+private fun SwitchRow(title: String, desc: String?, checked: Boolean, onChange: (Boolean) -> Unit, bottomPadding: Dp = 0.dp) {
+    // Card form (Duy 02/12/2026): the row is a SettingsCard-style card, so
+    // its white ListItem background no longer covers the Ocean scene. The
+    // Switch stays the only control — the card itself is not clickable.
+    // bottomPadding: the Metadata list has no spacing of its own (dividers
+    // only), so its cards need the 10dp gap here; the History list already
+    // has spacedBy(12.dp), so its cards use the default 0dp.
+    val cardAlpha by LocalContext.current.container.settings.cardTransparency.collectAsState()
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(bottom = bottomPadding),
+        shape = TovShapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = cardAlpha),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        ListItem(
+            modifier = Modifier.fillMaxWidth(),
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            headlineContent = { Text(title) },
+            supportingContent = desc?.let { value -> { Text(value) } },
+            trailingContent = { Switch(checked = checked, onCheckedChange = onChange) },
+        )
+    }
 }
 
 /** Which editor sheet is open on the reorganized Metadata screen. */

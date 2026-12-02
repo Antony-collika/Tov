@@ -3,7 +3,7 @@ package com.example.byokchat.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,6 +29,7 @@ import com.example.byokchat.tools.Tool
 import com.example.byokchat.tools.ToolGroup
 import com.example.byokchat.tools.ToolMode
 import com.example.byokchat.tools.ToolRegistry
+import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -73,6 +74,7 @@ fun ToolsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val maxToolRounds by container.settings.maxToolRounds.collectAsState()
     val maxConsecutiveToolErrors by container.settings.maxConsecutiveToolErrors.collectAsState()
     val maxToolRoundTimeoutMinutes by container.settings.maxToolRoundTimeoutMinutes.collectAsState()
+    val cardAlpha by container.settings.cardTransparency.collectAsState()
     var query by remember { mutableStateOf("") }
 
     SettingsBackground { isOcean ->
@@ -80,6 +82,7 @@ fun ToolsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text("Manage tools") },
                     navigationIcon = {
                         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
@@ -256,26 +259,35 @@ fun ToolsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                         val mode = registry.mode(t)
                         val name = registry.effectiveName(t)
                         val blocked = mode != ToolMode.OFF && !registry.isAvailable(t)
-                        ListItem(
-                            modifier = Modifier.clickable { onOpen(t.uid) },
-                            headlineContent = { Text(name) },
-                            supportingContent = {
-                                Column {
-                                    Text(shortDescription(registry.effectiveDescription(t)), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    val notes = listOfNotNull(
-                                        if (blocked) "blocked: " + (if (t.needsWorkspace && !workspaceOk) "no AI playground folder" else t.unavailableHint ?: "not ready") else null,
-                                    )
-                                    if (notes.isNotEmpty()) {
-                                        Text(
-                                            notes.joinToString(" · "),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (blocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                        Surface(
+                            onClick = { onOpen(t.uid) },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, bottom = 10.dp),
+                            shape = TovShapes.large,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = cardAlpha),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            ListItem(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                headlineContent = { Text(name) },
+                                supportingContent = {
+                                    Column {
+                                        Text(shortDescription(registry.effectiveDescription(t)), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        val notes = listOfNotNull(
+                                            if (blocked) "blocked: " + (if (t.needsWorkspace && !workspaceOk) "no AI playground folder" else t.unavailableHint ?: "not ready") else null,
                                         )
+                                        if (notes.isNotEmpty()) {
+                                            Text(
+                                                notes.joinToString(" · "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (blocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                                            )
+                                        }
                                     }
-                                }
-                            },
-                            trailingContent = { ModeBadge(mode, t.risk) },
-                        )
+                                },
+                                trailingContent = { ModeBadge(mode, t.risk) },
+                            )
+                        }
                     }
                 }
                 item { Spacer(Modifier.height(24.dp)) }
@@ -321,6 +333,7 @@ fun ToolDetailScreen(uid: String, onBack: () -> Unit) {
             containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text(if (tool == null) "Tool" else tool.defaultName) },
                     navigationIcon = {
                         IconButton(onClick = { saveDescription(); onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
