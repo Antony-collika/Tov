@@ -1,33 +1,41 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="360dp"
-    android:height="200dp"
+    android:height="640dp"
     android:viewportWidth="360"
-    android:viewportHeight="200">
-    <!-- Ocean Settings top band (spec §4, §5): layered waves + a small
-         sailboat, fading towards the flat background below (the screen
-         adds a gradient scrim for the fade). -->
+    android:viewportHeight="640">
+    <!-- Ocean Settings background (spec §3, §4, D16): FULL-height waves,
+         same wave language as the Chat background, with a small sailboat
+         at the top. This is the whole Settings screen background — NOT a
+         top band. No scrim, no fade to white; the content scrolls ON the
+         waves, so no text is ever covered by a band. -->
+    <path
+        android:fillColor="#E9F1FE"
+        android:pathData="M0,110 C60,85 120,120 180,105 C240,90 300,120 360,100 L360,640 L0,640 Z" />
     <path
         android:fillColor="#DCE8F7"
-        android:pathData="M0,60 C60,30 120,70 180,50 C240,30 300,60 360,40 L360,200 L0,200 Z" />
+        android:pathData="M0,230 C70,200 130,240 200,225 C270,210 320,240 360,220 L360,640 L0,640 Z" />
     <path
-        android:fillColor="#C7DCF0"
-        android:pathData="M0,100 C70,75 140,115 210,95 C270,78 320,100 360,88 L360,200 L0,200 Z" />
+        android:fillColor="#C9DDF5"
+        android:pathData="M0,340 C80,310 150,360 230,340 C300,322 330,350 360,335 L360,640 L0,640 Z" />
     <path
-        android:fillColor="#99AFC9EA"
-        android:pathData="M0,140 C80,120 160,150 240,132 C300,118 335,130 360,124 L360,200 L0,200 Z" />
-    <!-- Small sailboat -->
+        android:fillColor="#B7D2F0"
+        android:pathData="M0,460 C70,430 160,480 240,460 C300,445 335,465 360,450 L360,640 L0,640 Z" />
+    <path
+        android:fillColor="#A3C4E6"
+        android:pathData="M0,560 C80,530 170,580 260,560 C310,545 340,560 360,550 L360,640 L0,640 Z" />
+    <!-- Small sailboat at the top, riding the upper wave -->
     <path
         android:strokeColor="#0D3F64"
         android:strokeWidth="2.5"
         android:strokeLineCap="round"
-        android:pathData="M300,78 L300,40" />
+        android:pathData="M300,108 L300,66" />
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M297,74 L297,46 L280,74 Z" />
+        android:pathData="M297,104 L297,74 L280,104 Z" />
     <path
         android:fillColor="#7FA8C9"
-        android:pathData="M303,74 L303,50 L320,74 Z" />
+        android:pathData="M303,104 L303,78 L320,104 Z" />
     <path
         android:fillColor="#0D3F64"
-        android:pathData="M280,74 L320,74 L314,84 L286,84 Z" />
+        android:pathData="M280,104 L320,104 L314,114 L286,114 Z" />
 </vector>

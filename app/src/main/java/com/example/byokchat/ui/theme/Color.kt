@@ -103,8 +103,12 @@ val TovDarkColorScheme = darkColorScheme(
  * primary with teal secondary and amber tertiary. The chat background is
  * LIGHT like Welcome (Duy 02/12/2026, spec D15): the dark navy chat bg
  * in the reference was an AI inconsistency — only the bubble + wave
- * ideas come from the chat sample. Members is the one dark screen
- * (navy gradient, per its sample — see TovExtraColors).
+ * ideas come from the chat sample. Members is dark on top + light below,
+ * per its sample (Duy 02/12/2026, spec D17 — see TovExtraColors).
+ * FIX 02/12/2026 (D16): background is sampled from the sample PAGE
+ * (#E8EEFC, clear pale blue), NOT from a card background (#F3F6FD was
+ * near-white and wrong). Input box #E5ECF9 matches the approved chat
+ * image's input area.
  */
 val TovOceanColorScheme = lightColorScheme(
     primary = Color(0xFF3160A8),
@@ -119,7 +123,7 @@ val TovOceanColorScheme = lightColorScheme(
     onTertiary = Color(0xFF2E2110),
     tertiaryContainer = Color(0xFFF7E8C8),
     onTertiaryContainer = Color(0xFF4A3410),
-    background = Color(0xFFF3F6FD),
+    background = Color(0xFFE8EEFC),
     onBackground = Color(0xFF16324A),
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF16324A),
@@ -128,7 +132,7 @@ val TovOceanColorScheme = lightColorScheme(
     surfaceContainerLowest = Color(0xFFFFFFFF),
     surfaceContainerLow = Color(0xFFFFFFFF),
     surfaceContainer = Color(0xFFF5F8FD),
-    surfaceContainerHigh = Color(0xFFEAF1FA),
+    surfaceContainerHigh = Color(0xFFE5ECF9),
     surfaceContainerHighest = Color(0xFFDCE8F7),
     outline = Color(0xFFC9D6E4),
     outlineVariant = Color(0xFFE2EAF3),

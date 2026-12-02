@@ -90,9 +90,14 @@ private enum class MemberTab { Available, Working }
  * tapping Main's row used to open agent-settings/main and show
  * "Unknown agent 'main'.").
  *
- * Ocean theme: this is the one dark screen — navy gradient background
- * with pale-blue cards, per the Ocean Members sample (Duy 02/12/2026).
- * Page text/dividers/tracks/accent come from the theme's extra tokens.
+ * Ocean theme (Duy 02/12/2026, D17): as the sample — dark on top,
+ * light below. A dark header (top bar + Session card) on a navy
+ * gradient, then a light panel (pale blue) with the tabs, the member
+ * list and the Token budget card inside it. The Session card is in the
+ * fixed dark header and the list scrolls in the light panel, so the
+ * dark/light split stays correct while scrolling. Member text is dark
+ * on the light panel (scheme onSurface / onSurfaceVariant); the header
+ * keeps the Members page tokens (white text on dark).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -123,10 +128,11 @@ fun MembersScreen(
     val availableMembers = members.filter { it.status != MemberStatus.WORKING }
     val visibleMembers = if (selectedTab == MemberTab.Available) availableMembers else workingMembers
     val anyWorking = workingMembers.isNotEmpty()
-    // Ocean is the one dark screen (navy gradient, per its sample — Duy
-    // 02/12/2026): page text, dividers, tracks and the accent come from
-    // the theme's extra tokens. Light/Dark values equal the scheme roles
-    // used before, so those themes are pixel-identical.
+    // Ocean (Duy 02/12/2026, D17): dark header + light list panel. The
+    // header (top bar + Session card) uses the Members page tokens
+    // (white text on the navy gradient); the list panel uses the scheme
+    // roles (dark text on the pale panel). Light/Dark values equal the
+    // scheme roles used before, so those themes are pixel-identical.
     val extras = tovExtraColors()
 
     Box(Modifier.fillMaxSize().background(membersBackgroundBrush())) {
@@ -167,70 +173,83 @@ fun MembersScreen(
             }
         },
     ) { padding ->
-        LazyColumn(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
+        Column(
+            Modifier.fillMaxSize().padding(padding),
         ) {
+            // Dark header (fixed): the Session card sits on the navy
+            // gradient, as in the sample. It does not scroll — the list
+            // below scrolls in the light panel instead, so the dark/light
+            // split stays correct while scrolling.
             sessionInfo?.let { info ->
-                item {
+                Box(
+                    Modifier.fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+                ) {
                     SessionCard(info = info, memberCount = members.size, now = now, anyWorking = anyWorking)
                 }
-                item { Spacer(Modifier.height(16.dp)) }
             }
-            item {
-                Box(Modifier.fillMaxWidth()) {
-                    HorizontalDivider(
-                        Modifier.align(Alignment.BottomCenter),
-                        thickness = 1.dp,
-                        color = extras.membersDivider,
-                    )
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        MemberTabItem(
-                            title = "Available (${availableMembers.size})",
-                            selected = selectedTab == MemberTab.Available,
-                            onClick = { selectedTab = MemberTab.Available },
+            // Light panel (scrolls): tabs, member list, Token budget —
+            // all inside the pale panel, as in the sample.
+            LazyColumn(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(extras.membersListBackground)
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 16.dp, bottom = 16.dp),
+            ) {
+                item {
+                    Box(Modifier.fillMaxWidth()) {
+                        HorizontalDivider(
+                            Modifier.align(Alignment.BottomCenter),
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
                         )
-                        Spacer(Modifier.width(28.dp))
-                        MemberTabItem(
-                            title = "Working (${workingMembers.size})",
-                            selected = selectedTab == MemberTab.Working,
-                            onClick = { selectedTab = MemberTab.Working },
-                        )
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            MemberTabItem(
+                                title = "Available (${availableMembers.size})",
+                                selected = selectedTab == MemberTab.Available,
+                                onClick = { selectedTab = MemberTab.Available },
+                            )
+                            Spacer(Modifier.width(28.dp))
+                            MemberTabItem(
+                                title = "Working (${workingMembers.size})",
+                                selected = selectedTab == MemberTab.Working,
+                                onClick = { selectedTab = MemberTab.Working },
+                            )
+                        }
                     }
                 }
-            }
-            items(visibleMembers, key = { it.id }) { member ->
-                Column(Modifier.fillMaxWidth()) {
-                    Spacer(Modifier.height(13.dp))
-                    MemberRow(
-                        member = member,
-                        now = now,
-                        isWorkingTab = selectedTab == MemberTab.Working,
-                        // Main has no agent-settings screen (it is not in
-                        // agents.json, so agent-settings/main shows
-                        // "Unknown agent 'main'"): its whole row opens the
-                        // Request Control Panel instead. Subs keep opening
-                        // their agent settings.
-                        onOpenSettings = {
-                            if (member.id == "main") onRequestPanel()
-                            else onAgentSettings(member.id)
-                        },
-                        onOpenRequestPanel = onRequestPanel,
-                        // Main has no sub-run, so stopSub("main") would be a no-op:
-                        // Main's Stop stops Main's current streaming reply only
-                        // (ChatViewModel.stop), never the subs.
-                        onStop = { if (member.id == "main") vm.stop() else vm.stopSub(member.id) },
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    HorizontalDivider(thickness = 1.dp, color = extras.membersDivider)
+                items(visibleMembers, key = { it.id }) { member ->
+                    Column(Modifier.fillMaxWidth()) {
+                        Spacer(Modifier.height(13.dp))
+                        MemberRow(
+                            member = member,
+                            now = now,
+                            isWorkingTab = selectedTab == MemberTab.Working,
+                            // Main has no agent-settings screen (it is not in
+                            // agents.json, so agent-settings/main shows
+                            // "Unknown agent 'main'"): its whole row opens the
+                            // Request Control Panel instead. Subs keep opening
+                            // their agent settings.
+                            onOpenSettings = {
+                                if (member.id == "main") onRequestPanel()
+                                else onAgentSettings(member.id)
+                            },
+                            onOpenRequestPanel = onRequestPanel,
+                            // Main has no sub-run, so stopSub("main") would be a no-op:
+                            // Main's Stop stops Main's current streaming reply only
+                            // (ChatViewModel.stop), never the subs.
+                            onStop = { if (member.id == "main") vm.stop() else vm.stopSub(member.id) },
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    }
                 }
-            }
-            sessionInfo?.let { info ->
-                item { Spacer(Modifier.height(16.dp)) }
-                item { TokenBudgetCard(info = info) }
+                sessionInfo?.let { info ->
+                    item { Spacer(Modifier.height(16.dp)) }
+                    item { TokenBudgetCard(info = info) }
+                }
             }
         }
     }
@@ -246,16 +265,17 @@ fun MembersScreen(
  */
 @Composable
 private fun MemberTabItem(title: String, selected: Boolean, onClick: () -> Unit) {
-    // Hoisted out of drawBehind: MaterialTheme/tovExtraColors are
-    // @Composable, the draw scope is not, so the colours must be read
-    // here first.
-    val extras = tovExtraColors()
-    val primary = extras.membersAccent
+    // Hoisted out of drawBehind: MaterialTheme is @Composable, the draw
+    // scope is not, so the colour must be read here first. The tabs sit
+    // on the LIGHT list panel (D17), so they use the scheme roles —
+    // primary for the active tab, onSurfaceVariant otherwise — NOT the
+    // dark-header Members tokens (pale blue would be unreadable here).
+    val primary = MaterialTheme.colorScheme.primary
     Text(
         title,
         fontSize = 16.sp,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        color = if (selected) extras.membersAccent else extras.membersOnBackgroundSecondary,
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier
             .clickable(onClick = onClick)
             .padding(bottom = 10.dp)
@@ -279,9 +299,11 @@ private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorki
     // Card text keeps the scheme roles (dark navy on the pale Ocean
     // card, same as on the white Light card); only the card surface,
     // border and internal dividers come from the Members tokens.
+    // The card is slightly translucent (D21), like the Settings cards.
     val extras = tovExtraColors()
+    val cardAlpha by LocalContext.current.container.settings.cardTransparency.collectAsState()
     Surface(
-        color = extras.membersCardBackground,
+        color = extras.membersCardBackground.copy(alpha = cardAlpha),
         shape = TovShapes.large,
         border = androidx.compose.foundation.BorderStroke(1.dp, extras.membersCardDivider),
         modifier = Modifier.fillMaxWidth(),
@@ -371,9 +393,9 @@ private fun MemberRow(
     onOpenRequestPanel: () -> Unit,
     onStop: () -> Unit,
 ) {
-    // Row text sits directly on the (dark, in Ocean) page background,
-    // so it reads the Members page tokens, not the scheme roles.
-    val extras = tovExtraColors()
+    // Row text sits on the LIGHT list panel (D17), so it reads the
+    // scheme roles (dark text on pale panel in Ocean), NOT the dark
+    // header Members tokens — white text would be unreadable here.
     val tappable = !member.isUser
     Row(
         modifier = Modifier
@@ -391,26 +413,26 @@ private fun MemberRow(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(member.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = extras.membersOnBackground)
+                Text(member.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                 if (!member.enabled) {
                     Spacer(Modifier.width(8.dp))
-                    Text("Off", fontSize = 12.sp, color = extras.membersOnBackgroundSecondary)
+                    Text("Off", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (member.startedAt != null) {
                     Spacer(Modifier.width(8.dp))
                     Text(
                         formatElapsed(now - member.startedAt),
                         fontSize = 12.sp,
-                        color = extras.membersOnBackgroundSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
             if (isWorkingTab) {
                 if (member.currentTask != null) {
-                    Text(member.currentTask, fontSize = 13.5.sp, color = extras.membersOnBackgroundSecondary)
+                    Text(member.currentTask, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
-                Text(member.role, fontSize = 13.5.sp, color = extras.membersOnBackgroundSecondary)
+                Text(member.role, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (member.roundsUsed != null && member.roundCap != null &&
                 member.tokensUsed != null && member.tokenBudget != null
@@ -418,7 +440,7 @@ private fun MemberRow(
                 Text(
                     "Round ${member.roundsUsed}/${member.roundCap} · Tokens ~${formatGrouped(member.tokensUsed)} / ${formatGrouped(member.tokenBudget)}",
                     fontSize = 13.5.sp,
-                    color = extras.membersOnBackground,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(Modifier.height(4.dp))
                 Box(
@@ -426,7 +448,7 @@ private fun MemberRow(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(TovShapes.extraSmall)
-                        .background(extras.membersTrack),
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 ) {
                     Box(
                         Modifier
@@ -528,10 +550,11 @@ private fun CoinsIcon(modifier: Modifier = Modifier) {
 private fun TokenBudgetCard(info: SessionInfo) {
     // Card text keeps the scheme roles (dark navy on the pale Ocean
     // card); only the card surface and the progress track come from
-    // the Members tokens.
+    // the Members tokens. The card is slightly translucent (D21).
     val extras = tovExtraColors()
+    val cardAlpha by LocalContext.current.container.settings.cardTransparency.collectAsState()
     Surface(
-        color = extras.membersCardBackground,
+        color = extras.membersCardBackground.copy(alpha = cardAlpha),
         shape = TovShapes.large,
         modifier = Modifier.fillMaxWidth(),
     ) {

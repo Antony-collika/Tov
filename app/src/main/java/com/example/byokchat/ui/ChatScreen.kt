@@ -419,7 +419,14 @@ fun ChatScreen(
         else -> modelName
     }
 
+    // Ocean (spec §4, D16): the waves ARE the screen's background — this
+    // Box puts them behind the whole Scaffold, so they show behind the
+    // top bar and the input bar too, drawn once, static. Light/Dark keep
+    // the plain scheme surface (their Scaffold container colour below).
+    Box(Modifier.fillMaxSize()) {
+        ChatBackground(theme, hasMessages = visible.isNotEmpty())
     Scaffold(
+        containerColor = if (theme == ThemeMode.OCEAN) Color.Transparent else MaterialTheme.colorScheme.surface,
         snackbarHost = { SnackbarHost(snackbar) },
         // The input bar lives in bottomBar so snackbars (e.g. "Undo") appear above it instead of covering it.
         bottomBar = {
@@ -441,6 +448,7 @@ fun ChatScreen(
                 modelLabel = chipLabel,
                 modelMissing = modelMissing,
                 onPickModel = { showModelPicker = true },
+                isOcean = theme == ThemeMode.OCEAN,
             )
         },
         topBar = {
@@ -588,17 +596,35 @@ fun ChatScreen(
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                // Ocean background art: Welcome illustration when empty,
-                // pale waves once there are messages (spec §4, D15).
-                ChatBackground(theme, hasMessages = visible.isNotEmpty())
+                // Empty chat (spec §3, D16): the Welcome illustration sits
+                // at the TOP, and the greeting sits BELOW it — never
+                // centred on top of the art. The waves background lives
+                // behind the whole Scaffold (see above), so it is the
+                // same in the empty and the conversation states.
                 if (visible.isEmpty()) {
-                    ChatEmptyState(
-                        noProvider = providers.isEmpty(),
-                        noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
-                        onConnect = { onOpenProvider(null) },
-                        onPickModel = { showModelPicker = true },
-                        modifier = Modifier.align(Alignment.Center),
-                    )
+                    if (theme == ThemeMode.OCEAN) {
+                        Column(
+                            Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            WelcomeIllustration()
+                            ChatEmptyState(
+                                noProvider = providers.isEmpty(),
+                                noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
+                                onConnect = { onOpenProvider(null) },
+                                onPickModel = { showModelPicker = true },
+                            )
+                        }
+                    } else {
+                        // Light/Dark: unchanged — centred greeting, as before.
+                        ChatEmptyState(
+                            noProvider = providers.isEmpty(),
+                            noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
+                            onConnect = { onOpenProvider(null) },
+                            onPickModel = { showModelPicker = true },
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -697,6 +723,7 @@ fun ChatScreen(
                 }
             }
         }
+    }
     }
 
     if (showModelPicker) {

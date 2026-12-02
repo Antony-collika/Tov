@@ -11,20 +11,27 @@ import androidx.compose.ui.graphics.Color
  *
  * The M3 roles cover most of the screen, but a few places need a colour
  * that differs per theme without a matching role: the user-bubble
- * gradient (two stops), the dark Members screen (navy in Ocean, plain
- * page colour in Light/Dark), and the Settings badges (blue in Ocean,
- * green elsewhere). Every value lives here, once per theme — UI code
- * only reads them, never hardcodes a colour (TOKEN RULE, Duy
- * 02/12/2026). Light/Dark values are chosen to keep those themes
- * pixel-identical to before this file existed.
+ * gradient (two stops), the Members screen (dark header + light list in
+ * Ocean, plain page colour in Light/Dark), the chat input box, and the
+ * Settings badges (blue in Ocean, green elsewhere). Every value lives
+ * here, once per theme — UI code only reads them, never hardcodes a
+ * colour (TOKEN RULE, Duy 02/12/2026). Light/Dark values are chosen to
+ * keep those themes pixel-identical to before this file existed.
+ * FIX 02/12/2026 (D16–D17, D21): bubble stops deepened to match the
+ * approved chat image; Members header gradient starts at the sample's
+ * medium blue (#245286); the list panel is pale blue in Ocean.
  */
 data class TovExtraColors(
     /** User-bubble gradient stops (diagonal, pale tint → lighter tint). */
     val userBubbleStart: Color,
     val userBubbleEnd: Color,
-    /** Members screen background gradient (dark navy in Ocean). */
+    /** Members screen header background gradient (dark navy in Ocean). */
     val membersBackgroundStart: Color,
     val membersBackgroundEnd: Color,
+    /** Members list panel background (pale blue in Ocean). */
+    val membersListBackground: Color,
+    /** Chat input box background (pale blue in Ocean). */
+    val chatInputBackground: Color,
     /** Primary text on the Members background. */
     val membersOnBackground: Color,
     /** Secondary text on the Members background. */
@@ -51,6 +58,8 @@ val TovLightExtraColors = TovExtraColors(
     userBubbleEnd = Color(0xFFD7E3EC),
     membersBackgroundStart = Color(0xFFFFFFFF),
     membersBackgroundEnd = Color(0xFFFFFFFF),
+    membersListBackground = Color(0xFFFFFFFF),
+    chatInputBackground = Color(0xFFF4F4F4),
     membersOnBackground = Color(0xFF1F2225),
     membersOnBackgroundSecondary = Color(0xFF5B6470),
     membersDivider = Color(0xFFE6E6E6),
@@ -68,6 +77,8 @@ val TovDarkExtraColors = TovExtraColors(
     userBubbleEnd = Color(0xFF1F1F26),
     membersBackgroundStart = Color(0xFF17191C),
     membersBackgroundEnd = Color(0xFF17191C),
+    membersListBackground = Color(0xFF17191C),
+    chatInputBackground = Color(0xFF2C3036),
     membersOnBackground = Color(0xFFF0F1F2),
     membersOnBackgroundSecondary = Color(0xFFA7AEB6),
     membersDivider = Color(0xFF2C3138),
@@ -81,10 +92,12 @@ val TovDarkExtraColors = TovExtraColors(
 )
 
 val TovOceanExtraColors = TovExtraColors(
-    userBubbleStart = Color(0xFFB7D9F2),
-    userBubbleEnd = Color(0xFFE4F0FB),
-    membersBackgroundStart = Color(0xFF0D3F64),
-    membersBackgroundEnd = Color(0xFF16324A),
+    userBubbleStart = Color(0xFF9FD3F3),
+    userBubbleEnd = Color(0xFFE8EFFD),
+    membersBackgroundStart = Color(0xFF245286),
+    membersBackgroundEnd = Color(0xFF0D3F64),
+    membersListBackground = Color(0xFFE3EDF9),
+    chatInputBackground = Color(0xFFE5ECF9),
     membersOnBackground = Color(0xFFFFFFFF),
     membersOnBackgroundSecondary = Color(0xB3FFFFFF),
     membersDivider = Color(0x40FFFFFF),

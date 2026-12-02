@@ -28,6 +28,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,6 +49,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.byokchat.ui.theme.tovExtraColors
 import java.io.File
 
 /**
@@ -69,10 +71,18 @@ internal fun InputBar(
     modelMissing: Boolean,
     onPickModel: () -> Unit,
     inputFocus: FocusRequester,
+    isOcean: Boolean = false,
 ) {
     var attachMenu by remember { mutableStateOf(false) }
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
-    Surface(tonalElevation = 3.dp) {
+    // Ocean (spec §4, D16): the outer bar is transparent, so the waves
+    // background shows around the input card — no straight cut line
+    // across the screen. The input card itself is a rounded card on the
+    // waves. Light/Dark keep the solid bar as before.
+    Surface(
+        color = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+        tonalElevation = if (isOcean) 0.dp else 3.dp,
+    ) {
         // As a Scaffold bottomBar it must handle the navigation bar and the keyboard itself (order matters).
         Column(Modifier.navigationBarsPadding().imePadding().padding(horizontal = 8.dp, vertical = 8.dp)) {
             if (images.isNotEmpty()) {
@@ -109,7 +119,7 @@ internal fun InputBar(
             }
             Surface(
                 shape = TovShapes.sheet,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = tovExtraColors().chatInputBackground,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column {
@@ -166,7 +176,21 @@ internal fun InputBar(
                                 Box(Modifier.size(14.dp).background(MaterialTheme.colorScheme.onPrimary, TovShapes.extraSmall))
                             }
                         } else {
-                            FilledIconButton(onClick = onSend, enabled = draft.isNotBlank() || images.isNotEmpty()) {
+                            // Send button (Duy 02/12/2026, D19): round button,
+                            // arrow inside. Empty: light background (surface)
+                            // + dark arrow (onPrimaryContainer). Has text or
+                            // an image: coloured background (primary) + light
+                            // arrow (onPrimary). Never greyed out — the
+                            // button is always enabled and always shows one
+                            // of these two states; an empty tap is a no-op.
+                            val hasContent = draft.isNotBlank() || images.isNotEmpty()
+                            FilledIconButton(
+                                onClick = { if (hasContent) onSend() },
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = if (hasContent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                    contentColor = if (hasContent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+                                ),
+                            ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
                             }
                         }

@@ -459,6 +459,24 @@ class SettingsRepository(context: Context) {
         plain.edit().putString("theme", mode.name).apply()
     }
 
+    /**
+     * Card transparency (Ocean fix 02/12/2026, Duy D21): how opaque the
+     * Settings and Members cards are, so the theme background shows
+     * through a little as in the samples. 1.0 = solid, 0.88 = Soft
+     * (default, matches the sample), 0.72 = Clear. Clamped 0.6–1.0.
+     * Stored in plain prefs (not backed up — like the tool-round caps).
+     */
+    private val _cardTransparency = MutableStateFlow(
+        plain.getFloat("card_transparency", 0.88f).coerceIn(0.6f, 1f),
+    )
+    val cardTransparency: StateFlow<Float> = _cardTransparency.asStateFlow()
+
+    fun setCardTransparency(alpha: Float) {
+        val clamped = alpha.coerceIn(0.6f, 1f)
+        _cardTransparency.value = clamped
+        plain.edit().putFloat("card_transparency", clamped).apply()
+    }
+
     fun setDefaultSystemPrompt(text: String) {
         _defaultPrompt.value = text
         plain.edit().putString("default_prompt", text).apply()

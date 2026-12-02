@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -33,7 +32,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -97,28 +95,21 @@ fun SettingsScreen(
     @Suppress("UNUSED_VARIABLE") val touchToolPrefs = toolPrefs.size
     val enabledToolCount = container.registry.all.count { container.registry.mode(it) != ToolMode.OFF }
 
-    // Ocean: the wave band is a fixed backdrop behind the top area (spec
-    // §4). A vertical scrim fades the band's lower half into the flat
-    // surface below, so the edge is seamless. The Scaffold and the
-    // content column go transparent so the band shows through; the outer
-    // Box keeps the surface behind everything. Light/Dark are identical
-    // to before (no band, opaque surface everywhere).
-    Box(Modifier.fillMaxSize().background(surface)) {
+    // Ocean (spec §4, D16): the waves ARE the screen's background — the
+    // full-height image fills the whole screen behind the Scaffold, so
+    // it shows behind the top bar and the scrolling cards too. There is
+    // NO top band and NO scrim fading to white: the content scrolls ON
+    // the waves, so no text is ever covered by a band. The page
+    // background behind the waves is the theme background token (pale
+    // blue for Ocean), NOT plain white. Light/Dark are identical to
+    // before (no waves, opaque surface everywhere).
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (isOcean) {
             Image(
                 painter = painterResource(R.drawable.band_ocean),
                 contentDescription = null,
-                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
-                contentScale = ContentScale.FillWidth,
-            )
-            Box(
-                Modifier.fillMaxWidth().height(200.dp).align(Alignment.TopCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            0.55f to Color.Transparent,
-                            1f to surface,
-                        ),
-                    ),
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
             )
         }
         Scaffold(
@@ -156,7 +147,7 @@ fun SettingsScreen(
                 .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
-            SettingsSectionTitle("Connections")
+            SettingsSectionTitle("Connections", isOcean)
             SettingsCard(
                 title = "AI providers",
                 badge = "${providers.size} configured",
@@ -189,7 +180,7 @@ fun SettingsScreen(
                 },
                 onClick = onStorage,
             )
-            SettingsSectionTitle("Intelligence")
+            SettingsSectionTitle("Intelligence", isOcean)
             SettingsCard(
                 title = "System prompt & request panel",
                 summary = "System prompt, context and history",
@@ -200,20 +191,20 @@ fun SettingsScreen(
                 summary = "See what the AI has saved for you",
                 onClick = onNotes,
             )
-            SettingsSectionTitle("Capabilities")
+            SettingsSectionTitle("Capabilities", isOcean)
             SettingsCard(
                 title = "Manage tools",
                 badge = "$enabledToolCount enabled",
                 summary = "Enable/Disable tools and permission.",
                 onClick = onTools,
             )
-            SettingsSectionTitle("Data & Storage")
+            SettingsSectionTitle("Data & Storage", isOcean)
             SettingsCard(
                 title = "Backup",
                 summary = "Save your providers and keys, sub-agents, chats and tool edits into one encrypted file",
                 onClick = onBackup,
             )
-            SettingsSectionTitle("Appearance")
+            SettingsSectionTitle("Appearance", isOcean)
             SettingsCard(
                 title = "Appearance",
                 summary = "Theme: ${theme.label}",
@@ -224,15 +215,19 @@ fun SettingsScreen(
     }
 }
 
-/** A Settings group title: 13sp bold, in the theme accent colour, 18dp above, 8dp below. */
+/**
+ * A Settings group title: 13sp bold, 18dp above, 8dp below. Ocean
+ * (D16): dark navy (onSurface), as in the sample — NOT the bright
+ * primary blue the old code used. Other themes keep primary.
+ */
 @Composable
-private fun SettingsSectionTitle(text: String) {
+private fun SettingsSectionTitle(text: String, isOcean: Boolean = false) {
     Text(
         text,
         fontSize = 13.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 0.4.sp,
-        color = MaterialTheme.colorScheme.primary,
+        color = if (isOcean) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp),
     )
 }
@@ -253,11 +248,15 @@ private fun SettingsSectionTitle(text: String) {
 @Composable
 private fun SettingsCard(title: String, summary: String, badge: String? = null, onClick: () -> Unit) {
     val extras = tovExtraColors()
+    // Card transparency (Duy 02/12/2026, D21): the card is slightly
+    // translucent, so the theme background shows through a little as in
+    // the sample. The user can adjust it in Appearance.
+    val cardAlpha by LocalContext.current.container.settings.cardTransparency.collectAsState()
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
         shape = TovShapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = cardAlpha),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(Modifier.padding(start = 16.dp, top = 14.dp, bottom = 14.dp)) {

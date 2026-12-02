@@ -3,16 +3,27 @@
     android:height="640dp"
     android:viewportWidth="360"
     android:viewportHeight="640">
-    <!-- Ocean chat background (spec §3, D14/D15): large soft wave bands in
-         pale blues across the lower half. Transparent above, so the scheme
-         background shows through and text stays readable. -->
+    <!-- Ocean chat background (spec §3, §4, D16): layered soft waves
+         covering the FULL height of the screen, deeper towards the
+         bottom, as in the approved light chat image. Transparent above
+         the first wave, so the pale page background shows through at
+         the very top. Every band fully opaque — no pale 60-70% bands
+         that sink into the white. This one image is the whole Chat
+         screen background, for empty AND conversation states alike
+         (no swap, so no ghost/afterimage). -->
     <path
-        android:fillColor="#E4F0FB"
-        android:pathData="M0,400 C90,360 180,430 270,400 C320,385 350,390 360,395 L360,640 L0,640 Z" />
+        android:fillColor="#E9F1FE"
+        android:pathData="M0,110 C60,85 120,120 180,105 C240,90 300,120 360,100 L360,640 L0,640 Z" />
     <path
         android:fillColor="#DCE8F7"
-        android:pathData="M0,470 C80,440 170,500 260,470 C310,455 340,460 360,465 L360,640 L0,640 Z" />
+        android:pathData="M0,230 C70,200 130,240 200,225 C270,210 320,240 360,220 L360,640 L0,640 Z" />
     <path
-        android:fillColor="#B3C7DCF0"
-        android:pathData="M0,540 C90,515 190,565 280,540 C320,528 345,532 360,536 L360,640 L0,640 Z" />
+        android:fillColor="#C9DDF5"
+        android:pathData="M0,340 C80,310 150,360 230,340 C300,322 330,350 360,335 L360,640 L0,640 Z" />
+    <path
+        android:fillColor="#B7D2F0"
+        android:pathData="M0,460 C70,430 160,480 240,460 C300,445 335,465 360,450 L360,640 L0,640 Z" />
+    <path
+        android:fillColor="#A3C4E6"
+        android:pathData="M0,560 C80,530 170,580 260,560 C310,545 340,560 360,550 L360,640 L0,640 Z" />
 </vector>

@@ -1,8 +1,10 @@
 package com.example.byokchat.ui
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -33,6 +35,9 @@ import com.example.byokchat.data.ThemeMode
 fun SettingsAppearanceScreen(onBack: () -> Unit) {
     val settings = LocalContext.current.container.settings
     val theme by settings.themeMode.collectAsState()
+    // Card transparency (Duy 02/12/2026, D21): how much of the theme
+    // background shows through the Settings / Members cards.
+    val cardAlpha by settings.cardTransparency.collectAsState()
 
     Scaffold(
         topBar = {
@@ -62,6 +67,29 @@ fun SettingsAppearanceScreen(onBack: () -> Unit) {
                         onClick = { settings.setThemeMode(mode) },
                         shape = SegmentedButtonDefaults.itemShape(index = index, count = appModes.size),
                         label = { Text(mode.label) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text("Card transparency", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "How much of the theme background shows through the cards.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
+            val transparencyOptions = listOf(
+                "Solid" to 1f,
+                "Soft" to 0.88f,
+                "Clear" to 0.72f,
+            )
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                transparencyOptions.forEachIndexed { index, (label, alpha) ->
+                    SegmentedButton(
+                        selected = cardAlpha == alpha,
+                        onClick = { settings.setCardTransparency(alpha) },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = transparencyOptions.size),
+                        label = { Text(label) },
                     )
                 }
             }
