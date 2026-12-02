@@ -432,7 +432,9 @@ fun ChatScreen(
     // transparent parts of the wave art show pale blue, not the white
     // window background (the top of the screen was plain white).
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        ChatBackground(theme, hasMessages = visible.isNotEmpty())
+        // D29: isEmpty means truly empty (loaded AND no messages), so
+        // the Welcome art never flashes while an existing chat loads.
+        ChatBackground(theme, isEmpty = visible.isEmpty() && messagesLoaded)
     Scaffold(
         containerColor = if (theme == ThemeMode.OCEAN) Color.Transparent else MaterialTheme.colorScheme.surface,
         snackbarHost = { SnackbarHost(snackbar) },
@@ -604,11 +606,12 @@ fun ChatScreen(
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                // Empty chat (spec §3, D16): the Welcome illustration sits
-                // at the TOP, and the greeting sits BELOW it — never
-                // centred on top of the art. The waves background lives
-                // behind the whole Scaffold (see above), so it is the
-                // same in the empty and the conversation states.
+                // Empty chat (spec §3, D16, D29): the Welcome art is part
+                // of the background now (top, 280dp — see ChatBackground),
+                // and the greeting sits BELOW it — never centred on top of
+                // the art. The waves background lives behind the whole
+                // Scaffold (see above), so it is the same in the empty and
+                // the conversation states.
                 // Round 2 (02/12/2026): only show the empty state once
                 // messages have actually loaded — before that an existing
                 // chat still looks empty and the Welcome art would flash.
@@ -618,7 +621,11 @@ fun ChatScreen(
                             Modifier.fillMaxSize(),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            WelcomeIllustration()
+                            // D29: the Welcome art lives in the background
+                            // now (top, 280dp). This spacer reserves the
+                            // same height below the top bar, so the greeting
+                            // sits below the art, exactly as before.
+                            Spacer(Modifier.height(280.dp - padding.calculateTopPadding()))
                             ChatEmptyState(
                                 noProvider = providers.isEmpty(),
                                 noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
