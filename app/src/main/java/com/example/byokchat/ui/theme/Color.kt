@@ -103,8 +103,8 @@ val TovDarkColorScheme = darkColorScheme(
  * primary with teal secondary and amber tertiary. The chat background is
  * LIGHT like Welcome (Duy 02/12/2026, spec D15): the dark navy chat bg
  * in the reference was an AI inconsistency — only the bubble + wave
- * ideas come from the chat sample. Members is dark on top + light below,
- * per its sample (Duy 02/12/2026, spec D17 — see TovExtraColors).
+ * ideas come from the chat sample. Members is a plain themed screen
+ * (Duy 02/12/2026: all Ocean Members changes reverted).
  * FIX 02/12/2026 (D16): background is sampled from the sample PAGE
  * (#E8EEFC, clear pale blue), NOT from a card background (#F3F6FD was
  * near-white and wrong). Input box #E5ECF9 matches the approved chat

@@ -51,7 +51,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -62,8 +61,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.byokchat.container
-import com.example.byokchat.ui.theme.membersBackgroundBrush
-import com.example.byokchat.ui.theme.tovExtraColors
 import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -89,15 +86,6 @@ private enum class MemberTab { Available, Working }
  * not a sub-agent, so it has no agent-settings screen; 28/11/2026, Duy:
  * tapping Main's row used to open agent-settings/main and show
  * "Unknown agent 'main'.").
- *
- * Ocean theme (Duy 02/12/2026, D17): as the sample — dark on top,
- * light below. A dark header (top bar + Session card) on a navy
- * gradient, then a light panel (pale blue) with the tabs, the member
- * list and the Token budget card inside it. The Session card is in the
- * fixed dark header and the list scrolls in the light panel, so the
- * dark/light split stays correct while scrolling. Member text is dark
- * on the light panel (scheme onSurface / onSurfaceVariant); the header
- * keeps the Members page tokens (white text on dark).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -128,21 +116,14 @@ fun MembersScreen(
     val availableMembers = members.filter { it.status != MemberStatus.WORKING }
     val visibleMembers = if (selectedTab == MemberTab.Available) availableMembers else workingMembers
     val anyWorking = workingMembers.isNotEmpty()
-    // Ocean (Duy 02/12/2026, D17): dark header + light list panel. The
-    // header (top bar + Session card) uses the Members page tokens
-    // (white text on the navy gradient); the list panel uses the scheme
-    // roles (dark text on the pale panel). Light/Dark values equal the
-    // scheme roles used before, so those themes are pixel-identical.
-    val extras = tovExtraColors()
 
-    Box(Modifier.fillMaxSize().background(membersBackgroundBrush())) {
     Scaffold(
-        containerColor = Color.Transparent,
+        containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             Column {
                 TopAppBar(
                     title = {
-                        Text("Members", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = extras.membersOnBackground)
+                        Text("Members", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                     },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
@@ -155,7 +136,6 @@ fun MembersScreen(
                         // TextButton keeps the standard 48dp touch target.
                         TextButton(
                             onClick = onAddAgent,
-                            colors = ButtonDefaults.textButtonColors(contentColor = extras.membersAccent),
                             modifier = Modifier.padding(end = 12.dp),
                         ) {
                             Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -163,94 +143,78 @@ fun MembersScreen(
                             Text("Invite", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent,
-                        navigationIconContentColor = extras.membersOnBackground,
-                        actionIconContentColor = extras.membersOnBackground,
-                    ),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                 )
-                HorizontalDivider(color = extras.membersDivider, thickness = 1.dp)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
             }
         },
     ) { padding ->
-        // Round 2 (D27, Duy 02/12/2026): ONE scrolling list — the Session
-        // card scrolls WITH the content, it is NOT fixed. The user asked
-        // for the top part to drift along when scrolling. The list itself
-        // carries the light panel background, so when the Session card
-        // scrolls away the light panel fills the screen; the card sits on
-        // its own dark gradient Box, as in the sample.
         LazyColumn(
-            Modifier.fillMaxSize().padding(padding).background(extras.membersListBackground),
-            contentPadding = PaddingValues(bottom = 16.dp),
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
         ) {
             sessionInfo?.let { info ->
                 item {
-                    Box(
-                        Modifier.fillMaxWidth().background(membersBackgroundBrush())
-                            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
-                    ) {
-                        SessionCard(info = info, memberCount = members.size, now = now, anyWorking = anyWorking)
-                    }
+                    SessionCard(info = info, memberCount = members.size, now = now, anyWorking = anyWorking)
                 }
+                item { Spacer(Modifier.height(16.dp)) }
             }
             item {
-                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                        HorizontalDivider(
-                            Modifier.align(Alignment.BottomCenter),
-                            thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant,
+                Box(Modifier.fillMaxWidth()) {
+                    HorizontalDivider(
+                        Modifier.align(Alignment.BottomCenter),
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        MemberTabItem(
+                            title = "Available (${availableMembers.size})",
+                            selected = selectedTab == MemberTab.Available,
+                            onClick = { selectedTab = MemberTab.Available },
                         )
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            MemberTabItem(
-                                title = "Available (${availableMembers.size})",
-                                selected = selectedTab == MemberTab.Available,
-                                onClick = { selectedTab = MemberTab.Available },
-                            )
-                            Spacer(Modifier.width(28.dp))
-                            MemberTabItem(
-                                title = "Working (${workingMembers.size})",
-                                selected = selectedTab == MemberTab.Working,
-                                onClick = { selectedTab = MemberTab.Working },
-                            )
-                        }
-                    }
-                }
-                items(visibleMembers, key = { it.id }) { member ->
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                        Spacer(Modifier.height(13.dp))
-                        MemberRow(
-                            member = member,
-                            now = now,
-                            isWorkingTab = selectedTab == MemberTab.Working,
-                            // Main has no agent-settings screen (it is not in
-                            // agents.json, so agent-settings/main shows
-                            // "Unknown agent 'main'"): its whole row opens the
-                            // Request Control Panel instead. Subs keep opening
-                            // their agent settings.
-                            onOpenSettings = {
-                                if (member.id == "main") onRequestPanel()
-                                else onAgentSettings(member.id)
-                            },
-                            onOpenRequestPanel = onRequestPanel,
-                            // Main has no sub-run, so stopSub("main") would be a no-op:
-                            // Main's Stop stops Main's current streaming reply only
-                            // (ChatViewModel.stop), never the subs.
-                            onStop = { if (member.id == "main") vm.stop() else vm.stopSub(member.id) },
+                        Spacer(Modifier.width(28.dp))
+                        MemberTabItem(
+                            title = "Working (${workingMembers.size})",
+                            selected = selectedTab == MemberTab.Working,
+                            onClick = { selectedTab = MemberTab.Working },
                         )
-                        Spacer(Modifier.height(4.dp))
-                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                    }
-                }
-                sessionInfo?.let { info ->
-                    item { Spacer(Modifier.height(16.dp)) }
-                    item {
-                        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                            TokenBudgetCard(info = info)
-                        }
                     }
                 }
             }
-    }
+            items(visibleMembers, key = { it.id }) { member ->
+                Column(Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(13.dp))
+                    MemberRow(
+                        member = member,
+                        now = now,
+                        isWorkingTab = selectedTab == MemberTab.Working,
+                        // Main has no agent-settings screen (it is not in
+                        // agents.json, so agent-settings/main shows
+                        // "Unknown agent 'main'"): its whole row opens the
+                        // Request Control Panel instead. Subs keep opening
+                        // their agent settings.
+                        onOpenSettings = {
+                            if (member.id == "main") onRequestPanel()
+                            else onAgentSettings(member.id)
+                        },
+                        onOpenRequestPanel = onRequestPanel,
+                        // Main has no sub-run, so stopSub("main") would be a no-op:
+                        // Main's Stop stops Main's current streaming reply only
+                        // (ChatViewModel.stop), never the subs.
+                        onStop = { if (member.id == "main") vm.stop() else vm.stopSub(member.id) },
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+            sessionInfo?.let { info ->
+                item { Spacer(Modifier.height(16.dp)) }
+                item { TokenBudgetCard(info = info) }
+            }
+        }
     }
 }
 
@@ -264,10 +228,7 @@ fun MembersScreen(
 @Composable
 private fun MemberTabItem(title: String, selected: Boolean, onClick: () -> Unit) {
     // Hoisted out of drawBehind: MaterialTheme is @Composable, the draw
-    // scope is not, so the colour must be read here first. The tabs sit
-    // on the LIGHT list panel (D17), so they use the scheme roles —
-    // primary for the active tab, onSurfaceVariant otherwise — NOT the
-    // dark-header Members tokens (pale blue would be unreadable here).
+    // scope is not, so the colour must be read here first.
     val primary = MaterialTheme.colorScheme.primary
     Text(
         title,
@@ -294,16 +255,10 @@ private fun MemberTabItem(title: String, selected: Boolean, onClick: () -> Unit)
 
 @Composable
 private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorking: Boolean) {
-    // Card text keeps the scheme roles (dark navy on the pale Ocean
-    // card, same as on the white Light card); only the card surface,
-    // border and internal dividers come from the Members tokens.
-    // The card is slightly translucent (D21), like the Settings cards.
-    val extras = tovExtraColors()
-    val cardAlpha by LocalContext.current.container.settings.cardTransparency.collectAsState()
     Surface(
-        color = extras.membersCardBackground.copy(alpha = cardAlpha),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = TovShapes.large,
-        border = androidx.compose.foundation.BorderStroke(1.dp, extras.membersCardDivider),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(16.dp)) {
@@ -350,20 +305,20 @@ private fun SessionCard(info: SessionInfo, memberCount: Int, now: Long, anyWorki
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
-            HorizontalDivider(Modifier.padding(vertical = 12.dp), thickness = 1.dp, color = extras.membersCardDivider)
+            HorizontalDivider(Modifier.padding(vertical = 12.dp), thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SessionStat(
                     value = "${info.messageCount}",
                     label = "Messages",
                     modifier = Modifier.weight(1f),
                 )
-                Box(Modifier.width(1.dp).height(40.dp).background(extras.membersCardDivider))
+                Box(Modifier.width(1.dp).height(40.dp).background(MaterialTheme.colorScheme.outlineVariant))
                 SessionStat(
                     value = "$memberCount",
                     label = "Members",
                     modifier = Modifier.weight(1f),
                 )
-                Box(Modifier.width(1.dp).height(40.dp).background(extras.membersCardDivider))
+                Box(Modifier.width(1.dp).height(40.dp).background(MaterialTheme.colorScheme.outlineVariant))
                 SessionStat(
                     value = "${sessionTokenPercent(info.sessionTokensUsed, info.sessionTokenBudget)}%",
                     label = "Token budget",
@@ -391,9 +346,6 @@ private fun MemberRow(
     onOpenRequestPanel: () -> Unit,
     onStop: () -> Unit,
 ) {
-    // Row text sits on the LIGHT list panel (D17), so it reads the
-    // scheme roles (dark text on pale panel in Ocean), NOT the dark
-    // header Members tokens — white text would be unreadable here.
     val tappable = !member.isUser
     Row(
         modifier = Modifier
@@ -546,13 +498,8 @@ private fun CoinsIcon(modifier: Modifier = Modifier) {
 
 @Composable
 private fun TokenBudgetCard(info: SessionInfo) {
-    // Card text keeps the scheme roles (dark navy on the pale Ocean
-    // card); only the card surface and the progress track come from
-    // the Members tokens. The card is slightly translucent (D21).
-    val extras = tovExtraColors()
-    val cardAlpha by LocalContext.current.container.settings.cardTransparency.collectAsState()
     Surface(
-        color = extras.membersCardBackground.copy(alpha = cardAlpha),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = TovShapes.large,
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -594,7 +541,7 @@ private fun TokenBudgetCard(info: SessionInfo) {
                     .fillMaxWidth()
                     .height(8.dp)
                     .clip(TovShapes.extraSmall)
-                    .background(extras.membersCardTrack),
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             ) {
                 val fraction = if (info.sessionTokenBudget > 0) {
                     (info.sessionTokensUsed.toFloat() / info.sessionTokenBudget).coerceIn(0f, 1f)
