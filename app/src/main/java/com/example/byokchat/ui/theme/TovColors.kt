@@ -21,6 +21,16 @@ import androidx.compose.ui.graphics.Color
  * trial changed nothing visible. The fresh themes replace them.
  */
 object TovColors {
+    // Semantic colours — theme-independent (spec §2.6, same 4 values in
+    // all 5 themes). The M3 error role in each light scheme maps to
+    // SemanticError; the tokens below are for places that need the
+    // semantic meaning directly (badges, status lines) instead of a
+    // scheme role.
+    val SemanticSuccess = Color(0xFF16A34A)
+    val SemanticWarning = Color(0xFFF59E0B)
+    val SemanticError = Color(0xFFEF4444)
+    val SemanticInfo = Color(0xFF3B82F6)
+
     // Member colours — one per member, stable across runs (hash of id).
     val AvatarBlue = Color(0xFF5B8DEF)
     val AvatarTeal = Color(0xFF26A69A)
