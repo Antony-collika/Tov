@@ -1,6 +1,8 @@
 package com.example.byokchat.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import com.example.byokchat.ui.theme.TovShapes
+import com.example.byokchat.ui.theme.userBubbleBrush
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.container
@@ -99,19 +103,32 @@ fun SubConversationScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Surface(
-                            color = if (isMine) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            shape = if (isMine) TovShapes.bubbleMine
-                            else TovShapes.bubbleTheirs,
-                        ) {
-                            MarkdownBody(
-                                item.text,
-                                color = if (isMine) MaterialTheme.colorScheme.onPrimaryContainer
-                                else MaterialTheme.colorScheme.onSurface,
-                                highlight = null,
-                                modifier = Modifier.padding(12.dp),
-                            )
+                        // Own bubbles: diagonal gradient from the theme
+                        // tokens (spec §1.8, D5), never a flat fill.
+                        if (isMine) {
+                            Box(
+                                Modifier.clip(TovShapes.bubbleMine)
+                                    .background(userBubbleBrush(), TovShapes.bubbleMine),
+                            ) {
+                                MarkdownBody(
+                                    item.text,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    highlight = null,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
+                        } else {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = TovShapes.bubbleTheirs,
+                            ) {
+                                MarkdownBody(
+                                    item.text,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    highlight = null,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
                         }
                     }
                 }

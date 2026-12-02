@@ -77,6 +77,7 @@ import com.example.byokchat.data.images
 import com.example.byokchat.util.TextUtil
 import java.io.File
 import com.example.byokchat.ui.theme.TovColors
+import com.example.byokchat.ui.theme.userBubbleBrush
 
 internal data class EditState(val messageId: String, val turnId: String, val text: String, val regen: Boolean, val allowBlank: Boolean)
 
@@ -194,9 +195,9 @@ internal fun UserMessage(
         if (edit != null) {
             MessageEditor(edit, if (edit.regen) "Save & regenerate" else "Save", onEditChange, onEditSave, onEditCancel)
         } else {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = TovShapes.bubbleMine,
+            // User bubble: diagonal gradient from the theme tokens (spec
+            // §1.8, D5) — never a flat fill, never a hardcoded colour.
+            Box(
                 modifier = Modifier.widthIn(max = 300.dp).combinedClickable(
                     onClick = {},
                     onLongClickLabel = "Message options",
@@ -204,7 +205,7 @@ internal fun UserMessage(
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         menuOpen = true
                     },
-                ),
+                ).clip(TovShapes.bubbleMine).background(userBubbleBrush(), TovShapes.bubbleMine),
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (imgs.isNotEmpty()) {
