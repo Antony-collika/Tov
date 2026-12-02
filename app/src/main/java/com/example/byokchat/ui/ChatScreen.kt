@@ -55,6 +55,7 @@ import com.example.byokchat.chat.TurnNumbers
 import com.example.byokchat.data.displayTitle
 import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.images
+import com.example.byokchat.data.ThemeMode
 import com.example.byokchat.media.PlayedTrack
 import com.example.byokchat.tools.MediaTools
 import com.example.byokchat.util.TextUtil
@@ -148,6 +149,8 @@ fun ChatScreen(
     // — bong bóng lỗi cần biết "Keep thought signature" đang bật hay tắt để
     // giải thích đúng (bật lại công tắc, hay dữ liệu đã mất).
     val metadata by container.settings.metadata.collectAsState()
+    // Current app theme (Ocean draws background art behind the chat).
+    val theme by container.settings.themeMode.collectAsState()
     // Text of the answer being streamed. Deliberately NOT read here (no `by`): only the streaming message reads it,
     // so only that message recomposes while the AI is typing.
     val liveText = container.engine.liveText.collectAsState()
@@ -443,6 +446,10 @@ fun ChatScreen(
         topBar = {
             if (searchOpen) {
                 TopAppBar(
+                    // Transparent so the theme's chat background art (Ocean
+                    // waves/illustration) shows behind it. Light/Dark are
+                    // identical to before — their background equals the surface.
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     navigationIcon = {
                         IconButton(onClick = { searchOpen = false; query = "" }) {
                             Icon(Icons.Default.Close, contentDescription = "Close search")
@@ -482,6 +489,10 @@ fun ChatScreen(
                 )
             } else {
                 TopAppBar(
+                    // Transparent so the theme's chat background art (Ocean
+                    // waves/illustration) shows behind it. Light/Dark are
+                    // identical to before — their background equals the surface.
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = {
                         Text(displayTitle(conv?.title ?: ""), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
@@ -577,6 +588,9 @@ fun ChatScreen(
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
+                // Ocean background art: Welcome illustration when empty,
+                // pale waves once there are messages (spec §4, D15).
+                ChatBackground(theme, hasMessages = visible.isNotEmpty())
                 if (visible.isEmpty()) {
                     ChatEmptyState(
                         noProvider = providers.isEmpty(),

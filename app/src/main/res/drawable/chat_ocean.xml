@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="360dp"
+    android:height="640dp"
+    android:viewportWidth="360"
+    android:viewportHeight="640">
+    <!-- Ocean chat background (spec §3, D14/D15): large soft wave bands in
+         pale blues across the lower half. Transparent above, so the scheme
+         background shows through and text stays readable. -->
+    <path
+        android:fillColor="#E4F0FB"
+        android:pathData="M0,400 C90,360 180,430 270,400 C320,385 350,390 360,395 L360,640 L0,640 Z" />
+    <path
+        android:fillColor="#DCE8F7"
+        android:pathData="M0,470 C80,440 170,500 260,470 C310,455 340,460 360,465 L360,640 L0,640 Z" />
+    <path
+        android:fillColor="#B3C7DCF0"
+        android:pathData="M0,540 C90,515 190,565 280,540 C320,528 345,532 360,536 L360,640 L0,640 Z" />
+</vector>

@@ -1,0 +1,33 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="360dp"
+    android:height="200dp"
+    android:viewportWidth="360"
+    android:viewportHeight="200">
+    <!-- Ocean Settings top band (spec §4, §5): layered waves + a small
+         sailboat, fading towards the flat background below (the screen
+         adds a gradient scrim for the fade). -->
+    <path
+        android:fillColor="#DCE8F7"
+        android:pathData="M0,60 C60,30 120,70 180,50 C240,30 300,60 360,40 L360,200 L0,200 Z" />
+    <path
+        android:fillColor="#C7DCF0"
+        android:pathData="M0,100 C70,75 140,115 210,95 C270,78 320,100 360,88 L360,200 L0,200 Z" />
+    <path
+        android:fillColor="#99AFC9EA"
+        android:pathData="M0,140 C80,120 160,150 240,132 C300,118 335,130 360,124 L360,200 L0,200 Z" />
+    <!-- Small sailboat -->
+    <path
+        android:strokeColor="#0D3F64"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M300,78 L300,40" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M297,74 L297,46 L280,74 Z" />
+    <path
+        android:fillColor="#7FA8C9"
+        android:pathData="M303,74 L303,50 L320,74 Z" />
+    <path
+        android:fillColor="#0D3F64"
+        android:pathData="M280,74 L320,74 L314,84 L286,84 Z" />
+</vector>

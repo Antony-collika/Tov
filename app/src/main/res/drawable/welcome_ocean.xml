@@ -1,0 +1,75 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="360dp"
+    android:height="640dp"
+    android:viewportWidth="360"
+    android:viewportHeight="640">
+    <!-- Ocean Welcome illustration (spec §2.3, §5): sailboat on the sea,
+         sun, mountains, birds. Pale blue palette; transparent elsewhere so
+         the scheme background shows through. Fills use 8-digit ARGB hex
+         (alpha baked in) — no fillAlpha attributes. -->
+    <!-- Sun glow -->
+    <path
+        android:fillColor="#D9DCE8F7"
+        android:pathData="M80,180 a100,100 0 1,0 200,0 a100,100 0 1,0 -200,0" />
+    <!-- Sun -->
+    <path
+        android:fillColor="#EFCB7E"
+        android:pathData="M194,168 a24,24 0 1,0 48,0 a24,24 0 1,0 -48,0" />
+    <!-- Mountains -->
+    <path
+        android:fillColor="#A9C3DE"
+        android:pathData="M-10,300 L80,205 L170,300 Z" />
+    <path
+        android:fillColor="#9DBCD8"
+        android:pathData="M190,300 L285,200 L370,300 Z" />
+    <!-- Sea -->
+    <path
+        android:fillColor="#C7DCF0"
+        android:pathData="M10,318 a170,26 0 1,0 340,0 a170,26 0 1,0 -340,0" />
+    <!-- Wave lines -->
+    <path
+        android:strokeColor="#8FB3CC"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M40,332 q20,-8 40,0 t40,0 t40,0" />
+    <path
+        android:strokeColor="#8FB3CC"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M220,344 q18,-7 36,0 t36,0" />
+    <!-- Boat reflection -->
+    <path
+        android:fillColor="#808FB3CC"
+        android:pathData="M140,322 a40,5 0 1,0 80,0 a40,5 0 1,0 -80,0" />
+    <!-- Sailboat: mast, sails, hull -->
+    <path
+        android:strokeColor="#0D3F64"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M180,296 L180,232" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M175,292 L175,240 L148,292 Z" />
+    <path
+        android:fillColor="#7FA8C9"
+        android:pathData="M185,292 L185,248 L212,292 Z" />
+    <path
+        android:fillColor="#0D3F64"
+        android:pathData="M148,296 L212,296 L202,314 L158,314 Z" />
+    <!-- Birds -->
+    <path
+        android:strokeColor="#5B7285"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M252,140 q7,-7 14,0 q7,-7 14,0" />
+    <path
+        android:strokeColor="#5B7285"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M288,118 q6,-6 12,0 q6,-6 12,0" />
+    <path
+        android:strokeColor="#5B7285"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M222,108 q5,-5 10,0 q5,-5 10,0" />
+</vector>
