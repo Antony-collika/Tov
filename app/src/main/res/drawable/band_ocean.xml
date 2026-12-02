@@ -1,41 +1,39 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="360dp"
-    android:height="640dp"
-    android:viewportWidth="360"
-    android:viewportHeight="640">
-    <!-- Ocean Settings background (spec §3, §4, D16): FULL-height waves,
-         same wave language as the Chat background, with a small sailboat
-         at the top. This is the whole Settings screen background — NOT a
-         top band. No scrim, no fade to white; the content scrolls ON the
-         waves, so no text is ever covered by a band. -->
-    <path
-        android:fillColor="#E9F1FE"
-        android:pathData="M0,110 C60,85 120,120 180,105 C240,90 300,120 360,100 L360,640 L0,640 Z" />
-    <path
-        android:fillColor="#DCE8F7"
-        android:pathData="M0,230 C70,200 130,240 200,225 C270,210 320,240 360,220 L360,640 L0,640 Z" />
-    <path
-        android:fillColor="#C9DDF5"
-        android:pathData="M0,340 C80,310 150,360 230,340 C300,322 330,350 360,335 L360,640 L0,640 Z" />
-    <path
-        android:fillColor="#B7D2F0"
-        android:pathData="M0,460 C70,430 160,480 240,460 C300,445 335,465 360,450 L360,640 L0,640 Z" />
-    <path
-        android:fillColor="#A3C4E6"
-        android:pathData="M0,560 C80,530 170,580 260,560 C310,545 340,560 360,550 L360,640 L0,640 Z" />
-    <!-- Small sailboat at the top, riding the upper wave -->
-    <path
-        android:strokeColor="#0D3F64"
-        android:strokeWidth="2.5"
-        android:strokeLineCap="round"
-        android:pathData="M300,108 L300,66" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M297,104 L297,74 L280,104 Z" />
-    <path
-        android:fillColor="#7FA8C9"
-        android:pathData="M303,104 L303,78 L320,104 Z" />
-    <path
-        android:fillColor="#0D3F64"
-        android:pathData="M280,104 L320,104 L314,114 L286,114 Z" />
+    android:width="360dp" android:height="640dp"
+    android:viewportWidth="360" android:viewportHeight="640">
+    <!-- Round 2 (02/12/2026): a FULL scene at the top like the Settings
+         sample — glow disc, small sun, low wide mountains, wide sea and a
+         SMALL sailboat, fully inside the safe area (Crop cuts the sides on
+         tall phones, so nothing important sits near the edges). The old
+         band had only waves plus one big boat at the top-right corner,
+         which was cut off and looked like a floating scrap. Paler waves
+         below, same palette as chat_ocean. -->
+    <path android:fillColor="#EAF1FE"
+        android:pathData="M185,140 m-100,0 a100,100 0 1,0 200,0 a100,100 0 1,0 -200,0" />
+    <path android:fillColor="#F2C163"
+        android:pathData="M258,95 m-15,0 a15,15 0 1,0 30,0 a15,15 0 1,0 -30,0" />
+    <path android:fillColor="#90AFE5"
+        android:pathData="M-10,220 C25,198 50,182 82,180 C114,178 142,198 170,220 Z" />
+    <path android:fillColor="#A9BEEF"
+        android:pathData="M190,220 C218,196 248,176 280,174 C312,172 340,194 370,220 Z" />
+    <path android:fillColor="#97B8EE"
+        android:pathData="M-10,214 C40,208 80,222 130,216 C180,210 230,222 280,214 C320,208 350,214 370,214 L370,280 L-10,280 Z" />
+    <path android:fillColor="#B4CBF3"
+        android:pathData="M-10,244 C50,236 100,250 160,242 C220,234 280,250 370,240 L370,280 L-10,280 Z" />
+    <path android:fillColor="#0A3E63" android:pathData="M227,240 L263,240 L257,252 L233,252 Z" />
+    <path android:fillColor="#0A3E63" android:pathData="M244,206 L246.5,206 L246.5,242 L244,242 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M242,208 L242,238 L226,238 Z" />
+    <path android:fillColor="#7FA8D8" android:pathData="M248,208 L248,238 L264,238 Z" />
+    <path android:fillColor="#00000000" android:strokeColor="#6B8FC7" android:strokeWidth="2"
+        android:pathData="M60,70 q6,-6 12,0 q6,-6 12,0" />
+    <path android:fillColor="#00000000" android:strokeColor="#6B8FC7" android:strokeWidth="2"
+        android:pathData="M300,64 q5,-5 10,0 q5,-5 10,0" />
+    <path android:fillColor="#EDF2FE"
+        android:pathData="M-10,300 C60,282 120,316 180,298 C240,280 300,312 370,294 L370,640 L-10,640 Z" />
+    <path android:fillColor="#E4EDFB"
+        android:pathData="M-10,390 C50,368 110,404 170,384 C230,364 300,398 370,378 L370,640 L-10,640 Z" />
+    <path android:fillColor="#DCE8F8"
+        android:pathData="M-10,480 C60,456 120,492 180,472 C240,452 300,486 370,466 L370,640 L-10,640 Z" />
+    <path android:fillColor="#C9D9F1"
+        android:pathData="M-10,565 C50,542 110,576 170,556 C230,536 300,570 370,550 L370,640 L-10,640 Z" />
 </vector>

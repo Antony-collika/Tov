@@ -19,6 +19,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -150,12 +159,14 @@ fun SettingsScreen(
             SettingsSectionTitle("Connections", isOcean)
             SettingsCard(
                 title = "AI providers",
+                icon = Icons.Filled.AutoAwesome,
                 badge = "${providers.size} configured",
                 summary = if (providers.isEmpty()) "No providers yet" else providers.joinToString(", ") { it.name },
                 onClick = onProviders,
             )
             SettingsCard(
                 title = "Web search",
+                icon = Icons.Filled.Search,
                 summary = (when (searchProvider) {
                     "TAVILY" -> "Tavily"
                     "DUCKDUCKGO" -> "DuckDuckGo"
@@ -172,6 +183,7 @@ fun SettingsScreen(
             )
             SettingsCard(
                 title = "Storage & AI workspace",
+                icon = Icons.Filled.Folder,
                 summary = when {
                     playgroundUris.isEmpty() -> "No folder chosen"
                     playgroundUris.size > 3 -> "Playground: ${playgroundUris.size} folders · Storage: ${sessionPath ?: "not chosen"}"
@@ -183,17 +195,20 @@ fun SettingsScreen(
             SettingsSectionTitle("Intelligence", isOcean)
             SettingsCard(
                 title = "System prompt & request panel",
+                icon = Icons.Filled.Description,
                 summary = "System prompt, context and history",
                 onClick = onRequestPanel,
             )
             SettingsCard(
                 title = "Notes & to-dos",
+                icon = Icons.Filled.CheckCircle,
                 summary = "See what the AI has saved for you",
                 onClick = onNotes,
             )
             SettingsSectionTitle("Capabilities", isOcean)
             SettingsCard(
                 title = "Manage tools",
+                icon = Icons.Filled.Settings,
                 badge = "$enabledToolCount enabled",
                 summary = "Enable/Disable tools and permission.",
                 onClick = onTools,
@@ -201,12 +216,14 @@ fun SettingsScreen(
             SettingsSectionTitle("Data & Storage", isOcean)
             SettingsCard(
                 title = "Backup",
+                icon = Icons.Filled.Backup,
                 summary = "Save your providers and keys, sub-agents, chats and tool edits into one encrypted file",
                 onClick = onBackup,
             )
             SettingsSectionTitle("Appearance", isOcean)
             SettingsCard(
                 title = "Appearance",
+                icon = Icons.Filled.Palette,
                 summary = "Theme: ${theme.label}",
                 onClick = onAppearance,
             )
@@ -245,8 +262,14 @@ private fun SettingsSectionTitle(text: String, isOcean: Boolean = false) {
  * chevron or gets cut mid-word (on-device bug 27/11/2026: "how mu[ch]",
  * "sub-agen[ts]", "encrypted f[ile]").
  */
+/**
+ * Round 2 (02/12/2026): the sample cards have a small leading icon —
+ * the old cards had none, which made them look plain next to the sample.
+ * The icon sits in its own fixed 36dp zone at the card's left edge,
+ * vertically centred, tinted onSurfaceVariant like the sample.
+ */
 @Composable
-private fun SettingsCard(title: String, summary: String, badge: String? = null, onClick: () -> Unit) {
+private fun SettingsCard(title: String, summary: String, badge: String? = null, icon: ImageVector, onClick: () -> Unit) {
     val extras = tovExtraColors()
     // Card transparency (Duy 02/12/2026, D21): the card is slightly
     // translucent, so the theme background shows through a little as in
@@ -260,6 +283,17 @@ private fun SettingsCard(title: String, summary: String, badge: String? = null, 
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(Modifier.padding(start = 16.dp, top = 14.dp, bottom = 14.dp)) {
+            Box(
+                modifier = Modifier.width(36.dp).align(Alignment.CenterVertically),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
             Column(Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

@@ -1,6 +1,7 @@
 package com.example.byokchat.ui
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,60 +40,63 @@ fun SettingsAppearanceScreen(onBack: () -> Unit) {
     // background shows through the Settings / Members cards.
     val cardAlpha by settings.cardTransparency.collectAsState()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Appearance") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            Text("Theme", style = MaterialTheme.typography.titleSmall)
-            // App-owned themes (Duy 29/11/2026): only Light/Dark/Ocean
-            // are offered. The old System choice is gone — the app's
-            // colours never follow the Android system mode. A stored
-            // SYSTEM value still maps to Light in MainActivity, so
-            // existing installs keep working.
-            val appModes = ThemeMode.entries.filter { it != ThemeMode.SYSTEM }
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                appModes.forEachIndexed { index, mode ->
-                    SegmentedButton(
-                        selected = theme == mode,
-                        onClick = { settings.setThemeMode(mode) },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = appModes.size),
-                        label = { Text(mode.label) },
-                    )
+    SettingsBackground { isOcean ->
+        Scaffold(
+            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            topBar = {
+                TopAppBar(
+                    title = { Text("Appearance") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    },
+                )
+            },
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text("Theme", style = MaterialTheme.typography.titleSmall)
+                // App-owned themes (Duy 29/11/2026): only Light/Dark/Ocean
+                // are offered. The old System choice is gone — the app's
+                // colours never follow the Android system mode. A stored
+                // SYSTEM value still maps to Light in MainActivity, so
+                // existing installs keep working.
+                val appModes = ThemeMode.entries.filter { it != ThemeMode.SYSTEM }
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    appModes.forEachIndexed { index, mode ->
+                        SegmentedButton(
+                            selected = theme == mode,
+                            onClick = { settings.setThemeMode(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = appModes.size),
+                            label = { Text(mode.label) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Text("Card transparency", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "How much of the theme background shows through the cards.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+                val transparencyOptions = listOf(
+                    "Solid" to 1f,
+                    "Soft" to 0.88f,
+                    "Clear" to 0.72f,
+                )
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    transparencyOptions.forEachIndexed { index, (label, alpha) ->
+                        SegmentedButton(
+                            selected = cardAlpha == alpha,
+                            onClick = { settings.setCardTransparency(alpha) },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = transparencyOptions.size),
+                            label = { Text(label) },
+                        )
+                    }
                 }
             }
-            Spacer(Modifier.height(16.dp))
-            Text("Card transparency", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "How much of the theme background shows through the cards.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 4.dp),
-            )
-            val transparencyOptions = listOf(
-                "Solid" to 1f,
-                "Soft" to 0.88f,
-                "Clear" to 0.72f,
-            )
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                transparencyOptions.forEachIndexed { index, (label, alpha) ->
-                    SegmentedButton(
-                        selected = cardAlpha == alpha,
-                        onClick = { settings.setCardTransparency(alpha) },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = transparencyOptions.size),
-                        label = { Text(label) },
-                    )
-                }
-            }
-        }
+    }
     }
 }

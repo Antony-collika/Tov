@@ -1,15 +1,22 @@
 package com.example.byokchat.ui
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.R
+import com.example.byokchat.container
 import com.example.byokchat.data.ThemeMode
 
 /**
@@ -34,6 +41,35 @@ fun ChatBackground(theme: ThemeMode, hasMessages: Boolean, modifier: Modifier = 
         modifier = modifier.fillMaxSize(),
         contentScale = ContentScale.Crop,
     )
+}
+
+/**
+ * Shared background for Settings and ALL its sub-screens (D26, Duy
+ * 02/12/2026): the same full-height Ocean scene as Settings, behind
+ * the whole screen — top bar included. The caller wraps its Scaffold
+ * in this and sets the Scaffold container colour to Transparent when
+ * `isOcean` is true, so the scene shows through. Light/Dark are
+ * identical to before (no image, plain scheme background).
+ *
+ * The scene is `band_ocean` (the Settings background), NOT `chat_ocean`
+ * (the Chat waves): sub-screens belong to Settings, so they share its
+ * background, as Duy asked.
+ */
+@Composable
+fun SettingsBackground(content: @Composable (isOcean: Boolean) -> Unit) {
+    val theme by LocalContext.current.container.settings.themeMode.collectAsState()
+    val isOcean = theme == ThemeMode.OCEAN
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        if (isOcean) {
+            Image(
+                painter = painterResource(R.drawable.band_ocean),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        }
+        content(isOcean)
+    }
 }
 
 /**

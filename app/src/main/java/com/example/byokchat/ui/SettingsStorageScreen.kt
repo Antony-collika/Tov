@@ -1,6 +1,7 @@
 package com.example.byokchat.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -94,151 +95,154 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
     val duplicateNames = remember(accessDetails) { container.fs.duplicateRootNames() }
     val lostNames = remember(accessDetails) { accessDetails.filter { !it.ok }.map { "./${it.name}" } }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Storage & playground") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            // ---------- Select AI playground ----------
-            StorageSectionTitle("Select AI playground")
-            if (playgroundUris.isEmpty()) {
-                ListItem(
-                    headlineContent = { Text("No folder chosen") },
-                    supportingContent = { Text("File tools are blocked until you add a folder.") },
-                )
-            } else {
-                for (entry in accessDetails) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "./${entry.name}",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                        IconButton(onClick = { confirmRemove = entry }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Remove ./${entry.name}")
-                        }
-                    }
-                    if (!entry.ok) {
-                        Text(
-                            "Access was lost or this folder no longer exists. Remove it and add it again.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-                Text(
-                    when {
-                        lostNames.isNotEmpty() ->
-                            "Access was lost or a folder no longer exists: ${lostNames.joinToString(", ")}. Remove it and add it again."
-                        duplicateNames.isNotEmpty() ->
-                            "Two folders have the same name: ${duplicateNames.joinToString(", ") { "./$it" }}. Only the first one is used — remove the other one and add it again."
-                        else -> "Active. The AI can only see and change things inside these folders."
+    SettingsBackground { isOcean ->
+        Scaffold(
+            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            topBar = {
+                TopAppBar(
+                    title = { Text("Storage & playground") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
                     },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 4.dp),
                 )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = pickPlayground) { Text("Add folder") }
-            }
-            if (playgroundUris.isNotEmpty()) {
-                OutlinedButton(
-                    onClick = {
-                        scope.launch(Dispatchers.IO) {
-                            val lines = accessDetails.map { entry ->
-                                "./${entry.name}: ${container.fs.selfTestFolder(entry.uri.toString())}"
-                            }
-                            withContext(Dispatchers.Main) { selfTestResult = lines.joinToString("\n") }
-                        }
-                    },
-                    modifier = Modifier.padding(vertical = 4.dp),
-                ) { Text("Check read/write access") }
-            }
-
-            // ---------- Session storage ----------
-            StorageSectionTitle("Session storage")
-            ListItem(
-                headlineContent = { Text(sessionPath ?: "Not chosen") },
-                supportingContent = {
-                    Text("Where the app saves your data: chats in sessions/, plus notes/, to-dos/ and template/. Separate from the playground where the AI works.")
-                },
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = pickSession) { Text(if (sessionStorageUri == null) "Choose folder" else "Change folder") }
-                if (sessionStorageUri != null) {
-                    TextButton(onClick = { confirmClearSession = true }) { Text("Remove") }
-                }
-            }
-
-            // ---------- Allowed write subfolder ----------
-            StorageSectionTitle("Allowed write subfolder")
-            OutlinedTextField(
-                value = subfolderText,
-                onValueChange = { subfolderText = it; settings.setAllowedWriteSubfolder(it) },
-                label = { Text("Subfolder the AI may write in") },
-                singleLine = true,
-                supportingText = { Text("Empty means the AI can write anywhere inside the playground folders.") },
-                modifier = Modifier.padding(vertical = 4.dp),
-            )
-
-            Spacer(Modifier.height(24.dp))
-        }
-    }
-
-    confirmRemove?.let { entry ->
-        ConfirmDialog(
-            title = "Remove ./${entry.name} from the AI playground?",
-            message = "The app will forget its access to this folder. The files in the folder are not affected.",
-            confirmLabel = "Remove",
-            onConfirm = {
-                confirmRemove = null
-                scope.launch(Dispatchers.IO) { container.fs.removeFolder(entry.uri.toString()) }
             },
-            onDismiss = { confirmRemove = null },
-        )
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                // ---------- Select AI playground ----------
+                StorageSectionTitle("Select AI playground")
+                if (playgroundUris.isEmpty()) {
+                    ListItem(
+                        headlineContent = { Text("No folder chosen") },
+                        supportingContent = { Text("File tools are blocked until you add a folder.") },
+                    )
+                } else {
+                    for (entry in accessDetails) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "./${entry.name}",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                            IconButton(onClick = { confirmRemove = entry }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Remove ./${entry.name}")
+                            }
+                        }
+                        if (!entry.ok) {
+                            Text(
+                                "Access was lost or this folder no longer exists. Remove it and add it again.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    Text(
+                        when {
+                            lostNames.isNotEmpty() ->
+                                "Access was lost or a folder no longer exists: ${lostNames.joinToString(", ")}. Remove it and add it again."
+                            duplicateNames.isNotEmpty() ->
+                                "Two folders have the same name: ${duplicateNames.joinToString(", ") { "./$it" }}. Only the first one is used — remove the other one and add it again."
+                            else -> "Active. The AI can only see and change things inside these folders."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = pickPlayground) { Text("Add folder") }
+                }
+                if (playgroundUris.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch(Dispatchers.IO) {
+                                val lines = accessDetails.map { entry ->
+                                    "./${entry.name}: ${container.fs.selfTestFolder(entry.uri.toString())}"
+                                }
+                                withContext(Dispatchers.Main) { selfTestResult = lines.joinToString("\n") }
+                            }
+                        },
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    ) { Text("Check read/write access") }
+                }
+
+                // ---------- Session storage ----------
+                StorageSectionTitle("Session storage")
+                ListItem(
+                    headlineContent = { Text(sessionPath ?: "Not chosen") },
+                    supportingContent = {
+                        Text("Where the app saves your data: chats in sessions/, plus notes/, to-dos/ and template/. Separate from the playground where the AI works.")
+                    },
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = pickSession) { Text(if (sessionStorageUri == null) "Choose folder" else "Change folder") }
+                    if (sessionStorageUri != null) {
+                        TextButton(onClick = { confirmClearSession = true }) { Text("Remove") }
+                    }
+                }
+
+                // ---------- Allowed write subfolder ----------
+                StorageSectionTitle("Allowed write subfolder")
+                OutlinedTextField(
+                    value = subfolderText,
+                    onValueChange = { subfolderText = it; settings.setAllowedWriteSubfolder(it) },
+                    label = { Text("Subfolder the AI may write in") },
+                    singleLine = true,
+                    supportingText = { Text("Empty means the AI can write anywhere inside the playground folders.") },
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+
+        confirmRemove?.let { entry ->
+            ConfirmDialog(
+                title = "Remove ./${entry.name} from the AI playground?",
+                message = "The app will forget its access to this folder. The files in the folder are not affected.",
+                confirmLabel = "Remove",
+                onConfirm = {
+                    confirmRemove = null
+                    scope.launch(Dispatchers.IO) { container.fs.removeFolder(entry.uri.toString()) }
+                },
+                onDismiss = { confirmRemove = null },
+            )
+        }
+        if (confirmClearSession) {
+            ConfirmDialog(
+                title = "Remove the session storage folder?",
+                message = "The app will stop saving chats, notes, to-dos and templates as files. The files in the folder are not affected.",
+                confirmLabel = "Remove",
+                onConfirm = { confirmClearSession = false; scope.launch(Dispatchers.IO) { container.fs.clearSessionStorage() } },
+                onDismiss = { confirmClearSession = false },
+            )
+        }
+        conflictName?.let { name ->
+            InfoDialog(
+                title = "Folder name conflict",
+                message = "A folder named $name already exists in your AI playground. Please choose a folder with a different name.",
+                onDismiss = { conflictName = null },
+            )
+        }
+        pickError?.let { message ->
+            InfoDialog(
+                title = "Could not add folder",
+                message = message,
+                onDismiss = { pickError = null },
+            )
+        }
+        selfTestResult?.let { result ->
+            InfoDialog(
+                title = "Read/write access",
+                message = result,
+                onDismiss = { selfTestResult = null },
+            )
     }
-    if (confirmClearSession) {
-        ConfirmDialog(
-            title = "Remove the session storage folder?",
-            message = "The app will stop saving chats, notes, to-dos and templates as files. The files in the folder are not affected.",
-            confirmLabel = "Remove",
-            onConfirm = { confirmClearSession = false; scope.launch(Dispatchers.IO) { container.fs.clearSessionStorage() } },
-            onDismiss = { confirmClearSession = false },
-        )
-    }
-    conflictName?.let { name ->
-        InfoDialog(
-            title = "Folder name conflict",
-            message = "A folder named $name already exists in your AI playground. Please choose a folder with a different name.",
-            onDismiss = { conflictName = null },
-        )
-    }
-    pickError?.let { message ->
-        InfoDialog(
-            title = "Could not add folder",
-            message = message,
-            onDismiss = { pickError = null },
-        )
-    }
-    selfTestResult?.let { result ->
-        InfoDialog(
-            title = "Read/write access",
-            message = result,
-            onDismiss = { selfTestResult = null },
-        )
     }
 }
 

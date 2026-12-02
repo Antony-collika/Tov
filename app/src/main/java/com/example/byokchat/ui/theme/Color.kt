@@ -130,7 +130,10 @@ val TovOceanColorScheme = lightColorScheme(
     surfaceVariant = Color(0xFFE7EFFA),
     onSurfaceVariant = Color(0xFF5B7285),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFFFFFFF),
+    // Round 2 (02/12/2026): a very pale blue tint, not pure white — the
+    // sample's cards are pale blue-white, and pure white cards looked
+    // flat against the pale blue page.
+    surfaceContainerLow = Color(0xFFF4F8FE),
     surfaceContainer = Color(0xFFF5F8FD),
     surfaceContainerHigh = Color(0xFFE5ECF9),
     surfaceContainerHighest = Color(0xFFDCE8F7),

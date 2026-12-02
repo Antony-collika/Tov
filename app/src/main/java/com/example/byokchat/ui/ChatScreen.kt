@@ -14,6 +14,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -126,6 +127,10 @@ fun ChatScreen(
     }
     val conv by vm.conversation.collectAsState()
     val messages by vm.messages.collectAsState()
+    // Round 2 (02/12/2026): true once messages have loaded from the DB.
+    // The empty state waits for it, so opening an existing chat never
+    // flashes the Welcome art first (ghost/afterimage).
+    val messagesLoaded by vm.messagesLoaded.collectAsState()
     val generating by vm.generating.collectAsState()
     // Group chat members (Phase 1): You + Main; Main's status follows `generating`.
     val members by vm.members.collectAsState()
@@ -423,7 +428,10 @@ fun ChatScreen(
     // Box puts them behind the whole Scaffold, so they show behind the
     // top bar and the input bar too, drawn once, static. Light/Dark keep
     // the plain scheme surface (their Scaffold container colour below).
-    Box(Modifier.fillMaxSize()) {
+    // Round 2 (02/12/2026): the Box carries the scheme background so the
+    // transparent parts of the wave art show pale blue, not the white
+    // window background (the top of the screen was plain white).
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         ChatBackground(theme, hasMessages = visible.isNotEmpty())
     Scaffold(
         containerColor = if (theme == ThemeMode.OCEAN) Color.Transparent else MaterialTheme.colorScheme.surface,
@@ -601,7 +609,10 @@ fun ChatScreen(
                 // centred on top of the art. The waves background lives
                 // behind the whole Scaffold (see above), so it is the
                 // same in the empty and the conversation states.
-                if (visible.isEmpty()) {
+                // Round 2 (02/12/2026): only show the empty state once
+                // messages have actually loaded — before that an existing
+                // chat still looks empty and the Welcome art would flash.
+                if (visible.isEmpty() && messagesLoaded) {
                     if (theme == ThemeMode.OCEAN) {
                         Column(
                             Modifier.fillMaxSize(),

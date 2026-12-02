@@ -173,33 +173,28 @@ fun MembersScreen(
             }
         },
     ) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding),
+        // Round 2 (D27, Duy 02/12/2026): ONE scrolling list — the Session
+        // card scrolls WITH the content, it is NOT fixed. The user asked
+        // for the top part to drift along when scrolling. The list itself
+        // carries the light panel background, so when the Session card
+        // scrolls away the light panel fills the screen; the card sits on
+        // its own dark gradient Box, as in the sample.
+        LazyColumn(
+            Modifier.fillMaxSize().padding(padding).background(extras.membersListBackground),
+            contentPadding = PaddingValues(bottom = 16.dp),
         ) {
-            // Dark header (fixed): the Session card sits on the navy
-            // gradient, as in the sample. It does not scroll — the list
-            // below scrolls in the light panel instead, so the dark/light
-            // split stays correct while scrolling.
             sessionInfo?.let { info ->
-                Box(
-                    Modifier.fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
-                ) {
-                    SessionCard(info = info, memberCount = members.size, now = now, anyWorking = anyWorking)
+                item {
+                    Box(
+                        Modifier.fillMaxWidth().background(membersBackgroundBrush())
+                            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+                    ) {
+                        SessionCard(info = info, memberCount = members.size, now = now, anyWorking = anyWorking)
+                    }
                 }
             }
-            // Light panel (scrolls): tabs, member list, Token budget —
-            // all inside the pale panel, as in the sample.
-            LazyColumn(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .background(extras.membersListBackground)
-                    .padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(top = 16.dp, bottom = 16.dp),
-            ) {
-                item {
-                    Box(Modifier.fillMaxWidth()) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                         HorizontalDivider(
                             Modifier.align(Alignment.BottomCenter),
                             thickness = 1.dp,
@@ -221,7 +216,7 @@ fun MembersScreen(
                     }
                 }
                 items(visibleMembers, key = { it.id }) { member ->
-                    Column(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                         Spacer(Modifier.height(13.dp))
                         MemberRow(
                             member = member,
@@ -248,10 +243,13 @@ fun MembersScreen(
                 }
                 sessionInfo?.let { info ->
                     item { Spacer(Modifier.height(16.dp)) }
-                    item { TokenBudgetCard(info = info) }
+                    item {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                            TokenBudgetCard(info = info)
+                        }
+                    }
                 }
             }
-        }
     }
     }
 }

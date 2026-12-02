@@ -1,6 +1,7 @@
 package com.example.byokchat.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -145,202 +146,205 @@ fun RequestPanelScreen(
         }
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            // Top bar chỉ còn nút back + tiêu đề, như mẫu FPilot (chỉ có ⋮).
-            // Preview / Request log / Reset dời hết xuống mục Advanced ở
-            // dưới cùng. Lưu ý: Preview chỉ có khi mở panel từ một cuộc
-            // chat (onOpenInspector != null) — mở từ Settings thì không có
-            // cuộc nào để xem trước, nên nút Preview không hiện.
-            TopAppBar(
-                title = { Text("Request Control Panel") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-            )
-        },
-    ) { padding ->
-        // Giống mẫu FPilot: không còn đoạn giới thiệu dài ở đầu màn hình.
-        // Nội dung đó đã có sẵn ở màn sửa thẻ (VARS_HELP trong
-        // CardEditScreen) và ở phần giúp đỡ của thẻ Time, nên bỏ ở đây
-        // cho màn hình thoáng, thẻ là nội dung chính ngay từ đầu.
-        LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)) {
-            if (layoutError != null) {
-                item {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    ) {
-                        Text(
-                            "Layout problem: $layoutError Sending with the default layout until you fix it.",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                }
-            }
-            if (fileErrors.isNotEmpty()) {
-                item {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    ) {
-                        Text(
-                            fileErrors.joinToString("\n"),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                }
-            }
-            items(layout.cards, key = { it.id }) { card ->
-                val index = layout.cards.indexOf(card)
-                val row: @Composable () -> Unit = {
-                    CardRow(
-                        card = card,
-                        isFirst = index == 0,
-                        isLast = index == layout.cards.lastIndex,
-                        summary = cardSummary(
-                            card, metadata, model, currentProvider,
-                            toolNames = container.registry.all.associate { it.uid to it.defaultName },
-                            autoNameEnabled = autoNameEnabled,
-                        ) { cardFileNames[it] ?: fileName(it) },
-                        onToggle = { store.updateCard(card.id) { it.copy(enabled = !it.enabled) } },
-                        onMoveUp = { store.moveCard(card.id, up = true) },
-                        onMoveDown = { store.moveCard(card.id, up = false) },
-                        onEdit = { onEditCard(card.id) },
-                    )
-                }
-                if (card.isFixed()) {
-                    // Thẻ cố định không xóa được nên không vuốt xóa.
-                    Box(Modifier.animateItem()) { row() }
-                } else {
-                    // Đợt 8: vuốt sang trái để xóa (vuốt sang phải không làm gì).
-                    val dismissState = rememberSwipeToDismissBoxState(
-                        confirmValueChange = { value ->
-                            if (value == SwipeToDismissBoxValue.EndToStart) {
-                                deleteWithUndo(card)
-                                true
-                            } else {
-                                false
-                            }
+    SettingsBackground { isOcean ->
+        Scaffold(
+            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                // Top bar chỉ còn nút back + tiêu đề, như mẫu FPilot (chỉ có ⋮).
+                // Preview / Request log / Reset dời hết xuống mục Advanced ở
+                // dưới cùng. Lưu ý: Preview chỉ có khi mở panel từ một cuộc
+                // chat (onOpenInspector != null) — mở từ Settings thì không có
+                // cuộc nào để xem trước, nên nút Preview không hiện.
+                TopAppBar(
+                    title = { Text("Request Control Panel") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    },
+                )
+            },
+        ) { padding ->
+            // Giống mẫu FPilot: không còn đoạn giới thiệu dài ở đầu màn hình.
+            // Nội dung đó đã có sẵn ở màn sửa thẻ (VARS_HELP trong
+            // CardEditScreen) và ở phần giúp đỡ của thẻ Time, nên bỏ ở đây
+            // cho màn hình thoáng, thẻ là nội dung chính ngay từ đầu.
+            LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)) {
+                if (layoutError != null) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        ) {
+                            Text(
+                                "Layout problem: $layoutError Sending with the default layout until you fix it.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp),
+                            )
                         }
-                    )
-                    SwipeToDismissBox(
-                        state = dismissState,
-                        modifier = Modifier.animateItem(),
-                        enableDismissFromStartToEnd = false,
-                        enableDismissFromEndToStart = true,
-                        backgroundContent = {
-                            if (dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
-                                Box(
-                                    Modifier.fillMaxSize().padding(vertical = 4.dp),
-                                    contentAlignment = Alignment.CenterEnd,
-                                ) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.errorContainer,
-                                        modifier = Modifier.fillMaxSize(),
+                        Spacer(Modifier.height(4.dp))
+                    }
+                }
+                if (fileErrors.isNotEmpty()) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        ) {
+                            Text(
+                                fileErrors.joinToString("\n"),
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                    }
+                }
+                items(layout.cards, key = { it.id }) { card ->
+                    val index = layout.cards.indexOf(card)
+                    val row: @Composable () -> Unit = {
+                        CardRow(
+                            card = card,
+                            isFirst = index == 0,
+                            isLast = index == layout.cards.lastIndex,
+                            summary = cardSummary(
+                                card, metadata, model, currentProvider,
+                                toolNames = container.registry.all.associate { it.uid to it.defaultName },
+                                autoNameEnabled = autoNameEnabled,
+                            ) { cardFileNames[it] ?: fileName(it) },
+                            onToggle = { store.updateCard(card.id) { it.copy(enabled = !it.enabled) } },
+                            onMoveUp = { store.moveCard(card.id, up = true) },
+                            onMoveDown = { store.moveCard(card.id, up = false) },
+                            onEdit = { onEditCard(card.id) },
+                        )
+                    }
+                    if (card.isFixed()) {
+                        // Thẻ cố định không xóa được nên không vuốt xóa.
+                        Box(Modifier.animateItem()) { row() }
+                    } else {
+                        // Đợt 8: vuốt sang trái để xóa (vuốt sang phải không làm gì).
+                        val dismissState = rememberSwipeToDismissBoxState(
+                            confirmValueChange = { value ->
+                                if (value == SwipeToDismissBoxValue.EndToStart) {
+                                    deleteWithUndo(card)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        )
+                        SwipeToDismissBox(
+                            state = dismissState,
+                            modifier = Modifier.animateItem(),
+                            enableDismissFromStartToEnd = false,
+                            enableDismissFromEndToStart = true,
+                            backgroundContent = {
+                                if (dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
+                                    Box(
+                                        Modifier.fillMaxSize().padding(vertical = 4.dp),
+                                        contentAlignment = Alignment.CenterEnd,
                                     ) {
-                                        Box(
-                                            Modifier.fillMaxSize().padding(end = 20.dp),
-                                            contentAlignment = Alignment.CenterEnd,
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.errorContainer,
+                                            modifier = Modifier.fillMaxSize(),
                                         ) {
-                                            Icon(
-                                                Icons.Default.Delete,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                            )
+                                            Box(
+                                                Modifier.fillMaxSize().padding(end = 20.dp),
+                                                contentAlignment = Alignment.CenterEnd,
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Delete,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            }
-                        },
-                    ) { row() }
-                }
-                // Ngăn cách các thẻ bằng đường kẻ mỏng, như mẫu FPilot.
-                HorizontalDivider()
-            }
-            item {
-                Spacer(Modifier.height(8.dp))
-                // "Add card" như FPilot: không phải chỉ thêm Free card.
-                // Bấm vào mở menu chọn loại thẻ — System / Time / Tools
-                // (chỉ khi chưa có) và Free card (chọn vai System/User ở màn
-                // sửa). Nhờ vậy thẻ đã xóa thêm lại được từ đây, không cần
-                // Reset toàn bộ panel.
-                Box {
-                    TextButton(onClick = { showAddMenu = true }) {
-                        Icon(Icons.Default.Add, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Add card")
+                            },
+                        ) { row() }
                     }
-                    DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
-                        if (!hasSystem) {
+                    // Ngăn cách các thẻ bằng đường kẻ mỏng, như mẫu FPilot.
+                    HorizontalDivider()
+                }
+                item {
+                    Spacer(Modifier.height(8.dp))
+                    // "Add card" như FPilot: không phải chỉ thêm Free card.
+                    // Bấm vào mở menu chọn loại thẻ — System / Time / Tools
+                    // (chỉ khi chưa có) và Free card (chọn vai System/User ở màn
+                    // sửa). Nhờ vậy thẻ đã xóa thêm lại được từ đây, không cần
+                    // Reset toàn bộ panel.
+                    Box {
+                        TextButton(onClick = { showAddMenu = true }) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Add card")
+                        }
+                        DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
+                            if (!hasSystem) {
+                                DropdownMenuItem(
+                                    text = { Text("System card") },
+                                    onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.SYSTEM)) },
+                                )
+                            }
+                            if (!hasTime) {
+                                DropdownMenuItem(
+                                    text = { Text("Time card") },
+                                    onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.TIME)) },
+                                )
+                            }
+                            if (!hasTools) {
+                                DropdownMenuItem(
+                                    text = { Text("Tools card") },
+                                    onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.TOOLS)) },
+                                )
+                            }
                             DropdownMenuItem(
-                                text = { Text("System card") },
-                                onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.SYSTEM)) },
+                                text = { Text("Free card (you choose the role)") },
+                                onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.FREE)) },
                             )
                         }
-                        if (!hasTime) {
-                            DropdownMenuItem(
-                                text = { Text("Time card") },
-                                onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.TIME)) },
-                            )
-                        }
-                        if (!hasTools) {
-                            DropdownMenuItem(
-                                text = { Text("Tools card") },
-                                onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.TOOLS)) },
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Free card (you choose the role)") },
-                            onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.FREE)) },
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    // Mục Advanced ở dưới cùng, mặc định thu gọn.
+                    HorizontalDivider()
+                    Row(
+                        Modifier.fillMaxWidth().clickable { advancedExpanded = !advancedExpanded }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Advanced",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            if (advancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (advancedExpanded) "Collapse advanced" else "Expand advanced",
                         )
                     }
-                }
-                Spacer(Modifier.height(8.dp))
-                // Mục Advanced ở dưới cùng, mặc định thu gọn.
-                HorizontalDivider()
-                Row(
-                    Modifier.fillMaxWidth().clickable { advancedExpanded = !advancedExpanded }
-                        .padding(vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "Advanced",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(
-                        if (advancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (advancedExpanded) "Collapse advanced" else "Expand advanced",
-                    )
-                }
-                if (advancedExpanded) {
-                    if (onOpenInspector != null) {
-                        AdvancedRow(label = "Preview", onClick = onOpenInspector)
+                    if (advancedExpanded) {
+                        if (onOpenInspector != null) {
+                            AdvancedRow(label = "Preview", onClick = onOpenInspector)
+                        }
+                        if (onOpenRequestLog != null) {
+                            AdvancedRow(label = "Log", onClick = onOpenRequestLog)
+                        }
+                        AdvancedRow(label = "Reset", onClick = { confirmReset = true })
                     }
-                    if (onOpenRequestLog != null) {
-                        AdvancedRow(label = "Log", onClick = onOpenRequestLog)
-                    }
-                    AdvancedRow(label = "Reset", onClick = { confirmReset = true })
+                    Spacer(Modifier.height(24.dp))
                 }
-                Spacer(Modifier.height(24.dp))
             }
         }
-    }
 
-    if (confirmReset) {
-        ConfirmDialog(
-            title = "Reset the request panel?",
-            message = "The card list returns to the default (Metadata, System, Time, Tools, History, Last turn). Your system prompt text is kept.",
-            confirmLabel = "Reset",
-            onConfirm = { confirmReset = false; store.reset() },
-            onDismiss = { confirmReset = false },
-        )
+        if (confirmReset) {
+            ConfirmDialog(
+                title = "Reset the request panel?",
+                message = "The card list returns to the default (Metadata, System, Time, Tools, History, Last turn). Your system prompt text is kept.",
+                confirmLabel = "Reset",
+                onConfirm = { confirmReset = false; store.reset() },
+                onDismiss = { confirmReset = false },
+            )
+    }
     }
 }
 

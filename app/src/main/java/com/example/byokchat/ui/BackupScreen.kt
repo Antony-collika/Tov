@@ -1,6 +1,7 @@
 package com.example.byokchat.ui
 
 import android.widget.Toast
+import androidx.compose.ui.graphics.Color
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -292,117 +293,120 @@ fun BackupScreen(onBack: () -> Unit, onOpenArchived: () -> Unit) {
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Backup") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            val currentPlan = plan
-            val result = done
-            when {
-                result != null -> {
-                    Text("Restore done", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Added ${result.newChats} chat(s), ${result.newProviders} provider(s), " +
-                            "${result.newAgents} sub-agent(s).",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    if (result.skipped.isNotEmpty()) {
+    SettingsBackground { isOcean ->
+        Scaffold(
+            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            topBar = {
+                TopAppBar(
+                    title = { Text("Backup") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    },
+                )
+            },
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                val currentPlan = plan
+                val result = done
+                when {
+                    result != null -> {
+                        Text("Restore done", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Could not restore: ${result.skipped.joinToString(", ")}.",
+                            "Added ${result.newChats} chat(s), ${result.newProviders} provider(s), " +
+                                "${result.newAgents} sub-agent(s).",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
+                        )
+                        if (result.skipped.isNotEmpty()) {
+                            Text(
+                                "Could not restore: ${result.skipped.joinToString(", ")}.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Text(
+                            "Pick the folders again in Settings → Select Storage and Playground folder.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+                    }
+                    currentPlan != null -> {
+                        RestoreReview(
+                            plan = currentPlan,
+                            decisions = decisions,
+                            onDecision = { id, choice -> decisions[id] = choice },
+                            onApply = { applyRestore(currentPlan) },
+                            onCancel = { plan = null; pendingImages = emptyMap() },
+                            busy = busy,
                         )
                     }
-                    Text(
-                        "Pick the folders again in Settings → Select Storage and Playground folder.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Done") }
-                }
-                currentPlan != null -> {
-                    RestoreReview(
-                        plan = currentPlan,
-                        decisions = decisions,
-                        onDecision = { id, choice -> decisions[id] = choice },
-                        onApply = { applyRestore(currentPlan) },
-                        onCancel = { plan = null; pendingImages = emptyMap() },
-                        busy = busy,
-                    )
-                }
-                else -> {
-                    Text(
-                        "One encrypted file: providers and keys, sub-agents, chats, notes, tool edits and the default system prompt. Not included: Request panel, theme, limits, request log, playground files.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    // Archived chats live on their own sub-screen now (drawer
-                    // fix round 2, 28/11/2026): this card is always visible,
-                    // even with no archived chats. All three cards are
-                    // titles only, with no subtitle.
-                    Card(onClick = onOpenArchived, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text("Archived chat", style = MaterialTheme.typography.titleSmall)
+                    else -> {
+                        Text(
+                            "One encrypted file: providers and keys, sub-agents, chats, notes, tool edits and the default system prompt. Not included: Request panel, theme, limits, request log, playground files.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        // Archived chats live on their own sub-screen now (drawer
+                        // fix round 2, 28/11/2026): this card is always visible,
+                        // even with no archived chats. All three cards are
+                        // titles only, with no subtitle.
+                        Card(onClick = onOpenArchived, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text("Archived chat", style = MaterialTheme.typography.titleSmall)
+                            }
                         }
-                    }
-                    Card(onClick = { showExportPassword = true }, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text("Backup data", style = MaterialTheme.typography.titleSmall)
+                        Card(onClick = { showExportPassword = true }, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text("Backup data", style = MaterialTheme.typography.titleSmall)
+                            }
                         }
-                    }
-                    Card(onClick = { openLauncher.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text("Restore data", style = MaterialTheme.typography.titleSmall)
+                        Card(onClick = { openLauncher.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text("Restore data", style = MaterialTheme.typography.titleSmall)
+                            }
                         }
                     }
                 }
+                Spacer(Modifier.height(24.dp))
             }
-            Spacer(Modifier.height(24.dp))
         }
-    }
 
-    if (showExportPassword) {
-        BackupPasswordDialog(
-            title = "Set the backup password",
-            confirmLabel = "Backup",
-            needConfirm = true,
-            onDismiss = { showExportPassword = false },
-            onConfirm = { password ->
-                showExportPassword = false
-                pendingPassword = password
-                busy = true
-                createLauncher.launch(backupFileName())
-            },
-        )
+        if (showExportPassword) {
+            BackupPasswordDialog(
+                title = "Set the backup password",
+                confirmLabel = "Backup",
+                needConfirm = true,
+                onDismiss = { showExportPassword = false },
+                onConfirm = { password ->
+                    showExportPassword = false
+                    pendingPassword = password
+                    busy = true
+                    createLauncher.launch(backupFileName())
+                },
+            )
+        }
+        val envelope = pendingEnvelope
+        if (envelope != null) {
+            BackupPasswordDialog(
+                title = "Enter the backup password",
+                confirmLabel = "Open backup",
+                needConfirm = false,
+                onDismiss = { pendingEnvelope = null },
+                onConfirm = { password -> startRestore(password) },
+            )
+        }
+        error?.let { message ->
+            AlertDialog(
+                onDismissRequest = { error = null },
+                title = { Text("Backup") },
+                text = { Text(message) },
+                confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } },
+            )
     }
-    val envelope = pendingEnvelope
-    if (envelope != null) {
-        BackupPasswordDialog(
-            title = "Enter the backup password",
-            confirmLabel = "Open backup",
-            needConfirm = false,
-            onDismiss = { pendingEnvelope = null },
-            onConfirm = { password -> startRestore(password) },
-        )
-    }
-    error?.let { message ->
-        AlertDialog(
-            onDismissRequest = { error = null },
-            title = { Text("Backup") },
-            text = { Text(message) },
-            confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } },
-        )
     }
 }
 
@@ -660,40 +664,43 @@ fun ArchivedChatsScreen(onBack: () -> Unit, onOpenConversation: (String) -> Unit
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Archived chat") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-            )
-        },
-        snackbarHost = { SnackbarHost(snackbar) },
-    ) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            if (visible.isEmpty()) {
-                Text(
-                    "No archived chats yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 16.dp),
+    SettingsBackground { isOcean ->
+        Scaffold(
+            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            topBar = {
+                TopAppBar(
+                    title = { Text("Archived chat") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    },
                 )
-            } else {
-                ArchivedSection(
-                    archived = visible,
-                    previews = previews,
-                    onOpenConversation = onOpenConversation,
-                    onRename = { id, title -> scope.launch { container.conversations.rename(id, title) } },
-                    onTogglePin = { id, pinned -> scope.launch { container.db.conversations().setPinned(id, pinned) } },
-                    onUnarchive = { id -> scope.launch { container.db.conversations().setArchived(id, false) } },
-                    onDelete = { ids -> deleteWithUndo(ids) },
-                )
+            },
+            snackbarHost = { SnackbarHost(snackbar) },
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                if (visible.isEmpty()) {
+                    Text(
+                        "No archived chats yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                } else {
+                    ArchivedSection(
+                        archived = visible,
+                        previews = previews,
+                        onOpenConversation = onOpenConversation,
+                        onRename = { id, title -> scope.launch { container.conversations.rename(id, title) } },
+                        onTogglePin = { id, pinned -> scope.launch { container.db.conversations().setPinned(id, pinned) } },
+                        onUnarchive = { id -> scope.launch { container.db.conversations().setArchived(id, false) } },
+                        onDelete = { ids -> deleteWithUndo(ids) },
+                    )
+                }
             }
-        }
+    }
     }
 }
 

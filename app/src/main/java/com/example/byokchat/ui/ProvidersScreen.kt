@@ -1,6 +1,7 @@
 package com.example.byokchat.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,65 +47,68 @@ fun ProvidersScreen(onBack: () -> Unit, onAdd: (ProviderType) -> Unit, onEdit: (
     val activeId by settings.activeProviderId.collectAsState()
     var addMenu by remember { mutableStateOf(false) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("AI providers") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    Box {
-                        IconButton(onClick = { addMenu = true }) {
-                            Icon(Icons.Default.Add, contentDescription = "Add provider")
+    SettingsBackground { isOcean ->
+        Scaffold(
+            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            topBar = {
+                TopAppBar(
+                    title = { Text("AI providers") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
-                        DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
-                            ProviderType.entries.forEach { t ->
-                                DropdownMenuItem(text = { Text(t.label) }, onClick = { addMenu = false; onAdd(t) })
+                    },
+                    actions = {
+                        Box {
+                            IconButton(onClick = { addMenu = true }) {
+                                Icon(Icons.Default.Add, contentDescription = "Add provider")
+                            }
+                            DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
+                                ProviderType.entries.forEach { t ->
+                                    DropdownMenuItem(text = { Text(t.label) }, onClick = { addMenu = false; onAdd(t) })
+                                }
+                            }
+                        }
+                    },
+                )
+            },
+        ) { padding ->
+            // Đợt bỏ provider 12/11/2026: thông báo một lần khi provider đã lưu
+            // được migrate (DeepSeek → Custom, Anthropic bị gỡ) — hiện trên đầu
+            // danh sách cho tới khi user tắt.
+            val notice by settings.providerMigrationNotice.collectAsState()
+            LazyColumn(Modifier.fillMaxSize().padding(padding)) {
+                if (notice != null) {
+                    item {
+                        Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(notice!!, style = MaterialTheme.typography.bodyMedium)
+                                TextButton(onClick = { settings.dismissProviderMigrationNotice() }) { Text("Dismiss") }
                             }
                         }
                     }
-                },
-            )
-        },
-    ) { padding ->
-        // Đợt bỏ provider 12/11/2026: thông báo một lần khi provider đã lưu
-        // được migrate (DeepSeek → Custom, Anthropic bị gỡ) — hiện trên đầu
-        // danh sách cho tới khi user tắt.
-        val notice by settings.providerMigrationNotice.collectAsState()
-        LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-            if (notice != null) {
-                item {
-                    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(notice!!, style = MaterialTheme.typography.bodyMedium)
-                            TextButton(onClick = { settings.dismissProviderMigrationNotice() }) { Text("Dismiss") }
+                }
+                if (providers.isEmpty()) {
+                    item {
+                        Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                            Text("Tap + in the top corner to add an AI provider.")
                         }
                     }
-                }
-            }
-            if (providers.isEmpty()) {
-                item {
-                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                        Text("Tap + in the top corner to add an AI provider.")
+                } else {
+                    items(providers, key = { it.id }) { p: ProviderConfig ->
+                        ListItem(
+                            modifier = Modifier.fillMaxWidth().clickable { onEdit(p.id) },
+                            headlineContent = { Text(p.name + if (p.id == activeId) "  (default)" else "") },
+                            supportingContent = {
+                                Text(
+                                    p.type.label +
+                                        if (p.apiKey.isBlank() && p.type != ProviderType.CUSTOM) " · missing API key" else ""
+                                )
+                            },
+                        )
                     }
                 }
-            } else {
-                items(providers, key = { it.id }) { p: ProviderConfig ->
-                    ListItem(
-                        modifier = Modifier.fillMaxWidth().clickable { onEdit(p.id) },
-                        headlineContent = { Text(p.name + if (p.id == activeId) "  (default)" else "") },
-                        supportingContent = {
-                            Text(
-                                p.type.label +
-                                    if (p.apiKey.isBlank() && p.type != ProviderType.CUSTOM) " · missing API key" else ""
-                            )
-                        },
-                    )
-                }
             }
-        }
+    }
     }
 }

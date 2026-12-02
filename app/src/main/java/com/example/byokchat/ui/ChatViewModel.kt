@@ -104,7 +104,19 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
         db.conversations().observe(conversationId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val messages: StateFlow<List<MessageEntity>> =
-        db.messages().observe(conversationId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        db.messages().observe(conversationId)
+            .onEach { _messagesLoaded.value = true }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /**
+     * True once the first messages emission has arrived from the DB.
+     * Before that the list is empty because it hasn't loaded yet — NOT
+     * because the chat is empty. The Chat screen gates its Welcome
+     * illustration on this, so opening an existing chat never flashes
+     * the Welcome art first (ghost/afterimage, Duy 02/12/2026).
+     */
+    private val _messagesLoaded = MutableStateFlow(false)
+    val messagesLoaded: StateFlow<Boolean> = _messagesLoaded.asStateFlow()
 
     val generating: StateFlow<Boolean> =
         app.engine.activeConversations.map { conversationId in it }

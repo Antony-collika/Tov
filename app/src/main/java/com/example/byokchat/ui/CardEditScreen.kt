@@ -1,6 +1,7 @@
 package com.example.byokchat.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -332,366 +333,369 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
         openFileAt(context, container.fs, file.trim(), onError = { fileError = it })
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(card?.displayName() ?: "Card") },
-                navigationIcon = {
-                    IconButton(onClick = goBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-                actions = {
-                    if (hasSave) {
-                        TextButton(enabled = dirty && saveValid, onClick = ::save) { Text("Save", fontWeight = FontWeight.Bold) }
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        if (card == null) {
-            Text("This card was not found.", modifier = Modifier.padding(padding).padding(16.dp))
-            return@Scaffold
-        }
-        Column(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            when (card.kind) {
-                CardKind.METADATA -> {
-                    // Metadata is a list, like the agent settings screen:
-                    // one row per setting, each opening an editor sheet.
-                    // Edits only touch the draft; the top-bar Save writes
-                    // to SettingsRepository (see save()).
-                    Column(Modifier.fillMaxWidth()) {
-                        MetadataRow(
-                            title = "Model",
-                            value = currentModel ?: "no model",
-                            sub = "Chosen in the chat input bar",
-                            onClick = null,
-                        )
-                        MetadataDivider()
-                        MetadataRow(
-                            title = "Effort",
-                            value = effort.name.lowercase(),
-                            onClick = { openMetadataSheet = MetadataSheet.EFFORT },
-                        )
-                        MetadataDivider()
-                        if (currentProvider != null) {
+    SettingsBackground { isOcean ->
+        Scaffold(
+            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            topBar = {
+                TopAppBar(
+                    title = { Text(card?.displayName() ?: "Card") },
+                    navigationIcon = {
+                        IconButton(onClick = goBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    },
+                    actions = {
+                        if (hasSave) {
+                            TextButton(enabled = dirty && saveValid, onClick = ::save) { Text("Save", fontWeight = FontWeight.Bold) }
+                        }
+                    },
+                )
+            },
+        ) { padding ->
+            if (card == null) {
+                Text("This card was not found.", modifier = Modifier.padding(padding).padding(16.dp))
+                return@Scaffold
+            }
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (card.kind) {
+                    CardKind.METADATA -> {
+                        // Metadata is a list, like the agent settings screen:
+                        // one row per setting, each opening an editor sheet.
+                        // Edits only touch the draft; the top-bar Save writes
+                        // to SettingsRepository (see save()).
+                        Column(Modifier.fillMaxWidth()) {
                             MetadataRow(
-                                title = "Longest answer",
-                                value = "$maxTokens tokens",
-                                onClick = { openMetadataSheet = MetadataSheet.MAX_TOKENS },
-                            )
-                        } else {
-                            MetadataRow(
-                                title = "Longest answer",
-                                value = "(no provider)",
+                                title = "Model",
+                                value = currentModel ?: "no model",
+                                sub = "Chosen in the chat input bar",
                                 onClick = null,
                             )
-                        }
-                        MetadataDivider()
-                        MetadataRow(
-                            title = "Stop phrases",
-                            value = stopLines.firstOrNull() ?: "(none)",
-                            onClick = { openMetadataSheet = MetadataSheet.STOP_PHRASES },
-                        )
-                        MetadataDivider()
-                        SwitchRow(
-                            title = "Keep thought signature",
-                            desc = "Sends Gemini's thought signature back with the reply, so the model keeps its train of thought. Tool signatures are always kept.",
-                            checked = keepSignature,
-                            onChange = { keepSignature = it },
-                        )
-                        MetadataDivider()
-                        if (providerType == ProviderType.OPENAI) {
-                            SwitchRow(
-                                title = "Resend saved reasoning",
-                                desc = "Sends the saved reasoning back with the next request. Off: plain turns leave it out, but turns with tool calls still send it — OpenAI requires reasoning with tool results.",
-                                checked = replayReasoning,
-                                onChange = { replayReasoning = it },
-                            )
                             MetadataDivider()
-                        }
-                        SwitchRow(
-                            title = "Auto-name new chats",
-                            desc = null,
-                            checked = autoName,
-                            onChange = { autoName = it },
-                        )
-                        if (autoName) {
-                            MetadataDivider()
-                            val namingLabel = namingModel?.let { (pid, m) ->
-                                container.settings.provider(pid)?.let { "${it.name} — $m" } ?: m
-                            } ?: "Same as main model" + (currentModel?.let { " ($it)" } ?: "")
                             MetadataRow(
-                                title = "Naming model",
-                                value = namingLabel,
-                                onClick = { showNamingModelPicker = true },
+                                title = "Effort",
+                                value = effort.name.lowercase(),
+                                onClick = { openMetadataSheet = MetadataSheet.EFFORT },
                             )
+                            MetadataDivider()
+                            if (currentProvider != null) {
+                                MetadataRow(
+                                    title = "Longest answer",
+                                    value = "$maxTokens tokens",
+                                    onClick = { openMetadataSheet = MetadataSheet.MAX_TOKENS },
+                                )
+                            } else {
+                                MetadataRow(
+                                    title = "Longest answer",
+                                    value = "(no provider)",
+                                    onClick = null,
+                                )
+                            }
+                            MetadataDivider()
+                            MetadataRow(
+                                title = "Stop phrases",
+                                value = stopLines.firstOrNull() ?: "(none)",
+                                onClick = { openMetadataSheet = MetadataSheet.STOP_PHRASES },
+                            )
+                            MetadataDivider()
+                            SwitchRow(
+                                title = "Keep thought signature",
+                                desc = "Sends Gemini's thought signature back with the reply, so the model keeps its train of thought. Tool signatures are always kept.",
+                                checked = keepSignature,
+                                onChange = { keepSignature = it },
+                            )
+                            MetadataDivider()
+                            if (providerType == ProviderType.OPENAI) {
+                                SwitchRow(
+                                    title = "Resend saved reasoning",
+                                    desc = "Sends the saved reasoning back with the next request. Off: plain turns leave it out, but turns with tool calls still send it — OpenAI requires reasoning with tool results.",
+                                    checked = replayReasoning,
+                                    onChange = { replayReasoning = it },
+                                )
+                                MetadataDivider()
+                            }
+                            SwitchRow(
+                                title = "Auto-name new chats",
+                                desc = null,
+                                checked = autoName,
+                                onChange = { autoName = it },
+                            )
+                            if (autoName) {
+                                MetadataDivider()
+                                val namingLabel = namingModel?.let { (pid, m) ->
+                                    container.settings.provider(pid)?.let { "${it.name} — $m" } ?: m
+                                } ?: "Same as main model" + (currentModel?.let { " ($it)" } ?: "")
+                                MetadataRow(
+                                    title = "Naming model",
+                                    value = namingLabel,
+                                    onClick = { showNamingModelPicker = true },
+                                )
+                            }
                         }
                     }
-                }
-                CardKind.SYSTEM -> {
-                    // Đợt 8: ô Name (lưu vào label đã có; tên hiện trên Panel).
-                    OutlinedTextField(
-                        value = label,
-                        onValueChange = { label = it },
-                        label = { Text("Card name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    // RCP (17/11/2026): không còn chọn 1 trong 2 nguồn nữa —
-                    // luôn có ô text VÀ mục File, đồng bộ hai chiều: mở màn
-                    // thì file điền vào ô, lúc Save thì ô ghi đè lại file.
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = { text = it },
-                        label = { Text("System prompt") },
-                        minLines = 6,
-                        maxLines = 12,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(VARS_HELP, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (syncNote != null) {
-                        Text(syncNote!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    }
-                    FileSection(
-                        file = file,
-                        fileError = fileError,
-                        onCreateTemplate = ::createTemplate,
-                        onOpenFile = ::openFile,
-                        onFilePicked = { file = it; fileError = null; fillTextFromFile(it) },
-                        onPickError = { fileError = it },
-                        onUnlink = { file = ""; fileError = null; syncNote = "File unlinked — the text above is used." },
-                    )
-                }
-                CardKind.FREE -> {
-                    OutlinedTextField(
-                        value = label,
-                        onValueChange = { label = it },
-                        label = { Text("Card name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text("Role", style = MaterialTheme.typography.labelLarge)
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        FreeRole.entries.forEachIndexed { index, r ->
-                            SegmentedButton(
-                                selected = role == r,
-                                onClick = { role = r },
-                                shape = SegmentedButtonDefaults.itemShape(index = index, count = FreeRole.entries.size),
-                                label = { Text(if (r == FreeRole.SYSTEM) "System" else "User") },
-                            )
-                        }
-                    }
-                    Text(
-                        if (role == FreeRole.SYSTEM) "Sent as part of the system prompt."
-                        else "Sent as a message from you, at this card's position in the list.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // RCP (17/11/2026): như thẻ System — luôn có ô text VÀ
-                    // mục File, đồng bộ hai chiều.
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = { text = it },
-                        label = { Text("Text") },
-                        minLines = 4,
-                        maxLines = 10,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(VARS_HELP, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (syncNote != null) {
-                        Text(syncNote!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    }
-                    FileSection(
-                        file = file,
-                        fileError = fileError,
-                        onCreateTemplate = ::createTemplate,
-                        onOpenFile = ::openFile,
-                        onFilePicked = { file = it; fileError = null; fillTextFromFile(it) },
-                        onPickError = { fileError = it },
-                        onUnlink = { file = ""; fileError = null; syncNote = "File unlinked — the text above is used." },
-                    )
-                }
-                CardKind.TIME -> TimeCardEditor()
-                CardKind.HISTORY -> {
-                    Text("How much history to send", style = MaterialTheme.typography.labelLarge)
-                    PolicyOption(
-                        selected = policy == HistoryPolicy.BUDGET,
-                        title = "Fit the token budget",
-                        desc = "Cut the oldest turns so the chat fits the model's limit. The latest turn is always kept.",
-                        onClick = { policy = HistoryPolicy.BUDGET },
-                    )
-                    PolicyOption(
-                        selected = policy == HistoryPolicy.LAST_N,
-                        title = "Last N turns",
-                        desc = "Keep only the most recent turns, whatever they cost.",
-                        onClick = { policy = HistoryPolicy.LAST_N },
-                    )
-                    if (policy == HistoryPolicy.LAST_N) {
+                    CardKind.SYSTEM -> {
+                        // Đợt 8: ô Name (lưu vào label đã có; tên hiện trên Panel).
                         OutlinedTextField(
-                            value = lastTurns,
-                            onValueChange = { lastTurns = it.filter { ch -> ch.isDigit() }.take(3) },
-                            label = { Text("Number of turns") },
+                            value = label,
+                            onValueChange = { label = it },
+                            label = { Text("Card name") },
                             singleLine = true,
-                            isError = !lastTurnsValid,
-                            supportingText = { if (!lastTurnsValid) Text("Enter a number from 1 to 100.") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        // RCP (17/11/2026): không còn chọn 1 trong 2 nguồn nữa —
+                        // luôn có ô text VÀ mục File, đồng bộ hai chiều: mở màn
+                        // thì file điền vào ô, lúc Save thì ô ghi đè lại file.
+                        OutlinedTextField(
+                            value = text,
+                            onValueChange = { text = it },
+                            label = { Text("System prompt") },
+                            minLines = 6,
+                            maxLines = 12,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(VARS_HELP, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (syncNote != null) {
+                            Text(syncNote!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        FileSection(
+                            file = file,
+                            fileError = fileError,
+                            onCreateTemplate = ::createTemplate,
+                            onOpenFile = ::openFile,
+                            onFilePicked = { file = it; fileError = null; fillTextFromFile(it) },
+                            onPickError = { fileError = it },
+                            onUnlink = { file = ""; fileError = null; syncNote = "File unlinked — the text above is used." },
+                        )
                     }
-                    PolicyOption(
-                        selected = policy == HistoryPolicy.NO_CUT,
-                        title = "Send everything",
-                        desc = "No cutting at all. The request may exceed the model's limit on long chats.",
-                        onClick = { policy = HistoryPolicy.NO_CUT },
-                    )
-                    SwitchRow(
-                        title = "Shorten old tool results",
-                        desc = "Tool results longer than 500 characters in older turns become one line. The latest turn is never shortened.",
-                        checked = compact,
-                        onChange = { compact = it },
-                    )
-                    SwitchRow(
-                        title = "Tag turns",
-                        desc = "Add the turn number to each of your messages, so the AI can refer to a turn.",
-                        checked = turnTags,
-                        onChange = { turnTags = it },
-                    )
-                    SwitchRow(
-                        title = "Include error turns",
-                        desc = "Send turns where the AI returned an error, instead of leaving them out.",
-                        checked = includeErrors,
-                        onChange = { includeErrors = it },
-                    )
-                    // Đợt 4: đường vào màn Messages — quản lý từng lượt của cuộc này.
-                    if (onOpenMessages != null) {
-                        Text("Messages of this chat", style = MaterialTheme.typography.labelLarge)
+                    CardKind.FREE -> {
+                        OutlinedTextField(
+                            value = label,
+                            onValueChange = { label = it },
+                            label = { Text("Card name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text("Role", style = MaterialTheme.typography.labelLarge)
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            FreeRole.entries.forEachIndexed { index, r ->
+                                SegmentedButton(
+                                    selected = role == r,
+                                    onClick = { role = r },
+                                    shape = SegmentedButtonDefaults.itemShape(index = index, count = FreeRole.entries.size),
+                                    label = { Text(if (r == FreeRole.SYSTEM) "System" else "User") },
+                                )
+                            }
+                        }
                         Text(
-                            "See every turn, edit or delete single messages, and delete whole turns.",
+                            if (role == FreeRole.SYSTEM) "Sent as part of the system prompt."
+                            else "Sent as a message from you, at this card's position in the list.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        OutlinedButton(onClick = onOpenMessages) { Text("Manage messages of this chat") }
-                    }
-                }
-                CardKind.TOOLS -> {
-                    // RCP (17/11/2026): thẻ Tools chỉ chọn trong app — danh
-                    // sách uid, KHÔNG còn file tools.md. Hai tầng tách riêng:
-                    // tầng quyền ở Settings/Manage Tools, tầng chọn ở đây.
-                    // Chưa có lựa chọn đã lưu thì mặc định chọn hết; bỏ hết
-                    // tick rồi Save thì không offer tool nào (như tắt thẻ).
-                    TextButton(onClick = { showToolPicker = true }) { Text("Choose tools") }
-                    if (showToolPicker) {
-                        ToolPickerSheet(
-                            // 19/11/2026: tools are one shared pool — the
-                            // whole registry is offered here; who holds
-                            // what is the user's choice, never hardcoded.
-                            // One exception, decided by the user: wake_agent
-                            // is sub-only (Main never wakes itself — it
-                            // talks to agents with delegate and recall).
-                            tools = container.registry.all.filter { it.uid != SubAgentTools.WAKE_TOOL_UID },
-                            selected = selectedUids,
-                            onSelectionChange = { selectedUids = it },
-                            onDismiss = { showToolPicker = false },
+                        // RCP (17/11/2026): như thẻ System — luôn có ô text VÀ
+                        // mục File, đồng bộ hai chiều.
+                        OutlinedTextField(
+                            value = text,
+                            onValueChange = { text = it },
+                            label = { Text("Text") },
+                            minLines = 4,
+                            maxLines = 10,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(VARS_HELP, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (syncNote != null) {
+                            Text(syncNote!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        FileSection(
+                            file = file,
+                            fileError = fileError,
+                            onCreateTemplate = ::createTemplate,
+                            onOpenFile = ::openFile,
+                            onFilePicked = { file = it; fileError = null; fillTextFromFile(it) },
+                            onPickError = { fileError = it },
+                            onUnlink = { file = ""; fileError = null; syncNote = "File unlinked — the text above is used." },
                         )
                     }
-                    val namesByUid = container.registry.all.associate { it.uid to it.defaultName }
-                    Text(
-                        toolSelectionSummary(selectedUids, namesByUid),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                CardKind.LAST_TURN -> {
-                    Text(
-                        "Your latest message and the tool round in progress.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-            Spacer(Modifier.height(24.dp))
-        }
-        // Metadata editor sheets — outside the scrolling list, so the
-        // two-level text sheet gets finite screen constraints (it sizes
-        // itself from the screen height).
-        if (card.kind == CardKind.METADATA) {
-            when (openMetadataSheet) {
-                MetadataSheet.EFFORT -> EffortSheet(
-                    current = effort,
-                    options = savedMetadata.effortOptionsFor(providerType),
-                    onSelect = { effort = it; openMetadataSheet = null },
-                    onDismiss = { openMetadataSheet = null },
-                )
-                MetadataSheet.MAX_TOKENS -> MaxTokensSheet(
-                    initialMaxTokens = maxTokens,
-                    providerName = currentProvider?.name ?: "",
-                    onDone = { maxTokens = it; openMetadataSheet = null },
-                    onDismiss = { openMetadataSheet = null },
-                )
-                MetadataSheet.STOP_PHRASES -> TwoLevelTextSheet(
-                    title = "Stop phrases",
-                    initialText = stopText,
-                    placeholder = "Type a phrase…",
-                    subtitle = "One phrase per line, up to 4.",
-                    validate = { text ->
-                        val count = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.count()
-                        if (count > 4) "At most 4 phrases." else null
-                    },
-                    onDone = { stopText = it; openMetadataSheet = null },
-                    onDismiss = { openMetadataSheet = null },
-                )
-                null -> {}
-            }
-            if (showNamingModelPicker) {
-                ModelPickerSheet(
-                    providers = providers,
-                    providerId = namingModel?.first ?: currentProvider?.id ?: "",
-                    model = namingModel?.second ?: currentModel ?: "",
-                    refreshing = false,
-                    onSelect = { pid, m -> namingModel = pid to m; showNamingModelPicker = false },
-                    onTogglePin = { pid, m ->
-                        val cfg = container.settings.provider(pid)
-                        if (cfg != null) {
-                            val pinned = if (m in cfg.pinnedModels) cfg.pinnedModels - m else cfg.pinnedModels + m
-                            container.settings.saveProvider(cfg.copy(pinnedModels = pinned))
+                    CardKind.TIME -> TimeCardEditor()
+                    CardKind.HISTORY -> {
+                        Text("How much history to send", style = MaterialTheme.typography.labelLarge)
+                        PolicyOption(
+                            selected = policy == HistoryPolicy.BUDGET,
+                            title = "Fit the token budget",
+                            desc = "Cut the oldest turns so the chat fits the model's limit. The latest turn is always kept.",
+                            onClick = { policy = HistoryPolicy.BUDGET },
+                        )
+                        PolicyOption(
+                            selected = policy == HistoryPolicy.LAST_N,
+                            title = "Last N turns",
+                            desc = "Keep only the most recent turns, whatever they cost.",
+                            onClick = { policy = HistoryPolicy.LAST_N },
+                        )
+                        if (policy == HistoryPolicy.LAST_N) {
+                            OutlinedTextField(
+                                value = lastTurns,
+                                onValueChange = { lastTurns = it.filter { ch -> ch.isDigit() }.take(3) },
+                                label = { Text("Number of turns") },
+                                singleLine = true,
+                                isError = !lastTurnsValid,
+                                supportingText = { if (!lastTurnsValid) Text("Enter a number from 1 to 100.") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
-                    },
-                    onConnect = { showNamingModelPicker = false },
-                    onDismiss = { showNamingModelPicker = false },
-                    onFollowMain = { namingModel = null; showNamingModelPicker = false },
-                    followMainSelected = namingModel == null,
-                )
-            }
-        }
-    }
-
-    // Hộp hỏi khi Back mà chưa lưu (Duy, 30/11/2026): 3 lựa chọn —
-    // Save (lưu rồi thoát), Discard (thoát không lưu), Cancel (ở lại
-    // sửa tiếp). Chạm ngoài hộp / nút Back của máy = Cancel (ở lại).
-    // Nút Save khóa khi chưa hợp lệ, giống nút Save góc phải trên, nên
-    // không bao giờ lưu trạng thái sai hay thoát mà chưa lưu xong; ô
-    // nào sai đã đánh dấu đỏ trong form. Tiêu đề và câu mô tả giữ
-    // nguyên.
-    if (confirmDiscard) {
-        AlertDialog(
-            onDismissRequest = { confirmDiscard = false },
-            title = { Text("Discard changes?") },
-            text = { Text("Your edits to this card have not been saved.") },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(
-                        enabled = saveValid,
-                        onClick = { confirmDiscard = false; save() },
-                    ) { Text("Save", fontWeight = FontWeight.Bold) }
-                    TextButton(onClick = { confirmDiscard = false; onBack() }) {
-                        Text("Discard")
+                        PolicyOption(
+                            selected = policy == HistoryPolicy.NO_CUT,
+                            title = "Send everything",
+                            desc = "No cutting at all. The request may exceed the model's limit on long chats.",
+                            onClick = { policy = HistoryPolicy.NO_CUT },
+                        )
+                        SwitchRow(
+                            title = "Shorten old tool results",
+                            desc = "Tool results longer than 500 characters in older turns become one line. The latest turn is never shortened.",
+                            checked = compact,
+                            onChange = { compact = it },
+                        )
+                        SwitchRow(
+                            title = "Tag turns",
+                            desc = "Add the turn number to each of your messages, so the AI can refer to a turn.",
+                            checked = turnTags,
+                            onChange = { turnTags = it },
+                        )
+                        SwitchRow(
+                            title = "Include error turns",
+                            desc = "Send turns where the AI returned an error, instead of leaving them out.",
+                            checked = includeErrors,
+                            onChange = { includeErrors = it },
+                        )
+                        // Đợt 4: đường vào màn Messages — quản lý từng lượt của cuộc này.
+                        if (onOpenMessages != null) {
+                            Text("Messages of this chat", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "See every turn, edit or delete single messages, and delete whole turns.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedButton(onClick = onOpenMessages) { Text("Manage messages of this chat") }
+                        }
                     }
-                    TextButton(onClick = { confirmDiscard = false }) {
-                        Text("Cancel")
+                    CardKind.TOOLS -> {
+                        // RCP (17/11/2026): thẻ Tools chỉ chọn trong app — danh
+                        // sách uid, KHÔNG còn file tools.md. Hai tầng tách riêng:
+                        // tầng quyền ở Settings/Manage Tools, tầng chọn ở đây.
+                        // Chưa có lựa chọn đã lưu thì mặc định chọn hết; bỏ hết
+                        // tick rồi Save thì không offer tool nào (như tắt thẻ).
+                        TextButton(onClick = { showToolPicker = true }) { Text("Choose tools") }
+                        if (showToolPicker) {
+                            ToolPickerSheet(
+                                // 19/11/2026: tools are one shared pool — the
+                                // whole registry is offered here; who holds
+                                // what is the user's choice, never hardcoded.
+                                // One exception, decided by the user: wake_agent
+                                // is sub-only (Main never wakes itself — it
+                                // talks to agents with delegate and recall).
+                                tools = container.registry.all.filter { it.uid != SubAgentTools.WAKE_TOOL_UID },
+                                selected = selectedUids,
+                                onSelectionChange = { selectedUids = it },
+                                onDismiss = { showToolPicker = false },
+                            )
+                        }
+                        val namesByUid = container.registry.all.associate { it.uid to it.defaultName }
+                        Text(
+                            toolSelectionSummary(selectedUids, namesByUid),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    CardKind.LAST_TURN -> {
+                        Text(
+                            "Your latest message and the tool round in progress.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
                 }
-            },
-        )
+                Spacer(Modifier.height(24.dp))
+            }
+            // Metadata editor sheets — outside the scrolling list, so the
+            // two-level text sheet gets finite screen constraints (it sizes
+            // itself from the screen height).
+            if (card.kind == CardKind.METADATA) {
+                when (openMetadataSheet) {
+                    MetadataSheet.EFFORT -> EffortSheet(
+                        current = effort,
+                        options = savedMetadata.effortOptionsFor(providerType),
+                        onSelect = { effort = it; openMetadataSheet = null },
+                        onDismiss = { openMetadataSheet = null },
+                    )
+                    MetadataSheet.MAX_TOKENS -> MaxTokensSheet(
+                        initialMaxTokens = maxTokens,
+                        providerName = currentProvider?.name ?: "",
+                        onDone = { maxTokens = it; openMetadataSheet = null },
+                        onDismiss = { openMetadataSheet = null },
+                    )
+                    MetadataSheet.STOP_PHRASES -> TwoLevelTextSheet(
+                        title = "Stop phrases",
+                        initialText = stopText,
+                        placeholder = "Type a phrase…",
+                        subtitle = "One phrase per line, up to 4.",
+                        validate = { text ->
+                            val count = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.count()
+                            if (count > 4) "At most 4 phrases." else null
+                        },
+                        onDone = { stopText = it; openMetadataSheet = null },
+                        onDismiss = { openMetadataSheet = null },
+                    )
+                    null -> {}
+                }
+                if (showNamingModelPicker) {
+                    ModelPickerSheet(
+                        providers = providers,
+                        providerId = namingModel?.first ?: currentProvider?.id ?: "",
+                        model = namingModel?.second ?: currentModel ?: "",
+                        refreshing = false,
+                        onSelect = { pid, m -> namingModel = pid to m; showNamingModelPicker = false },
+                        onTogglePin = { pid, m ->
+                            val cfg = container.settings.provider(pid)
+                            if (cfg != null) {
+                                val pinned = if (m in cfg.pinnedModels) cfg.pinnedModels - m else cfg.pinnedModels + m
+                                container.settings.saveProvider(cfg.copy(pinnedModels = pinned))
+                            }
+                        },
+                        onConnect = { showNamingModelPicker = false },
+                        onDismiss = { showNamingModelPicker = false },
+                        onFollowMain = { namingModel = null; showNamingModelPicker = false },
+                        followMainSelected = namingModel == null,
+                    )
+                }
+            }
+        }
+
+        // Hộp hỏi khi Back mà chưa lưu (Duy, 30/11/2026): 3 lựa chọn —
+        // Save (lưu rồi thoát), Discard (thoát không lưu), Cancel (ở lại
+        // sửa tiếp). Chạm ngoài hộp / nút Back của máy = Cancel (ở lại).
+        // Nút Save khóa khi chưa hợp lệ, giống nút Save góc phải trên, nên
+        // không bao giờ lưu trạng thái sai hay thoát mà chưa lưu xong; ô
+        // nào sai đã đánh dấu đỏ trong form. Tiêu đề và câu mô tả giữ
+        // nguyên.
+        if (confirmDiscard) {
+            AlertDialog(
+                onDismissRequest = { confirmDiscard = false },
+                title = { Text("Discard changes?") },
+                text = { Text("Your edits to this card have not been saved.") },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            enabled = saveValid,
+                            onClick = { confirmDiscard = false; save() },
+                        ) { Text("Save", fontWeight = FontWeight.Bold) }
+                        TextButton(onClick = { confirmDiscard = false; onBack() }) {
+                            Text("Discard")
+                        }
+                        TextButton(onClick = { confirmDiscard = false }) {
+                            Text("Cancel")
+                        }
+                    }
+                },
+            )
+    }
     }
 }
 

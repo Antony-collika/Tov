@@ -1,78 +1,30 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="360dp"
-    android:height="280dp"
-    android:viewportWidth="360"
-    android:viewportHeight="280">
-    <!-- Ocean Welcome illustration (spec §2.3, §5, D16): TOP illustration
-         only, NOT a full-screen background. Soft rounded hills (cubic
-         curves, never triangles), a wavy sea (never a flat oval), a warm
-         sun, a sailboat. Colours sampled from the Welcome sample page.
-         Transparent below, so the "Hi, Welcome" text sits BELOW it on
-         the waves background. Fills use 6-digit RGB hex, fully opaque. -->
-    <!-- Sun glow -->
-    <path
-        android:fillColor="#E8EEFB"
-        android:pathData="M180,70 a70,70 0 1,0 140,0 a70,70 0 1,0 -140,0" />
-    <!-- Sun -->
-    <path
-        android:fillColor="#F2C163"
-        android:pathData="M228,48 a22,22 0 1,0 44,0 a22,22 0 1,0 -44,0" />
-    <!-- Left hill: soft rounded curve -->
-    <path
-        android:fillColor="#B0C7F3"
-        android:pathData="M-10,220 C30,150 50,128 82,128 C115,128 135,152 172,220 Z" />
-    <!-- Right hill: soft rounded curve, deeper blue -->
-    <path
-        android:fillColor="#90AFE5"
-        android:pathData="M168,220 C200,148 228,118 268,118 C308,118 332,150 370,220 Z" />
-    <!-- Sea: wavy band, deeper blue than before -->
-    <path
-        android:fillColor="#97B8EE"
-        android:pathData="M0,225 C60,210 120,235 180,225 C240,215 300,235 360,220 L360,280 L0,280 Z" />
-    <!-- Wave lines on the sea -->
-    <path
-        android:strokeColor="#5B8AC2"
-        android:strokeWidth="2"
-        android:strokeLineCap="round"
-        android:pathData="M30,242 q20,-8 40,0 t40,0 t40,0" />
-    <path
-        android:strokeColor="#5B8AC2"
-        android:strokeWidth="2"
-        android:strokeLineCap="round"
-        android:pathData="M230,254 q18,-7 36,0 t36,0" />
-    <!-- Boat reflection -->
-    <path
-        android:fillColor="#7FA8C9"
-        android:pathData="M140,248 a40,5 0 1,0 80,0 a40,5 0 1,0 -80,0" />
-    <!-- Sailboat: mast, sails, hull — sits on the sea -->
-    <path
-        android:strokeColor="#0D3F64"
-        android:strokeWidth="3"
-        android:strokeLineCap="round"
-        android:pathData="M180,222 L180,158" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M175,218 L175,166 L148,218 Z" />
-    <path
-        android:fillColor="#7FA8C9"
-        android:pathData="M185,218 L185,174 L212,218 Z" />
-    <path
-        android:fillColor="#0D3F64"
-        android:pathData="M148,222 L212,222 L202,240 L158,240 Z" />
-    <!-- Birds -->
-    <path
-        android:strokeColor="#5B7285"
-        android:strokeWidth="2"
-        android:strokeLineCap="round"
-        android:pathData="M252,100 q7,-7 14,0 q7,-7 14,0" />
-    <path
-        android:strokeColor="#5B7285"
-        android:strokeWidth="2"
-        android:strokeLineCap="round"
-        android:pathData="M288,78 q6,-6 12,0 q6,-6 12,0" />
-    <path
-        android:strokeColor="#5B7285"
-        android:strokeWidth="2"
-        android:strokeLineCap="round"
-        android:pathData="M60,90 q5,-5 10,0 q5,-5 10,0" />
+    android:width="360dp" android:height="280dp"
+    android:viewportWidth="360" android:viewportHeight="280">
+    <!-- Round 2 (02/12/2026): redrawn to the Ocean Welcome sample — the sun is
+         SMALL and sits inside a large pale glow disc (not at the top edge),
+         the mountains are LOW and WIDE (not tall blocks), the sea is a WIDE
+         band, the boat is SMALL and centred on it. -->
+    <path android:fillColor="#EAF1FE"
+        android:pathData="M180,135 m-105,0 a105,105 0 1,0 210,0 a105,105 0 1,0 -210,0" />
+    <path android:fillColor="#F2C163"
+        android:pathData="M255,88 m-16,0 a16,16 0 1,0 32,0 a16,16 0 1,0 -32,0" />
+    <path android:fillColor="#90AFE5"
+        android:pathData="M-10,218 C20,196 45,178 78,175 C112,172 140,196 168,218 Z" />
+    <path android:fillColor="#A9BEEF"
+        android:pathData="M192,218 C220,194 250,172 282,170 C314,168 340,192 370,218 Z" />
+    <path android:fillColor="#97B8EE"
+        android:pathData="M-10,212 C40,206 80,220 130,214 C180,208 230,220 280,212 C320,206 350,212 370,212 L370,280 L-10,280 Z" />
+    <path android:fillColor="#B4CBF3"
+        android:pathData="M-10,240 C50,232 100,246 160,238 C220,230 280,246 370,236 L370,280 L-10,280 Z" />
+    <path android:fillColor="#0A3E63" android:pathData="M158,238 L202,238 L196,250 L164,250 Z" />
+    <path android:fillColor="#0A3E63" android:pathData="M179,200 L181.5,200 L181.5,240 L179,240 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M177,202 L177,236 L158,236 Z" />
+    <path android:fillColor="#7FA8D8" android:pathData="M183,202 L183,236 L202,236 Z" />
+    <path android:fillColor="#00000000" android:strokeColor="#6B8FC7" android:strokeWidth="2"
+        android:pathData="M52,62 q6,-6 12,0 q6,-6 12,0" />
+    <path android:fillColor="#00000000" android:strokeColor="#6B8FC7" android:strokeWidth="2"
+        android:pathData="M292,58 q5,-5 10,0 q5,-5 10,0" />
+    <path android:fillColor="#00000000" android:strokeColor="#6B8FC7" android:strokeWidth="2"
+        android:pathData="M318,82 q5,-5 10,0 q5,-5 10,0" />
 </vector>
