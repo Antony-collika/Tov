@@ -244,7 +244,7 @@ fun ChatScreen(
         val style = MaterialTheme.typography.headlineMedium
         val lineHeightPx = with(density) {
             val lh = style.lineHeight
-            if (lh.isSpecified) lh.toPx() else style.fontSize.toPx()
+            if (!lh.isUnspecified) lh.toPx() else style.fontSize.toPx()
         }
         val greetingBottomRestPx = with(density) {
             if (topArt != null) {
