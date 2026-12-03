@@ -78,6 +78,20 @@ import kotlin.math.roundToInt
 private data class RegenPrompt(val turnId: String, val newText: String?, val later: Int)
 private data class Match(val messageId: String, val occurrence: Int)
 
+/**
+ * Extra push-up clearance above the red line (Duy 03/12/2026): with a
+ * tall keyboard the input bar rises high enough that the greeting,
+ * which correctly ends with its bottom on the red line (art bottom at
+ * rest), still touches the input bar. The block therefore slides this
+ * much further than D, so at full open it ends this far above the red
+ * line — clear of the input bar on any keyboard height. D itself is
+ * unchanged; this is a separate, adjustable clearance on top of it,
+ * scaling with imeProgress like D (at rest, progress 0, nothing
+ * changes). It applies to every theme — art and text-only share the
+ * push logic below.
+ */
+private val WELCOME_PUSH_EXTRA_CLEARANCE = 20.dp
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -253,8 +267,12 @@ fun ChatScreen(
         }.roundToInt()
         (greetingBottomRestPx - predeterminedArtBottomPx).coerceAtLeast(0)
     }
-    val pushDistancePx = predeterminedPushDistancePx
-    // The block's offset: -D at full keyboard progress, 0 when closed.
+    // The extra clearance (see WELCOME_PUSH_EXTRA_CLEARANCE) rides on
+    // top of D: at full open the block ends 20dp above the red line,
+    // clear of the input bar even on a tall keyboard; at rest the
+    // offset is 0, so the rest position is pixel-identical.
+    val pushDistancePx = predeterminedPushDistancePx + with(density) { WELCOME_PUSH_EXTRA_CLEARANCE.toPx() }.roundToInt()
+    // The block's offset: -(D + extra clearance) at full keyboard progress, 0 when closed.
     // Fixed rule (Duy 03/12/2026): the offset follows the keyboard's own
     // progress (see imeProgress above) — no separate fixed-duration
     // animation, never finishing early. The same value reaches the top
