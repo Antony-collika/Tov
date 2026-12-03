@@ -142,9 +142,6 @@ val TovForestColorScheme = lightColorScheme(
     inversePrimary = Color(0xFF9DB493),
 )
 
- * Sampled from the reference images (medium confidence, ±3 — spec §2.3).
- * Light scheme: pale blue-white page, white surfaces, navy text, blue
- * primary with teal secondary and amber tertiary. The chat background is
 /**
  * Ocean theme ("Calm & Trustworthy", Duy 01–02/12/2026): the blue theme.
  * Sampled from the reference images (medium confidence, ±3 — spec §2.3).
