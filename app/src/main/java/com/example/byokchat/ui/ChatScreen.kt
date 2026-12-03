@@ -695,16 +695,21 @@ fun ChatScreen(
             }
         },
     ) { padding ->
-        // Duy 03/12/2026 — the greeting sits at a FIXED base position: its
-        // offset is computed from the screen height, which never changes
-        // when the keyboard opens/closes, never from the content height
-        // that adjustResize shrinks with the IME. The app is edge-to-edge,
-        // so screenHeightDp is the window height with the keyboard closed;
-        // top/bottom are the top-bar and input-bar heights, which the IME
-        // does not change. The block then slides UP from there by
+        // Duy 03/12/2026 (Defect 1 fix) — the greeting sits at a FIXED
+        // base position that never moves with the keyboard. The live
+        // Scaffold bottom padding grows by the keyboard height when the
+        // IME opens (the bottomBar carries imePadding), so using it made
+        // the 0.55f spacer shrink by 0.55 x keyboard height (~145dp) and
+        // dragged the greeting up onto the art. Subtract the current IME
+        // height to recover the rest (keyboard-closed) bottom chrome;
+        // at rest the IME height is 0, so the rest position is
+        // pixel-identical to before. The top padding never changes with
+        // the keyboard. The block then slides UP from there by
         // welcomeOffset (see above) when the keyboard opens.
         val screenHeight = LocalConfiguration.current.screenHeightDp.dp
-        val greetingAreaHeight = screenHeight - padding.calculateTopPadding() - padding.calculateBottomPadding()
+        val imeHeightDp = with(density) { imeBottomPx.toDp() }
+        val restBottomPadding = (padding.calculateBottomPadding() - imeHeightDp).coerceAtLeast(0.dp)
+        val greetingAreaHeight = screenHeight - padding.calculateTopPadding() - restBottomPadding
         Column(Modifier.fillMaxSize().padding(padding)) {
             // Thanh mini-player (kế hoạch media player, Đợt 3): đầu vùng nội
             // dung chat, ngay dưới top bar; chỉ hiện khi đang có nhạc.
@@ -1009,9 +1014,13 @@ private fun EmptyStateBlock(
             }
         } else {
             // No top art: centred greeting, as before — it slides up by
-            // the same block offset (measured against the shared
-            // reference level) so it ends just above the input bar.
-            Box(Modifier.fillMaxSize()) {
+            // the same block offset (against the shared reference level)
+            // so it ends at the same height a themed block would. The
+            // centring box keeps the STABLE greeting-area height (Defect
+            // 1 fix): the surrounding content shrinks with the keyboard,
+            // so centring in it would drag the text up by half the
+            // keyboard height.
+            Box(Modifier.fillMaxWidth().height(greetingAreaHeight)) {
                 ChatEmptyState(
                     noProvider = noProvider,
                     noModel = noModel,
