@@ -67,7 +67,7 @@ import java.util.UUID
 private data class RegenPrompt(val turnId: String, val newText: String?, val later: Int)
 private data class Match(val messageId: String, val occurrence: Int)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     conversationId: String,
