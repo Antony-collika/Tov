@@ -6,8 +6,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -284,7 +286,6 @@ fun ProviderEditScreen(providerId: String?, newType: String?, onDone: () -> Unit
                 if (existing != null) {
                     OutlinedButton(
                         onClick = { confirmDelete = true },
-                        modifier = Modifier.padding(bottom = 24.dp),
                     ) { Text("Delete this provider", color = MaterialTheme.colorScheme.error) }
                 }
                 // Đợt bỏ provider 12/11/2026: chỉ ghi chú ở đây (khi chọn
@@ -296,9 +297,12 @@ fun ProviderEditScreen(providerId: String?, newType: String?, onDone: () -> Unit
                         "Editing or deleting earlier messages can make the next reply cost extra tokens and time.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 24.dp),
                     )
                 }
+                // Đáy cuộn (03/12/2026): một khoảng trống duy nhất NẰM TRONG
+                // khung cuộn, như màn Members — mục cuối nằm hẳn trên dải đáy
+                // trong mọi trường hợp (mới/cũ, OpenAI hay không).
+                Spacer(Modifier.height(16.dp))
             }
     }
     }

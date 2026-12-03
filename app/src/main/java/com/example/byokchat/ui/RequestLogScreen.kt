@@ -169,7 +169,12 @@ fun RequestLogScreen(conversationId: String? = null, onBack: () -> Unit) {
                     Spacer(Modifier.height(12.dp))
                     Text("No requests logged yet.", style = MaterialTheme.typography.bodyMedium)
                 } else {
-                    LazyColumn(Modifier.weight(1f)) {
+                    // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn,
+                    // như màn Members — thẻ cuối nằm hẳn trên dải đáy.
+                    LazyColumn(
+                        Modifier.weight(1f),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                    ) {
                         items(entries, key = { it.id }) { e ->
                             EntryCard(
                                 entry = e,

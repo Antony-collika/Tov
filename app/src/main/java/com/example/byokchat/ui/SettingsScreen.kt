@@ -7,8 +7,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -161,10 +163,10 @@ fun SettingsScreen(
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().background(if (hasArtBackground) Color.Transparent else surface).padding(padding)
+            Modifier.fillMaxSize().background(Color.Transparent).padding(padding)
                 // Không chừa hở trên (Duy 03/12/2026): thẻ cuộn lên bị cắt
                 // trực tiếp ở mép trên như ở mép dưới, không vạch ngăn, không khoảng hở.
-                .padding(start = 16.dp, end = 16.dp, bottom = 24.dp)
+                .padding(start = 16.dp, end = 16.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
             // Round 2 (D28, Duy 02/12/2026): the first section sits
@@ -240,6 +242,9 @@ fun SettingsScreen(
                 summary = "Theme: ${theme.label}",
                 onClick = onAppearance,
             )
+            // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn, như
+            // màn Members — thẻ cuối nằm hẳn trên dải đáy, không bị nuốt.
+            Spacer(Modifier.height(16.dp))
         }
     }
     }

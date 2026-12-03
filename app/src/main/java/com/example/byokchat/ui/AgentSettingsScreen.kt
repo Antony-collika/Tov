@@ -377,7 +377,9 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                     .fillMaxSize()
                     .padding(padding)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    // Đáy cuộn (03/12/2026): 16dp NẰM TRONG khung cuộn, như
+                    // màn Members — mục cuối nằm hẳn trên dải đáy.
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (loadError != null) {

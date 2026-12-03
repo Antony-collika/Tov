@@ -98,6 +98,9 @@ fun SettingsAppearanceScreen(onBack: () -> Unit) {
                         )
                     }
                 }
+                // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn,
+                // như màn Members — mục cuối nằm hẳn trên dải đáy.
+                Spacer(Modifier.height(16.dp))
             }
     }
     }

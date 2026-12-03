@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -170,7 +171,12 @@ fun RequestPanelScreen(
             // Nội dung đó đã có sẵn ở màn sửa thẻ (VARS_HELP trong
             // CardEditScreen) và ở phần giúp đỡ của thẻ Time, nên bỏ ở đây
             // cho màn hình thoáng, thẻ là nội dung chính ngay từ đầu.
-            LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)) {
+            // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn, như
+            // màn Members — mục cuối nằm hẳn trên dải đáy, không bị nuốt.
+            LazyColumn(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(bottom = 16.dp),
+            ) {
                 if (layoutError != null) {
                     item {
                         Surface(
@@ -333,7 +339,6 @@ fun RequestPanelScreen(
                         }
                         AdvancedRow(label = "Reset", onClick = { confirmReset = true })
                     }
-                    Spacer(Modifier.height(24.dp))
                 }
             }
         }

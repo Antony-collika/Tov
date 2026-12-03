@@ -702,6 +702,9 @@ fun ArchivedChatsScreen(onBack: () -> Unit, onOpenConversation: (String) -> Unit
                         onDelete = { ids -> deleteWithUndo(ids) },
                     )
                 }
+                // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn,
+                // như màn Members — hàng cuối nằm hẳn trên dải đáy.
+                Spacer(Modifier.height(16.dp))
             }
     }
     }

@@ -5,6 +5,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -111,6 +113,9 @@ fun SettingsWebSearchScreen(onBack: () -> Unit) {
                     keyboardOptions = KeyboardOptions.Default,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn,
+                // như màn Members — mục cuối nằm hẳn trên dải đáy.
+                Spacer(Modifier.height(16.dp))
             }
     }
     }

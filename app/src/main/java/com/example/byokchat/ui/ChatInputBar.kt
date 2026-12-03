@@ -90,7 +90,13 @@ internal fun InputBar(
         // Không chừa hở trên (Duy 03/12/2026, như app Claude): mép trên
         // của thẻ nhập chạm thẳng vào vùng cuộn — chữ bị nuốt trực tiếp,
         // không có khoảng hở khi cuộn.
-        Column(Modifier.navigationBarsPadding().imePadding().padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
+        // Đáy ô nhập (03/12/2026): thẻ phải nằm hẳn trên mép đáy. Đo trên
+        // máy: navigationBarsPadding() về đây gần như bằng 0 nên thẻ chỉ
+        // cách mép đúng 8dp đệm của chính nó, trông như bị mép nuốt mất.
+        // Giữ navigationBarsPadding() cho máy nào báo đệm thật, và nâng
+        // đệm đáy lên 16dp (cùng khoảng thở như màn Members) để thẻ luôn
+        // nằm rõ trên mép đáy, mọi theme, mọi máy.
+        Column(Modifier.navigationBarsPadding().imePadding().padding(start = 8.dp, end = 8.dp, bottom = 16.dp)) {
             if (images.isNotEmpty()) {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     images.forEachIndexed { idx, path ->

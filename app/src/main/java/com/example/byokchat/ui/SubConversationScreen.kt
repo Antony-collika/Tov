@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -96,6 +97,9 @@ fun SubConversationScreen(
             LazyColumn(
                 Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn,
+                // như màn Members — tin cuối nằm hẳn trên dải đáy.
+                contentPadding = PaddingValues(bottom = 16.dp),
             ) {
                 items(items, key = { it.key }) { item ->
                     // The screen owner's own bubbles sit on the right;

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -278,6 +279,9 @@ private fun StepChooseProvider(vm: OnboardingViewModel) {
             ProviderType.CUSTOM,
             "Use another AI server (your own or another service) that connects the same way as OpenAI.",
         ) { vm.chooseType(ProviderType.CUSTOM) }
+        // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn, như
+        // màn Members — thẻ cuối nằm hẳn trên dải đáy.
+        Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -325,6 +329,9 @@ private fun StepEnterKey(vm: OnboardingViewModel) {
             CheckState.Ok -> Text("Connected successfully.", color = MaterialTheme.colorScheme.primary)
             is CheckState.Failed -> Text(c.message, color = MaterialTheme.colorScheme.error)
         }
+        // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn, như
+        // màn Members — mục cuối nằm hẳn trên dải đáy.
+        Spacer(Modifier.height(16.dp))
     }
 }
 
