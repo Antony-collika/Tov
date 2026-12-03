@@ -53,6 +53,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -244,7 +245,7 @@ fun ChatScreen(
         val style = MaterialTheme.typography.headlineMedium
         val lineHeightPx = with(density) {
             val lh = style.lineHeight
-            if (!lh.isUnspecified) lh.toPx() else style.fontSize.toPx()
+            if (lh != TextUnit.Unspecified) lh.toPx() else style.fontSize.toPx()
         }
         val greetingBottomRestPx = with(density) {
             if (topArt != null) {
