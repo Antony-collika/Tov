@@ -42,8 +42,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -217,29 +215,32 @@ fun ChatScreen(
     val imeProgress = if (keyboardHeightPx > 0) (imeBottomPx.toFloat() / keyboardHeightPx).coerceIn(0f, 1f) else 0f
     // Push distance D (px), PREDETERMINED per theme from the approved rest
     // layout (Duy 03/12/2026): the text bottom minus the art bottom at
-    // rest (keyboard closed). The art bottom is the theme's drawable value
-    // (Ocean 391, Forest 383; text-only themes use the shared 383
-    // reference) through the full-screen Crop geometry — never measured.
-    // The text bottom comes from the rest layout itself: the text sits
-    // below the spacer (art themes) or centred in the stable greeting
-    // area (text-only themes), inside ChatEmptyState's padded column, one
-    // headlineMedium line tall (the line height is read from the exact
-    // style the greeting Text uses). At rest the text and the art keep
-    // their approved positions, and D is this fixed gap — never a
-    // hardcoded dp value, and never a live position measurement.
+    // rest (keyboard closed). Both ends come from the drawable's own
+    // geometry through the full-screen Crop mapping — never measured.
+    // The "Hi, Welcome" greeting is baked INTO the top art (Duy
+    // 03/12/2026), so its bottom is the fixed drawable value
+    // WELCOME_GREETING_BOTTOM_DRAWABLE (445/800) and the art bottom is
+    // the theme's drawable value (Ocean 391, Forest 383; text-only
+    // themes use the shared 383 reference). At rest the text and the
+    // art keep their approved positions, and D is this fixed gap —
+    // never a hardcoded dp value, and never a live position measurement.
     // The push logic never names a theme: it only asks whether the
     // current theme has top art. A theme with no top art (Light, Dark,
-    // Ember) has a text-only block, pushed up by the same rule against
-    // the shared reference level, so its text ends at the same height a
-    // themed block would.
-    // The runtime measurement below (onGloballyPositioned) is only a
-    // fallback, used when the predetermined D is unavailable (<= 0).
+    // Ember) has a text-only block — its greeting is still a real Text,
+    // centred in the stable greeting area, pushed up by the same rule
+    // against the shared reference level (formula below, unchanged), so
+    // its text ends at the same height a themed block would.
     val topArt = welcomeTopArtFor(theme)
-    var greetingBottomPx by remember { mutableIntStateOf(-1) }
-    var topArtBottomPx by remember { mutableIntStateOf(-1) }
     val artBottomDrawable = topArt?.artBottom ?: WELCOME_TOP_ART_BOTTOM_REFERENCE
     val predeterminedArtBottomPx = topArtBottomPxFor(artBottomDrawable, screenWidthPx.toFloat(), screenHeightPx.toFloat())
-    val predeterminedPushDistancePx = run {
+    val predeterminedGreetingBottomPx = topArtBottomPxFor(WELCOME_GREETING_BOTTOM_DRAWABLE, screenWidthPx.toFloat(), screenHeightPx.toFloat())
+    val predeterminedPushDistancePx = if (topArt != null) {
+        // Art themes: both ends of D from the drawable (baked greeting).
+        (predeterminedGreetingBottomPx - predeterminedArtBottomPx).coerceAtLeast(0)
+    } else run {
+        // Text-only themes: greeting is a real Text, centred in the
+        // stable greeting area — one headlineMedium line tall (the line
+        // height is read from the exact style the greeting Text uses).
         val topPad = stableTopPadding ?: return@run 0
         val area = stableGreetingAreaHeight ?: return@run 0
         val style = MaterialTheme.typography.headlineMedium
@@ -248,26 +249,16 @@ fun ChatScreen(
             if (lh != TextUnit.Unspecified) lh.toPx() else style.fontSize.toPx()
         }
         val greetingBottomRestPx = with(density) {
-            if (topArt != null) {
-                // Art themes: text below the spacer, inside the padded column.
-                (topPad + area * GreetingSpacerFraction + GreetingContentPadding).toPx() + lineHeightPx
-            } else {
-                // Text-only themes: text centred in the stable greeting area.
-                (topPad + area / 2f).toPx() + lineHeightPx / 2f
-            }
+            (topPad + area / 2f).toPx() + lineHeightPx / 2f
         }.roundToInt()
         (greetingBottomRestPx - predeterminedArtBottomPx).coerceAtLeast(0)
     }
-    val effectiveArtBottomPx = if (topArt != null) topArtBottomPx else predeterminedArtBottomPx
-    val measuredPushDistancePx = if (greetingBottomPx > 0 && effectiveArtBottomPx > 0) {
-        (greetingBottomPx - effectiveArtBottomPx).coerceAtLeast(0)
-    } else 0
-    val pushDistancePx = if (predeterminedPushDistancePx > 0) predeterminedPushDistancePx else measuredPushDistancePx
+    val pushDistancePx = predeterminedPushDistancePx
     // The block's offset: -D at full keyboard progress, 0 when closed.
     // Fixed rule (Duy 03/12/2026): the offset follows the keyboard's own
     // progress (see imeProgress above) — no separate fixed-duration
-    // animation, never finishing early. The same value reaches both the
-    // greeting text (ChatEmptyState) and the top art (ChatBackground).
+    // animation, never finishing early. The same value reaches the top
+    // art (ChatBackground), which now carries the greeting with it.
     val welcomeOffset = IntOffset(0, -(pushDistancePx * imeProgress).roundToInt())
     // Text of the answer being streamed. Deliberately NOT read here (no `by`): only the streaming message reads it,
     // so only that message recomposes while the AI is typing.
@@ -551,16 +542,6 @@ fun ChatScreen(
             theme,
             isEmpty = visible.isEmpty() && messagesLoaded,
             welcomeOffset = welcomeOffset,
-            onTopArtPlaced = { coords ->
-                // Measure D at rest only (keyboard closed): while the block
-                // is pushed up, both bottoms carry the same offset, so the
-                // rest value is the one that matters. (This callback only
-                // fires when the theme has top art; the art bottom comes
-                // from the theme's descriptor, never from a theme check.)
-                if (imeProgress == 0f) {
-                    topArt?.let { topArtBottomPx = measureTopArtBottomPx(coords, it.artBottom) }
-                }
-            },
         )
     Scaffold(
         containerColor = if (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST) Color.Transparent else MaterialTheme.colorScheme.surface,
@@ -783,11 +764,6 @@ fun ChatScreen(
                     noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
                     onConnect = { onOpenProvider(null) },
                     onPickModel = { showModelPicker = true },
-                    onGreetingPlaced = { coords ->
-                        if (imeProgress == 0f) {
-                            greetingBottomPx = coords.boundsInWindow().bottom.roundToInt()
-                        }
-                    },
                 )
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -944,10 +920,10 @@ internal fun formatTokens(n: Int): String = when {
     else -> n.toString()
 }
 
-// Share of the greeting-area height reserved above the greeting text
-// (art themes): the text sits below the scene's bottom edge. The same
-// fraction feeds the predetermined push distance D (see above), so the
-// spacer and D can never drift apart.
+// Share of the greeting-area height reserved above the empty-state
+// content (art themes): the setup cards (no provider / no model) sit
+// below the scene's bottom edge. The "Hi, Welcome" greeting itself is
+// baked into the top art (Duy 03/12/2026) and needs no spacer.
 private const val GreetingSpacerFraction = 0.55f
 
 // Duy 03/12/2026 (Claude-style push-up block): the empty state —
@@ -959,10 +935,11 @@ private const val GreetingSpacerFraction = 0.55f
 // inside the Box nested in the Column resolves to the ColumnScope
 // overload, which the compiler rejects with an implicit receiver.
 // Generic: the layout only asks whether the theme has top art
-// (hasTopArt) — never which theme it is. A theme with top art puts the
-// text below the scene (0.55f spacer); a theme without top art centres
-// the text. A future theme (Ember) gets the art layout automatically
-// once its top art exists.
+// (hasTopArt) — never which theme it is. A theme with top art shows
+// the scene (with the greeting baked in) behind, and the setup cards
+// below it (0.55f spacer); a theme without top art centres the real
+// greeting text. A future theme (Ember) gets the art layout
+// automatically once its top art exists.
 @Composable
 private fun EmptyStateBlock(
     visible: Boolean,
@@ -973,7 +950,6 @@ private fun EmptyStateBlock(
     noModel: Boolean,
     onConnect: () -> Unit,
     onPickModel: () -> Unit,
-    onGreetingPlaced: (LayoutCoordinates) -> Unit,
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -989,10 +965,12 @@ private fun EmptyStateBlock(
                 // D29 + full-screen Welcome (02/12/2026): the Welcome art
                 // is a full-screen scene in the background now. This spacer
                 // reserves ~55% of the STABLE greeting-area height (screen
-                // height, see above), so the greeting sits below the scene's
-                // bottom edge (~49% of the screen) on any screen height.
-                // The greeting then slides up with the top art by
-                // welcomeOffset when the keyboard opens (Duy 03/12/2026).
+                // height, see above), so the setup cards (no provider /
+                // no model) sit below the scene's bottom edge (~49% of
+                // the screen) on any screen height. The "Hi, Welcome"
+                // greeting itself is baked into the top art (Duy
+                // 03/12/2026) and slides up with it by welcomeOffset —
+                // there is no separate greeting Text here any more.
                 // Forest is the same: the greeting sits in the pale gap
                 // between the fantasy forest and the hills.
                 Spacer(Modifier.height((greetingAreaHeight * GreetingSpacerFraction).coerceAtLeast(0.dp)))
@@ -1001,8 +979,8 @@ private fun EmptyStateBlock(
                     noModel = noModel,
                     onConnect = onConnect,
                     onPickModel = onPickModel,
+                    hasTopArt = hasTopArt,
                     welcomeOffset = welcomeOffset,
-                    onGreetingPlaced = onGreetingPlaced,
                 )
             }
         } else {
@@ -1020,8 +998,8 @@ private fun EmptyStateBlock(
                     onConnect = onConnect,
                     onPickModel = onPickModel,
                     modifier = Modifier.align(Alignment.Center),
+                    hasTopArt = hasTopArt,
                     welcomeOffset = welcomeOffset,
-                    onGreetingPlaced = onGreetingPlaced,
                 )
             }
         }

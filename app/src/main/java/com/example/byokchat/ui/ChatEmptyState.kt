@@ -12,8 +12,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -29,18 +27,14 @@ internal val GreetingContentPadding = 24.dp
  * Empty chat.
  * - no provider yet: a card "No AI connected";
  * - provider but no model chosen: a card "Choose a model";
- * - otherwise just the greeting "Hi, Welcome" (no suggestions).
- *
- * [welcomeOffset] / [onGreetingPlaced]: Duy 03/12/2026 (Claude-style
- * push-up block) — the greeting text and the Welcome top art (see
- * ChatBackground) form ONE block: the text slides up by [welcomeOffset]
- * together with the art when the keyboard opens, and the whole block
- * fades out when the first message is sent (see ChatScreen's
- * AnimatedVisibility). The text NEVER hides while typing or while the
- * keyboard is open. [onGreetingPlaced] reports the text's layout
- * coordinates so ChatScreen can measure the push distance D (greeting
- * bottom minus art bottom) at runtime. Only the greeting text moves;
- * the setup cards stay put.
+ * - otherwise the greeting "Hi, Welcome" — baked into the Welcome top
+ *   art for art themes ([hasTopArt], nothing drawn here: text + scene
+ *   are ONE block that slides up with the keyboard and fades out
+ *   together when the first message is sent), or a real Text for
+ *   themes with no top art yet (Light, Dark, Ember), sliding up by
+ *   [welcomeOffset] like the art themes. The greeting NEVER hides while
+ *   typing or while the keyboard is open. Only the greeting moves; the
+ *   setup cards stay put.
  */
 @Composable
 fun ChatEmptyState(
@@ -49,8 +43,9 @@ fun ChatEmptyState(
     onConnect: () -> Unit,
     onPickModel: () -> Unit,
     modifier: Modifier = Modifier,
+    /** True when the theme's top art carries the baked greeting. */
+    hasTopArt: Boolean,
     welcomeOffset: IntOffset = IntOffset.Zero,
-    onGreetingPlaced: ((LayoutCoordinates) -> Unit)? = null,
 ) {
     Column(
         modifier.padding(GreetingContentPadding),
@@ -72,14 +67,19 @@ fun ChatEmptyState(
                     Button(onClick = onPickModel) { Text("Choose model") }
                 }
             }
+            hasTopArt -> {
+                // Ready state, art themes: the greeting is baked into the
+                // top art — nothing to draw here.
+            }
             else -> {
+                // Ready state, text-only themes (Light, Dark, Ember):
+                // the greeting is still a real Text (no art to bake it
+                // into), sliding up by the same block offset.
                 Text(
                     "Hi, Welcome",
                     style = MaterialTheme.typography.headlineMedium,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .offset { welcomeOffset }
-                        .onGloballyPositioned { onGreetingPlaced?.invoke(it) },
+                    modifier = Modifier.offset { welcomeOffset },
                 )
             }
         }

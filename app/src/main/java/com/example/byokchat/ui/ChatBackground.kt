@@ -14,9 +14,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -62,6 +59,20 @@ internal fun welcomeTopArtFor(theme: ThemeMode): WelcomeTopArt? = when (theme) {
 internal const val WELCOME_TOP_ART_BOTTOM_REFERENCE = 383f
 
 /**
+ * Drawable-space bottom edge of the baked "Hi, Welcome" greeting
+ * (Duy 03/12/2026: the greeting is drawn INTO the top art, one block
+ * with the scene — no separate Text to sync). The greeting is Roboto
+ * Regular 28sp outlines (headlineMedium), centred at x=200, baseline
+ * at drawable y=443, so its visible glyphs end at y=445/800 — verified
+ * against the device frames (rendered greeting centroid within 1px of
+ * the old Text, exact theme colour). The same value serves both art
+ * themes: the text is placed identically in welcome_ocean_top.xml and
+ * welcome_forest_top.xml. D is this minus the art bottom, both mapped
+ * through the same Crop geometry (see [topArtBottomPxFor]).
+ */
+internal const val WELCOME_GREETING_BOTTOM_DRAWABLE = 445f
+
+/**
  * Bottom edge (window px) of top art with the given drawable-space
  * bottom, inside a full-screen Crop image on a screen of the given size.
  * Pure geometry — no layout measurement. This is the predetermined art
@@ -72,17 +83,6 @@ internal fun topArtBottomPxFor(artBottomDrawable: Float, screenWidthPx: Float, s
     val scale = max(screenWidthPx / 400f, screenHeightPx / 800f)
     val offsetY = (screenHeightPx - 800f * scale) / 2f
     return (offsetY + artBottomDrawable * scale).roundToInt()
-}
-
-/**
- * Bottom edge (window px) of the top art inside a full-screen Crop image.
- * The image is laid out with the same Crop geometry as the background, so
- * the art's edge is the image rect's top + the Crop vertical offset + the
- * art's drawable-space bottom scaled by the Crop scale.
- */
-internal fun measureTopArtBottomPx(coords: LayoutCoordinates, artBottomDrawable: Float): Int {
-    val rect = coords.boundsInWindow()
-    return rect.top.roundToInt() + topArtBottomPxFor(artBottomDrawable, rect.width, rect.height)
 }
 
 /**
@@ -102,12 +102,15 @@ internal fun measureTopArtBottomPx(coords: LayoutCoordinates, artBottomDrawable:
  * second full-screen Crop image exactly over the background — at offset
  * 0 it lands pixel-identically to the old single background. The bottom
  * part (Ocean pale gradient / Forest hills) stays in welcome_*.xml and
- * never moves. Both layers fade out together in the same Crossfade when
- * the chat stops being empty, in sync with the greeting text fading out
- * (see ChatScreen's AnimatedVisibility). The drawing is shared by all
- * themes (see [welcomeTopArtFor]): a theme with no top art simply has
- * no movable layer, and a future theme (Ember) only needs its two
- * drawables + one line in the lookup — no change to the push logic.
+ * never moves. The "Hi, Welcome" greeting is baked INTO the top art
+ * (Duy 03/12/2026: one block, one layer — the text can never desync
+ * from the scene, hide behind the input, or jerk on its own). Both
+ * layers fade out together in the same Crossfade when the chat stops
+ * being empty, in sync with the greeting fading out (see ChatScreen's
+ * AnimatedVisibility). The drawing is shared by all themes (see
+ * [welcomeTopArtFor]): a theme with no top art simply has no movable
+ * layer, and a future theme (Ember) only needs its two drawables + one
+ * line in the lookup — no change to the push logic.
  *
  * `isEmpty` must already mean "truly empty" (messages loaded AND the
  * list empty) — the caller passes `visible.isEmpty() && messagesLoaded`,
@@ -127,8 +130,6 @@ fun ChatBackground(
     modifier: Modifier = Modifier,
     /** Upward push (px, negative = up) of the top art, following the keyboard. */
     welcomeOffset: IntOffset = IntOffset.Zero,
-    /** Reports the top art's layout coordinates (for measuring D). */
-    onTopArtPlaced: ((LayoutCoordinates) -> Unit)? = null,
 ) {
     // Stable full-window height (see the doc above): never shrinks with the IME.
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
@@ -176,10 +177,12 @@ fun ChatBackground(
                     if (topArt != null) {
                         Image(
                             painter = painterResource(topArt.drawableRes),
-                            contentDescription = null,
+                            // The greeting is baked into this art (one
+                            // block with the scene), so the art's
+                            // description announces it to screen readers.
+                            contentDescription = "Hi, Welcome",
                             modifier = Modifier.fillMaxSize()
-                                .offset { welcomeOffset }
-                                .onGloballyPositioned { onTopArtPlaced?.invoke(it) },
+                                .offset { welcomeOffset },
                             contentScale = ContentScale.Crop,
                         )
                     }
