@@ -71,7 +71,7 @@ fun ChatEmptyState(
                     style = MaterialTheme.typography.headlineMedium,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
-                        .offset(welcomeOffset)
+                        .offset { welcomeOffset }
                         .onGloballyPositioned { onGreetingPlaced?.invoke(it) },
                 )
             }

@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
@@ -51,6 +52,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -204,8 +206,10 @@ fun ChatScreen(
                 directionKnown = false
                 lastImeBottom = -1
             }
-            override fun onApply(insets: WindowInsetsCompat, animations: List<WindowInsetsAnimationCompat>): WindowInsetsCompat {
-                val anim = animations.firstOrNull { it.typeMask and WindowInsetsCompat.Type.ime() != 0 } ?: return insets
+            // WindowInsetsAnimationCompat.Callback has no onApply — its
+            // per-frame method is onProgress (onApply is platform-only).
+            override fun onProgress(insets: WindowInsetsCompat, runningAnimations: List<WindowInsetsAnimationCompat>): WindowInsetsCompat {
+                val anim = runningAnimations.firstOrNull { it.typeMask and WindowInsetsCompat.Type.ime() != 0 } ?: return insets
                 val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
                 if (!directionKnown) {
                     if (lastImeBottom >= 0) {
@@ -226,7 +230,7 @@ fun ChatScreen(
                 return insets
             }
             override fun onEnd(animation: WindowInsetsAnimationCompat) {
-                // Nothing to do: the last onApply already left the progress
+                // Nothing to do: the last onProgress already left the progress
                 // at the target, and a replacement animation (if any)
                 // restarts from the current progress in onPrepare.
             }
@@ -245,10 +249,11 @@ fun ChatScreen(
         if (imeBottomPx <= 0 || imeCallbackActiveState.value) return@LaunchedEffect
         val seen = imeBottomPx
         delay(150)
-        val now = WindowInsets.ime.getBottom(density)
-        if (now == seen && seen > 0) {
-            keyboardHeightState.intValue = max(keyboardHeightState.intValue, seen)
-        }
+        // If this effect was not restarted in the meantime, imeBottomPx
+        // stayed unchanged for 150ms, so the keyboard has settled fully
+        // open at `seen` (any change restarts the effect and cancels this
+        // one, so there is no need to re-read the insets here).
+        keyboardHeightState.intValue = max(keyboardHeightState.intValue, seen)
     }
     val imeProgress = if (imeCallbackActiveState.value) imeProgressState.floatValue else {
         if (keyboardHeightState.intValue > 0) (imeBottomPx.toFloat() / keyboardHeightState.intValue).coerceIn(0f, 1f) else 0f
@@ -762,65 +767,25 @@ fun ChatScreen(
                 // when the first message is sent, in sync with the
                 // background Crossfade (both 300ms) — it never vanishes
                 // instantly while typing or while the keyboard is open.
-                AnimatedVisibility(
+                // (A separate composable: AnimatedVisibility must not be
+                // called from inside the Box nested in the Column — the
+                // call resolves to the ColumnScope overload and the
+                // compiler rejects the implicit outer receiver.)
+                EmptyStateBlock(
                     visible = visible.isEmpty() && messagesLoaded,
-                    enter = fadeIn(animationSpec = tween(300)),
-                    exit = fadeOut(animationSpec = tween(300)),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    if (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST) {
-                        Column(
-                            Modifier.fillMaxSize(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            // D29 + full-screen Welcome (02/12/2026): the
-                            // Welcome art is a full-screen scene in the
-                            // background now. This spacer reserves ~55% of
-                            // the STABLE greeting-area height (screen
-                            // height, see above), so the greeting sits
-                            // below the scene's bottom edge (~49% of the
-                            // screen) on any screen height. The greeting
-                            // then slides up with the top art by
-                            // welcomeOffset when the keyboard opens (Duy
-                            // 03/12/2026). Forest is the same: the
-                            // greeting sits in the pale gap between the
-                            // fantasy forest and the hills.
-                            Spacer(Modifier.height((greetingAreaHeight * 0.55f).coerceAtLeast(0.dp)))
-                            ChatEmptyState(
-                                noProvider = providers.isEmpty(),
-                                noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
-                                onConnect = { onOpenProvider(null) },
-                                onPickModel = { showModelPicker = true },
-                                welcomeOffset = welcomeOffset,
-                                onGreetingPlaced = { coords ->
-                                    if (imeProgress == 0f) {
-                                        greetingBottomPx = coords.boundsInWindow().bottom.roundToInt()
-                                    }
-                                },
-                            )
+                    theme = theme,
+                    greetingAreaHeight = greetingAreaHeight,
+                    welcomeOffset = welcomeOffset,
+                    noProvider = providers.isEmpty(),
+                    noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
+                    onConnect = { onOpenProvider(null) },
+                    onPickModel = { showModelPicker = true },
+                    onGreetingPlaced = { coords ->
+                        if (imeProgress == 0f) {
+                            greetingBottomPx = coords.boundsInWindow().bottom.roundToInt()
                         }
-                    } else {
-                        // Light/Dark: centred greeting, as before — it
-                        // slides up by the same block offset (measured
-                        // against the Forest art-bottom reference level)
-                        // so it ends just above the input bar.
-                        Box(Modifier.fillMaxSize()) {
-                            ChatEmptyState(
-                                noProvider = providers.isEmpty(),
-                                noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
-                                onConnect = { onOpenProvider(null) },
-                                onPickModel = { showModelPicker = true },
-                                modifier = Modifier.align(Alignment.Center),
-                                welcomeOffset = welcomeOffset,
-                                onGreetingPlaced = { coords ->
-                                    if (imeProgress == 0f) {
-                                        greetingBottomPx = coords.boundsInWindow().bottom.roundToInt()
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
+                    },
+                )
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     state = listState,
@@ -974,4 +939,73 @@ internal fun formatTokens(n: Int): String = when {
     n >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fM", n / 1_000_000.0).replace(".0M", "M")
     n >= 1000 -> String.format(java.util.Locale.US, "%.1fk", n / 1000.0).replace(".0k", "k")
     else -> n.toString()
+}
+
+// Duy 03/12/2026 (Claude-style push-up block): the empty state —
+// Welcome top art (in the background layer) + "Hi, Welcome" text —
+// fades out as ONE block when the first message is sent, in sync with
+// the background Crossfade (both 300ms). It never vanishes instantly
+// while typing or while the keyboard is open.
+// A separate composable on purpose: AnimatedVisibility called from
+// inside the Box nested in the Column resolves to the ColumnScope
+// overload, which the compiler rejects with an implicit receiver.
+@Composable
+private fun EmptyStateBlock(
+    visible: Boolean,
+    theme: ThemeMode,
+    greetingAreaHeight: Dp,
+    welcomeOffset: IntOffset,
+    noProvider: Boolean,
+    noModel: Boolean,
+    onConnect: () -> Unit,
+    onPickModel: () -> Unit,
+    onGreetingPlaced: (LayoutCoordinates) -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(300)),
+        exit = fadeOut(animationSpec = tween(300)),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        if (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST) {
+            Column(
+                Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                // D29 + full-screen Welcome (02/12/2026): the Welcome art
+                // is a full-screen scene in the background now. This spacer
+                // reserves ~55% of the STABLE greeting-area height (screen
+                // height, see above), so the greeting sits below the scene's
+                // bottom edge (~49% of the screen) on any screen height.
+                // The greeting then slides up with the top art by
+                // welcomeOffset when the keyboard opens (Duy 03/12/2026).
+                // Forest is the same: the greeting sits in the pale gap
+                // between the fantasy forest and the hills.
+                Spacer(Modifier.height((greetingAreaHeight * 0.55f).coerceAtLeast(0.dp)))
+                ChatEmptyState(
+                    noProvider = noProvider,
+                    noModel = noModel,
+                    onConnect = onConnect,
+                    onPickModel = onPickModel,
+                    welcomeOffset = welcomeOffset,
+                    onGreetingPlaced = onGreetingPlaced,
+                )
+            }
+        } else {
+            // Light/Dark: centred greeting, as before — it slides up by
+            // the same block offset (measured against the Forest art-bottom
+            // reference level) so it ends just above the input bar.
+            Box(Modifier.fillMaxSize()) {
+                ChatEmptyState(
+                    noProvider = noProvider,
+                    noModel = noModel,
+                    onConnect = onConnect,
+                    onPickModel = onPickModel,
+                    modifier = Modifier.align(Alignment.Center),
+                    welcomeOffset = welcomeOffset,
+                    onGreetingPlaced = onGreetingPlaced,
+                )
+            }
+        }
+    }
 }

@@ -118,7 +118,7 @@ fun ChatBackground(
                                 painter = painterResource(R.drawable.welcome_ocean_top),
                                 contentDescription = null,
                                 modifier = Modifier.fillMaxSize()
-                                    .offset(welcomeOffset)
+                                    .offset { welcomeOffset }
                                     .onGloballyPositioned { onTopArtPlaced?.invoke(it) },
                                 contentScale = ContentScale.Crop,
                             )
@@ -146,7 +146,7 @@ fun ChatBackground(
                                 painter = painterResource(R.drawable.welcome_forest_top),
                                 contentDescription = null,
                                 modifier = Modifier.fillMaxSize()
-                                    .offset(welcomeOffset)
+                                    .offset { welcomeOffset }
                                     .onGloballyPositioned { onTopArtPlaced?.invoke(it) },
                                 contentScale = ContentScale.Crop,
                             )
