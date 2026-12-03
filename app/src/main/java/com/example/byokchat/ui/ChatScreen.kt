@@ -154,8 +154,13 @@ fun ChatScreen(
     // — bong bóng lỗi cần biết "Keep thought signature" đang bật hay tắt để
     // giải thích đúng (bật lại công tắc, hay dữ liệu đã mất).
     val metadata by container.settings.metadata.collectAsState()
-    // Current app theme (Ocean draws background art behind the chat).
+    // Current app theme (Ocean/Forest draw background art behind the chat).
     val theme by container.settings.themeMode.collectAsState()
+    // Duy 03/12/2026: the greeting fades out while the keyboard is open
+    // in a new chat, and fades back when it closes. Reading it here makes
+    // the screen recompose when the IME opens/closes (manifest uses
+    // adjustResize, so the IME insets are reported).
+    val imeVisible = WindowInsets.isImeVisible
     // Text of the answer being streamed. Deliberately NOT read here (no `by`): only the streaming message reads it,
     // so only that message recomposes while the AI is typing.
     val liveText = container.engine.liveText.collectAsState()
@@ -436,7 +441,7 @@ fun ChatScreen(
         // the Welcome art never flashes while an existing chat loads.
         ChatBackground(theme, isEmpty = visible.isEmpty() && messagesLoaded)
     Scaffold(
-        containerColor = if (theme == ThemeMode.OCEAN) Color.Transparent else MaterialTheme.colorScheme.surface,
+        containerColor = if (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST) Color.Transparent else MaterialTheme.colorScheme.surface,
         snackbarHost = { SnackbarHost(snackbar) },
         // The input bar lives in bottomBar so snackbars (e.g. "Undo") appear above it instead of covering it.
         bottomBar = {
@@ -458,7 +463,7 @@ fun ChatScreen(
                 modelLabel = chipLabel,
                 modelMissing = modelMissing,
                 onPickModel = { showModelPicker = true },
-                isOcean = theme == ThemeMode.OCEAN,
+                hasArtBackground = theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST,
             )
         },
         topBar = {
@@ -616,7 +621,7 @@ fun ChatScreen(
                 // messages have actually loaded — before that an existing
                 // chat still looks empty and the Welcome art would flash.
                 if (visible.isEmpty() && messagesLoaded) {
-                    if (theme == ThemeMode.OCEAN) {
+                    if (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST) {
                         Column(
                             Modifier.fillMaxSize(),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -626,13 +631,16 @@ fun ChatScreen(
                             // background now. This spacer reserves ~55% of
                             // the content height, so the greeting sits
                             // below the scene's bottom edge (~49% of the
-                            // screen) on any screen height.
+                            // screen) on any screen height. Forest is the
+                            // same: the greeting sits in the pale gap
+                            // between the fantasy forest and the hills.
                             Spacer(Modifier.fillMaxHeight(0.55f))
                             ChatEmptyState(
                                 noProvider = providers.isEmpty(),
                                 noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
                                 onConnect = { onOpenProvider(null) },
                                 onPickModel = { showModelPicker = true },
+                                greetingVisible = !imeVisible,
                             )
                         }
                     } else {
@@ -643,6 +651,7 @@ fun ChatScreen(
                             onConnect = { onOpenProvider(null) },
                             onPickModel = { showModelPicker = true },
                             modifier = Modifier.align(Alignment.Center),
+                            greetingVisible = !imeVisible,
                         )
                     }
                 }

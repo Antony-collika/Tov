@@ -71,17 +71,20 @@ internal fun InputBar(
     modelMissing: Boolean,
     onPickModel: () -> Unit,
     inputFocus: FocusRequester,
-    isOcean: Boolean = false,
+    // Renamed 03/12/2026 (was isOcean): Ocean and Forest both draw art
+    // behind the chat, so the bar must be transparent for both.
+    hasArtBackground: Boolean = false,
 ) {
     var attachMenu by remember { mutableStateOf(false) }
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
     // Ocean (spec §4, D16): the outer bar is transparent, so the waves
     // background shows around the input card — no straight cut line
     // across the screen. The input card itself is a rounded card on the
-    // waves. Light/Dark keep the solid bar as before.
+    // waves. Forest is the same (the hills show around the card).
+    // Light/Dark keep the solid bar as before.
     Surface(
-        color = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
-        tonalElevation = if (isOcean) 0.dp else 3.dp,
+        color = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
+        tonalElevation = if (hasArtBackground) 0.dp else 3.dp,
     ) {
         // As a Scaffold bottomBar it must handle the navigation bar and the keyboard itself (order matters).
         // Không chừa hở trên (Duy 03/12/2026, như app Claude): mép trên

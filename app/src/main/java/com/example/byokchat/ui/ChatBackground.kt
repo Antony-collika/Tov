@@ -39,31 +39,58 @@ import com.example.byokchat.data.ThemeMode
  * so opening an existing chat never flashes the Welcome art while its
  * messages are still loading. Other themes: nothing — the plain scheme
  * background stays.
+ *
+ * Forest (Duy 03/12/2026): only the Welcome scene exists so far
+ * (`welcome_forest`) — there is no static base art yet, so when the chat
+ * has messages the scene fades out through the same Crossfade and the
+ * plain Forest scheme background stays.
  */
 @Composable
 fun ChatBackground(theme: ThemeMode, isEmpty: Boolean, modifier: Modifier = Modifier) {
-    if (theme != ThemeMode.OCEAN) return
-    Box(modifier.fillMaxSize()) {
-        Image(
-            painter = painterResource(R.drawable.chat_ocean),
-            contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop,
-        )
-        Crossfade(
-            targetState = isEmpty,
-            label = "welcomeArt",
-            modifier = Modifier.fillMaxSize(),
-        ) { empty ->
-            if (empty) {
+    when (theme) {
+        ThemeMode.OCEAN -> {
+            Box(modifier.fillMaxSize()) {
                 Image(
-                    painter = painterResource(R.drawable.welcome_ocean),
+                    painter = painterResource(R.drawable.chat_ocean),
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
                 )
+                Crossfade(
+                    targetState = isEmpty,
+                    label = "welcomeArt",
+                    modifier = Modifier.fillMaxSize(),
+                ) { empty ->
+                    if (empty) {
+                        Image(
+                            painter = painterResource(R.drawable.welcome_ocean),
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    }
+                }
             }
         }
+        ThemeMode.FOREST -> {
+            Box(modifier.fillMaxSize()) {
+                Crossfade(
+                    targetState = isEmpty,
+                    label = "welcomeArt",
+                    modifier = Modifier.fillMaxSize(),
+                ) { empty ->
+                    if (empty) {
+                        Image(
+                            painter = painterResource(R.drawable.welcome_forest),
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    }
+                }
+            }
+        }
+        else -> return
     }
 }
 
