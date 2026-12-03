@@ -650,7 +650,9 @@ fun ChatScreen(
                     modifier = Modifier.fillMaxSize(),
                     state = listState,
                     reverseLayout = true, // tin mới nhất ở dưới cùng, tự bám đáy khi AI đang viết
-                    contentPadding = PaddingValues(12.dp),
+                    // Đáy 0dp (Duy 03/12/2026, như app Claude): ô nhập nuốt
+                    // trực tiếp chữ, không có khoảng hở khi cuộn.
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 0.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     // No "[Agent] is typing…" bubble (28/11/2026

@@ -84,7 +84,10 @@ internal fun InputBar(
         tonalElevation = if (isOcean) 0.dp else 3.dp,
     ) {
         // As a Scaffold bottomBar it must handle the navigation bar and the keyboard itself (order matters).
-        Column(Modifier.navigationBarsPadding().imePadding().padding(horizontal = 8.dp, vertical = 8.dp)) {
+        // Không chừa hở trên (Duy 03/12/2026, như app Claude): mép trên
+        // của thẻ nhập chạm thẳng vào vùng cuộn — chữ bị nuốt trực tiếp,
+        // không có khoảng hở khi cuộn.
+        Column(Modifier.navigationBarsPadding().imePadding().padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
             if (images.isNotEmpty()) {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     images.forEachIndexed { idx, path ->
