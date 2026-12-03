@@ -39,6 +39,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
@@ -156,10 +157,12 @@ fun ChatScreen(
     val metadata by container.settings.metadata.collectAsState()
     // Current app theme (Ocean/Forest draw background art behind the chat).
     val theme by container.settings.themeMode.collectAsState()
-    // Duy 03/12/2026: the greeting fades out while the keyboard is open
-    // in a new chat, and fades back when it closes. Reading it here makes
-    // the screen recompose when the IME opens/closes (manifest uses
-    // adjustResize, so the IME insets are reported).
+    // Duy 03/12/2026: the greeting hides instantly while the keyboard is
+    // open or while the input has text, and fades back in place only when
+    // the input is completely empty, there is no conversation yet, and the
+    // keyboard is hidden. Reading it here makes the screen recompose when
+    // the IME opens/closes (manifest uses adjustResize, so the IME insets
+    // are reported).
     val imeVisible = WindowInsets.isImeVisible
     // Text of the answer being streamed. Deliberately NOT read here (no `by`): only the streaming message reads it,
     // so only that message recomposes while the AI is typing.
@@ -551,6 +554,20 @@ fun ChatScreen(
             }
         },
     ) { padding ->
+        // Duy 03/12/2026 — the greeting sits at a FIXED position: its
+        // offset is computed from the screen height, which never changes
+        // when the keyboard opens/closes, never from the content height
+        // that adjustResize shrinks with the IME. The app is edge-to-edge,
+        // so screenHeightDp is the window height with the keyboard closed;
+        // top/bottom are the top-bar and input-bar heights, which the IME
+        // does not change. Only the input bar moves with the keyboard.
+        val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+        val greetingAreaHeight = screenHeight - padding.calculateTopPadding() - padding.calculateBottomPadding()
+        // The greeting shows only when the input is completely empty (no
+        // text, no attached images), there is no conversation yet, and the
+        // keyboard is hidden — see ChatEmptyState (hide is instant, the
+        // return is a fade-in in place).
+        val greetingVisible = !imeVisible && vm.draft.isBlank() && vm.pendingImages.isEmpty()
         Column(Modifier.fillMaxSize().padding(padding)) {
             // Thanh mini-player (kế hoạch media player, Đợt 3): đầu vùng nội
             // dung chat, ngay dưới top bar; chỉ hiện khi đang có nhạc.
@@ -629,29 +646,36 @@ fun ChatScreen(
                             // D29 + full-screen Welcome (02/12/2026): the
                             // Welcome art is a full-screen scene in the
                             // background now. This spacer reserves ~55% of
-                            // the content height, so the greeting sits
+                            // the STABLE greeting-area height (screen
+                            // height, see above), so the greeting sits
                             // below the scene's bottom edge (~49% of the
-                            // screen) on any screen height. Forest is the
-                            // same: the greeting sits in the pale gap
-                            // between the fantasy forest and the hills.
-                            Spacer(Modifier.fillMaxHeight(0.55f))
+                            // screen) on any screen height — and never
+                            // moves when the keyboard opens/closes (Duy
+                            // 03/12/2026). Forest is the same: the
+                            // greeting sits in the pale gap between the
+                            // fantasy forest and the hills.
+                            Spacer(Modifier.height((0.55f * greetingAreaHeight).coerceAtLeast(0.dp)))
                             ChatEmptyState(
                                 noProvider = providers.isEmpty(),
                                 noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
                                 onConnect = { onOpenProvider(null) },
                                 onPickModel = { showModelPicker = true },
-                                greetingVisible = !imeVisible,
+                                greetingVisible = greetingVisible,
                             )
                         }
                     } else {
                         // Light/Dark: unchanged — centred greeting, as before.
+                        // It is only ever drawn while the keyboard is closed
+                        // (it hides instantly when the keyboard opens, and
+                        // only fades back once the keyboard is fully hidden),
+                        // so the centred position never visibly moves.
                         ChatEmptyState(
                             noProvider = providers.isEmpty(),
                             noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
                             onConnect = { onOpenProvider(null) },
                             onPickModel = { showModelPicker = true },
                             modifier = Modifier.align(Alignment.Center),
-                            greetingVisible = !imeVisible,
+                            greetingVisible = greetingVisible,
                         )
                     }
                 }

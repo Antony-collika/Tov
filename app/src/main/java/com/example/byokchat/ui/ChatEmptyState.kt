@@ -1,6 +1,7 @@
 package com.example.byokchat.ui
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,10 +25,13 @@ import androidx.compose.ui.unit.dp
  * - provider but no model chosen: a card "Choose a model";
  * - otherwise just the greeting "Hi, Welcome" (no suggestions).
  *
- * [greetingVisible]: Duy 03/12/2026 — in a new chat the greeting fades
- * away while the keyboard is open and fades back when it closes. Only
- * the greeting text animates (the setup cards stay put); it keeps its
- * layout space while faded so nothing jumps.
+ * [greetingVisible]: Duy 03/12/2026 — in a new chat the greeting
+ * disappears the moment the user types or the keyboard opens (no
+ * animation at all — it must never be seen sliding up/down with the
+ * keyboard), and fades back in, in place, only when the input is
+ * completely empty, there is no conversation yet, and the keyboard is
+ * hidden. Only the greeting text animates (the setup cards stay put);
+ * it keeps its layout space while hidden so nothing jumps.
  */
 @Composable
 fun ChatEmptyState(
@@ -59,9 +63,11 @@ fun ChatEmptyState(
                 }
             }
             else -> {
+                // Hide instantly (snap), fade back in (tween): the greeting
+                // must never be caught mid-slide while the keyboard moves.
                 val greetingAlpha by animateFloatAsState(
                     targetValue = if (greetingVisible) 1f else 0f,
-                    animationSpec = tween(durationMillis = 300),
+                    animationSpec = if (greetingVisible) tween(durationMillis = 300) else snap(),
                     label = "greetingAlpha",
                 )
                 Text(
