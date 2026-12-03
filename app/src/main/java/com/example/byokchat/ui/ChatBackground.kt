@@ -28,12 +28,38 @@ import com.example.byokchat.data.ThemeMode
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-// Drawable-space bottom edge of the movable top art (measured from the
-// split *_top.xml files: the Forest fantasy spans y 238..383.2, the Ocean
-// sea band ends at y 391). ChatScreen uses these to measure the push
-// distance D at runtime (greeting bottom minus art bottom).
-internal const val FOREST_TOP_ART_BOTTOM = 383f
-internal const val OCEAN_TOP_ART_BOTTOM = 391f
+// One movable top illustration per theme — the part of the Welcome scene
+// that slides up with the keyboard (Duy 03/12/2026, Claude-style). The
+// push-up logic never names a theme: it only asks whether the current
+// theme has top art (via [welcomeTopArtFor]) and where that art's bottom
+// edge is. A theme with no top art (Light, Dark, Ember — Ember has no
+// welcome art yet) has no entry here, so its block is just the greeting
+// text, pushed up by the same rule against the reference level below.
+// Pattern for a future theme (Ember): split its welcome drawable the
+// same way (top art into welcome_<theme>_top.xml, 400x800 viewport,
+// background stays in welcome_<theme>.xml) and add one line here.
+internal data class WelcomeTopArt(
+    /** Drawable resource of the movable top art (welcome_<theme>_top.xml). */
+    val drawableRes: Int,
+    /** Drawable-space bottom edge of the art (y in the 400x800 viewport). */
+    val artBottom: Float,
+)
+
+/** The movable top art for a theme, or null when the theme has none. */
+internal fun welcomeTopArtFor(theme: ThemeMode): WelcomeTopArt? = when (theme) {
+    ThemeMode.OCEAN -> WelcomeTopArt(R.drawable.welcome_ocean_top, artBottom = 391f)
+    ThemeMode.FOREST -> WelcomeTopArt(R.drawable.welcome_forest_top, artBottom = 383f)
+    else -> null
+}
+
+/**
+ * Drawable-space bottom edge of the top art in the approved welcome
+ * design (the Forest art bottom, 383/800 of the viewport — the level the
+ * greeting text is pushed up to). Themes with no top art yet (Light,
+ * Dark, Ember) measure their push distance against this reference level,
+ * so their text ends at the same height a themed block would.
+ */
+internal const val WELCOME_TOP_ART_BOTTOM_REFERENCE = 383f
 
 /**
  * Bottom edge (window px) of the top art inside a full-screen Crop image.
@@ -67,7 +93,10 @@ internal fun measureTopArtBottomPx(coords: LayoutCoordinates, artBottomDrawable:
  * part (Ocean pale gradient / Forest hills) stays in welcome_*.xml and
  * never moves. Both layers fade out together in the same Crossfade when
  * the chat stops being empty, in sync with the greeting text fading out
- * (see ChatScreen's AnimatedVisibility).
+ * (see ChatScreen's AnimatedVisibility). The drawing is shared by all
+ * themes (see [welcomeTopArtFor]): a theme with no top art simply has
+ * no movable layer, and a future theme (Ember) only needs its two
+ * drawables + one line in the lookup — no change to the push logic.
  *
  * `isEmpty` must already mean "truly empty" (messages loaded AND the
  * list empty) — the caller passes `visible.isEmpty() && messagesLoaded`,
@@ -92,70 +121,60 @@ fun ChatBackground(
 ) {
     // Stable full-window height (see the doc above): never shrinks with the IME.
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
-    when (theme) {
-        ThemeMode.OCEAN -> {
-            Box(modifier.fillMaxWidth().height(screenHeight)) {
-                Image(
-                    painter = painterResource(R.drawable.chat_ocean),
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                )
-                Crossfade(
-                    targetState = isEmpty,
-                    label = "welcomeArt",
-                    modifier = Modifier.fillMaxSize(),
-                ) { empty ->
-                    if (empty) {
-                        Box(Modifier.fillMaxSize()) {
-                            Image(
-                                painter = painterResource(R.drawable.welcome_ocean),
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop,
-                            )
-                            Image(
-                                painter = painterResource(R.drawable.welcome_ocean_top),
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxSize()
-                                    .offset { welcomeOffset }
-                                    .onGloballyPositioned { onTopArtPlaced?.invoke(it) },
-                                contentScale = ContentScale.Crop,
-                            )
-                        }
+    // Theme -> asset mapping (the ONLY place theme names appear in this
+    // composable; the drawing below is shared by all themes). A theme's
+    // chat background (behind messages) and its welcome background + top
+    // art (while empty) are independent: Forest has a welcome scene but
+    // no chat art yet, so its chat background is the plain scheme colour;
+    // Light/Dark/Ember have neither yet.
+    val chatBackgroundRes = when (theme) {
+        ThemeMode.OCEAN -> R.drawable.chat_ocean
+        else -> null
+    }
+    val welcomeBackgroundRes = when (theme) {
+        ThemeMode.OCEAN -> R.drawable.welcome_ocean
+        ThemeMode.FOREST -> R.drawable.welcome_forest
+        else -> null
+    }
+    val topArt = welcomeTopArtFor(theme)
+    if (chatBackgroundRes == null && welcomeBackgroundRes == null && topArt == null) return
+    Box(modifier.fillMaxWidth().height(screenHeight)) {
+        if (chatBackgroundRes != null) {
+            Image(
+                painter = painterResource(chatBackgroundRes),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        }
+        Crossfade(
+            targetState = isEmpty,
+            label = "welcomeArt",
+            modifier = Modifier.fillMaxSize(),
+        ) { empty ->
+            if (empty) {
+                Box(Modifier.fillMaxSize()) {
+                    if (welcomeBackgroundRes != null) {
+                        Image(
+                            painter = painterResource(welcomeBackgroundRes),
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    }
+                    if (topArt != null) {
+                        Image(
+                            painter = painterResource(topArt.drawableRes),
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize()
+                                .offset { welcomeOffset }
+                                .onGloballyPositioned { onTopArtPlaced?.invoke(it) },
+                            contentScale = ContentScale.Crop,
+                        )
                     }
                 }
             }
         }
-        ThemeMode.FOREST -> {
-            Box(modifier.fillMaxWidth().height(screenHeight)) {
-                Crossfade(
-                    targetState = isEmpty,
-                    label = "welcomeArt",
-                    modifier = Modifier.fillMaxSize(),
-                ) { empty ->
-                    if (empty) {
-                        Box(Modifier.fillMaxSize()) {
-                            Image(
-                                painter = painterResource(R.drawable.welcome_forest),
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop,
-                            )
-                            Image(
-                                painter = painterResource(R.drawable.welcome_forest_top),
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxSize()
-                                    .offset { welcomeOffset }
-                                    .onGloballyPositioned { onTopArtPlaced?.invoke(it) },
-                                contentScale = ContentScale.Crop,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        else -> return
     }
 }
 

@@ -263,23 +263,33 @@ fun ChatScreen(
     // coordinates, so D adapts to the screen height. The text bottom is
     // measured with onGloballyPositioned; the art bottom is measured the
     // same way on the top-art image (see ChatBackground.measureTopArtBottomPx).
-    // Light/Dark have no art: use the Forest art bottom as the reference
-    // level (same Crop math on the window size), so the text ends at the
-    // same height a Forest block would.
+    // Fixed rule (Duy 03/12/2026): at rest the text and the art keep
+    // their approved positions (Forest art bottom at drawable 383 after
+    // the +20 lowering; text placed by the 0.55f spacer), and D is this
+    // measured gap — never a hardcoded dp value.
+    // The push logic never names a theme: it only asks whether the
+    // current theme has top art. A theme with no top art (Light, Dark,
+    // Ember) has a text-only block, pushed up by the same rule against
+    // the shared reference level, so its text ends at the same height a
+    // themed block would.
+    val topArt = welcomeTopArtFor(theme)
     var greetingBottomPx by remember { mutableIntStateOf(-1) }
     var topArtBottomPx by remember { mutableIntStateOf(-1) }
-    val forestArtBottomReferencePx = run {
+    val referenceArtBottomPx = run {
         val w = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
         val h = screenHeightPx.toFloat()
         val scale = max(w / 400f, h / 800f)
         val offsetY = (h - 800f * scale) / 2f
-        (offsetY + FOREST_TOP_ART_BOTTOM * scale).roundToInt()
+        (offsetY + WELCOME_TOP_ART_BOTTOM_REFERENCE * scale).roundToInt()
     }
-    val effectiveArtBottomPx = if (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST) topArtBottomPx else forestArtBottomReferencePx
+    val effectiveArtBottomPx = if (topArt != null) topArtBottomPx else referenceArtBottomPx
     val pushDistancePx = if (greetingBottomPx > 0 && effectiveArtBottomPx > 0) {
         (greetingBottomPx - effectiveArtBottomPx).coerceAtLeast(0)
     } else 0
     // The block's offset: -D at full keyboard progress, 0 when closed.
+    // Fixed rule (Duy 03/12/2026): the offset follows the keyboard
+    // animation's own progress (see imeProgress above) — no separate
+    // fixed-duration animation, never finishing early.
     val welcomeOffset = IntOffset(0, -(pushDistancePx * imeProgress).roundToInt())
     // Text of the answer being streamed. Deliberately NOT read here (no `by`): only the streaming message reads it,
     // so only that message recomposes while the AI is typing.
@@ -566,10 +576,11 @@ fun ChatScreen(
             onTopArtPlaced = { coords ->
                 // Measure D at rest only (keyboard closed): while the block
                 // is pushed up, both bottoms carry the same offset, so the
-                // rest value is the one that matters.
-                if (imeProgress == 0f && (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST)) {
-                    val artBottom = if (theme == ThemeMode.OCEAN) OCEAN_TOP_ART_BOTTOM else FOREST_TOP_ART_BOTTOM
-                    topArtBottomPx = measureTopArtBottomPx(coords, artBottom)
+                // rest value is the one that matters. (This callback only
+                // fires when the theme has top art; the art bottom comes
+                // from the theme's descriptor, never from a theme check.)
+                if (imeProgress == 0f) {
+                    topArt?.let { topArtBottomPx = measureTopArtBottomPx(coords, it.artBottom) }
                 }
             },
         )
@@ -773,7 +784,7 @@ fun ChatScreen(
                 // compiler rejects the implicit outer receiver.)
                 EmptyStateBlock(
                     visible = visible.isEmpty() && messagesLoaded,
-                    theme = theme,
+                    hasTopArt = topArt != null,
                     greetingAreaHeight = greetingAreaHeight,
                     welcomeOffset = welcomeOffset,
                     noProvider = providers.isEmpty(),
@@ -949,10 +960,15 @@ internal fun formatTokens(n: Int): String = when {
 // A separate composable on purpose: AnimatedVisibility called from
 // inside the Box nested in the Column resolves to the ColumnScope
 // overload, which the compiler rejects with an implicit receiver.
+// Generic: the layout only asks whether the theme has top art
+// (hasTopArt) — never which theme it is. A theme with top art puts the
+// text below the scene (0.55f spacer); a theme without top art centres
+// the text. A future theme (Ember) gets the art layout automatically
+// once its top art exists.
 @Composable
 private fun EmptyStateBlock(
     visible: Boolean,
-    theme: ThemeMode,
+    hasTopArt: Boolean,
     greetingAreaHeight: Dp,
     welcomeOffset: IntOffset,
     noProvider: Boolean,
@@ -967,7 +983,7 @@ private fun EmptyStateBlock(
         exit = fadeOut(animationSpec = tween(300)),
         modifier = Modifier.fillMaxSize(),
     ) {
-        if (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST) {
+        if (hasTopArt) {
             Column(
                 Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -992,8 +1008,8 @@ private fun EmptyStateBlock(
                 )
             }
         } else {
-            // Light/Dark: centred greeting, as before — it slides up by
-            // the same block offset (measured against the Forest art-bottom
+            // No top art: centred greeting, as before — it slides up by
+            // the same block offset (measured against the shared
             // reference level) so it ends just above the input bar.
             Box(Modifier.fillMaxSize()) {
                 ChatEmptyState(
