@@ -173,7 +173,8 @@ fun MembersScreen(
                         },
                         colors = TopAppBarDefaults.topAppBarColors(containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface),
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
+                    // Không có vạch ngăn dưới tiêu đề (Duy 03/12/2026, như màn
+                    // Settings): vạch mỏng làm thẻ cuộn lên trông như bị nuốt xuống dưới nó.
                 }
             },
         ) { padding ->
@@ -182,7 +183,9 @@ fun MembersScreen(
                     .fillMaxSize()
                     .padding(padding)
                     .padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
+                // Không chừa hở trên (Duy 03/12/2026, như màn Settings): thẻ
+                // cuộn lên bị cắt trực tiếp ở mép trên, không vạch ngăn, không khoảng hở.
+                contentPadding = PaddingValues(bottom = 16.dp),
             ) {
                 sessionInfo?.let { info ->
                     item {
