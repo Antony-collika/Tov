@@ -294,9 +294,9 @@ fun BackupScreen(onBack: () -> Unit, onOpenArchived: () -> Unit) {
         }
     }
 
-    SettingsBackground { isOcean ->
+    SettingsBackground { hasArtBackground ->
         Scaffold(
-            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
@@ -666,9 +666,9 @@ fun ArchivedChatsScreen(onBack: () -> Unit, onOpenConversation: (String) -> Unit
         }
     }
 
-    SettingsBackground { isOcean ->
+    SettingsBackground { hasArtBackground ->
         Scaffold(
-            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),

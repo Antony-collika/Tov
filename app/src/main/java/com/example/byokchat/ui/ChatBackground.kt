@@ -191,29 +191,36 @@ fun ChatBackground(
 
 /**
  * Shared background for Settings and ALL its sub-screens (D26, Duy
- * 02/12/2026): the same full-height Ocean scene as Settings, behind
+ * 02/12/2026): the same full-height theme scene as Settings, behind
  * the whole screen — top bar included. The caller wraps its Scaffold
  * in this and sets the Scaffold container colour to Transparent when
- * `isOcean` is true, so the scene shows through. Light/Dark are
- * identical to before (no image, plain scheme background).
+ * `hasArtBackground` is true, so the scene shows through. Light/Dark
+ * are identical to before (no image, plain scheme background).
  *
- * The scene is `band_ocean` (the Settings background), NOT `chat_ocean`
- * (the Chat waves): sub-screens belong to Settings, so they share its
- * background, as Duy asked.
+ * The scene is `band_ocean` / `band_forest` (the Settings background),
+ * NOT `chat_ocean` (the Chat waves): sub-screens belong to Settings,
+ * so they share its background, as Duy asked. Renamed 03/12/2026
+ * (was `isOcean`): Ocean and Forest both draw art here, same as the
+ * input bar's `hasArtBackground`.
  */
 @Composable
-fun SettingsBackground(content: @Composable (isOcean: Boolean) -> Unit) {
+fun SettingsBackground(content: @Composable (hasArtBackground: Boolean) -> Unit) {
     val theme by LocalContext.current.container.settings.themeMode.collectAsState()
-    val isOcean = theme == ThemeMode.OCEAN
+    // Theme -> asset mapping (the ONLY place theme names appear here).
+    val backgroundRes = when (theme) {
+        ThemeMode.OCEAN -> R.drawable.band_ocean
+        ThemeMode.FOREST -> R.drawable.band_forest
+        else -> null
+    }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        if (isOcean) {
+        if (backgroundRes != null) {
             Image(
-                painter = painterResource(R.drawable.band_ocean),
+                painter = painterResource(backgroundRes),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
         }
-        content(isOcean)
+        content(backgroundRes != null)
     }
 }

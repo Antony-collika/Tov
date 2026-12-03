@@ -147,9 +147,9 @@ fun RequestPanelScreen(
         }
     }
 
-    SettingsBackground { isOcean ->
+    SettingsBackground { hasArtBackground ->
         Scaffold(
-            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 // Top bar chỉ còn nút back + tiêu đề, như mẫu FPilot (chỉ có ⋮).

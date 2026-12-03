@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="400dp" android:height="800dp"
+    android:viewportWidth="400" android:viewportHeight="800">
+
+    <path android:pathData="M0,0H400V800H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="400" android:endY="800">
+                <item android:offset="0" android:color="#F5F5E8" />
+                <item android:offset="0.5" android:color="#E6EFD3" />
+                <item android:offset="1" android:color="#D8E8C6" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Lớp đồi nền phía sau, chỉ lộ ra bên dưới ảnh rừng. -->
+    <path android:pathData="M0,134C97,158 148,100 213,78C265,61 286,22 333,0H400V203H0Z" android:fillColor="#DCE8CF" />
+    <path android:pathData="M0,172C69,150 115,172 168,139C218,108 240,107 282,67C311,40 342,24 400,17V218H0Z" android:fillColor="#CCE2B9" android:fillAlpha="0.8" />
+    <path android:pathData="M0,190C54,173 94,143 132,157C161,167 180,184 211,171C249,153 275,140 305,154C342,171 371,158 400,150V233H0Z" android:fillColor="#B5D9AE" />
+
+    <!-- Phần đầu màn hình: cảnh rừng (thay thuyền, biển, chim), thu nhỏ 1080 -> 400 và đặt ở góc trên. -->
+    <group android:scaleX="0.37037" android:scaleY="0.37037">
+    <path android:pathData="M0,0 L1080,0 L1080,480 L0,480 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="972" android:endY="480">
+                    <item android:offset="0" android:color="#FFF5F5E8"/>
+                    <item android:offset="1" android:color="#FFE9F0D9"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M0 365 C105 347 163 315 241 302 C322 286 365 264 420 276 C477 287 512 246 554 252 C604 231 629 208 666 205 C713 201 754 246 799 254 C858 264 906 239 948 256 C1001 276 1040 264 1080 250 L1080 480 L0 480 Z" android:fillColor="#dce8cf" android:fillAlpha=".78"/>
+        <path android:pathData="M0 421 C92 402 163 389 244 380 C318 372 379 354 435 365 C492 376 541 344 589 347 C650 351 683 326 728 333 C790 342 832 320 884 328 C948 338 1003 323 1080 333 L1080 480 L0 480 Z" android:fillColor="#c5ddbf" android:fillAlpha=".7"/>
+        <path android:pathData="M0 420 C112 383 191 340 268 311 C344 281 398 278 465 251 C514 232 548 229 590 215 C622 204 646 185 671 202 C709 223 740 244 789 253 C837 262 869 285 915 293 C969 304 1020 294 1080 279 L1080 480 L0 480 Z" android:fillAlpha=".86">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="0" android:startY="185" android:endX="0" android:endY="480">
+                    <item android:offset="0" android:color="#FFD6E5C9"/>
+                    <item android:offset="1" android:color="#FFE5EDCF"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M0 424 C89 416 148 406 216 402 C282 398 324 374 379 372 C427 370 459 394 506 389 C554 383 580 367 616 345 C642 329 657 334 674 344 C701 360 723 362 752 348 C790 329 827 343 862 362 C904 385 945 379 978 372 C1018 364 1050 366 1080 368 L1080 480 L0 480 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="0" android:startY="329" android:endX="216" android:endY="480">
+                    <item android:offset="0" android:color="#FFA8D6B6"/>
+                    <item android:offset="1" android:color="#FFC4DFB8"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M0 452 C111 445 184 433 260 431 C333 428 370 407 424 398 C469 391 500 412 547 410 C593 408 633 391 675 386 C716 381 736 392 770 399 C815 407 849 390 888 385 C944 378 1003 397 1080 392 L1080 480 L0 480 Z" android:fillColor="#a9d3a8" android:fillAlpha=".9"/>
+        <path android:pathData="M0 451 C91 444 173 445 254 437 C327 430 382 425 445 428 C506 431 553 447 614 444 C684 441 735 422 795 413 C854 404 900 411 953 403 C1003 395 1040 393 1080 396 L1080 480 L0 480 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="0" android:startY="393" android:endX="0" android:endY="480">
+                    <item android:offset="0" android:color="#FFB8DBA9"/>
+                    <item android:offset="1" android:color="#FFD0E4B5"/>
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M0 466 C145 456 231 459 328 449 C423 440 503 449 590 451 C681 453 748 432 834 426 C920 421 998 415 1080 418 L1080 480 L0 480 Z" android:fillColor="#cce2ae" android:fillAlpha=".78"/>
+        <!-- Hai cay thong mau goc (Duy 03/12/2026): thay cho 2 cay chi tiet cu, giu nguyen vi tri/co; mau xanh Forest. -->
+        <group android:translateX="820.8" android:translateY="164.6" android:scaleX="3.330" android:scaleY="3.330">
+            <path android:pathData="M0 0 L-7 22 L-5 22 L-12 40 L-9 39 L-17 61 Q-8 68 0 68 Q10 67 17 61 L9 40 L12 41 L5 22 L7 23Z" android:fillColor="#557F52" />
+            <path android:pathData="M0 19V73 M0 48L-8 40 M0 56L9 46" android:strokeColor="#3F6B3A" android:strokeWidth="1.2" android:strokeAlpha="0.65" android:fillColor="#00000000" />
+        </group>
+        <group android:translateX="974.7" android:translateY="210.6" android:scaleX="2.552" android:scaleY="2.552">
+            <path android:pathData="M0 0 L-7 22 L-5 22 L-12 40 L-9 39 L-17 61 Q-8 68 0 68 Q10 67 17 61 L9 40 L12 41 L5 22 L7 23Z" android:fillColor="#74A06C" />
+            <path android:pathData="M0 19V73 M0 48L-8 40 M0 56L9 46" android:strokeColor="#3F6B3A" android:strokeWidth="1.2" android:strokeAlpha="0.65" android:fillColor="#00000000" />
+        </group>
+    </group>
+
+    <!-- Đường gợn nối cảnh rừng với các lớp đồi bên dưới, tránh bị cắt ngang. -->
+    <path android:pathData="M0,178C80,166 150,185 220,176C290,167 350,182 400,172V262H0Z" android:fillColor="#CFE4B4" />
+
+    <path android:pathData="M0,212C63,201 105,171 150,185C202,202 234,194 271,180C321,161 356,199 400,183V250H0Z" android:fillColor="#9CCB9B" />
+    <path android:pathData="M0,227C60,204 101,231 156,217C209,203 256,209 299,222C343,235 369,220 400,212V286H0Z" android:fillColor="#C6E0B2" />
+    <path android:pathData="M0,253C79,226 141,262 211,241C285,218 341,252 400,236V329C319,311 261,331 196,320C122,308 62,335 0,310Z" android:fillColor="#E2EFD0" />
+    <!-- Các dải đồi rộng, tương phản thấp, vẫn nhìn thấy giữa các thẻ cài đặt. -->
+    <path android:pathData="M0,397C72,432 119,397 190,416C273,437 334,373 400,395V496C330,471 265,508 192,482C118,456 66,491 0,466Z" android:fillColor="#C5DDB9" android:fillAlpha="0.65" />
+    <path android:pathData="M0,471C90,513 143,462 214,476C289,490 340,463 400,451V524C327,513 284,544 210,529C132,513 62,542 0,524Z" android:fillColor="#F0F7E2" android:fillAlpha="0.7" />
+    <path android:pathData="M0,603C71,578 142,633 218,602C290,574 338,577 400,550V658C334,635 270,674 191,647C114,621 57,662 0,647Z" android:fillColor="#AFD5A8" android:fillAlpha="0.7" />
+    <path android:pathData="M0,664C77,633 136,681 210,655C294,626 342,650 400,611V700C331,735 276,689 200,714C124,739 64,705 0,729Z" android:fillColor="#CFE4B8" />
+    <path android:pathData="M0,727C74,695 145,748 230,716C309,685 357,707 400,676V800H0Z" android:fillColor="#9CCB9B" android:fillAlpha="0.65" />
+    <path android:pathData="M0,771C95,743 161,784 243,755C303,734 356,752 400,734V800H0Z" android:fillColor="#E2EFD0" />
+</vector>

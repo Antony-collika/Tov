@@ -50,9 +50,9 @@ fun SettingsWebSearchScreen(onBack: () -> Unit) {
     var youtubeKey by remember { mutableStateOf(settings.youtubeApiKey.value) }
     var showYoutubeKey by remember { mutableStateOf(false) }
 
-    SettingsBackground { isOcean ->
+    SettingsBackground { hasArtBackground ->
         Scaffold(
-            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),

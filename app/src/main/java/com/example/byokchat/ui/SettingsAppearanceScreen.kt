@@ -41,9 +41,9 @@ fun SettingsAppearanceScreen(onBack: () -> Unit) {
     // background shows through the Settings / Members cards.
     val cardAlpha by settings.cardTransparency.collectAsState()
 
-    SettingsBackground { isOcean ->
+    SettingsBackground { hasArtBackground ->
         Scaffold(
-            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),

@@ -33,9 +33,9 @@ fun NotesScreen(onBack: () -> Unit) {
     var deleteNote by remember { mutableStateOf<NoteEntity?>(null) }
     var deleteTodo by remember { mutableStateOf<TodoEntity?>(null) }
 
-    SettingsBackground { isOcean ->
+    SettingsBackground { hasArtBackground ->
         Scaffold(
-            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),

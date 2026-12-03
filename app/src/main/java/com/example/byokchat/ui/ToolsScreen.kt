@@ -77,9 +77,9 @@ fun ToolsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val cardAlpha by container.settings.cardTransparency.collectAsState()
     var query by remember { mutableStateOf("") }
 
-    SettingsBackground { isOcean ->
+    SettingsBackground { hasArtBackground ->
         Scaffold(
-            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
@@ -328,9 +328,9 @@ fun ToolDetailScreen(uid: String, onBack: () -> Unit) {
     }
 
     BackHandler { saveDescription(); onBack() }
-    SettingsBackground { isOcean ->
+    SettingsBackground { hasArtBackground ->
         Scaffold(
-            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),

@@ -130,9 +130,9 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
     var deleteTurn by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var deleteMessage by remember { mutableStateOf<MessageEntity?>(null) }
 
-    SettingsBackground { isOcean ->
+    SettingsBackground { hasArtBackground ->
         Scaffold(
-            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),

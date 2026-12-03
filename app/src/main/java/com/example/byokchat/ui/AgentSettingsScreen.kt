@@ -330,9 +330,9 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     // Round 2 (D26, Duy 02/12/2026): same background as Settings — the
     // Box becomes SettingsBackground so the Ocean scene shows behind
     // this sub-screen too.
-    SettingsBackground { isOcean ->
+    SettingsBackground { hasArtBackground ->
         Scaffold(
-            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 // Like the mockup: chevron-only back, "Members" centred
                 // as the title, Save at the right — all on one row, with

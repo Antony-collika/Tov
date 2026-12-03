@@ -101,9 +101,9 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
     val duplicateNames = remember(accessDetails) { container.fs.duplicateRootNames() }
     val lostNames = remember(accessDetails) { accessDetails.filter { !it.ok }.map { "./${it.name}" } }
 
-    SettingsBackground { isOcean ->
+    SettingsBackground { hasArtBackground ->
         Scaffold(
-            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),

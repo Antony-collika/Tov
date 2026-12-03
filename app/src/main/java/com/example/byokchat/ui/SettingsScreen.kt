@@ -82,7 +82,14 @@ fun SettingsScreen(
     val container = context.container
     val settings = container.settings
     val theme by settings.themeMode.collectAsState()
-    val isOcean = theme == ThemeMode.OCEAN
+    // Theme -> asset mapping (renamed 03/12/2026, was `isOcean`): Ocean
+    // and Forest both draw art behind Settings, same as SettingsBackground.
+    val backgroundRes = when (theme) {
+        ThemeMode.OCEAN -> R.drawable.band_ocean
+        ThemeMode.FOREST -> R.drawable.band_forest
+        else -> null
+    }
+    val hasArtBackground = backgroundRes != null
     val surface = MaterialTheme.colorScheme.surface
     val providers by settings.providers.collectAsState()
     val searchProvider by settings.searchProvider.collectAsState()
@@ -110,19 +117,20 @@ fun SettingsScreen(
     // NO top band and NO scrim fading to white: the content scrolls ON
     // the waves, so no text is ever covered by a band. The page
     // background behind the waves is the theme background token (pale
-    // blue for Ocean), NOT plain white. Light/Dark are identical to
-    // before (no waves, opaque surface everywhere).
+    // blue for Ocean), NOT plain white. Forest is the same with its
+    // hills and two pines (band_forest, Duy 03/12/2026). Light/Dark are
+    // identical to before (no waves, opaque surface everywhere).
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        if (isOcean) {
+        if (backgroundRes != null) {
             Image(
-                painter = painterResource(R.drawable.band_ocean),
+                painter = painterResource(backgroundRes),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
         }
         Scaffold(
-            containerColor = if (isOcean) Color.Transparent else surface,
+            containerColor = if (hasArtBackground) Color.Transparent else surface,
             topBar = {
             // Status-bar inset: the title row must not sit tight against
             // the phone status bar (on-device check 27/11/2026).
@@ -153,7 +161,7 @@ fun SettingsScreen(
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().background(if (isOcean) Color.Transparent else surface).padding(padding)
+            Modifier.fillMaxSize().background(if (hasArtBackground) Color.Transparent else surface).padding(padding)
                 // Không chừa hở trên (Duy 03/12/2026): thẻ cuộn lên bị cắt
                 // trực tiếp ở mép trên như ở mép dưới, không vạch ngăn, không khoảng hở.
                 .padding(start = 16.dp, end = 16.dp, bottom = 24.dp)
@@ -161,7 +169,7 @@ fun SettingsScreen(
         ) {
             // Round 2 (D28, Duy 02/12/2026): the first section sits
             // closer to the title — 8dp above its label instead of 18dp.
-            SettingsSectionTitle("Connections", isOcean, topPadding = 8.dp)
+            SettingsSectionTitle("Connections", hasArtBackground, topPadding = 8.dp)
             SettingsCard(
                 title = "AI providers",
                 icon = Icons.Filled.AutoAwesome,
@@ -197,7 +205,7 @@ fun SettingsScreen(
                 },
                 onClick = onStorage,
             )
-            SettingsSectionTitle("Intelligence", isOcean)
+            SettingsSectionTitle("Intelligence", hasArtBackground)
             SettingsCard(
                 title = "System prompt & request panel",
                 icon = Icons.Filled.Description,
@@ -210,7 +218,7 @@ fun SettingsScreen(
                 summary = "See what the AI has saved for you",
                 onClick = onNotes,
             )
-            SettingsSectionTitle("Capabilities", isOcean)
+            SettingsSectionTitle("Capabilities", hasArtBackground)
             SettingsCard(
                 title = "Manage tools",
                 icon = Icons.Filled.Settings,
@@ -218,14 +226,14 @@ fun SettingsScreen(
                 summary = "Enable/Disable tools and permission.",
                 onClick = onTools,
             )
-            SettingsSectionTitle("Data & Storage", isOcean)
+            SettingsSectionTitle("Data & Storage", hasArtBackground)
             SettingsCard(
                 title = "Backup",
                 icon = Icons.Filled.Backup,
                 summary = "Save your providers and keys, sub-agents, chats and tool edits into one encrypted file",
                 onClick = onBackup,
             )
-            SettingsSectionTitle("Appearance", isOcean)
+            SettingsSectionTitle("Appearance", hasArtBackground)
             SettingsCard(
                 title = "Appearance",
                 icon = Icons.Filled.Palette,
@@ -247,13 +255,13 @@ fun SettingsScreen(
  * the 8dp the other screens use — tightened for consistency.
  */
 @Composable
-private fun SettingsSectionTitle(text: String, isOcean: Boolean = false, topPadding: Dp = 16.dp) {
+private fun SettingsSectionTitle(text: String, hasArtBackground: Boolean = false, topPadding: Dp = 16.dp) {
     Text(
         text,
         fontSize = 13.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 0.4.sp,
-        color = if (isOcean) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
+        color = if (hasArtBackground) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(start = 4.dp, top = topPadding, bottom = 6.dp),
     )
 }

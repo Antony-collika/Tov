@@ -91,9 +91,9 @@ fun RequestInspectorScreen(conversationId: String, onBack: () -> Unit) {
     val ready = preview as? PreviewResult.Ready
     val assembled = ready?.request
 
-    SettingsBackground { isOcean ->
+    SettingsBackground { hasArtBackground ->
         Scaffold(
-            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
