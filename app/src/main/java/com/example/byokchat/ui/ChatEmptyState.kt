@@ -19,6 +19,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 
 /**
+ * Padding around the greeting content inside ChatEmptyState's column.
+ * Shared with ChatScreen's predetermined push distance D, so the D
+ * formula and the layout can never drift apart.
+ */
+internal val GreetingContentPadding = 24.dp
+
+/**
  * Empty chat.
  * - no provider yet: a card "No AI connected";
  * - provider but no model chosen: a card "Choose a model";
@@ -46,7 +53,7 @@ fun ChatEmptyState(
     onGreetingPlaced: ((LayoutCoordinates) -> Unit)? = null,
 ) {
     Column(
-        modifier.padding(24.dp),
+        modifier.padding(GreetingContentPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

@@ -62,6 +62,19 @@ internal fun welcomeTopArtFor(theme: ThemeMode): WelcomeTopArt? = when (theme) {
 internal const val WELCOME_TOP_ART_BOTTOM_REFERENCE = 383f
 
 /**
+ * Bottom edge (window px) of top art with the given drawable-space
+ * bottom, inside a full-screen Crop image on a screen of the given size.
+ * Pure geometry — no layout measurement. This is the predetermined art
+ * bottom per theme (see [welcomeTopArtFor] / [WELCOME_TOP_ART_BOTTOM_REFERENCE]);
+ * the push distance D is derived from it, never measured.
+ */
+internal fun topArtBottomPxFor(artBottomDrawable: Float, screenWidthPx: Float, screenHeightPx: Float): Int {
+    val scale = max(screenWidthPx / 400f, screenHeightPx / 800f)
+    val offsetY = (screenHeightPx - 800f * scale) / 2f
+    return (offsetY + artBottomDrawable * scale).roundToInt()
+}
+
+/**
  * Bottom edge (window px) of the top art inside a full-screen Crop image.
  * The image is laid out with the same Crop geometry as the background, so
  * the art's edge is the image rect's top + the Crop vertical offset + the
@@ -69,9 +82,7 @@ internal const val WELCOME_TOP_ART_BOTTOM_REFERENCE = 383f
  */
 internal fun measureTopArtBottomPx(coords: LayoutCoordinates, artBottomDrawable: Float): Int {
     val rect = coords.boundsInWindow()
-    val scale = max(rect.width / 400f, rect.height / 800f)
-    val offsetY = (rect.height - 800f * scale) / 2f
-    return (rect.top + offsetY + artBottomDrawable * scale).roundToInt()
+    return rect.top.roundToInt() + topArtBottomPxFor(artBottomDrawable, rect.width, rect.height)
 }
 
 /**

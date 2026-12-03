@@ -48,7 +48,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,9 +56,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsAnimationCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -78,7 +74,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 private data class RegenPrompt(val turnId: String, val newText: String?, val later: Int)
@@ -176,120 +171,102 @@ fun ChatScreen(
     // Duy 03/12/2026 (Claude-style push-up block): the "Hi, Welcome" text
     // and the Welcome top art form ONE block that slides up with the
     // keyboard instead of hiding. The block's offset follows the keyboard
-    // animation's own progress (0 = closed, 1 = open), so it moves at
-    // exactly the keyboard's speed and never jumps or finishes early.
-    // Primary: the platform IME animation callback (via ViewCompat —
-    // Compose 1.7 has no windowInsetsAnimationCallback yet); fallback
-    // (API < 30, where the callback never fires): imeBottom over the
-    // remembered full keyboard height.
+    // (0 = closed, 1 = open), so it moves at exactly the keyboard's speed
+    // and never jumps or finishes early.
+    //
+    // Defect 2 fix: the offset used to be driven by a
+    // WindowInsetsAnimation callback. On device that callback latched
+    // "active" while its progress stayed 0 (its direction inference from
+    // the first frames misread the opening animation), which zeroed the
+    // offset — and it never re-synced (onEnd did nothing; once active,
+    // the imeBottom fallback was bypassed). The progress now comes from
+    // the IME bottom inset itself — the same signal that moves the input
+    // bar, so it is proven to track the keyboard on device. It follows
+    // the keyboard's actual position, so a mid-cancelled animation
+    // self-corrects (the block slides back with the keyboard).
     val density = LocalDensity.current
-    val view = LocalView.current
     val screenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }.roundToInt()
-    val imeProgressState = remember { mutableFloatStateOf(0f) }
-    val imeCallbackActiveState = remember { mutableStateOf(false) }
-    val keyboardHeightState = remember(screenHeightPx) { mutableIntStateOf((screenHeightPx * 0.4f).roundToInt()) }
-    // IME animation callback: drives imeProgress from the animation's own
-    // interpolated fraction, interpolating from the progress at the moment
-    // the animation starts to its target (1 = opening, 0 = closing), so a
-    // mid-animation reversal never jumps. The direction is read from the
-    // IME-bottom trend over the first frames (the fraction alone has no
-    // direction: it runs 0→1 for both opening and closing).
-    val imeCallback = remember {
-        object : WindowInsetsAnimationCompat.Callback(WindowInsetsAnimationCompat.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
-            private var target = 1f
-            private var start = 0f
-            private var directionKnown = false
-            private var lastImeBottom = -1
-            override fun onPrepare(animation: WindowInsetsAnimationCompat) {
-                if (animation.typeMask and WindowInsetsCompat.Type.ime() == 0) return
-                start = imeProgressState.floatValue
-                directionKnown = false
-                lastImeBottom = -1
-            }
-            // WindowInsetsAnimationCompat.Callback has no onApply — its
-            // per-frame method is onProgress (onApply is platform-only).
-            override fun onProgress(insets: WindowInsetsCompat, runningAnimations: List<WindowInsetsAnimationCompat>): WindowInsetsCompat {
-                val anim = runningAnimations.firstOrNull { it.typeMask and WindowInsetsCompat.Type.ime() != 0 } ?: return insets
-                val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-                if (!directionKnown) {
-                    if (lastImeBottom >= 0) {
-                        if (imeBottom > lastImeBottom) { target = 1f; directionKnown = true }
-                        else if (imeBottom < lastImeBottom) { target = 0f; directionKnown = true }
-                    }
-                    if (!directionKnown && anim.interpolatedFraction >= 1f) {
-                        // No animation frames to read a trend from (the IME
-                        // appeared instantly): infer from the final state.
-                        target = if (imeBottom > 0) 1f else 0f
-                        directionKnown = true
-                    }
-                    lastImeBottom = imeBottom
-                    if (!directionKnown) return insets
-                }
-                imeCallbackActiveState.value = true
-                imeProgressState.floatValue = (start + (target - start) * anim.interpolatedFraction).coerceIn(0f, 1f)
-                return insets
-            }
-            override fun onEnd(animation: WindowInsetsAnimationCompat) {
-                // Nothing to do: the last onProgress already left the progress
-                // at the target, and a replacement animation (if any)
-                // restarts from the current progress in onPrepare.
-            }
-        }
-    }
-    DisposableEffect(view, imeCallback) {
-        ViewCompat.setWindowInsetsAnimationCallback(view, imeCallback)
-        onDispose { ViewCompat.setWindowInsetsAnimationCallback(view, null) }
-    }
-    // Fallback progress (API < 30 only): IME bottom over the remembered
-    // full keyboard height. The height starts as an estimate (40% of the
+    val screenWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }.roundToInt()
+    // Stable greeting geometry, captured from the Scaffold's rest padding
+    // (see the Scaffold lambda): the top padding and the greeting-area
+    // height with the keyboard CLOSED. Set on the first frame and only
+    // refreshed while the keyboard is closed, so the push distance D
+    // derived from them is predetermined — never a live layout
+    // measurement.
+    var stableTopPadding by remember { mutableStateOf<Dp?>(null) }
+    var stableGreetingAreaHeight by remember { mutableStateOf<Dp?>(null) }
+    // Keyboard progress: current IME height over the remembered full
+    // keyboard height. The height starts as an estimate (40% of the
     // screen) and is replaced by the measured full height once the
     // keyboard has settled fully open.
     val imeBottomPx = WindowInsets.ime.getBottom(density)
+    var keyboardHeightPx by remember(screenHeightPx) { mutableIntStateOf((screenHeightPx * 0.4f).roundToInt()) }
     LaunchedEffect(imeBottomPx) {
-        if (imeBottomPx <= 0 || imeCallbackActiveState.value) return@LaunchedEffect
+        if (imeBottomPx <= 0) return@LaunchedEffect
         val seen = imeBottomPx
         delay(150)
         // If this effect was not restarted in the meantime, imeBottomPx
         // stayed unchanged for 150ms, so the keyboard has settled fully
         // open at `seen` (any change restarts the effect and cancels this
-        // one, so there is no need to re-read the insets here).
-        keyboardHeightState.intValue = max(keyboardHeightState.intValue, seen)
+        // one, so there is no need to re-read the insets here). Replace
+        // (not max): a keyboard shorter than the 40% estimate must still
+        // reach progress 1.
+        keyboardHeightPx = seen
     }
-    val imeProgress = if (imeCallbackActiveState.value) imeProgressState.floatValue else {
-        if (keyboardHeightState.intValue > 0) (imeBottomPx.toFloat() / keyboardHeightState.intValue).coerceIn(0f, 1f) else 0f
-    }
-    // Push distance D (px), measured at runtime at rest (keyboard closed):
-    // greeting-text bottom minus top-art bottom, both in window
-    // coordinates, so D adapts to the screen height. The text bottom is
-    // measured with onGloballyPositioned; the art bottom is measured the
-    // same way on the top-art image (see ChatBackground.measureTopArtBottomPx).
-    // Fixed rule (Duy 03/12/2026): at rest the text and the art keep
-    // their approved positions (Forest art bottom at drawable 383 after
-    // the +20 lowering; text placed by the 0.55f spacer), and D is this
-    // measured gap — never a hardcoded dp value.
+    val imeProgress = if (keyboardHeightPx > 0) (imeBottomPx.toFloat() / keyboardHeightPx).coerceIn(0f, 1f) else 0f
+    // Push distance D (px), PREDETERMINED per theme from the approved rest
+    // layout (Duy 03/12/2026): the text bottom minus the art bottom at
+    // rest (keyboard closed). The art bottom is the theme's drawable value
+    // (Ocean 391, Forest 383; text-only themes use the shared 383
+    // reference) through the full-screen Crop geometry — never measured.
+    // The text bottom comes from the rest layout itself: the text sits
+    // below the spacer (art themes) or centred in the stable greeting
+    // area (text-only themes), inside ChatEmptyState's padded column, one
+    // headlineMedium line tall (the line height is read from the exact
+    // style the greeting Text uses). At rest the text and the art keep
+    // their approved positions, and D is this fixed gap — never a
+    // hardcoded dp value, and never a live position measurement.
     // The push logic never names a theme: it only asks whether the
     // current theme has top art. A theme with no top art (Light, Dark,
     // Ember) has a text-only block, pushed up by the same rule against
     // the shared reference level, so its text ends at the same height a
     // themed block would.
+    // The runtime measurement below (onGloballyPositioned) is only a
+    // fallback, used when the predetermined D is unavailable (<= 0).
     val topArt = welcomeTopArtFor(theme)
     var greetingBottomPx by remember { mutableIntStateOf(-1) }
     var topArtBottomPx by remember { mutableIntStateOf(-1) }
-    val referenceArtBottomPx = run {
-        val w = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
-        val h = screenHeightPx.toFloat()
-        val scale = max(w / 400f, h / 800f)
-        val offsetY = (h - 800f * scale) / 2f
-        (offsetY + WELCOME_TOP_ART_BOTTOM_REFERENCE * scale).roundToInt()
+    val artBottomDrawable = topArt?.artBottom ?: WELCOME_TOP_ART_BOTTOM_REFERENCE
+    val predeterminedArtBottomPx = topArtBottomPxFor(artBottomDrawable, screenWidthPx.toFloat(), screenHeightPx.toFloat())
+    val predeterminedPushDistancePx = run {
+        val topPad = stableTopPadding ?: return@run 0
+        val area = stableGreetingAreaHeight ?: return@run 0
+        val style = MaterialTheme.typography.headlineMedium
+        val lineHeightPx = with(density) {
+            val lh = style.lineHeight
+            if (lh.isSpecified) lh.toPx() else style.fontSize.toPx()
+        }
+        val greetingBottomRestPx = with(density) {
+            if (topArt != null) {
+                // Art themes: text below the spacer, inside the padded column.
+                (topPad + area * GreetingSpacerFraction + GreetingContentPadding).toPx() + lineHeightPx
+            } else {
+                // Text-only themes: text centred in the stable greeting area.
+                (topPad + area / 2f).toPx() + lineHeightPx / 2f
+            }
+        }.roundToInt()
+        (greetingBottomRestPx - predeterminedArtBottomPx).coerceAtLeast(0)
     }
-    val effectiveArtBottomPx = if (topArt != null) topArtBottomPx else referenceArtBottomPx
-    val pushDistancePx = if (greetingBottomPx > 0 && effectiveArtBottomPx > 0) {
+    val effectiveArtBottomPx = if (topArt != null) topArtBottomPx else predeterminedArtBottomPx
+    val measuredPushDistancePx = if (greetingBottomPx > 0 && effectiveArtBottomPx > 0) {
         (greetingBottomPx - effectiveArtBottomPx).coerceAtLeast(0)
     } else 0
+    val pushDistancePx = if (predeterminedPushDistancePx > 0) predeterminedPushDistancePx else measuredPushDistancePx
     // The block's offset: -D at full keyboard progress, 0 when closed.
-    // Fixed rule (Duy 03/12/2026): the offset follows the keyboard
-    // animation's own progress (see imeProgress above) — no separate
-    // fixed-duration animation, never finishing early.
+    // Fixed rule (Duy 03/12/2026): the offset follows the keyboard's own
+    // progress (see imeProgress above) — no separate fixed-duration
+    // animation, never finishing early. The same value reaches both the
+    // greeting text (ChatEmptyState) and the top art (ChatBackground).
     val welcomeOffset = IntOffset(0, -(pushDistancePx * imeProgress).roundToInt())
     // Text of the answer being streamed. Deliberately NOT read here (no `by`): only the streaming message reads it,
     // so only that message recomposes while the AI is typing.
@@ -710,6 +687,15 @@ fun ChatScreen(
         val imeHeightDp = with(density) { imeBottomPx.toDp() }
         val restBottomPadding = (padding.calculateBottomPadding() - imeHeightDp).coerceAtLeast(0.dp)
         val greetingAreaHeight = screenHeight - padding.calculateTopPadding() - restBottomPadding
+        // Capture the stable (keyboard-closed) geometry for the
+        // predetermined D above. Only while the keyboard is closed, so
+        // the captured values never carry the IME height.
+        SideEffect {
+            if (imeBottomPx == 0) {
+                stableTopPadding = padding.calculateTopPadding()
+                stableGreetingAreaHeight = greetingAreaHeight
+            }
+        }
         Column(Modifier.fillMaxSize().padding(padding)) {
             // Thanh mini-player (kế hoạch media player, Đợt 3): đầu vùng nội
             // dung chat, ngay dưới top bar; chỉ hiện khi đang có nhạc.
@@ -957,6 +943,12 @@ internal fun formatTokens(n: Int): String = when {
     else -> n.toString()
 }
 
+// Share of the greeting-area height reserved above the greeting text
+// (art themes): the text sits below the scene's bottom edge. The same
+// fraction feeds the predetermined push distance D (see above), so the
+// spacer and D can never drift apart.
+private const val GreetingSpacerFraction = 0.55f
+
 // Duy 03/12/2026 (Claude-style push-up block): the empty state —
 // Welcome top art (in the background layer) + "Hi, Welcome" text —
 // fades out as ONE block when the first message is sent, in sync with
@@ -1002,7 +994,7 @@ private fun EmptyStateBlock(
                 // welcomeOffset when the keyboard opens (Duy 03/12/2026).
                 // Forest is the same: the greeting sits in the pale gap
                 // between the fantasy forest and the hills.
-                Spacer(Modifier.height((greetingAreaHeight * 0.55f).coerceAtLeast(0.dp)))
+                Spacer(Modifier.height((greetingAreaHeight * GreetingSpacerFraction).coerceAtLeast(0.dp)))
                 ChatEmptyState(
                     noProvider = noProvider,
                     noModel = noModel,
