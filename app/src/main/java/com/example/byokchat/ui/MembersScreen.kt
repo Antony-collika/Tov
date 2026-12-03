@@ -1,6 +1,7 @@
 package com.example.byokchat.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,8 +52,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -60,7 +64,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.byokchat.R
 import com.example.byokchat.container
+import com.example.byokchat.data.ThemeMode
 import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -117,102 +123,128 @@ fun MembersScreen(
     val visibleMembers = if (selectedTab == MemberTab.Available) availableMembers else workingMembers
     val anyWorking = workingMembers.isNotEmpty()
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
-        topBar = {
-            Column {
-                TopAppBar(
-                    title = {
-                        Text("Members", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    },
-                    actions = {
-                        // Invite is text only (Duy 30/11/2026): no pill
-                        // container, just the accent colour + semibold text.
-                        // TextButton keeps the standard 48dp touch target.
-                        TextButton(
-                            onClick = onAddAgent,
-                            modifier = Modifier.padding(end = 12.dp),
-                        ) {
-                            Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Invite", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
-            }
-        },
-    ) { padding ->
-        LazyColumn(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
-        ) {
-            sessionInfo?.let { info ->
-                item {
-                    SessionCard(info = info, memberCount = members.size, now = now, anyWorking = anyWorking)
-                }
-                item { Spacer(Modifier.height(16.dp)) }
-            }
-            item {
-                Box(Modifier.fillMaxWidth()) {
-                    HorizontalDivider(
-                        Modifier.align(Alignment.BottomCenter),
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
+    // Ocean (02/12/2026, Duy): Members gets a background too — the
+    // full-screen scene behind the whole screen, top bar included.
+    // The scene's top is dark navy, so the header text/icons use the
+    // inverseOnSurface token (light) in Ocean mode; everywhere else
+    // the header stays exactly as before.
+    val theme by container.settings.themeMode.collectAsState()
+    val isOcean = theme == ThemeMode.OCEAN
+
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        if (isOcean) {
+            Image(
+                painter = painterResource(R.drawable.bg_ocean_members),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        }
+        Scaffold(
+            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            topBar = {
+                Column {
+                    TopAppBar(
+                        title = {
+                            Text("Members", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = if (isOcean) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface)
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = onBack) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = if (isOcean) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        },
+                        actions = {
+                            // Invite is text only (Duy 30/11/2026): no pill
+                            // container, just the accent colour + semibold text.
+                            // TextButton keeps the standard 48dp touch target.
+                            TextButton(
+                                onClick = onAddAgent,
+                                modifier = Modifier.padding(end = 12.dp),
+                                colors = ButtonDefaults.textButtonColors(contentColor = if (isOcean) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.primary),
+                            ) {
+                                Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Invite", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface),
                     )
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        MemberTabItem(
-                            title = "Available (${availableMembers.size})",
-                            selected = selectedTab == MemberTab.Available,
-                            onClick = { selectedTab = MemberTab.Available },
+                    // Không có vạch ngăn dưới tiêu đề (Duy 03/12/2026, như màn
+                    // Settings): vạch mỏng làm thẻ cuộn lên trông như bị nuốt xuống dưới nó.
+                }
+            },
+        ) { padding ->
+            LazyColumn(
+                Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(horizontal = 16.dp),
+                // Không chừa hở trên (Duy 03/12/2026, như màn Settings): thẻ
+                // cuộn lên bị cắt trực tiếp ở mép trên, không vạch ngăn, không khoảng hở.
+                contentPadding = PaddingValues(bottom = 16.dp),
+            ) {
+                sessionInfo?.let { info ->
+                    item {
+                        SessionCard(info = info, memberCount = members.size, now = now, anyWorking = anyWorking)
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
+                item {
+                    Box(Modifier.fillMaxWidth()) {
+                        HorizontalDivider(
+                            Modifier.align(Alignment.BottomCenter),
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
                         )
-                        Spacer(Modifier.width(28.dp))
-                        MemberTabItem(
-                            title = "Working (${workingMembers.size})",
-                            selected = selectedTab == MemberTab.Working,
-                            onClick = { selectedTab = MemberTab.Working },
-                        )
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            MemberTabItem(
+                                title = "Available (${availableMembers.size})",
+                                selected = selectedTab == MemberTab.Available,
+                                onClick = { selectedTab = MemberTab.Available },
+                            )
+                            Spacer(Modifier.width(28.dp))
+                            MemberTabItem(
+                                title = "Working (${workingMembers.size})",
+                                selected = selectedTab == MemberTab.Working,
+                                onClick = { selectedTab = MemberTab.Working },
+                            )
+                        }
                     }
                 }
-            }
-            items(visibleMembers, key = { it.id }) { member ->
-                Column(Modifier.fillMaxWidth()) {
-                    Spacer(Modifier.height(13.dp))
-                    MemberRow(
-                        member = member,
-                        now = now,
-                        isWorkingTab = selectedTab == MemberTab.Working,
-                        // Main has no agent-settings screen (it is not in
-                        // agents.json, so agent-settings/main shows
-                        // "Unknown agent 'main'"): its whole row opens the
-                        // Request Control Panel instead. Subs keep opening
-                        // their agent settings.
-                        onOpenSettings = {
-                            if (member.id == "main") onRequestPanel()
-                            else onAgentSettings(member.id)
-                        },
-                        onOpenRequestPanel = onRequestPanel,
-                        // Main has no sub-run, so stopSub("main") would be a no-op:
-                        // Main's Stop stops Main's current streaming reply only
-                        // (ChatViewModel.stop), never the subs.
-                        onStop = { if (member.id == "main") vm.stop() else vm.stopSub(member.id) },
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                items(visibleMembers, key = { it.id }) { member ->
+                    Column(Modifier.fillMaxWidth()) {
+                        Spacer(Modifier.height(13.dp))
+                        MemberRow(
+                            member = member,
+                            now = now,
+                            isWorkingTab = selectedTab == MemberTab.Working,
+                            // Main has no agent-settings screen (it is not in
+                            // agents.json, so agent-settings/main shows
+                            // "Unknown agent 'main'"): its whole row opens the
+                            // Request Control Panel instead. Subs keep opening
+                            // their agent settings.
+                            onOpenSettings = {
+                                if (member.id == "main") onRequestPanel()
+                                else onAgentSettings(member.id)
+                            },
+                            onOpenRequestPanel = onRequestPanel,
+                            // Main has no sub-run, so stopSub("main") would be a no-op:
+                            // Main's Stop stops Main's current streaming reply only
+                            // (ChatViewModel.stop), never the subs.
+                            onStop = { if (member.id == "main") vm.stop() else vm.stopSub(member.id) },
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    }
                 }
-            }
-            sessionInfo?.let { info ->
-                item { Spacer(Modifier.height(16.dp)) }
-                item { TokenBudgetCard(info = info) }
+                sessionInfo?.let { info ->
+                    item { Spacer(Modifier.height(16.dp)) }
+                    item { TokenBudgetCard(info = info) }
+                }
             }
         }
     }

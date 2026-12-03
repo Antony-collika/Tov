@@ -1,6 +1,7 @@
 package com.example.byokchat.ui
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +21,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -89,74 +91,78 @@ fun RequestInspectorScreen(conversationId: String, onBack: () -> Unit) {
     val ready = preview as? PreviewResult.Ready
     val assembled = ready?.request
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Preview request") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-                actions = {
-                    val a = assembled
-                    if (a != null && ready != null) {
-                        TextButton(onClick = { clipboard.setText(AnnotatedString(inspectorMarkdown(a, ready))) }) { Text("Copy") }
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        val p = preview
-        when {
-            loading -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) { Text("Loading…") }
-            p is PreviewResult.Unavailable -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
-                Text(
-                    when (p.reason) {
-                        PreviewUnavailable.CONVERSATION_NOT_FOUND ->
-                            "This chat no longer exists, so there is nothing to preview."
-                        PreviewUnavailable.NO_PROVIDER ->
-                            "No AI provider is selected yet, so there is nothing to send. " +
-                                "Go to Settings → AI providers to add one, then tap the model name in the message box to choose a model."
-                        PreviewUnavailable.PROVIDER_UNAVAILABLE ->
-                            "The selected provider is no longer available (it may have been deleted). " +
-                                "Tap the model name in the message box to choose another one."
-                        PreviewUnavailable.NO_MODEL ->
-                            "No model is selected yet, so there is nothing to send. " +
-                                "Tap the model name in the message box to choose one."
-                    }
+    SettingsBackground { isOcean ->
+        Scaffold(
+            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    title = { Text("Preview request") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    },
+                    actions = {
+                        val a = assembled
+                        if (a != null && ready != null) {
+                            TextButton(onClick = { clipboard.setText(AnnotatedString(inspectorMarkdown(a, ready))) }) { Text("Copy") }
+                        }
+                    },
                 )
-                if (fileErrors.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(fileErrors.joinToString("\n"), style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            else -> Column(Modifier.fillMaxSize().padding(padding)) {
-                if (layoutError != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            "Request panel problem: $layoutError Showing the default layout instead.",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp),
-                        )
+            },
+        ) { padding ->
+            val p = preview
+            when {
+                loading -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) { Text("Loading…") }
+                p is PreviewResult.Unavailable -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+                    Text(
+                        when (p.reason) {
+                            PreviewUnavailable.CONVERSATION_NOT_FOUND ->
+                                "This chat no longer exists, so there is nothing to preview."
+                            PreviewUnavailable.NO_PROVIDER ->
+                                "No AI provider is selected yet, so there is nothing to send. " +
+                                    "Go to Settings → AI providers to add one, then tap the model name in the message box to choose a model."
+                            PreviewUnavailable.PROVIDER_UNAVAILABLE ->
+                                "The selected provider is no longer available (it may have been deleted). " +
+                                    "Tap the model name in the message box to choose another one."
+                            PreviewUnavailable.NO_MODEL ->
+                                "No model is selected yet, so there is nothing to send. " +
+                                    "Tap the model name in the message box to choose one."
+                        }
+                    )
+                    if (fileErrors.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(fileErrors.joinToString("\n"), style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                if (fileErrors.isNotEmpty()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            fileErrors.joinToString("\n"),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp),
-                        )
+                else -> Column(Modifier.fillMaxSize().padding(padding)) {
+                    if (layoutError != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                "Request panel problem: $layoutError Showing the default layout instead.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
                     }
+                    if (fileErrors.isNotEmpty()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                fileErrors.joinToString("\n"),
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    }
+                    InspectorContent(assembled!!, ready!!, Modifier.weight(1f))
                 }
-                InspectorContent(assembled!!, ready!!, Modifier.weight(1f))
             }
-        }
+    }
     }
 }
 

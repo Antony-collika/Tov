@@ -14,6 +14,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -55,6 +56,7 @@ import com.example.byokchat.chat.TurnNumbers
 import com.example.byokchat.data.displayTitle
 import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.images
+import com.example.byokchat.data.ThemeMode
 import com.example.byokchat.media.PlayedTrack
 import com.example.byokchat.tools.MediaTools
 import com.example.byokchat.util.TextUtil
@@ -125,6 +127,10 @@ fun ChatScreen(
     }
     val conv by vm.conversation.collectAsState()
     val messages by vm.messages.collectAsState()
+    // Round 2 (02/12/2026): true once messages have loaded from the DB.
+    // The empty state waits for it, so opening an existing chat never
+    // flashes the Welcome art first (ghost/afterimage).
+    val messagesLoaded by vm.messagesLoaded.collectAsState()
     val generating by vm.generating.collectAsState()
     // Group chat members (Phase 1): You + Main; Main's status follows `generating`.
     val members by vm.members.collectAsState()
@@ -148,6 +154,8 @@ fun ChatScreen(
     // — bong bóng lỗi cần biết "Keep thought signature" đang bật hay tắt để
     // giải thích đúng (bật lại công tắc, hay dữ liệu đã mất).
     val metadata by container.settings.metadata.collectAsState()
+    // Current app theme (Ocean draws background art behind the chat).
+    val theme by container.settings.themeMode.collectAsState()
     // Text of the answer being streamed. Deliberately NOT read here (no `by`): only the streaming message reads it,
     // so only that message recomposes while the AI is typing.
     val liveText = container.engine.liveText.collectAsState()
@@ -416,7 +424,19 @@ fun ChatScreen(
         else -> modelName
     }
 
+    // Ocean (spec §4, D16): the waves ARE the screen's background — this
+    // Box puts them behind the whole Scaffold, so they show behind the
+    // top bar and the input bar too, drawn once, static. Light/Dark keep
+    // the plain scheme surface (their Scaffold container colour below).
+    // Round 2 (02/12/2026): the Box carries the scheme background so the
+    // transparent parts of the wave art show pale blue, not the white
+    // window background (the top of the screen was plain white).
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        // D29: isEmpty means truly empty (loaded AND no messages), so
+        // the Welcome art never flashes while an existing chat loads.
+        ChatBackground(theme, isEmpty = visible.isEmpty() && messagesLoaded)
     Scaffold(
+        containerColor = if (theme == ThemeMode.OCEAN) Color.Transparent else MaterialTheme.colorScheme.surface,
         snackbarHost = { SnackbarHost(snackbar) },
         // The input bar lives in bottomBar so snackbars (e.g. "Undo") appear above it instead of covering it.
         bottomBar = {
@@ -438,11 +458,16 @@ fun ChatScreen(
                 modelLabel = chipLabel,
                 modelMissing = modelMissing,
                 onPickModel = { showModelPicker = true },
+                isOcean = theme == ThemeMode.OCEAN,
             )
         },
         topBar = {
             if (searchOpen) {
                 TopAppBar(
+                    // Transparent so the theme's chat background art (Ocean
+                    // waves/illustration) shows behind it. Light/Dark are
+                    // identical to before — their background equals the surface.
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     navigationIcon = {
                         IconButton(onClick = { searchOpen = false; query = "" }) {
                             Icon(Icons.Default.Close, contentDescription = "Close search")
@@ -482,6 +507,10 @@ fun ChatScreen(
                 )
             } else {
                 TopAppBar(
+                    // Transparent so the theme's chat background art (Ocean
+                    // waves/illustration) shows behind it. Light/Dark are
+                    // identical to before — their background equals the surface.
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = {
                         Text(displayTitle(conv?.title ?: ""), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
@@ -577,20 +606,53 @@ fun ChatScreen(
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (visible.isEmpty()) {
-                    ChatEmptyState(
-                        noProvider = providers.isEmpty(),
-                        noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
-                        onConnect = { onOpenProvider(null) },
-                        onPickModel = { showModelPicker = true },
-                        modifier = Modifier.align(Alignment.Center),
-                    )
+                // Empty chat (spec §3, D16, D29): the Welcome art is part
+                // of the background now (full-screen scene — see
+                // ChatBackground), and the greeting sits BELOW it — never
+                // centred on top of the art. The waves background lives
+                // behind the whole Scaffold (see above), so it is the
+                // same in the empty and the conversation states.
+                // Round 2 (02/12/2026): only show the empty state once
+                // messages have actually loaded — before that an existing
+                // chat still looks empty and the Welcome art would flash.
+                if (visible.isEmpty() && messagesLoaded) {
+                    if (theme == ThemeMode.OCEAN) {
+                        Column(
+                            Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            // D29 + full-screen Welcome (02/12/2026): the
+                            // Welcome art is a full-screen scene in the
+                            // background now. This spacer reserves ~55% of
+                            // the content height, so the greeting sits
+                            // below the scene's bottom edge (~49% of the
+                            // screen) on any screen height.
+                            Spacer(Modifier.fillMaxHeight(0.55f))
+                            ChatEmptyState(
+                                noProvider = providers.isEmpty(),
+                                noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
+                                onConnect = { onOpenProvider(null) },
+                                onPickModel = { showModelPicker = true },
+                            )
+                        }
+                    } else {
+                        // Light/Dark: unchanged — centred greeting, as before.
+                        ChatEmptyState(
+                            noProvider = providers.isEmpty(),
+                            noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
+                            onConnect = { onOpenProvider(null) },
+                            onPickModel = { showModelPicker = true },
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     state = listState,
                     reverseLayout = true, // tin mới nhất ở dưới cùng, tự bám đáy khi AI đang viết
-                    contentPadding = PaddingValues(12.dp),
+                    // Đáy 0dp (Duy 03/12/2026, như app Claude): ô nhập nuốt
+                    // trực tiếp chữ, không có khoảng hở khi cuộn.
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 0.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     // No "[Agent] is typing…" bubble (28/11/2026
@@ -683,6 +745,7 @@ fun ChatScreen(
                 }
             }
         }
+    }
     }
 
     if (showModelPicker) {

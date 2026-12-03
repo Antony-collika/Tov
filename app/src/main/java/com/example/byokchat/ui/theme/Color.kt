@@ -95,3 +95,55 @@ val TovDarkColorScheme = darkColorScheme(
     inverseOnSurface = Color(0xFF1F2225),
     inversePrimary = Color(0xFF3D5A73),
 )
+
+/**
+ * Ocean theme ("Calm & Trustworthy", Duy 01–02/12/2026): the blue theme.
+ * Sampled from the reference images (medium confidence, ±3 — spec §2.3).
+ * Light scheme: pale blue-white page, white surfaces, navy text, blue
+ * primary with teal secondary and amber tertiary. The chat background is
+ * LIGHT like Welcome (Duy 02/12/2026, spec D15): the dark navy chat bg
+ * in the reference was an AI inconsistency — only the bubble + wave
+ * ideas come from the chat sample. Members is a plain themed screen
+ * (Duy 02/12/2026: all Ocean Members changes reverted).
+ * FIX 02/12/2026 (D16): background is sampled from the sample PAGE
+ * (#E8EEFC, clear pale blue), NOT from a card background (#F3F6FD was
+ * near-white and wrong). Input box #E5ECF9 matches the approved chat
+ * image's input area.
+ */
+val TovOceanColorScheme = lightColorScheme(
+    primary = Color(0xFF3160A8),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFDCE8F7),
+    onPrimaryContainer = Color(0xFF0D3F64),
+    secondary = Color(0xFF237C78),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFD8EDEB),
+    onSecondaryContainer = Color(0xFF0F3D3A),
+    tertiary = Color(0xFFD49A48),
+    onTertiary = Color(0xFF2E2110),
+    tertiaryContainer = Color(0xFFF7E8C8),
+    onTertiaryContainer = Color(0xFF4A3410),
+    background = Color(0xFFE8EEFC),
+    onBackground = Color(0xFF16324A),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF16324A),
+    surfaceVariant = Color(0xFFE7EFFA),
+    onSurfaceVariant = Color(0xFF5B7285),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    // Round 2 (02/12/2026): a very pale blue tint, not pure white — the
+    // sample's cards are pale blue-white, and pure white cards looked
+    // flat against the pale blue page.
+    surfaceContainerLow = Color(0xFFF4F8FE),
+    surfaceContainer = Color(0xFFF5F8FD),
+    surfaceContainerHigh = Color(0xFFE5ECF9),
+    surfaceContainerHighest = Color(0xFFDCE8F7),
+    outline = Color(0xFFC9D6E4),
+    outlineVariant = Color(0xFFE2EAF3),
+    error = Color(0xFFEF4444),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFDECEA),
+    onErrorContainer = Color(0xFF7A1F1A),
+    inverseSurface = Color(0xFF0D3F64),
+    inverseOnSurface = Color(0xFFEAF1F8),
+    inversePrimary = Color(0xFFAFC9EA),
+)
