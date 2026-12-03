@@ -10,6 +10,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.text.KeyboardActions
@@ -38,15 +42,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsAnimationCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -61,14 +72,17 @@ import com.example.byokchat.data.ThemeMode
 import com.example.byokchat.media.PlayedTrack
 import com.example.byokchat.tools.MediaTools
 import com.example.byokchat.util.TextUtil
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 private data class RegenPrompt(val turnId: String, val newText: String?, val later: Int)
 private data class Match(val messageId: String, val occurrence: Int)
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
     conversationId: String,
@@ -157,13 +171,111 @@ fun ChatScreen(
     val metadata by container.settings.metadata.collectAsState()
     // Current app theme (Ocean/Forest draw background art behind the chat).
     val theme by container.settings.themeMode.collectAsState()
-    // Duy 03/12/2026: the greeting hides instantly while the keyboard is
-    // open or while the input has text, and fades back in place only when
-    // the input is completely empty, there is no conversation yet, and the
-    // keyboard is hidden. Reading it here makes the screen recompose when
-    // the IME opens/closes (manifest uses adjustResize, so the IME insets
-    // are reported).
-    val imeVisible = WindowInsets.isImeVisible
+    // Duy 03/12/2026 (Claude-style push-up block): the "Hi, Welcome" text
+    // and the Welcome top art form ONE block that slides up with the
+    // keyboard instead of hiding. The block's offset follows the keyboard
+    // animation's own progress (0 = closed, 1 = open), so it moves at
+    // exactly the keyboard's speed and never jumps or finishes early.
+    // Primary: the platform IME animation callback (via ViewCompat —
+    // Compose 1.7 has no windowInsetsAnimationCallback yet); fallback
+    // (API < 30, where the callback never fires): imeBottom over the
+    // remembered full keyboard height.
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val screenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }.roundToInt()
+    val imeProgressState = remember { mutableFloatStateOf(0f) }
+    val imeCallbackActiveState = remember { mutableStateOf(false) }
+    val keyboardHeightState = remember(screenHeightPx) { mutableIntStateOf((screenHeightPx * 0.4f).roundToInt()) }
+    // IME animation callback: drives imeProgress from the animation's own
+    // interpolated fraction, interpolating from the progress at the moment
+    // the animation starts to its target (1 = opening, 0 = closing), so a
+    // mid-animation reversal never jumps. The direction is read from the
+    // IME-bottom trend over the first frames (the fraction alone has no
+    // direction: it runs 0→1 for both opening and closing).
+    val imeCallback = remember {
+        object : WindowInsetsAnimationCompat.Callback(WindowInsetsAnimationCompat.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+            private var target = 1f
+            private var start = 0f
+            private var directionKnown = false
+            private var lastImeBottom = -1
+            override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+                if (animation.typeMask and WindowInsetsCompat.Type.ime() == 0) return
+                start = imeProgressState.floatValue
+                directionKnown = false
+                lastImeBottom = -1
+            }
+            override fun onApply(insets: WindowInsetsCompat, animations: List<WindowInsetsAnimationCompat>): WindowInsetsCompat {
+                val anim = animations.firstOrNull { it.typeMask and WindowInsetsCompat.Type.ime() != 0 } ?: return insets
+                val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                if (!directionKnown) {
+                    if (lastImeBottom >= 0) {
+                        if (imeBottom > lastImeBottom) { target = 1f; directionKnown = true }
+                        else if (imeBottom < lastImeBottom) { target = 0f; directionKnown = true }
+                    }
+                    if (!directionKnown && anim.interpolatedFraction >= 1f) {
+                        // No animation frames to read a trend from (the IME
+                        // appeared instantly): infer from the final state.
+                        target = if (imeBottom > 0) 1f else 0f
+                        directionKnown = true
+                    }
+                    lastImeBottom = imeBottom
+                    if (!directionKnown) return insets
+                }
+                imeCallbackActiveState.value = true
+                imeProgressState.floatValue = (start + (target - start) * anim.interpolatedFraction).coerceIn(0f, 1f)
+                return insets
+            }
+            override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                // Nothing to do: the last onApply already left the progress
+                // at the target, and a replacement animation (if any)
+                // restarts from the current progress in onPrepare.
+            }
+        }
+    }
+    DisposableEffect(view, imeCallback) {
+        ViewCompat.setWindowInsetsAnimationCallback(view, imeCallback)
+        onDispose { ViewCompat.setWindowInsetsAnimationCallback(view, null) }
+    }
+    // Fallback progress (API < 30 only): IME bottom over the remembered
+    // full keyboard height. The height starts as an estimate (40% of the
+    // screen) and is replaced by the measured full height once the
+    // keyboard has settled fully open.
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    LaunchedEffect(imeBottomPx) {
+        if (imeBottomPx <= 0 || imeCallbackActiveState.value) return@LaunchedEffect
+        val seen = imeBottomPx
+        delay(150)
+        val now = WindowInsets.ime.getBottom(density)
+        if (now == seen && seen > 0) {
+            keyboardHeightState.intValue = max(keyboardHeightState.intValue, seen)
+        }
+    }
+    val imeProgress = if (imeCallbackActiveState.value) imeProgressState.floatValue else {
+        if (keyboardHeightState.intValue > 0) (imeBottomPx.toFloat() / keyboardHeightState.intValue).coerceIn(0f, 1f) else 0f
+    }
+    // Push distance D (px), measured at runtime at rest (keyboard closed):
+    // greeting-text bottom minus top-art bottom, both in window
+    // coordinates, so D adapts to the screen height. The text bottom is
+    // measured with onGloballyPositioned; the art bottom is measured the
+    // same way on the top-art image (see ChatBackground.measureTopArtBottomPx).
+    // Light/Dark have no art: use the Forest art bottom as the reference
+    // level (same Crop math on the window size), so the text ends at the
+    // same height a Forest block would.
+    var greetingBottomPx by remember { mutableIntStateOf(-1) }
+    var topArtBottomPx by remember { mutableIntStateOf(-1) }
+    val forestArtBottomReferencePx = run {
+        val w = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
+        val h = screenHeightPx.toFloat()
+        val scale = max(w / 400f, h / 800f)
+        val offsetY = (h - 800f * scale) / 2f
+        (offsetY + FOREST_TOP_ART_BOTTOM * scale).roundToInt()
+    }
+    val effectiveArtBottomPx = if (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST) topArtBottomPx else forestArtBottomReferencePx
+    val pushDistancePx = if (greetingBottomPx > 0 && effectiveArtBottomPx > 0) {
+        (greetingBottomPx - effectiveArtBottomPx).coerceAtLeast(0)
+    } else 0
+    // The block's offset: -D at full keyboard progress, 0 when closed.
+    val welcomeOffset = IntOffset(0, -(pushDistancePx * imeProgress).roundToInt())
     // Text of the answer being streamed. Deliberately NOT read here (no `by`): only the streaming message reads it,
     // so only that message recomposes while the AI is typing.
     val liveText = container.engine.liveText.collectAsState()
@@ -442,7 +554,20 @@ fun ChatScreen(
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         // D29: isEmpty means truly empty (loaded AND no messages), so
         // the Welcome art never flashes while an existing chat loads.
-        ChatBackground(theme, isEmpty = visible.isEmpty() && messagesLoaded)
+        ChatBackground(
+            theme,
+            isEmpty = visible.isEmpty() && messagesLoaded,
+            welcomeOffset = welcomeOffset,
+            onTopArtPlaced = { coords ->
+                // Measure D at rest only (keyboard closed): while the block
+                // is pushed up, both bottoms carry the same offset, so the
+                // rest value is the one that matters.
+                if (imeProgress == 0f && (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST)) {
+                    val artBottom = if (theme == ThemeMode.OCEAN) OCEAN_TOP_ART_BOTTOM else FOREST_TOP_ART_BOTTOM
+                    topArtBottomPx = measureTopArtBottomPx(coords, artBottom)
+                }
+            },
+        )
     Scaffold(
         containerColor = if (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST) Color.Transparent else MaterialTheme.colorScheme.surface,
         snackbarHost = { SnackbarHost(snackbar) },
@@ -554,20 +679,16 @@ fun ChatScreen(
             }
         },
     ) { padding ->
-        // Duy 03/12/2026 — the greeting sits at a FIXED position: its
+        // Duy 03/12/2026 — the greeting sits at a FIXED base position: its
         // offset is computed from the screen height, which never changes
         // when the keyboard opens/closes, never from the content height
         // that adjustResize shrinks with the IME. The app is edge-to-edge,
         // so screenHeightDp is the window height with the keyboard closed;
         // top/bottom are the top-bar and input-bar heights, which the IME
-        // does not change. Only the input bar moves with the keyboard.
+        // does not change. The block then slides UP from there by
+        // welcomeOffset (see above) when the keyboard opens.
         val screenHeight = LocalConfiguration.current.screenHeightDp.dp
         val greetingAreaHeight = screenHeight - padding.calculateTopPadding() - padding.calculateBottomPadding()
-        // The greeting shows only when the input is completely empty (no
-        // text, no attached images), there is no conversation yet, and the
-        // keyboard is hidden — see ChatEmptyState (hide is instant, the
-        // return is a fade-in in place).
-        val greetingVisible = !imeVisible && vm.draft.isBlank() && vm.pendingImages.isEmpty()
         Column(Modifier.fillMaxSize().padding(padding)) {
             // Thanh mini-player (kế hoạch media player, Đợt 3): đầu vùng nội
             // dung chat, ngay dưới top bar; chỉ hiện khi đang có nhạc.
@@ -628,16 +749,25 @@ fun ChatScreen(
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                // Empty chat (spec §3, D16, D29): the Welcome art is part
-                // of the background now (full-screen scene — see
-                // ChatBackground), and the greeting sits BELOW it — never
-                // centred on top of the art. The waves background lives
-                // behind the whole Scaffold (see above), so it is the
-                // same in the empty and the conversation states.
+                // Empty chat (spec §3, D16, D29): the Welcome top art is a
+                // separate layer in the background now (see ChatBackground),
+                // and the greeting sits BELOW it — never centred on top of
+                // the art. The waves background lives behind the whole
+                // Scaffold (see above), so it is the same in the empty and
+                // the conversation states.
                 // Round 2 (02/12/2026): only show the empty state once
                 // messages have actually loaded — before that an existing
                 // chat still looks empty and the Welcome art would flash.
-                if (visible.isEmpty() && messagesLoaded) {
+                // The empty state fades out as ONE block (art + greeting)
+                // when the first message is sent, in sync with the
+                // background Crossfade (both 300ms) — it never vanishes
+                // instantly while typing or while the keyboard is open.
+                AnimatedVisibility(
+                    visible = visible.isEmpty() && messagesLoaded,
+                    enter = fadeIn(animationSpec = tween(300)),
+                    exit = fadeOut(animationSpec = tween(300)),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                     if (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST) {
                         Column(
                             Modifier.fillMaxSize(),
@@ -649,8 +779,9 @@ fun ChatScreen(
                             // the STABLE greeting-area height (screen
                             // height, see above), so the greeting sits
                             // below the scene's bottom edge (~49% of the
-                            // screen) on any screen height — and never
-                            // moves when the keyboard opens/closes (Duy
+                            // screen) on any screen height. The greeting
+                            // then slides up with the top art by
+                            // welcomeOffset when the keyboard opens (Duy
                             // 03/12/2026). Forest is the same: the
                             // greeting sits in the pale gap between the
                             // fantasy forest and the hills.
@@ -660,23 +791,34 @@ fun ChatScreen(
                                 noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
                                 onConnect = { onOpenProvider(null) },
                                 onPickModel = { showModelPicker = true },
-                                greetingVisible = greetingVisible,
+                                welcomeOffset = welcomeOffset,
+                                onGreetingPlaced = { coords ->
+                                    if (imeProgress == 0f) {
+                                        greetingBottomPx = coords.boundsInWindow().bottom.roundToInt()
+                                    }
+                                },
                             )
                         }
                     } else {
-                        // Light/Dark: unchanged — centred greeting, as before.
-                        // It is only ever drawn while the keyboard is closed
-                        // (it hides instantly when the keyboard opens, and
-                        // only fades back once the keyboard is fully hidden),
-                        // so the centred position never visibly moves.
-                        ChatEmptyState(
-                            noProvider = providers.isEmpty(),
-                            noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
-                            onConnect = { onOpenProvider(null) },
-                            onPickModel = { showModelPicker = true },
-                            modifier = Modifier.align(Alignment.Center),
-                            greetingVisible = greetingVisible,
-                        )
+                        // Light/Dark: centred greeting, as before — it
+                        // slides up by the same block offset (measured
+                        // against the Forest art-bottom reference level)
+                        // so it ends just above the input bar.
+                        Box(Modifier.fillMaxSize()) {
+                            ChatEmptyState(
+                                noProvider = providers.isEmpty(),
+                                noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
+                                onConnect = { onOpenProvider(null) },
+                                onPickModel = { showModelPicker = true },
+                                modifier = Modifier.align(Alignment.Center),
+                                welcomeOffset = welcomeOffset,
+                                onGreetingPlaced = { coords ->
+                                    if (imeProgress == 0f) {
+                                        greetingBottomPx = coords.boundsInWindow().bottom.roundToInt()
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
                 LazyColumn(
