@@ -654,7 +654,7 @@ fun ChatScreen(
                             // 03/12/2026). Forest is the same: the
                             // greeting sits in the pale gap between the
                             // fantasy forest and the hills.
-                            Spacer(Modifier.height((0.55f * greetingAreaHeight).coerceAtLeast(0.dp)))
+                            Spacer(Modifier.height((greetingAreaHeight * 0.55f).coerceAtLeast(0.dp)))
                             ChatEmptyState(
                                 noProvider = providers.isEmpty(),
                                 noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
