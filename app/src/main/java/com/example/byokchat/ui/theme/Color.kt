@@ -97,6 +97,55 @@ val TovDarkColorScheme = darkColorScheme(
 )
 
 /**
+ * Forest theme ("Natural & Balanced", Duy 01/12/2026): the green theme.
+ * Built the same way as Ocean (light scheme, tinted neutrals, one
+ * dominant colour used selectively — principles A–D, 01/12/2026).
+ * Page #F4F6EB (the pale green from the Welcome sample), white surfaces,
+ * near-black text like Light, dark-green primary #28513E with mid-green
+ * secondary #4E6E52 and light-green tertiary #9DB493. Semantic colours
+ * stay the same across themes (principle C): error #EF4444 as in Ocean.
+ * Only the Welcome background art exists so far (welcome_forest, Duy
+ * 03/12/2026); a chat with messages is the plain scheme background.
+ */
+val TovForestColorScheme = lightColorScheme(
+    primary = Color(0xFF28513E),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFDCE8D2),
+    onPrimaryContainer = Color(0xFF1E3D2E),
+    secondary = Color(0xFF4E6E52),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFE3EDE0),
+    onSecondaryContainer = Color(0xFF1E3D2E),
+    tertiary = Color(0xFF9DB493),
+    onTertiary = Color(0xFF1E3D2E),
+    tertiaryContainer = Color(0xFFE9F1E4),
+    onTertiaryContainer = Color(0xFF243D2A),
+    background = Color(0xFFF4F6EB),
+    onBackground = Color(0xFF1F2225),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF1F2225),
+    surfaceVariant = Color(0xFFE9EEE5),
+    onSurfaceVariant = Color(0xFF5A6B5E),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFFAFBF7),
+    surfaceContainer = Color(0xFFF5F8F1),
+    surfaceContainerHigh = Color(0xFFE9EFE4),
+    surfaceContainerHighest = Color(0xFFDCE8D2),
+    outline = Color(0xFFC9D6C6),
+    outlineVariant = Color(0xFFE2EAE0),
+    error = Color(0xFFEF4444),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFDECEA),
+    onErrorContainer = Color(0xFF7A1F1A),
+    inverseSurface = Color(0xFF1E3D2E),
+    inverseOnSurface = Color(0xFFE9F1E4),
+    inversePrimary = Color(0xFF9DB493),
+)
+
+ * Sampled from the reference images (medium confidence, ±3 — spec §2.3).
+ * Light scheme: pale blue-white page, white surfaces, navy text, blue
+ * primary with teal secondary and amber tertiary. The chat background is
+/**
  * Ocean theme ("Calm & Trustworthy", Duy 01–02/12/2026): the blue theme.
  * Sampled from the reference images (medium confidence, ±3 — spec §2.3).
  * Light scheme: pale blue-white page, white surfaces, navy text, blue

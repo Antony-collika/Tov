@@ -54,6 +54,16 @@ val TovOceanExtraColors = TovExtraColors(
     settingsBadgeText = Color(0xFF3160A8),
 )
 
+val TovForestExtraColors = TovExtraColors(
+    // Forest (Duy 03/12/2026): bubble gradient from the dusk mid-hill
+    // green to pale green, following Ocean's saturated-start pattern.
+    userBubbleStart = Color(0xFFA9C6A0),
+    userBubbleEnd = Color(0xFFE6F0E2),
+    chatInputBackground = Color(0xFFEDF2E8),
+    settingsBadgeBackground = Color(0xFFDCE8D2),
+    settingsBadgeText = Color(0xFF28513E),
+)
+
 val LocalTovExtraColors = staticCompositionLocalOf { TovLightExtraColors }
 
 /** The current theme's extra colours. */

@@ -59,8 +59,8 @@ fun SettingsAppearanceScreen(onBack: () -> Unit) {
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text("Theme", style = MaterialTheme.typography.titleSmall)
-                // App-owned themes (Duy 29/11/2026): only Light/Dark/Ocean
-                // are offered. The old System choice is gone — the app's
+                // App-owned themes (Duy 29/11/2026): only Light/Dark/Ocean/
+                // Forest are offered. The old System choice is gone — the
                 // colours never follow the Android system mode. A stored
                 // SYSTEM value still maps to Light in MainActivity, so
                 // existing installs keep working.
