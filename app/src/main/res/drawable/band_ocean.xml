@@ -22,28 +22,28 @@
     <path android:pathData="M0,253C79,226 141,262 211,241C285,218 341,252 400,236V329C319,311 261,331 196,320C122,308 62,335 0,310Z" android:fillColor="#D8EBFD" />
     <!-- Small sailboat in the upper-right sky. -->
     <path
-        android:pathData="M 285.34 91.8 C 285.34 90.05 300.18 88.64 318.5 88.64 C 336.82 88.64 351.66 90.05 351.66 91.8 C 351.66 93.54 336.82 94.95 318.5 94.95 C 300.18 94.95 285.34 93.54 285.34 91.8 Z"
+        android:pathData="M 285.3 115.3 C 285.3 113.5 300.2 112.1 318.5 112.1 C 336.8 112.1 351.7 113.5 351.7 115.3 C 351.7 117 336.8 118.5 318.5 118.5 C 300.2 118.5 285.3 117 285.3 115.3 Z"
         android:fillColor="#3D6E9E"
         android:fillAlpha="0.09" />
 <path
-        android:pathData="M 296.82 90.65 C 296.82 89.22 306.52 88.06 318.5 88.06 C 330.48 88.06 340.18 89.22 340.18 90.65 C 340.18 92.08 330.48 93.23 318.5 93.23 C 306.52 93.23 296.82 92.08 296.82 90.65 Z"
+        android:pathData="M 296.8 114.2 C 296.8 112.7 306.5 111.6 318.5 111.6 C 330.5 111.6 340.2 112.7 340.2 114.2 C 340.2 115.6 330.5 116.7 318.5 116.7 C 306.5 116.7 296.8 115.6 296.8 114.2 Z"
         android:fillColor="#3D6E9E"
         android:fillAlpha="0.18" />
 <path
-        android:pathData="M 298.73 80.89 L 338.27 80.89 C 334.44 86.63 328.7 88.93 321.69 89.5 L 314.04 89.5 C 307.66 88.93 302.56 85.48 298.73 80.89 Z"
+        android:pathData="M 298.7 104.4 L 338.3 104.4 C 334.4 110.1 328.7 112.4 321.7 113 L 314 113 C 307.7 112.4 302.6 109 298.7 104.4 Z"
         android:fillColor="#3D6E9E" />
 <path
-        android:pathData="M 317.86 26.93 L 317.86 80.89"
+        android:pathData="M 317.9 50.4 L 317.9 104.4"
         android:fillColor="#00000000"
         android:strokeColor="#3D6E9E"
         android:strokeWidth="1.26"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
 <path
-        android:pathData="M 320.41 29.23 C 322.96 46.45 328.07 65.97 339.55 79.74 L 320.41 79.74 Z"
+        android:pathData="M 320.4 52.7 C 323 70 328.1 89.5 339.6 103.2 L 320.4 103.2 Z"
         android:fillColor="#6EB1E5" />
 <path
-        android:pathData="M 315.31 37.27 C 314.04 51.04 308.93 68.26 300 79.74 L 315.31 79.74 Z"
+        android:pathData="M 315.3 60.8 C 314 74.5 308.9 91.8 300 103.2 L 315.3 103.2 Z"
         android:fillColor="#3889C9" />
     <path android:pathData="M214,137Q219,133 224,138Q229,133 234,135M246,111Q251,107 256,112Q261,107 266,109M268,91Q273,87 278,92Q283,87 288,89" android:fillColor="#00000000" android:strokeColor="#649AC8" android:strokeWidth="1.5" android:strokeLineCap="round" />
     <!-- Broad, low-contrast bands remain visible between settings cards. -->
