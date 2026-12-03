@@ -28,7 +28,6 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -148,13 +147,16 @@ fun SettingsScreen(
                         modifier = Modifier.padding(start = 8.dp),
                     )
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
+                // Không có vạch ngăn dưới tiêu đề (Duy 03/12/2026): vạch mỏng
+                // làm thẻ cuộn lên trông như bị nuốt xuống dưới nó.
             }
         },
     ) { padding ->
         Column(
             Modifier.fillMaxSize().background(if (isOcean) Color.Transparent else surface).padding(padding)
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp)
+                // Không chừa hở trên (Duy 03/12/2026): thẻ cuộn lên bị cắt
+                // trực tiếp ở mép trên như ở mép dưới, không vạch ngăn, không khoảng hở.
+                .padding(start = 16.dp, end = 16.dp, bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
             // Round 2 (D28, Duy 02/12/2026): the first section sits
