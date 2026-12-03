@@ -1,5 +1,7 @@
 package com.example.byokchat.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -9,8 +11,10 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
@@ -19,6 +23,11 @@ import androidx.compose.ui.unit.dp
  * - no provider yet: a card "No AI connected";
  * - provider but no model chosen: a card "Choose a model";
  * - otherwise just the greeting "Hi, Welcome" (no suggestions).
+ *
+ * [greetingVisible]: Duy 03/12/2026 — in a new chat the greeting fades
+ * away while the keyboard is open and fades back when it closes. Only
+ * the greeting text animates (the setup cards stay put); it keeps its
+ * layout space while faded so nothing jumps.
  */
 @Composable
 fun ChatEmptyState(
@@ -27,6 +36,7 @@ fun ChatEmptyState(
     onConnect: () -> Unit,
     onPickModel: () -> Unit,
     modifier: Modifier = Modifier,
+    greetingVisible: Boolean = true,
 ) {
     Column(
         modifier.padding(24.dp),
@@ -48,11 +58,19 @@ fun ChatEmptyState(
                     Button(onClick = onPickModel) { Text("Choose model") }
                 }
             }
-            else -> Text(
-                "Hi, Welcome",
-                style = MaterialTheme.typography.headlineMedium,
-                textAlign = TextAlign.Center,
-            )
+            else -> {
+                val greetingAlpha by animateFloatAsState(
+                    targetValue = if (greetingVisible) 1f else 0f,
+                    animationSpec = tween(durationMillis = 300),
+                    label = "greetingAlpha",
+                )
+                Text(
+                    "Hi, Welcome",
+                    style = MaterialTheme.typography.headlineMedium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.alpha(greetingAlpha),
+                )
+            }
         }
     }
 }
