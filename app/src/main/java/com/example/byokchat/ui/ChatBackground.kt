@@ -6,9 +6,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.calculateBottomPadding
-import androidx.compose.foundation.layout.calculateTopPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -118,10 +116,11 @@ internal fun fullWindowHeightDp(): Dp {
     return if (Build.VERSION.SDK_INT >= 35) {
         config.screenHeightDp.dp
     } else {
-        val bars = WindowInsets.systemBars.asPaddingValues()
+        val density = LocalDensity.current
+        val bars = WindowInsets.systemBars
         config.screenHeightDp.dp +
-            bars.calculateTopPadding() +
-            bars.calculateBottomPadding()
+            with(density) { bars.getTop(density).toDp() } +
+            with(density) { bars.getBottom(density).toDp() }
     }
 }
 
