@@ -36,7 +36,7 @@
         <aapt:attr name="android:fillColor">
             <gradient android:type="linear" android:startX="320" android:startY="610" android:endX="190" android:endY="800">
                 <item android:offset="0" android:color="#477D50" />
-<item android:offset="0.3" android:color="#477D50" />
+<item android:offset="0.2" android:color="#477D50" />
                 <item android:offset="1" android:color="#C9D8C0" />
             </gradient>
         </aapt:attr>
