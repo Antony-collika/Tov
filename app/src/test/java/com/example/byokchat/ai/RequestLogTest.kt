@@ -117,6 +117,68 @@ class RequestLogTest {
     }
 
     @Test
+    fun namingEntryHasOwnKindAndSitsBySendTime() {
+        // Thẻ naming riêng (29/11/2026): request naming gửi trước lượt
+        // chính nên trong danh sách mới-nhất-trước nó nằm dưới thẻ Turn 1
+        // — vị trí do thời điểm gửi quyết định, không hardcode.
+        val log = RequestLog(dir)
+        val namingId = log.beginRequest("Groq", "gpt-oss-120b", body(), sessionId = "chat-a", turnNo = 1, kind = REQUEST_LOG_KIND_NAMING)
+        log.finishRequest(namingId, 200, "{\"title\": \"Test\"}", Usage(50, 40, 10, null), null)
+        val mainId = log.beginRequest("Groq", "gpt-oss-120b", body(), sessionId = "chat-a", turnNo = 1)
+        log.finishRequest(mainId, 200, "answer", Usage(100, 50, 50, null), null)
+        val entries = log.entries("chat-a")
+        assertEquals(2, entries.size)
+        assertEquals("gpt-oss-120b", entries[0].model)
+        assertNull(entries[0].kind)
+        assertEquals(REQUEST_LOG_KIND_NAMING, entries[1].kind)
+        assertEquals(1, entries[1].turnNo)
+    }
+
+    @Test
+    fun namingNoteAndMarkdown() {
+        val log = RequestLog(dir)
+        val id = log.beginRequest("Groq", "m", body(), sessionId = "chat-a", turnNo = 1, kind = REQUEST_LOG_KIND_NAMING)
+        log.finishRequest(id, 200, "{\"title\": \"Piano\"}", Usage(50, 40, 10, null), null)
+        val entry = log.entries("chat-a")[0]
+        log.setNote(entry.id, entry.sessionId, "Naming result: title=\"Piano\" icon=🎹 — applied.")
+        val updated = log.entries("chat-a")[0]
+        assertEquals("Naming result: title=\"Piano\" icon=🎹 — applied.", updated.note)
+        val md = updated.toMarkdown()
+        assertTrue(md.contains("Naming — Turn 1"))
+        assertTrue(md.contains("Naming result: title=\"Piano\""))
+    }
+
+    @Test
+    fun notSentNamingEntryExplainsWhy() {
+        // Thẻ "not sent" (29/11/2026): request naming không gửi được thì
+        // vẫn có thẻ log nói rõ lý do, thay vì im lặng.
+        val log = RequestLog(dir)
+        val body = buildJsonObject {
+            put("naming", "not sent")
+            put("reason", "API key is blank for provider \"Groq\"")
+        }
+        val id = log.beginRequest("Groq", "gpt-oss-120b", body, sessionId = "chat-a", turnNo = 1, kind = REQUEST_LOG_KIND_NAMING)
+        log.setNote(id, "chat-a", "Naming result: not sent — API key is blank for provider \"Groq\"")
+        val e = log.entries("chat-a")[0]
+        assertEquals(REQUEST_LOG_KIND_NAMING, e.kind)
+        assertNull(e.httpStatus)
+        assertTrue(e.requestBody.contains("not sent"))
+        assertTrue((e.note ?: "").contains("not sent"))
+        assertTrue(e.toMarkdown().contains("Naming — Turn 1"))
+    }
+
+    @Test
+    fun oldEntriesWithoutKindDecodeAsNull() {
+        // Mục log cũ (ghi trước khi có kind/note) vẫn đọc được.
+        val log = RequestLog(dir)
+        val id = log.beginRequest("Claude", "m", body())
+        log.finishRequest(id, 200, "r", null, null)
+        val e = log.entries()[0]
+        assertNull(e.kind)
+        assertNull(e.note)
+    }
+
+    @Test
     fun base64ImagesAreShortenedButTextIsKept() {
         val log = RequestLog(dir)
         val b64 = "iVBORw0KGgo".repeat(500)

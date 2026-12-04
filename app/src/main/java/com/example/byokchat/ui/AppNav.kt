@@ -124,6 +124,13 @@ fun AppNav() {
                         onInspector = { nav.navigate("inspector/$id") },
                         onRequestLog = { nav.navigate("request-log?id=$id") },
                         onOpenMessages = { nav.navigate("messages/$id") },
+                        onOpenMembers = { nav.navigate("members/$id") },
+                        onOpenSubConversation = { agentId ->
+                            nav.navigate("sub-conversation/$id?agent=${Uri.encode(agentId)}")
+                        },
+                        onOpenMainConversation = {
+                            nav.navigate("main-conversation/$id")
+                        },
                         onPanel = { nav.navigate("panel?id=$id") },
                         onOpenStorage = { nav.navigate("settings-storage") },
                     )
@@ -146,6 +153,24 @@ fun AppNav() {
                     onWebSearch = { nav.navigate("settings-web-search") },
                     onStorage = { nav.navigate("settings-storage") },
                     onAppearance = { nav.navigate("settings-appearance") },
+                    onBackup = { nav.navigate("backup") },
+                )
+            }
+            composable("backup") {
+                BackupScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpenArchived = { nav.navigate("backup-archived") },
+                )
+            }
+            composable("backup-archived") {
+                ArchivedChatsScreen(
+                    onBack = { nav.popBackStack() },
+                    // Opens the chat on top of the Settings → Backup stack, so
+                    // Back from the chat returns to the Backup screen.
+                    onOpenConversation = { id ->
+                        openChat(id)
+                        nav.navigate("chat")
+                    },
                 )
             }
             composable("settings-web-search") { SettingsWebSearchScreen(onBack = { nav.popBackStack() }) }
@@ -186,6 +211,40 @@ fun AppNav() {
                     // Back quay về Request panel, không dừng ở màn sửa thẻ
                     // History (như FPilot): pop màn Messages rồi pop card-edit.
                     onBack = { nav.popBackStack(); nav.popBackStack() },
+                )
+            }
+            composable("members/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+                MembersScreen(
+                    conversationId = entry.arguments?.getString("id") ?: "",
+                    onBack = { nav.popBackStack() },
+                    onAgentSettings = { agentId -> nav.navigate("agent-settings/" + Uri.encode(agentId)) },
+                    onAddAgent = { nav.navigate("agent-settings/new") },
+                    onRequestPanel = { nav.navigate("panel?id=" + Uri.encode(entry.arguments?.getString("id") ?: "")) },
+                )
+            }
+            composable(
+                "sub-conversation/{id}?agent={agent}",
+                arguments = listOf(
+                    navArgument("id") { type = NavType.StringType },
+                    navArgument("agent") { type = NavType.StringType },
+                ),
+            ) { entry ->
+                SubConversationScreen(
+                    conversationId = entry.arguments?.getString("id") ?: "",
+                    agentId = entry.arguments?.getString("agent") ?: "",
+                    onBack = { nav.popBackStack() },
+                )
+            }
+            composable("main-conversation/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+                MainConversationScreen(
+                    conversationId = entry.arguments?.getString("id") ?: "",
+                    onBack = { nav.popBackStack() },
+                )
+            }
+            composable("agent-settings/{agentId}", arguments = listOf(navArgument("agentId") { type = NavType.StringType })) { entry ->
+                AgentSettingsScreen(
+                    agentId = entry.arguments?.getString("agentId") ?: "",
+                    onBack = { nav.popBackStack() },
                 )
             }
             composable("tools") {

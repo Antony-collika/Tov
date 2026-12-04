@@ -72,10 +72,32 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
-    packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // kotlinx-coroutines-debug shades byte-buddy into its jar, so
+            // the debug jar and the byte-buddy jars ship identical
+            // resources that collide at mergeReleaseJavaResource. The
+            // Windows attach DLLs and the Maven/license metadata are
+            // useless on Android, so exclude them all at once.
+            excludes += setOf(
+                "win32-x86/attach_hotspot_windows.dll",
+                "win32-x86-64/attach_hotspot_windows.dll",
+                "META-INF/licenses/ASM",
+                "META-INF/maven/net.bytebuddy/byte-buddy/pom.properties",
+                "META-INF/maven/net.bytebuddy/byte-buddy/pom.xml",
+                "META-INF/maven/net.bytebuddy/byte-buddy-dep/pom.properties",
+                "META-INF/maven/net.bytebuddy/byte-buddy-dep/pom.xml",
+                "META-INF/maven/net.bytebuddy/byte-buddy-agent/pom.properties",
+                "META-INF/maven/net.bytebuddy/byte-buddy-agent/pom.xml",
+                "META-INF/versions/9/module-info.class",
+            )
+        }
+    }
 }
 
 dependencies {
@@ -99,9 +121,17 @@ dependencies {
     ksp(libs.room.compiler)
 
     implementation(libs.coroutines.android)
+    // Coroutine dump in Diagnostics (16/11/2026): shows where a parked coroutine is suspended.
+    implementation(libs.coroutines.debug)
     implementation(libs.serialization.json)
     implementation(libs.okhttp)
     implementation(libs.coil.compose)
+
+    // YouTube tools: subtitles / audio-video streams / downloads only.
+    // Search and comments go through the official YouTube Data API v3.
+    implementation(libs.newpipe.extractor)
+    // NewPipeExtractor needs core library desugaring below minSdk 33.
+    coreLibraryDesugaring(libs.desugar.jdk.libs)
 
     implementation(libs.markwon.core)
     implementation(libs.markwon.strikethrough)

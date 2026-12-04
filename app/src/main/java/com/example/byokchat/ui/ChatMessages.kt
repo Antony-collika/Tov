@@ -1,6 +1,9 @@
 package com.example.byokchat.ui
 
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -19,16 +22,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CallSplit
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -48,25 +53,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.byokchat.container
 import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.images
 import com.example.byokchat.util.TextUtil
 import java.io.File
+import com.example.byokchat.ui.theme.TovColors
+import com.example.byokchat.ui.theme.userBubbleBrush
 
 internal data class EditState(val messageId: String, val turnId: String, val text: String, val regen: Boolean, val allowBlank: Boolean)
 
@@ -102,8 +113,8 @@ private fun highlighted(text: String, hl: Highlight?): AnnotatedString {
     return buildAnnotatedString {
         append(text)
         hits.forEachIndexed { i, s ->
-            val c = if (i == hl.currentOccurrence) Color(0xFFFF9800) else Color(0x99FFEB3B)
-            addStyle(SpanStyle(background = c, color = Color.Black), s, minOf(text.length, s + hl.query.length))
+            val c = if (i == hl.currentOccurrence) TovColors.SearchCurrentHighlight else TovColors.SearchHighlight
+            addStyle(SpanStyle(background = c, color = TovColors.OnSearchHighlight), s, minOf(text.length, s + hl.query.length))
         }
     }
 }
@@ -184,9 +195,9 @@ internal fun UserMessage(
         if (edit != null) {
             MessageEditor(edit, if (edit.regen) "Save & regenerate" else "Save", onEditChange, onEditSave, onEditCancel)
         } else {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
+            // User bubble: diagonal gradient from the theme tokens (spec
+            // §1.8, D5) — never a flat fill, never a hardcoded colour.
+            Box(
                 modifier = Modifier.widthIn(max = 300.dp).combinedClickable(
                     onClick = {},
                     onLongClickLabel = "Message options",
@@ -194,7 +205,7 @@ internal fun UserMessage(
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         menuOpen = true
                     },
-                ),
+                ).clip(TovShapes.bubbleMine).background(userBubbleBrush(), TovShapes.bubbleMine),
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (imgs.isNotEmpty()) {
@@ -204,7 +215,7 @@ internal fun UserMessage(
                                     model = File(path),
                                     contentDescription = "Attached image",
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(96.dp).clip(RoundedCornerShape(10.dp)).clickable { viewerIndex = idx },
+                                    modifier = Modifier.size(96.dp).clip(TovShapes.medium).clickable { viewerIndex = idx },
                                 )
                             }
                         }
@@ -212,12 +223,15 @@ internal fun UserMessage(
                     if (m.text.isNotEmpty()) {
                         Text(annotated, color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
+                    // No timestamp on a user message (28/11/2026: it
+                    // wastes space). The turn label above the bubble
+                    // stays.
                 }
             }
             if (m.edited) EditedLabel()
         }
     }
-    viewerIndex?.let { idx -> ImageViewerDialog(imgs, idx) { viewerIndex = null } }
+    viewerIndex?.let { idx -> ImageViewerDialog(imgs.map { File(it) }, idx) { viewerIndex = null } }
     if (selectOpen) SelectTextSheet(m.text, onCopyAll = { actions.copy(m.text) }, onDismiss = { selectOpen = false })
 }
 
@@ -236,7 +250,26 @@ internal fun AssistantMessage(
     hl: Highlight?,
     edit: EditState?,
     actions: Actions,
-    toolResults: ToolResults,
+    /** The work segments whose stream renders on this message (the
+     * bursts attached to it, in order; empty = no work here). A burst
+     * with no following text renders on its own anchor row instead. */
+    workSegments: List<WorkSegment> = emptyList(),
+    /** Phase 4: the name of the agent this segment's sub is waiting for (null = not waiting) — the collapsed line says "đang chờ [tên] nói xong". */
+    pillWaitingForName: String? = null,
+    /** Files this turn created (txt.create / txt.write paths): one card per file, under the turn's last text message. */
+    fileCards: List<String> = emptyList(),
+    /** Who sent this message (Main when null sender, else the sub-agent). Null = unknown, no name/avatar. */
+    senderMember: GroupMember? = null,
+    /** Tapping a sub-agent's avatar opens its Main↔sub conversation; null = avatar does nothing (Main). */
+    onAvatarClick: (() -> Unit)? = null,
+    /** Whether this message's error card was dismissed (state lives in the
+     * ViewModel, not in this composable's remember — a LazyColumn item's
+     * composition is disposed when it scrolls off-screen, so a remember
+     * here is lost on scroll and the card reappears; the ViewModel set
+     * survives scrolling and dies with the chat = session only). */
+    errorDismissed: Boolean = false,
+    /** Dismiss this message's error card (records its id in the ViewModel). */
+    onDismissError: (() -> Unit)? = null,
     showActions: Boolean,
     errorFix: ErrorFix?,
     onErrorFix: (ErrorFix) -> Unit,
@@ -257,8 +290,20 @@ internal fun AssistantMessage(
     onNewChat: (() -> Unit)? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    // Đợt provider 12/11/2026: khối gập "Suy luận" mở hay đóng (theo từng tin).
-    var reasoningOpen by remember(m.id) { mutableStateOf(false) }
+    // Dismissing the error card hides it for this session: the dismissed
+    // ids live in the ViewModel ([errorDismissed] / [onDismissError]),
+    // so scrolling does not bring the card back. Nothing is deleted or
+    // retried; reopening the chat shows it again.
+    val context = LocalContext.current
+    // Opens a created file with the app's shared opener; a missing file
+    // only shows a toast, never a crash.
+    val openFile: (String) -> Unit = { path ->
+        // onError must be named: the last parameter of openFileAt is the
+        // Boolean inSessionStorage, so a trailing lambda cannot bind to it.
+        openFileAt(context, context.container.fs, path, onError = { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        })
+    }
     // Snapshot of the text taken when "Select text" is chosen, so it does not change under your finger while the AI is still typing.
     var selectText by remember { mutableStateOf<String?>(null) }
     val haptic = LocalHapticFeedback.current
@@ -318,7 +363,68 @@ internal fun AssistantMessage(
                 MessageEditor(edit, "Save", onEditChange, onEditSave, onEditCancel)
                 return@Column
             }
+            // Work stream order (28/11/2026 revision, Duy): one
+            // block per agent — Avatar + Name first, then that agent's
+            // work, then its text. The work is inline text lines under
+            // its own header, at the place it happened — never a bare
+            // "X Worked for …" floating above the header, and never
+            // merged across the turn. Reasoning only appears when the
+            // provider really returned readable text (never invented). A
+            // turn with no tools and no reasoning has no segment, so no
+            // line at all.
+            if (workSegments.isNotEmpty() || shownText.isNotEmpty()) {
+                // Header row (avatar + agent name + time) sits above
+                // both the work and the answer. A work-only row still
+                // gets its header, so the work is always under the
+                // agent it belongs to.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (senderMember != null) {
+                        MemberAvatar(senderMember, size = 32.dp, onClick = onAvatarClick)
+                    }
+                    if (senderMember != null) {
+                        // The name is tappable with the same action as
+                        // the avatar (28/11/2026, Duy): a sub's name opens
+                        // its Main↔sub conversation, Main's name opens
+                        // Main's inbox — same as [onAvatarClick].
+                        Text(
+                            senderMember.name,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = memberColor(senderMember),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                                .then(if (onAvatarClick != null) Modifier.clickable(onClick = onAvatarClick) else Modifier),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    Text(
+                        formatClock(m.createdAt),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                workSegments.forEach { segment ->
+                    WorkStream(segment, generating, waitingForName = pillWaitingForName, senderMember = senderMember)
+                }
+            }
             if (shownText.isNotEmpty()) {
+                // Late result of a sub-agent (Phase 4): the task title as
+                // an anchor, so a message that arrives after the
+                // conversation moved on still says which task it belongs to.
+                if (!m.taskTitle.isNullOrBlank()) {
+                    Text(
+                        "↩ ${m.taskTitle}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 MarkdownBody(
                     shownText, color = MaterialTheme.colorScheme.onSurface, highlight = hl,
                     onLongPress = openMenu, anchorCoordinates = boxCoords,
@@ -327,48 +433,42 @@ internal fun AssistantMessage(
             } else if (m.status == "streaming") {
                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             }
-            // Đợt provider 12/11/2026: khối gập "Suy luận" — chữ suy luận của
-            // hãng (OpenAI / máy chủ tương thích) lưu cùng tin, hiện dạng text
-            // thường (không markdown — suy luận không phải câu trả lời).
-            // Chỉ hiện khi tin đã lưu xong: lúc đang stream suy luận chưa
-            // lưu, tránh hiện nội dung nửa chừng.
-            if (!m.reasoningText.isNullOrBlank() && m.status != "streaming") {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        Modifier.clickable { reasoningOpen = !reasoningOpen },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            if (reasoningOpen) "▾ Suy luận" else "▸ Suy luận",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (reasoningOpen) {
-                        Text(
-                            m.reasoningText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+            // Files this turn created: one card per file, right under the
+            // answer (or under the work lines when there is no text), and
+            // above the actions row.
+            if (fileCards.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    fileCards.forEach { path ->
+                        FileCard(path, onOpen = { openFile(path) })
                     }
                 }
             }
-            if (m.toolCallsJson != null) ToolCards(m, toolResults, generating)
-            if (m.status == "error") {
-                Surface(color = MaterialTheme.colorScheme.errorContainer, shape = RoundedCornerShape(12.dp)) {
+            if (m.status == "error" && !errorDismissed) {
+                Surface(color = MaterialTheme.colorScheme.errorContainer, shape = TovShapes.medium) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // The error text has two parts: a friendly sentence, then (after the first line break) a details line.
-                        val err = m.error ?: "Something went wrong."
-                        val nl = err.indexOf('\n')
-                        if (nl < 0) {
-                            Text(err, color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium)
-                        } else {
-                            Text(err.substring(0, nl), color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                err.substring(nl + 1).trim(),
-                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.7f),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                        Row(verticalAlignment = Alignment.Top) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                // The error text has two parts: a friendly sentence, then (after the first line break) a details line.
+                                val err = m.error ?: "Something went wrong."
+                                val nl = err.indexOf('\n')
+                                if (nl < 0) {
+                                    Text(err, color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium)
+                                } else {
+                                    Text(err.substring(0, nl), color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        err.substring(nl + 1).trim(),
+                                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.7f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                            // Dismiss (chat redesign 28/11/2026, fixed
+                            // 28/11/2026): hides this card for this session
+                            // — no retry, nothing deleted, the message
+                            // itself is untouched.
+                            IconButton(onClick = { onDismissError?.invoke() }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "Dismiss error", modifier = Modifier.size(20.dp))
+                            }
                         }
                         if (errorExplanation != null) {
                             Text(
@@ -440,6 +540,66 @@ internal fun AssistantMessage(
     selectText?.let { snap -> SelectTextSheet(snap, onCopyAll = { actions.copy(snap) }, onDismiss = { selectText = null }) }
 }
 
+/**
+ * One card for a file an agent created in this turn (chat redesign
+ * 28/11/2026): a blue document tile, the file name and its type from the
+ * extension, and a chevron. Tapping it opens the file with the app's
+ * shared opener.
+ */
+@Composable
+private fun FileCard(path: String, onOpen: () -> Unit) {
+    val name = path.substringAfterLast('/')
+    val ext = name.substringAfterLast('.', "").lowercase()
+    val typeLabel = when (ext) {
+        "md" -> "Markdown"
+        "txt" -> "Text"
+        "csv" -> "CSV"
+        "json" -> "JSON"
+        "" -> "File"
+        else -> ext.uppercase()
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = TovShapes.large,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
+    ) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(40.dp).clip(TovShapes.medium).background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Default.Description,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(
+                    name,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    typeLabel,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
 // ============ Editing ============
 
 @Composable
@@ -464,7 +624,7 @@ private fun MessageEditor(
             TextButton(onClick = { full = true }) { Text("Expand") }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onCancel) { Text("Cancel") }
-            Button(onClick = { onSave(state) }, enabled = canSave) { Text(saveLabel) }
+            TextButton(onClick = { onSave(state) }, enabled = canSave) { Text(saveLabel, fontWeight = FontWeight.Bold) }
         }
     }
     if (full) {
@@ -481,7 +641,7 @@ private fun MessageEditor(
                     OutlinedTextField(value = state.text, onValueChange = onChange, modifier = Modifier.weight(1f).fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.align(Alignment.End)) {
                         TextButton(onClick = { full = false; onCancel() }) { Text("Cancel") }
-                        Button(onClick = { full = false; onSave(state) }, enabled = canSave) { Text(saveLabel) }
+                        TextButton(onClick = { full = false; onSave(state) }, enabled = canSave) { Text(saveLabel, fontWeight = FontWeight.Bold) }
                     }
                 }
             }

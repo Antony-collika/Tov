@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.data.ProviderConfig
 
@@ -48,7 +49,7 @@ fun TextEditDialog(
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(value) }) { Text("Save") } },
+        confirmButton = { TextButton(onClick = { onConfirm(value) }) { Text("Save", fontWeight = FontWeight.Bold) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

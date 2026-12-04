@@ -1,5 +1,7 @@
 package com.example.byokchat.chat
 
+import com.example.byokchat.media.StartFailure
+
 /**
  * Mọi chuỗi chữ mà app tự viết để gửi cho AI đều nằm ở đây, để màn
  * "Preview request" (Đợt B) hiện đúng thứ app gửi đi.
@@ -12,6 +14,9 @@ package com.example.byokchat.chat
 object ModelFacingText {
     /** Kết quả tool khi user từ chối cho chạy (ToolRegistry.execute, mode ASK). */
     const val DENIED_ACTION = "The user denied this action. Do not try again unless they ask you to."
+
+    /** Kết quả tool khi user bấm Dừng (hoặc gửi lượt mới) giữa lúc tool đang chạy (ChatEngine). Không phải lỗi: model chỉ cần biết là user ngắt, để làm tiếp theo câu mới của user. */
+    const val INTERRUPTED = "Interrupted by the user."
 
     /** Ghi chú khi kết quả tool bị cắt ngắn (cap, tối đa 30 000 ký tự). */
     fun truncatedNote(moreChars: Int): String = "\n…[truncated, $moreChars more characters]"
@@ -61,7 +66,53 @@ object ModelFacingText {
     /** Tool chạy lỗi. */
     fun toolError(detail: String): String = "Error while running the tool: $detail"
 
+    /** Kết quả tool khi sub đã xong việc nhưng báo cáo của nó ghi vào DB
+     *  không được (16/11/2026): model không có báo cáo, trả lời từ lịch
+     *  sử thay vì gọi lại sub ngay. */
+    fun subResultNotRecorded(toolName: String): String =
+        "The sub-agent finished, but its report could not be recorded (the '$toolName' result was not saved), so you do not have it. Answer from the conversation history instead, or call the sub-agent again if you need the report."
+
     /** Kết quả tool cũ trong lịch sử đã rút gọn thành một dòng (thẻ History, Đợt C). */
     fun compactedToolResult(toolName: String, chars: Int, turn: Int): String =
         "[Shortened result: $toolName, $chars characters, turn T$turn. Call the tool again for the full result.]"
+
+    // ---------- Tool local.media.play / youtube.media.play (kế hoạch media player, Đợt 1) ----------
+    // Các câu này viết bằng tiếng Việt theo đúng kế hoạch: AI đọc rồi báo
+    // lại cho user bằng tiếng Việt (user nói tiếng Việt với AI).
+    /** Tool phát nhạc: câu trả về cho AI khi bắt đầu phát batch. */
+    fun mediaPlaying(name: String, duration: String, next: List<String>): String =
+        "Đang phát: $name ($duration)" + if (next.isEmpty()) "" else ", tiếp theo: ${next.joinToString(", ")}"
+
+    /** Tool phát nhạc: không xin được audio focus (âm thanh đang bận). */
+    fun mediaFocusBusy(): String = "Không phát được nhạc lúc này vì âm thanh đang bận."
+
+    /**
+     * Tool phát nhạc: không mở được file nhạc — LUÔN kèm lý do cụ thể.
+     * Câu này AI đọc trực tiếp, nên phải đủ thông tin để AI quyết định
+     * nên gọi lại hay báo lại, và giải thích lại cho user bằng lời dễ
+     * hiểu. Không bao giờ trả câu chung chung không có lý do.
+     */
+    fun mediaPlayFailed(name: String, reason: StartFailure): String =
+        "Không phát được file '$name' vì ${mediaFailureReason(reason)}."
+
+    /** Lý do cụ thể khiến một bài không mở/phát được, viết cho AI đọc. */
+    fun mediaFailureReason(reason: StartFailure): String = when (reason) {
+        StartFailure.PrepareTimeout -> "hết thời gian chờ mở file (20 giây)"
+        StartFailure.StoppedDuringPrepare -> "bài bị dừng giữa chừng khi đang mở file"
+        is StartFailure.PlayerError -> "trình phát báo lỗi (what=${reason.what}, extra=${reason.extra})"
+        is StartFailure.OpenFailed -> {
+            val detail = reason.exception.message?.takeIf { it.isNotBlank() }
+            "không mở được file (${reason.exception.javaClass.simpleName}${if (detail != null) ": $detail" else ""})"
+        }
+        StartFailure.Unknown -> "không rõ lý do"
+    }
+
+    /** Tool phát nhạc local: không có đường dẫn nào. */
+    const val MEDIA_NEED_PATHS = "Cần ít nhất một đường dẫn file nhạc."
+
+    /** Tool phát nhạc local: không tìm thấy file. */
+    fun mediaNotFound(path: String): String = "Không tìm thấy file '$path'."
+
+    /** Tool phát nhạc local: đường dẫn là thư mục. */
+    fun mediaIsFolder(path: String): String = "'$path' là thư mục, không phải file nhạc."
 }

@@ -3,7 +3,9 @@ package com.example.byokchat.tools
 import android.content.Context
 import com.example.byokchat.data.AppDatabase
 import com.example.byokchat.data.SettingsRepository
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.json.*
+import kotlin.coroutines.CoroutineContext
 
 enum class Risk { READ, WRITE, DELETE }
 
@@ -12,10 +14,67 @@ enum class ToolMode(val label: String) {
 }
 
 enum class ToolGroup(val label: String) {
-    FILES("Files & folders"), TEXT("Text files"), DAILY("Daily tools")
+    FILES("Files & folders"), TEXT("Text files"), DAILY("Daily tools"), MEDIA("Media"), AGENTS("Agents")
 }
 
 class ToolException(message: String) : Exception(message)
+
+/**
+ * Coroutine-context element carrying the conversation a running tool call
+ * belongs to, plus the turn it belongs to (the delegate tool needs the turn
+ * so the sub-agent's messages land in Main's turn). [ToolRegistry.execute]
+ * sets it around the tool's run (cùng mẫu với ToolProgressScope); một tool
+ * đọc nó để ghi những thứ theo từng cuộc trò chuyện — ví dụ lịch sử
+ * "Recently played" — mà không phải đổi chữ ký run của tool. Null ngoài
+ * một lần chạy tool.
+ */
+class ConversationScope(val conversationId: String, val turnId: String? = null) : CoroutineContext.Element {
+    companion object Key : CoroutineContext.Key<ConversationScope>
+
+    override val key: CoroutineContext.Key<*> get() = Key
+}
+
+/** Cuộc trò chuyện của tool call đang chạy trong coroutine này, null nếu không có. */
+suspend fun currentConversationId(): String? = currentCoroutineContext()[ConversationScope]?.conversationId
+
+/** Lượt của tool call đang chạy trong coroutine này, null nếu không có. */
+suspend fun currentTurnId(): String? = currentCoroutineContext()[ConversationScope]?.turnId
+
+/**
+ * Coroutine-context element carrying the agent making a tool call
+ * (peer mode, 19/11/2026): the sub-agent id when a sub calls a tool,
+ * absent when Main calls one. The runner sets it around each sub tool
+ * call; [ToolRegistry.execute] only adds elements, so it survives into
+ * the tool's run — the wake tool reads it to know who woke whom.
+ * Same pattern as [ConversationScope].
+ */
+class CallerScope(val agentId: String) : CoroutineContext.Element {
+    companion object Key : CoroutineContext.Key<CallerScope>
+
+    override val key: CoroutineContext.Key<*> get() = Key
+}
+
+/** Id of the agent making the tool call running in this coroutine, null when Main is the caller. */
+suspend fun currentCallerAgentId(): String? = currentCoroutineContext()[CallerScope]?.agentId
+
+/**
+ * Coroutine-context element carrying one run (25/11/2026): the "round"
+ * a tool call belongs to. For Main, a run is a turn; for a sub, a run
+ * is one delegation (Main calling the same sub twice in one turn is
+ * two runs). The runner sets it around each sub tool call, next to
+ * [CallerScope]; [ToolRegistry.execute] only adds elements, so it
+ * survives into the tool's run. It is the scope of "Allow all in this
+ * round": one Allow-all covers only this run, never the next run of
+ * the same agent in the same turn.
+ */
+class RunScope(val runKey: String) : CoroutineContext.Element {
+    companion object Key : CoroutineContext.Key<RunScope>
+
+    override val key: CoroutineContext.Key<*> get() = Key
+}
+
+/** Key of the run the tool call running in this coroutine belongs to, null when Main is the caller. */
+suspend fun currentRunKey(): String? = currentCoroutineContext()[RunScope]?.runKey
 
 class ToolEnv(
     val app: Context,
@@ -23,6 +82,8 @@ class ToolEnv(
     val db: AppDatabase,
     val settings: SettingsRepository,
     val permissions: PermissionBroker,
+    /** Live progress of running tool calls, shown in the chat card (see ToolProgress). */
+    val progress: ToolProgressBroker = ToolProgressBroker(),
 )
 
 class Tool(
@@ -36,6 +97,14 @@ class Tool(
     val unavailableHint: String? = null,
     val isAvailable: (ToolEnv) -> Boolean = { true },
     val previewFn: (suspend (ToolEnv, JsonObject) -> String)? = null,
+    /**
+     * Rebuilds the schema on each send instead of using [schema] (Phase 3):
+     * the delegate tool's agent enum comes from the loaded team, so it must
+     * follow team edits without an app restart. Only the schema is dynamic
+     * — [defaultDescription] stays fixed, because tools.md checks it
+     * (origin_description) and a team edit must never break that file.
+     */
+    val schemaProvider: (() -> JsonObject)? = null,
     val run: suspend (ToolEnv, JsonObject) -> String,
 ) {
     val defaultMode: ToolMode get() = if (risk == Risk.READ) ToolMode.AUTO else ToolMode.ASK

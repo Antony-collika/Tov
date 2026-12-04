@@ -1,0 +1,391 @@
+package com.example.byokchat.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import com.example.byokchat.tools.Tool
+import com.example.byokchat.tools.ToolGroup
+import com.example.byokchat.ui.theme.TovShapes
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TriStateCheckbox
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+/**
+ * Nhãn hiển thị của một tool trong sheet chọn tool — CHỈ để hiện chữ.
+ * UID và Name của tool không đổi (chúng dùng cho tool call của AI).
+ * Nhóm lấy từ registry ([Tool.group]), không gán tay ở đây.
+ */
+data class ToolDisplayInfo(
+    /** Cụm động từ 3–4 từ, thân thiện với người dùng (vd "list file/folder"). */
+    val label: String,
+    /** Mô tả ngắn bằng tiếng Việt, hiện bên dưới tên hiển thị. */
+    val description: String,
+)
+
+/**
+ * Bảng nhãn hiển thị riêng cho bottom sheet, key theo UID (UID không đổi).
+ * Tool nào chưa có trong bảng thì [displayInfoFor] tự suy ra từ tên và UID.
+ */
+private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
+    // Files & folders
+    "fs.list" to ToolDisplayInfo("list file/folder", "Liệt kê file trong thư mục"),
+    "fs.tree" to ToolDisplayInfo("show folder tree", "Xem cây thư mục"),
+    "fs.info" to ToolDisplayInfo("show file information", "Xem thông tin file, thư mục"),
+    "fs.mkdir" to ToolDisplayInfo("create a folder", "Tạo thư mục mới"),
+    "fs.copy" to ToolDisplayInfo("copy file or folder", "Sao chép file hoặc thư mục"),
+    "fs.move" to ToolDisplayInfo("move or rename file", "Di chuyển / đổi tên file"),
+    "fs.rename" to ToolDisplayInfo("rename file or folder", "Đổi tên file hoặc thư mục"),
+    "fs.delete" to ToolDisplayInfo("delete file or folder", "Xoá file hoặc thư mục"),
+    "fs.find" to ToolDisplayInfo("search files by name", "Tìm file theo tên"),
+    "fs.grep" to ToolDisplayInfo("search inside text files", "Tìm nội dung trong file văn bản"),
+    "fs.zip" to ToolDisplayInfo("compress into zip", "Nén file thành file zip"),
+    "fs.unzip" to ToolDisplayInfo("extract zip archive", "Giải nén file zip"),
+    // Text files
+    "txt.read" to ToolDisplayInfo("read file content", "Đọc nội dung file"),
+    "txt.read_many" to ToolDisplayInfo("read several files", "Đọc nhiều file cùng lúc"),
+    "txt.create" to ToolDisplayInfo("create new text file", "Tạo file văn bản mới"),
+    "txt.write" to ToolDisplayInfo("write or create file", "Ghi / tạo file mới"),
+    "txt.append" to ToolDisplayInfo("append to file", "Thêm nội dung vào cuối file"),
+    "txt.insert_lines" to ToolDisplayInfo("insert lines into file", "Chèn dòng vào file"),
+    "txt.delete_lines" to ToolDisplayInfo("delete lines from file", "Xoá một đoạn dòng trong file"),
+    "txt.replace" to ToolDisplayInfo("replace text in file", "Thay một đoạn chữ trong file"),
+    "txt.replace_many" to ToolDisplayInfo("find and replace many", "Tìm và thay hàng loạt trong nhiều file"),
+    "txt.diff" to ToolDisplayInfo("compare two text files", "So sánh hai file văn bản"),
+    "txt.count" to ToolDisplayInfo("count words in file", "Đếm chữ, dòng, ký tự trong file"),
+    "csv.read" to ToolDisplayInfo("read csv file", "Đọc file CSV dạng bảng"),
+    "csv.filter" to ToolDisplayInfo("filter csv rows", "Lọc dòng trong file CSV"),
+    "csv.sort" to ToolDisplayInfo("sort csv rows", "Sắp xếp dòng trong file CSV"),
+    "csv.stats" to ToolDisplayInfo("summarize csv columns", "Thống kê các cột trong file CSV"),
+    "csv.append_row" to ToolDisplayInfo("add row to csv", "Thêm một dòng vào file CSV"),
+    "csv.update_cell" to ToolDisplayInfo("edit cell in csv", "Sửa một ô trong file CSV"),
+    "json.validate" to ToolDisplayInfo("check json is valid", "Kiểm tra file JSON hợp lệ"),
+    "json.format" to ToolDisplayInfo("format json file", "Căn lề lại file JSON"),
+    "json.get" to ToolDisplayInfo("get value from json", "Lấy giá trị trong file JSON"),
+    "json.set" to ToolDisplayInfo("set value in json", "Đặt giá trị trong file JSON"),
+    "convert.csv_to_json" to ToolDisplayInfo("convert csv to json", "Đổi file CSV sang JSON"),
+    "convert.json_to_csv" to ToolDisplayInfo("convert json to csv", "Đổi file JSON sang CSV"),
+    "convert.md_to_html" to ToolDisplayInfo("convert markdown to html", "Đổi file Markdown sang trang HTML"),
+    // Daily tools
+    "web.search" to ToolDisplayInfo("search the web", "Tìm kiếm trên web"),
+    "web.fetch" to ToolDisplayInfo("read a web page", "Đọc nội dung một trang web"),
+    "weather_forecast" to ToolDisplayInfo("check weather forecast", "Xem thời tiết và dự báo"),
+    "calc.eval" to ToolDisplayInfo("evaluate math expression", "Tính biểu thức toán học"),
+    "time.now" to ToolDisplayInfo("show current time", "Xem ngày giờ hiện tại"),
+    "time.diff" to ToolDisplayInfo("compare two dates", "Tính khoảng cách hai thời điểm"),
+    "note.save" to ToolDisplayInfo("save a note", "Lưu một ghi chú dài hạn"),
+    "note.list" to ToolDisplayInfo("list saved notes", "Liệt kê các ghi chú đã lưu"),
+    "note.get" to ToolDisplayInfo("read a note", "Đọc một ghi chú"),
+    "note.update" to ToolDisplayInfo("edit a note", "Sửa tiêu đề, nội dung ghi chú"),
+    "note.delete" to ToolDisplayInfo("delete a note", "Xoá một ghi chú"),
+    "todo.add" to ToolDisplayInfo("add a to-do", "Thêm một việc cần làm"),
+    "todo.list" to ToolDisplayInfo("show to-do list", "Xem danh sách việc cần làm"),
+    "todo.complete" to ToolDisplayInfo("mark to-do done", "Đánh dấu việc đã xong"),
+    "todo.delete" to ToolDisplayInfo("delete a to-do", "Xoá một việc cần làm"),
+    "alarm.set" to ToolDisplayInfo("schedule a reminder task", "Đặt lịch nhắc / việc lặp lại"),
+    "calendar.create" to ToolDisplayInfo("create calendar event", "Tạo sự kiện trong lịch điện thoại"),
+    "clipboard.write" to ToolDisplayInfo("copy text to clipboard", "Sao chép chữ vào clipboard"),
+    // Media
+    "youtube_search" to ToolDisplayInfo("search YouTube videos", "Tìm video trên YouTube"),
+    "youtube_comments" to ToolDisplayInfo("read video comments", "Đọc bình luận của một video"),
+    "youtube_download" to ToolDisplayInfo("download from YouTube", "Tải audio, video hoặc phụ đề"),
+    "youtube.media.play" to ToolDisplayInfo("stream video audio", "Phát audio trực tuyến, không tải"),
+    "local.media.play" to ToolDisplayInfo("play local media", "Tìm và phát nhạc trong thư mục"),
+    // Agents
+    "sub.delegate" to ToolDisplayInfo("delegate work to sub-agent", "Giao việc cho agent con"),
+    "sub.stop" to ToolDisplayInfo("stop working sub-agent", "Dừng agent con đang làm việc"),
+    "sub.recall" to ToolDisplayInfo("review sub-agent work", "Xem lại một lượt làm việc của agent con"),
+    "sub.recruit" to ToolDisplayInfo("recruit a new teammate", "Tạo thêm agent con mới"),
+    "sub.wake" to ToolDisplayInfo("message a working sub-agent", "Nhắn thêm cho agent con đang làm"),
+)
+
+/** Nhãn hiển thị của một tool: theo bảng riêng; tool mới chưa có trong bảng thì suy ra từ UID/name. Nhóm luôn lấy từ registry ([Tool.group]). */
+internal fun displayInfoFor(tool: Tool): ToolDisplayInfo =
+    TOOL_DISPLAY[tool.uid] ?: ToolDisplayInfo(
+        label = tool.defaultName.replace('_', ' '),
+        description = shortDescription(tool.defaultDescription),
+    )
+
+/** Gom tool theo nhóm trong registry ([ToolGroup]), giữ thứ tự nhóm và thứ tự registry trong nhóm. */
+internal fun groupTools(tools: List<Tool>): List<Pair<ToolGroup, List<Tool>>> =
+    ToolGroup.entries.mapNotNull { group ->
+        val inGroup = tools.filter { it.group == group }
+        if (inGroup.isEmpty()) null else group to inGroup
+    }
+
+internal enum class SelectionState { NONE, SOME, ALL }
+
+internal fun selectionState(total: Int, selectedCount: Int): SelectionState = when {
+    selectedCount <= 0 -> SelectionState.NONE
+    selectedCount >= total -> SelectionState.ALL
+    else -> SelectionState.SOME
+}
+
+private fun toToggleableState(state: SelectionState): ToggleableState = when (state) {
+    SelectionState.NONE -> ToggleableState.Off
+    SelectionState.SOME -> ToggleableState.Indeterminate
+    SelectionState.ALL -> ToggleableState.On
+}
+
+internal fun toggleOne(selected: Set<String>, uid: String): Set<String> =
+    if (uid in selected) selected - uid else selected + uid
+
+/** Bật/tắt cả nhóm: chưa chọn hết thì chọn hết, đã chọn hết thì bỏ hết. Tool ngoài nhóm không động vào. */
+internal fun toggleGroup(selected: Set<String>, groupUids: List<String>): Set<String> =
+    if (groupUids.all { it in selected }) selected - groupUids.toSet() else selected + groupUids
+
+internal fun toggleAll(selected: Set<String>, allUids: List<String>): Set<String> =
+    if (allUids.all { it in selected }) selected - allUids.toSet() else selected + allUids
+
+/** Tìm kiếm khớp nhãn hiển thị và mô tả tiếng Việt (không khớp UID/Name kỹ thuật). */
+internal fun toolMatchesQuery(tool: Tool, query: String): Boolean {
+    val q = query.trim()
+    if (q.isEmpty()) return true
+    val info = displayInfoFor(tool)
+    return info.label.contains(q, ignoreCase = true) || info.description.contains(q, ignoreCase = true)
+}
+
+/** Dòng tóm tắt lựa chọn ở màn cài đặt ("No tools selected" / "1 tool: …" / "N tools: …"). */
+internal fun toolSelectionSummary(selected: Set<String>, namesByUid: Map<String, String>): String {
+    if (selected.isEmpty()) return "No tools selected"
+    val names = selected.map { namesByUid[it] ?: it }
+    return if (names.size == 1) "1 tool: ${names[0]}" else "${names.size} tools: ${names.joinToString(", ")}"
+}
+
+/** Dòng send_message luôn bật ở cuối mục AGENTS: chỉ hiển thị, checkbox cứng luôn tích, không bỏ tích được. Không nằm trong tập chọn nên không tính vào n/m của nhóm, không bị checkbox nhóm bật/tắt theo, không tính vào tổng "N tools", không lưu vào danh sách tool của agent (runner tự thêm send_message vào mọi lượt chạy). */
+private const val SEND_MESSAGE_LABEL = "send_message — always on"
+
+/**
+ * Bottom sheet chọn tool, bắt chước y hệt sheet chọn model ([ModelPickerSheet]):
+ * ModalBottomSheet 2 điểm neo, không code nested-scroll tự viết, nhóm là
+ * nhãn tĩnh (không gập/mở). Lựa chọn lưu ngay qua [onSelectionChange] như
+ * cơ chế cũ; nút "Xong" chỉ đóng sheet.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ToolPickerSheet(
+    tools: List<Tool>,
+    selected: Set<String>,
+    onSelectionChange: (Set<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        ToolPickerBody(tools, selected, onSelectionChange, onDismiss)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ToolPickerBody(
+    tools: List<Tool>,
+    selected: Set<String>,
+    onSelectionChange: (Set<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    // Chip lọc: null = "Tất cả". selectedOnly = chip "Đã chọn".
+    var groupFilter by remember { mutableStateOf<ToolGroup?>(null) }
+    var selectedOnly by remember { mutableStateOf(false) }
+    val q = query.trim()
+    val toolUids = tools.map { it.uid }
+    val selectedHere = selected.intersect(toolUids.toSet())
+    val grouped = groupTools(tools)
+    // Nhóm còn hiện sau khi lọc theo chip + tìm kiếm (nhóm rỗng thì ẩn hẳn).
+    val visibleGroups: List<Triple<ToolGroup, List<Tool>, List<Tool>>> = grouped.mapNotNull { (group, groupTools) ->
+        if (groupFilter != null && groupFilter != group) return@mapNotNull null
+        val visible = groupTools.filter { tool ->
+            (!selectedOnly || tool.uid in selected) && toolMatchesQuery(tool, q)
+        }
+        // send_message luôn bật nên mục AGENTS hiện cả khi lọc "Đã chọn"
+        // (nó luôn nằm trong các tool đã chọn) và khi tìm kiếm khớp nhãn
+        // của nó — hàng này hiện mỗi khi mục AGENTS hiện.
+        val keep = visible.isNotEmpty() ||
+            (group == ToolGroup.AGENTS && selectedOnly) ||
+            (group == ToolGroup.AGENTS && q.isNotEmpty() && SEND_MESSAGE_LABEL.contains(q, ignoreCase = true))
+        if (!keep) null else Triple(group, groupTools, visible)
+    }
+
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Chọn tool", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier.background(MaterialTheme.colorScheme.secondaryContainer, TovShapes.small)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text("Đã chọn ${selectedHere.size}", style = MaterialTheme.typography.labelLarge)
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onDismiss) {
+                Text("Xong", fontWeight = FontWeight.Bold)
+            }
+        }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("Tìm tool...") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = !selectedOnly && groupFilter == null,
+                onClick = { selectedOnly = false; groupFilter = null },
+                label = { Text("Tất cả") },
+            )
+            FilterChip(
+                selected = selectedOnly,
+                onClick = { selectedOnly = true; groupFilter = null },
+                label = { Text("Đã chọn") },
+            )
+            grouped.forEach { (group, _) ->
+                FilterChip(
+                    selected = !selectedOnly && groupFilter == group,
+                    onClick = { selectedOnly = false; groupFilter = group },
+                    label = { Text(group.label) },
+                )
+            }
+        }
+        // Chiều cao cố định 420.dp như sheet chọn model (danh sách của nó
+        // lúc nào cũng chạm mốc này nên cao thực tế luôn là 420.dp);
+        // danh sách ngắn thì chừa khoảng trắng bên dưới, chiều cao sheet
+        // không đổi khi đổi chip lọc.
+        LazyColumn(Modifier.height(420.dp)) {
+            // Dòng chọn tất cả thật sự: chỉ hiện ở chip "Tất cả", bấm là
+            // chọn/bỏ chọn mọi tool ở mọi nhóm (kể cả tool đang bị ẩn).
+            if (!selectedOnly && groupFilter == null) {
+                item(key = "all-tools") {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { onSelectionChange(toggleAll(selected, toolUids)) }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Tất cả tool ${selectedHere.size}/${tools.size}",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TriStateCheckbox(
+                            state = toToggleableState(selectionState(tools.size, selectedHere.size)),
+                            onClick = null,
+                        )
+                    }
+                }
+            }
+            visibleGroups.forEach { (group, groupTools, visible) ->
+                val groupUids = groupTools.map { it.uid }
+                val selectedInGroup = groupUids.count { it in selected }
+                item(key = "h:${group.name}") {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { onSelectionChange(toggleGroup(selected, groupUids)) }
+                            .padding(top = 8.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "${group.label.uppercase()} $selectedInGroup/${groupTools.size}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TriStateCheckbox(
+                            state = toToggleableState(selectionState(groupTools.size, selectedInGroup)),
+                            onClick = null,
+                        )
+                    }
+                }
+                items(visible, key = { tool -> "tool:${tool.uid}" }) { tool ->
+                    val info = displayInfoFor(tool)
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { onSelectionChange(toggleOne(selected, tool.uid)) }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                info.label,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                info.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Checkbox(checked = tool.uid in selected, onCheckedChange = null)
+                    }
+                }
+                // Hàng send_message luôn bật ở cuối mục AGENTS: chỉ hiển thị,
+                // không bấm được, checkbox cứng luôn tích. Không nằm trong
+                // tập chọn nên không tính vào n/m của nhóm.
+                if (group == ToolGroup.AGENTS) {
+                    item(key = "tool:send_message") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                SEND_MESSAGE_LABEL,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Checkbox(checked = true, enabled = false, onCheckedChange = null)
+                        }
+                    }
+                }
+            }
+            if (visibleGroups.isEmpty()) {
+                item(key = "empty") {
+                    Text(
+                        if (selectedOnly) "Chưa chọn tool nào." else "Không tìm thấy tool nào.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                }
+            }
+        }
+    }
+}

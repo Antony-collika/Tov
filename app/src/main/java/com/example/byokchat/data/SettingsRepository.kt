@@ -21,7 +21,48 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK("Dark") }
+enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK("Dark"), OCEAN("Ocean"), FOREST("Forest") }
+
+/**
+ * Max tool rounds của Main trong một lượt (16/11/2026): trước đây fix
+ * cứng ở ChatEngine.MAX_TOOL_ROUNDS = 12, user không chỉnh được. Giờ
+ * chỉnh được ở màn Manage tools; mặc định 12 để giữ đúng hành vi cũ.
+ * Kẹp 1–50 để lượt không chạy mãi (1) và tránh số quá lớn vô nghĩa.
+ */
+const val MAX_TOOL_ROUNDS_DEFAULT = 12
+const val MIN_TOOL_ROUNDS = 1
+const val MAX_TOOL_ROUNDS_LIMIT = 50
+
+/** Kẹp số vòng tool về 1–50; dùng cho cả lúc lưu setting lẫn lúc đọc kho cũ. */
+fun clampMaxToolRounds(rounds: Int): Int = rounds.coerceIn(MIN_TOOL_ROUNDS, MAX_TOOL_ROUNDS_LIMIT)
+
+/**
+ * Số lỗi liên tiếp tối đa của cùng một tool trong một lượt chạy
+ * (24/11/2026): mặc định 3. Kẹp 1–10 — 1 là chặn ngay sau lỗi đầu
+ * tiên, 10 là nới tay nhất.
+ */
+const val MAX_CONSECUTIVE_TOOL_ERRORS_DEFAULT = 3
+const val MIN_CONSECUTIVE_TOOL_ERRORS = 1
+const val MAX_CONSECUTIVE_TOOL_ERRORS_LIMIT = 10
+
+/** Kẹp số lỗi liên tiếp về 1–10; dùng cho cả lúc lưu setting lẫn lúc đọc kho cũ. */
+fun clampMaxConsecutiveToolErrors(errors: Int): Int =
+    errors.coerceIn(MIN_CONSECUTIVE_TOOL_ERRORS, MAX_CONSECUTIVE_TOOL_ERRORS_LIMIT)
+
+/**
+ * Thời gian tối đa một vòng tool của một agent được chạy, tính bằng phút
+ * (25/11/2026): mặc định 3. Không giới hạn trên — có những job cần chạy
+ * lâu. Chỉ kẹp dưới 1 phút. Một vòng là một lượt chạy của đúng agent đó
+ * (lượt gọi tool của Main, hoặc một lượt chạy của sub), không phải thời
+ * gian của cả turn — một turn của Main có thể chứa nhiều lượt chạy của
+ * sub, mỗi lượt có ngân sách thời gian riêng.
+ */
+const val MAX_TOOL_ROUND_TIMEOUT_DEFAULT = 3
+const val MIN_TOOL_ROUND_TIMEOUT_MINUTES = 1
+
+/** Kẹp thời gian tối đa một vòng tool về tối thiểu 1 phút, không giới hạn trên. */
+fun clampMaxToolRoundTimeoutMinutes(minutes: Int): Int =
+    minutes.coerceAtLeast(MIN_TOOL_ROUND_TIMEOUT_MINUTES)
 
 /**
  * Chuẩn hóa thư mục con cho phép ghi (Đợt E, quyết định 6): trim, '\' -> '/',
@@ -49,7 +90,7 @@ class SettingsRepository(context: Context) {
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
 
     private val _theme = MutableStateFlow(
-        runCatching { ThemeMode.valueOf(plain.getString("theme", "SYSTEM")!!) }.getOrDefault(ThemeMode.SYSTEM)
+        runCatching { ThemeMode.valueOf(plain.getString("theme", "LIGHT")!!) }.getOrDefault(ThemeMode.LIGHT)
     )
     val themeMode: StateFlow<ThemeMode> = _theme.asStateFlow()
 
@@ -81,6 +122,22 @@ class SettingsRepository(context: Context) {
 
     /** Nhà cung cấp của lựa chọn mô hình toàn cục (null nếu chưa chọn hoặc provider đã bị xóa). */
     fun currentModelProvider(): ProviderConfig? = currentModelProviderId.value?.let { provider(it) }
+
+    /**
+     * Chiều cao thật của bàn phím (px, khi mở hết cỡ), đo được trên máy
+     * này — KHÔNG đoán theo % màn hình (Duy 04/12/2026: mỗi máy một
+     * khác, bàn phím tùy biến có kích thước rất khác nhau). 0 = chưa đo
+     * được lần nào (máy mới cài). Đọc từ SharedPreferences nên còn nhớ
+     * sau khi khởi động lại app; chỉ ghi khi giá trị đổi.
+     */
+    private val _keyboardHeightPx = MutableStateFlow(plain.getInt("keyboard_height_px", 0))
+    val keyboardHeightPx: StateFlow<Int> = _keyboardHeightPx.asStateFlow()
+
+    fun setKeyboardHeightPx(px: Int) {
+        if (px <= 0 || _keyboardHeightPx.value == px) return
+        _keyboardHeightPx.value = px
+        plain.edit().putInt("keyboard_height_px", px).apply()
+    }
 
     /**
      * AI playground: danh sách URI các folder user đã chọn (handoff
@@ -140,17 +197,72 @@ class SettingsRepository(context: Context) {
     val searchProvider: StateFlow<String> = _searchProvider.asStateFlow()
 
     fun setSearchProvider(p: String) {
-        _searchProvider.value = p
-        plain.edit().putString("search_provider", p).apply()
+        ensureSecureLoaded() // không ghi đè key cũ khi chưa đọc xong
+        val old = _searchProvider.value
+        if (old != p) {
+            // Cất key của engine cũ vào ngăn của nó, rồi lấy key của engine
+            // mới ra — ô Key trên màn hình đổi theo engine đang chọn.
+            if (old in searchKeys) {
+                searchKeys[old] = _searchKey.value
+                secure.edit().putString("search_key_${old.lowercase()}", _searchKey.value).apply()
+            }
+            _searchProvider.value = p
+            plain.edit().putString("search_provider", p).apply()
+            _searchKey.value = searchKeys[p] ?: ""
+        }
     }
+
+    /**
+     * API key tìm kiếm web, MỖI ENGINE MỘT KEY (2026-11-14): Brave, Tavily
+     * và Serper là ba dịch vụ khác nhau nên không dùng chung một key được
+     * (key Tavily gửi sang Serper sẽ lỗi). DuckDuckGo không cần key.
+     * `_searchKey` / [searchApiKey] luôn là key của engine ĐANG CHỌN nên
+     * mọi chỗ đọc cũ (web_search, tóm tắt Settings) không phải đổi.
+     */
+    private val searchKeys = mutableMapOf<String, String>()
 
     private val _searchKey = MutableStateFlow("")
     val searchApiKey: StateFlow<String> = _searchKey.asStateFlow()
 
     fun setSearchApiKey(k: String) {
         ensureSecureLoaded() // không ghi đè khi chưa đọc xong
-        _searchKey.value = k
-        secure.edit().putString("search_key", k).apply()
+        val provider = _searchProvider.value
+        if (provider in searchKeys) {
+            searchKeys[provider] = k
+            secure.edit().putString("search_key_${provider.lowercase()}", k).apply()
+            _searchKey.value = k
+        }
+        // DuckDuckGo không có ngăn key: ô nhập bị ẩn nên không gọi tới đây.
+    }
+
+    /** All per-engine web search keys ("BRAVE" / "TAVILY" / "SERPER"), for backup export. */
+    fun searchKeysSnapshot(): Map<String, String> {
+        ensureSecureLoaded() // không đọc key cũ khi chưa đọc xong
+        return searchKeys.toMap()
+    }
+
+    /** Write one engine's search key directly (backup restore). Unknown engines are ignored. */
+    fun setSearchKeyForEngine(engine: String, key: String) {
+        ensureSecureLoaded() // không ghi đè khi chưa đọc xong
+        if (engine !in searchKeys) return
+        searchKeys[engine] = key
+        secure.edit().putString("search_key_${engine.lowercase()}", key).apply()
+        if (_searchProvider.value == engine) _searchKey.value = key
+    }
+
+    /**
+     * YouTube Data API v3 key (YouTube tools, 2026-11-13): nhập trong màn
+     * Web search, cùng chỗ với key tìm kiếm web — không làm màn riêng.
+     * Chỉ youtube_search / youtube_comments cần key này; tải về và phát
+     * audio dùng NewPipeExtractor nên không cần key.
+     */
+    private val _youtubeKey = MutableStateFlow("")
+    val youtubeApiKey: StateFlow<String> = _youtubeKey.asStateFlow()
+
+    fun setYoutubeApiKey(k: String) {
+        ensureSecureLoaded() // không ghi đè khi chưa đọc xong
+        _youtubeKey.value = k
+        secure.edit().putString("youtube_key", k).apply()
     }
 
     private val _onboardingDone = MutableStateFlow(plain.getBoolean("onboarding_done", false))
@@ -178,6 +290,58 @@ class SettingsRepository(context: Context) {
         plain.edit().remove("provider_migration_notice").apply()
     }
 
+    /**
+     * Đặt tên + icon tự động cho hội thoại mới (28/11/2026, làm lại
+     * 29/11/2026 theo Agora): mặc định TẮT, hiệu lực toàn app. Khi bật,
+     * một request phụ riêng (xem ChatEngine) sinh tên + icon bằng JSON
+     * từ tin user đầu tiên; hội thoại quá khứ không sinh lại. Lỗi parse
+     * / model không trả tên thì fallback về tên tạm.
+     */
+    private val _autoNameConversations = MutableStateFlow(plain.getBoolean("auto_name_conversations", false))
+    val autoNameConversations: StateFlow<Boolean> = _autoNameConversations.asStateFlow()
+
+    fun setAutoNameConversations(enabled: Boolean) {
+        _autoNameConversations.value = enabled
+        plain.edit().putBoolean("auto_name_conversations", enabled).apply()
+    }
+
+    /**
+     * Model dùng cho request phụ đặt tên (29/11/2026, Duy): cặp
+     * (providerId, model) trên cùng provider chính; null = theo model
+     * chính đang chọn (mặc định). Lưu riêng 2 key để đổi model chính
+     * không làm mất lựa chọn đặt tên đã chọn tay.
+     */
+    private val _namingModel = MutableStateFlow<Pair<String, String>?>(
+        run {
+            val pid = plain.getString("naming_model_provider", null)
+            val model = plain.getString("naming_model", null)
+            if (pid.isNullOrBlank() || model.isNullOrBlank()) null else pid to model
+        },
+    )
+    val namingModel: StateFlow<Pair<String, String>?> = _namingModel.asStateFlow()
+
+    fun setNamingModel(providerId: String?, model: String?) {
+        val value = if (providerId.isNullOrBlank() || model.isNullOrBlank()) null else providerId to model
+        _namingModel.value = value
+        plain.edit().apply {
+            if (value == null) {
+                remove("naming_model_provider")
+                remove("naming_model")
+            } else {
+                putString("naming_model_provider", value.first)
+                putString("naming_model", value.second)
+            }
+        }.apply()
+    }
+
+    /** Model thật sự dùng để đặt tên: đã chọn tay thì dùng nó, không thì model chính đang chọn. */
+    fun effectiveNamingModel(): Pair<String, String>? =
+        _namingModel.value ?: run {
+            val pid = _currentModelProviderId.value
+            val model = _currentModel.value
+            if (pid.isNullOrBlank() || model.isNullOrBlank()) null else pid to model
+        }
+
     /** Nhật ký request (Đợt B): ghi mỗi lần gọi model ra file, mặc định bật. */
     private val _requestLogEnabled = MutableStateFlow(plain.getBoolean("request_log_enabled", true))
     val requestLogEnabled: StateFlow<Boolean> = _requestLogEnabled.asStateFlow()
@@ -185,6 +349,68 @@ class SettingsRepository(context: Context) {
     fun setRequestLogEnabled(enabled: Boolean) {
         _requestLogEnabled.value = enabled
         plain.edit().putBoolean("request_log_enabled", enabled).apply()
+    }
+
+    /** Max tool rounds của Main trong một lượt — xem [MAX_TOOL_ROUNDS_DEFAULT]. */
+    private val _maxToolRounds = MutableStateFlow(
+        clampMaxToolRounds(plain.getInt("max_tool_rounds", MAX_TOOL_ROUNDS_DEFAULT)),
+    )
+    val maxToolRounds: StateFlow<Int> = _maxToolRounds.asStateFlow()
+
+    fun setMaxToolRounds(rounds: Int) {
+        val clamped = clampMaxToolRounds(rounds)
+        _maxToolRounds.value = clamped
+        plain.edit().putInt("max_tool_rounds", clamped).apply()
+    }
+
+    /** How many times the same tool may fail in a row in one run before
+     *  it is switched off for the rest of that run (24/11/2026): the
+     *  lesson from Bob polling get_completed_subagent_run 8 times in a row.
+     *  One common number for every tool, set in Manage tools next to
+     *  Max tool rounds; default 3. A new run starts counting again. */
+    private val _maxConsecutiveToolErrors = MutableStateFlow(
+        clampMaxConsecutiveToolErrors(plain.getInt("max_consecutive_tool_errors", MAX_CONSECUTIVE_TOOL_ERRORS_DEFAULT)),
+    )
+    val maxConsecutiveToolErrors: StateFlow<Int> = _maxConsecutiveToolErrors.asStateFlow()
+
+    fun setMaxConsecutiveToolErrors(errors: Int) {
+        val clamped = clampMaxConsecutiveToolErrors(errors)
+        _maxConsecutiveToolErrors.value = clamped
+        plain.edit().putInt("max_consecutive_tool_errors", clamped).apply()
+    }
+
+    /** How long one agent's tool round may run, in minutes (25/11/2026):
+     *  default 3, no upper limit. One run of one agent — Main's turn loop
+     *  or one sub-agent run — not the whole turn. Not backed up, like
+     *  Max tool rounds and Max consecutive tool errors. */
+    private val _maxToolRoundTimeoutMinutes = MutableStateFlow(
+        clampMaxToolRoundTimeoutMinutes(plain.getInt("max_tool_round_timeout_minutes", MAX_TOOL_ROUND_TIMEOUT_DEFAULT)),
+    )
+    val maxToolRoundTimeoutMinutes: StateFlow<Int> = _maxToolRoundTimeoutMinutes.asStateFlow()
+
+    fun setMaxToolRoundTimeoutMinutes(minutes: Int) {
+        val clamped = clampMaxToolRoundTimeoutMinutes(minutes)
+        _maxToolRoundTimeoutMinutes.value = clamped
+        plain.edit().putInt("max_tool_round_timeout_minutes", clamped).apply()
+    }
+
+    /**
+     * Giới hạn cửa sổ ngữ cảnh TOÀN CỤC (20/11/2026): một con số cho mọi chat
+     * và mọi provider; chat mới nào cũng lấy đúng số này. User chỉnh bằng
+     * thanh trượt ngay trong hộp «Context window»; mặc định 100k. Số này CHỈ
+     * để hiển thị trong hộp — hộp chỉ mang tính thông tin, không can thiệp
+     * vào cơ chế cắt lịch sử khi gửi (ngân sách cắt vẫn theo bảng tra theo
+     * tên model, xem ContextBuilder.budget).
+     */
+    private val _contextWindowTokens = MutableStateFlow(
+        ContextLimits.snapToStop(plain.getInt("context_window_tokens", ContextLimits.DEFAULT_GLOBAL)),
+    )
+    val contextWindowTokens: StateFlow<Int> = _contextWindowTokens.asStateFlow()
+
+    fun setContextWindowTokens(tokens: Int) {
+        val snapped = ContextLimits.snapToStop(tokens)
+        _contextWindowTokens.value = snapped
+        plain.edit().putInt("context_window_tokens", snapped).apply()
     }
 
     /** Nhật ký request (Đợt B): ghi mỗi lần gọi model ra file, mặc định bật. */
@@ -247,6 +473,24 @@ class SettingsRepository(context: Context) {
     fun setThemeMode(mode: ThemeMode) {
         _theme.value = mode
         plain.edit().putString("theme", mode.name).apply()
+    }
+
+    /**
+     * Card transparency (Ocean fix 02/12/2026, Duy D21): how opaque the
+     * Settings and Members cards are, so the theme background shows
+     * through a little as in the samples. 1.0 = solid, 0.88 = Soft
+     * (default, matches the sample), 0.72 = Clear. Clamped 0.6–1.0.
+     * Stored in plain prefs (not backed up — like the tool-round caps).
+     */
+    private val _cardTransparency = MutableStateFlow(
+        plain.getFloat("card_transparency", 0.88f).coerceIn(0.6f, 1f),
+    )
+    val cardTransparency: StateFlow<Float> = _cardTransparency.asStateFlow()
+
+    fun setCardTransparency(alpha: Float) {
+        val clamped = alpha.coerceIn(0.6f, 1f)
+        _cardTransparency.value = clamped
+        plain.edit().putFloat("card_transparency", clamped).apply()
     }
 
     fun setDefaultSystemPrompt(text: String) {
@@ -329,7 +573,23 @@ class SettingsRepository(context: Context) {
     private fun ensureSecureLoaded() {
         if (_ready.value) return
         _providers.value = migrateIncludeUsage(loadProviders())
-        _searchKey.value = secure.getString("search_key", "") ?: ""
+        // Key tìm kiếm web theo từng engine (2026-11-14): key cũ dùng chung
+        // "search_key" chuyển một lần vào ngăn của engine đang chọn (key đó
+        // nhập lúc đang dùng engine này), rồi xóa key cũ.
+        val legacyKey = secure.getString("search_key", "") ?: ""
+        for (engine in listOf("BRAVE", "TAVILY", "SERPER")) {
+            searchKeys[engine] = secure.getString("search_key_${engine.lowercase()}", "") ?: ""
+        }
+        if (legacyKey.isNotBlank() && searchKeys.values.all { it.isBlank() }) {
+            val current = _searchProvider.value
+            if (current in searchKeys) {
+                searchKeys[current] = legacyKey
+                secure.edit().putString("search_key_${current.lowercase()}", legacyKey).apply()
+            }
+        }
+        if (secure.contains("search_key")) secure.edit().remove("search_key").apply()
+        _searchKey.value = searchKeys[_searchProvider.value] ?: ""
+        _youtubeKey.value = secure.getString("youtube_key", "") ?: ""
         // Đợt bỏ provider 12/11/2026 (xem loadProviders): danh sách đã
         // migrate thì ghi đè xuống kho; lựa chọn model toàn cục / provider
         // mặc định đang trỏ tới provider Anthropic đã bỏ thì dọn, rồi báo

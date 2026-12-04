@@ -56,12 +56,13 @@ class ResponsesProvider(
         // trước khi gửi, không tự đổi sang effort khác lặng lẽ.
         request.metadata.responsesEffortProblem(request.model)?.let { throw AiException(it) }
         val body = buildBody(request)
-        val logId = log?.beginRequest(cfg.name, request.model, body, sessionId = request.sessionId, turnNo = request.turnNo) ?: -1
+        val logId = log?.beginRequest(cfg.name, request.model, body, sessionId = request.sessionId, turnNo = request.turnNo, kind = request.logKind) ?: -1
         val raw = StringBuilder()
         var usage: Usage? = null
         var httpStatus: Int? = null
         val req = Request.Builder()
             .url("$base/responses")
+            .withCustomHeaders(cfg)
             .withAuth()
             .post(body.toString().toRequestBody(Http.JSON))
             .build()
@@ -276,7 +277,7 @@ class ResponsesProvider(
     }
 
     override suspend fun listModels(): List<String> {
-        val req = Request.Builder().url("$base/models").withAuth().get().build()
+        val req = Request.Builder().url("$base/models").withCustomHeaders(cfg).withAuth().get().build()
         val root = Http.client.getJson(req).jsonObject
         return root["data"]?.jsonArray
             ?.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }

@@ -3,6 +3,7 @@ package com.example.byokchat.chat
 import com.example.byokchat.ai.AiToolCall
 import com.example.byokchat.data.ConversationEntity
 import com.example.byokchat.data.MessageEntity
+import java.io.File
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -23,6 +24,14 @@ class HistoryExporterTest {
             id = id, conversationId = "conv-abcdefgh", turnId = turnId, seq = seq,
             role = role, text = text, createdAt = 1_700_000_000_000,
         ).extra()
+
+    /** Name-resolution tests need a known agent in the store snapshot; there is no seed anymore. */
+    private fun installReviewAgent() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "tov-agents-${System.nanoTime()}")
+        dir.mkdirs()
+        val store = SubAgentStore(File(dir, "agents.json"))
+        assertTrue(store.save(SubAgentTeam(agents = listOf(testAgent()))).isSuccess)
+    }
 
     @Test
     fun rendersUserAssistantAndToolRound() {
@@ -177,5 +186,103 @@ class HistoryExporterTest {
         assertTrue(out.contains("## T2 user\n{\"id\":\"m1\"}\nSecond turn"))
         assertTrue(out.contains("## T5 user\n{\"id\":\"m3\"}\nFifth turn"))
         assertTrue(!out.contains("## T1 "))
+    }
+
+    @Test
+    fun subAgentMessageHeadingCarriesSenderName() {
+        installReviewAgent()
+        val conv = ConversationEntity("conv-abcdefgh", "Test chat", 1_700_000_000_000, 1_700_000_000_000)
+        val rows = listOf(
+            msg("m1", "t1", 1, "user", "Find something about X."),
+            msg("m2", "t1", 2, "assistant", "Hi, I'm Review.", { copy(sender = "review") }),
+            msg("m3", "t1", 3, "assistant", "Done — found 5 sources.", { copy(sender = "review") }),
+            msg("m4", "t1", 4, "assistant", "Here is the summary."),
+        )
+        val out = HistoryExporter.renderHistory(conv, rows)
+
+        assertTrue(out.contains("## T1 assistant (Review)\n{\"id\":\"m2\"}\nHi, I'm Review."))
+        assertTrue(out.contains("## T1 assistant (Review)\n{\"id\":\"m3\"}\nDone — found 5 sources."))
+        assertTrue(out.contains("## T1 assistant\n{\"id\":\"m4\"}\nHere is the summary."))
+        // Round-trip: the parser reads the sender name back.
+        val parsed = HistoryMdParser.parseMd(out)
+        assertEquals(null, parsed.messages[0].sender)
+        assertEquals("Review", parsed.messages[1].sender)
+        assertEquals("Review", parsed.messages[2].sender)
+        assertEquals(null, parsed.messages[3].sender)
+    }
+
+    @Test
+    fun lateSubMessageRendersAnchorLineAndRoundTrips() {
+        installReviewAgent()
+        val conv = ConversationEntity("conv-abcdefgh", "Test chat", 1_700_000_000_000, 1_700_000_000_000)
+        val rows = listOf(
+            msg("m1", "t1", 1, "user", "Find cheerful music."),
+            msg("m2", "t1", 2, "assistant", "Hi, I'm Monica.", { copy(sender = "review") }),
+            msg("m3", "t2", 3, "assistant", "Found three cheerful songs.", { copy(sender = "review", taskTitle = "tìm nhạc xưa") }),
+        )
+        val out = HistoryExporter.renderHistory(conv, rows)
+
+        assertTrue(out.contains("## T2 assistant (Review)\n{\"id\":\"m3\"}\n↩ tìm nhạc xưa\nFound three cheerful songs."))
+        // Round-trip: the parser reads the anchor back, and the greeting
+        // (no anchor) keeps a null taskTitle.
+        val parsed = HistoryMdParser.parseMd(out)
+        assertEquals("tìm nhạc xưa", parsed.messages[2].taskTitle)
+        assertEquals("Found three cheerful songs.", parsed.messages[2].text)
+        assertEquals(null, parsed.messages[1].taskTitle)
+    }
+
+    @Test
+    fun historyFileNames() {
+        // Fork khi regenerate (15/11/2026): nhánh 0 = tên gốc, N ≥ 1 = _(NN).
+        assertEquals("history.md", HistoryExporter.historyFileName(0))
+        assertEquals("history.meta.json", HistoryExporter.metaFileName(0))
+        assertEquals("history_(01).md", HistoryExporter.historyFileName(1))
+        assertEquals("history.meta_(01).json", HistoryExporter.metaFileName(1))
+        assertEquals("history_(12).md", HistoryExporter.historyFileName(12))
+        assertEquals("history.meta_(12).json", HistoryExporter.metaFileName(12))
+        // Nhánh âm (dữ liệu lạ) thì về tên gốc, không tạo tên file kỳ quặc.
+        assertEquals("history.md", HistoryExporter.historyFileName(-1))
+        assertEquals("history.meta.json", HistoryExporter.metaFileName(-1))
+    }
+
+    @Test
+    fun historyPathsFollowBranch() {
+        val conv = ConversationEntity("conv-abcdefgh", "Test chat", 1_700_000_000_000, 1_700_000_000_000)
+        // Chỉ kiểm tra tên file ở cuối đường dẫn (thư mục session chứa ngày
+        // theo múi giờ máy chạy test nên không hardcode cả đường dẫn).
+        assertTrue(HistoryExporter.historyPath(conv).endsWith("/history.md"))
+        assertTrue(HistoryExporter.metaPath(conv).endsWith("/history.meta.json"))
+        val forked = conv.copy(historyBranch = 1)
+        assertTrue(HistoryExporter.historyPath(forked).endsWith("/history_(01).md"))
+        assertTrue(HistoryExporter.metaPath(forked).endsWith("/history.meta_(01).json"))
+        // Cùng thư mục session, chỉ khác tên file — không parse nhầm sang
+        // thư mục khác.
+        assertEquals(
+            HistoryExporter.sessionDir(conv),
+            HistoryExporter.sessionDir(forked),
+        )
+    }
+
+    @Test
+    fun forkRendersPrefixOnly() {
+        // Mô phỏng Room sau prepareRegenerateHere cho lượt 2: lượt 1 đã xong,
+        // lượt 2 chỉ còn tin user (đáp án cũ đã xóa). File fork dựng từ Room
+        // phải chỉ chứa lượt 1 — lượt 2 chưa xong nên không có trong file;
+        // lượt mới xong sẽ append vào đó.
+        val conv = ConversationEntity("conv-abcdefgh", "Test chat", 1_700_000_000_000, 1_700_000_000_000)
+        val rows = listOf(
+            msg("m1", "t1", 1, "user", "First question", { copy(turnNo = 1) }),
+            msg("m2", "t1", 2, "assistant", "Answer one.", { copy(turnNo = 1) }),
+            msg("m3", "t2", 3, "user", "Second question", { copy(turnNo = 2) }),
+        )
+        val out = HistoryExporter.renderHistory(conv, rows)
+        assertTrue(out.contains("## T1 user\n{\"id\":\"m1\"}\nFirst question"))
+        assertTrue(out.contains("## T1 assistant\n{\"id\":\"m2\"}\nAnswer one."))
+        assertTrue(!out.contains("## T2"))
+        assertEquals(2, HistoryMdParser.parseMd(out).nextTurn)
+        val meta = HistoryMdParser.parseMeta(HistoryExporter.renderMeta(conv, rows))
+        assertTrue(meta.messages.containsKey("m1"))
+        assertTrue(meta.messages.containsKey("m2"))
+        assertTrue(!meta.messages.containsKey("m3"))
     }
 }

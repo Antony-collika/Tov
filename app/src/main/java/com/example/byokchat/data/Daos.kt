@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -12,8 +13,12 @@ interface ConversationDao {
     fun observeAll(): Flow<List<ConversationEntity>>
 
     /** Conversations that have at least one message (empty drafts are never listed). */
-    @Query("SELECT * FROM conversations WHERE id IN (SELECT DISTINCT conversationId FROM messages) ORDER BY pinned DESC, updatedAt DESC")
+    @Query("SELECT * FROM conversations WHERE id IN (SELECT DISTINCT conversationId FROM messages) ORDER BY updatedAt DESC")
     fun observeNonEmpty(): Flow<List<ConversationEntity>>
+
+    /** Archived conversations that have at least one message, newest first (Backup screen). */
+    @Query("SELECT * FROM conversations WHERE archived = 1 AND id IN (SELECT DISTINCT conversationId FROM messages) ORDER BY updatedAt DESC")
+    fun observeArchived(): Flow<List<ConversationEntity>>
 
     /** Removes conversations that never received a message. */
     @Query("DELETE FROM conversations WHERE id NOT IN (SELECT DISTINCT conversationId FROM messages)")
@@ -38,11 +43,31 @@ interface ConversationDao {
     @Query("UPDATE conversations SET title = :title WHERE id = :id")
     suspend fun rename(id: String, title: String)
 
+    /**
+     * Đặt tên + icon tự động, chỉ khi tiêu đề hiện tại vẫn đúng như lúc
+     * lượt đầu bắt đầu (CAS như Agora, 28/11/2026): user đổi tên tay trong
+     * lúc model đang trả lời thì UPDATE không khớp dòng nào, tên tay được
+     * giữ. Trả về số dòng đã đổi (0 = không ghi, 1 = đã ghi). Icon null
+     * thì giữ icon cũ (COALESCE), không xóa icon đã có.
+     */
+    @Query(
+        "UPDATE conversations SET title = :title, iconEmoji = COALESCE(:iconEmoji, iconEmoji) " +
+            "WHERE id = :id AND title = :expectedTitle"
+    )
+    suspend fun renameIfUnchanged(id: String, expectedTitle: String, title: String, iconEmoji: String?): Int
+
     @Query("UPDATE conversations SET updatedAt = :time WHERE id = :id")
     suspend fun touch(id: String, time: Long)
 
     @Query("UPDATE conversations SET pinned = :pinned WHERE id = :id")
     suspend fun setPinned(id: String, pinned: Boolean)
+
+    @Query("UPDATE conversations SET archived = :archived WHERE id = :id")
+    suspend fun setArchived(id: String, archived: Boolean)
+
+    /** Chuyển con trỏ sang nhánh history khác (fork khi regenerate). */
+    @Query("UPDATE conversations SET historyBranch = :branch WHERE id = :id")
+    suspend fun setHistoryBranch(id: String, branch: Int)
 
     @Query("DELETE FROM conversations WHERE id = :id")
     suspend fun delete(id: String)
@@ -73,6 +98,10 @@ interface MessageDao {
 
     @Query("SELECT * FROM messages WHERE role != 'tool' AND status != 'streaming'")
     suspend fun allChatMessages(): List<MessageEntity>
+
+    /** Every message row, including tool results and streaming/error rows — backup must keep them all. */
+    @Query("SELECT * FROM messages")
+    suspend fun all(): List<MessageEntity>
 
     /** Như allChatMessages nhưng chỉ của một cuộc: để tìm kiếm nạp từng cuộc một, không nạp hết vào RAM. */
     @Query("SELECT * FROM messages WHERE conversationId = :cid AND role != 'tool' AND status != 'streaming'")
@@ -165,4 +194,63 @@ interface TodoDao {
 
     @Query("DELETE FROM todos WHERE id = :id")
     suspend fun delete(id: String)
+}
+
+/** Stored sub-agent runs (context-manager phase, 17/11/2026). */
+@Dao
+interface SubRunDao {
+    /** The latest run of one agent in one turn of a conversation. */
+    @Query("SELECT * FROM sub_runs WHERE conversationId = :cid AND agent = :agent AND turnNo = :turnNo ORDER BY finishedAt DESC LIMIT 1")
+    suspend fun get(cid: String, agent: String, turnNo: Int): SubRunEntity?
+
+    /** Every stored run of one agent in a conversation, oldest first — the session conversation (17/11/2026). */
+    @Query("SELECT * FROM sub_runs WHERE conversationId = :cid AND agent = :agent ORDER BY turnNo ASC")
+    suspend fun getByAgent(cid: String, agent: String): List<SubRunEntity>
+
+    /** Every stored run in a conversation, oldest first — Main's inbox screen (20/11/2026). */
+    @Query("SELECT * FROM sub_runs WHERE conversationId = :cid ORDER BY startedAt ASC")
+    suspend fun getAll(cid: String): List<SubRunEntity>
+
+    /** Title of the latest stored run of one agent in a conversation — the wake tool reuses it as the title of the woken run (peer mode, 19/11/2026). */
+    @Query("SELECT title FROM sub_runs WHERE conversationId = :cid AND agent = :agent ORDER BY finishedAt DESC LIMIT 1")
+    suspend fun latestTitle(cid: String, agent: String): String?
+
+    @Insert
+    suspend fun insert(row: SubRunEntity)
+
+    /** Every stored run — backup dump. */
+    @Query("SELECT * FROM sub_runs")
+    suspend fun all(): List<SubRunEntity>
+
+    /** Restore: rows whose id already exists are skipped, not overwritten. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(rows: List<SubRunEntity>)
+}
+
+/** "Recently played": lịch sử phát lại theo từng cuộc trò chuyện (2026-11-14). */
+@Dao
+interface RecentlyPlayedDao {
+    @Query("SELECT * FROM recently_played WHERE conversationId = :cid ORDER BY position ASC")
+    suspend fun getAll(cid: String): List<RecentlyPlayedEntity>
+
+    /** Every row — backup dump. */
+    @Query("SELECT * FROM recently_played")
+    suspend fun all(): List<RecentlyPlayedEntity>
+
+    @Insert
+    suspend fun insertAll(rows: List<RecentlyPlayedEntity>)
+
+    /** Restore: rows whose id already exists are skipped, not overwritten. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(rows: List<RecentlyPlayedEntity>)
+
+    @Query("DELETE FROM recently_played WHERE conversationId = :cid")
+    suspend fun deleteAll(cid: String)
+
+    /** Ghi đè toàn bộ lịch sử của một cuộc (store đã cắt đúng luật 50 mục). */
+    @Transaction
+    suspend fun replaceAll(cid: String, rows: List<RecentlyPlayedEntity>) {
+        deleteAll(cid)
+        if (rows.isNotEmpty()) insertAll(rows)
+    }
 }

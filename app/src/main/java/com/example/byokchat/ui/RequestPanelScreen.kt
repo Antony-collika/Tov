@@ -1,8 +1,10 @@
 package com.example.byokchat.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,6 +50,7 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,7 +71,6 @@ import com.example.byokchat.container
 import com.example.byokchat.data.CardKind
 import com.example.byokchat.data.HistoryPolicy
 import com.example.byokchat.data.RequestCard
-import com.example.byokchat.data.ToolsSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -99,6 +101,7 @@ fun RequestPanelScreen(
     // Đợt 6: tóm tắt thẻ Metadata cần giá trị metadata + model + max tokens
     // của provider đang dùng.
     val metadata by container.settings.metadata.collectAsState()
+    val autoNameEnabled by container.settings.autoNameConversations.collectAsState()
     val model by container.settings.currentModel.collectAsState()
     val currentProvider = container.settings.currentModelProvider()
     var confirmReset by remember { mutableStateOf(false) }
@@ -119,10 +122,11 @@ fun RequestPanelScreen(
     val scope = rememberCoroutineScope()
     // Đợt fix 11/11/2026 (I1): tên hiển thị của file ngoài (URI) phải tra
     // qua nhà cung cấp nên đọc nền; chưa tra xong thì tóm tắt dùng đoạn
-    // cuối của giá trị đã lưu (fileName).
+    // cuối của giá trị đã lưu (fileName). RCP (17/11/2026): chỉ còn file
+    // của thẻ System/Free — thẻ Tools không trỏ file nữa.
     var cardFileNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     LaunchedEffect(layout) {
-        val sources = layout.cards.mapNotNull { it.file } + layout.cards.flatMap { it.toolFiles() }
+        val sources = layout.cards.mapNotNull { it.file }
         val missing = sources.filter { it !in cardFileNames }
         if (missing.isEmpty()) return@LaunchedEffect
         val resolved = withContext(Dispatchers.IO) {
@@ -144,198 +148,210 @@ fun RequestPanelScreen(
         }
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            // Top bar chỉ còn nút back + tiêu đề, như mẫu FPilot (chỉ có ⋮).
-            // Preview / Request log / Reset dời hết xuống mục Advanced ở
-            // dưới cùng. Lưu ý: Preview chỉ có khi mở panel từ một cuộc
-            // chat (onOpenInspector != null) — mở từ Settings thì không có
-            // cuộc nào để xem trước, nên nút Preview không hiện.
-            TopAppBar(
-                title = { Text("Request Control Panel") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-            )
-        },
-    ) { padding ->
-        // Giống mẫu FPilot: không còn đoạn giới thiệu dài ở đầu màn hình.
-        // Nội dung đó đã có sẵn ở màn sửa thẻ (VARS_HELP trong
-        // CardEditScreen) và ở phần giúp đỡ của thẻ Time, nên bỏ ở đây
-        // cho màn hình thoáng, thẻ là nội dung chính ngay từ đầu.
-        LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)) {
-            if (layoutError != null) {
-                item {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    ) {
-                        Text(
-                            "Layout problem: $layoutError Sending with the default layout until you fix it.",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                }
-            }
-            if (fileErrors.isNotEmpty()) {
-                item {
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    ) {
-                        Text(
-                            fileErrors.joinToString("\n"),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                }
-            }
-            items(layout.cards, key = { it.id }) { card ->
-                val index = layout.cards.indexOf(card)
-                val row: @Composable () -> Unit = {
-                    CardRow(
-                        card = card,
-                        isFirst = index == 0,
-                        isLast = index == layout.cards.lastIndex,
-                        summary = cardSummary(card, metadata, model, currentProvider) { cardFileNames[it] ?: fileName(it) },
-                        onToggle = { store.updateCard(card.id) { it.copy(enabled = !it.enabled) } },
-                        onMoveUp = { store.moveCard(card.id, up = true) },
-                        onMoveDown = { store.moveCard(card.id, up = false) },
-                        onEdit = { onEditCard(card.id) },
-                    )
-                }
-                if (card.isFixed()) {
-                    // Thẻ cố định không xóa được nên không vuốt xóa.
-                    Box(Modifier.animateItem()) { row() }
-                } else {
-                    // Đợt 8: vuốt sang trái để xóa (vuốt sang phải không làm gì).
-                    val dismissState = rememberSwipeToDismissBoxState(
-                        confirmValueChange = { value ->
-                            if (value == SwipeToDismissBoxValue.EndToStart) {
-                                deleteWithUndo(card)
-                                true
-                            } else {
-                                false
-                            }
+    SettingsBackground { hasArtBackground ->
+        Scaffold(
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                // Top bar chỉ còn nút back + tiêu đề, như mẫu FPilot (chỉ có ⋮).
+                // Preview / Request log / Reset dời hết xuống mục Advanced ở
+                // dưới cùng. Lưu ý: Preview chỉ có khi mở panel từ một cuộc
+                // chat (onOpenInspector != null) — mở từ Settings thì không có
+                // cuộc nào để xem trước, nên nút Preview không hiện.
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    title = { Text("Request Control Panel") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    },
+                )
+            },
+        ) { padding ->
+            // Giống mẫu FPilot: không còn đoạn giới thiệu dài ở đầu màn hình.
+            // Nội dung đó đã có sẵn ở màn sửa thẻ (VARS_HELP trong
+            // CardEditScreen) và ở phần giúp đỡ của thẻ Time, nên bỏ ở đây
+            // cho màn hình thoáng, thẻ là nội dung chính ngay từ đầu.
+            // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn, như
+            // màn Members — mục cuối nằm hẳn trên dải đáy, không bị nuốt.
+            LazyColumn(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(bottom = 16.dp),
+            ) {
+                if (layoutError != null) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        ) {
+                            Text(
+                                "Layout problem: $layoutError Sending with the default layout until you fix it.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp),
+                            )
                         }
-                    )
-                    SwipeToDismissBox(
-                        state = dismissState,
-                        modifier = Modifier.animateItem(),
-                        enableDismissFromStartToEnd = false,
-                        enableDismissFromEndToStart = true,
-                        backgroundContent = {
-                            if (dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
-                                Box(
-                                    Modifier.fillMaxSize().padding(vertical = 4.dp),
-                                    contentAlignment = Alignment.CenterEnd,
-                                ) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.errorContainer,
-                                        modifier = Modifier.fillMaxSize(),
+                        Spacer(Modifier.height(4.dp))
+                    }
+                }
+                if (fileErrors.isNotEmpty()) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        ) {
+                            Text(
+                                fileErrors.joinToString("\n"),
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                    }
+                }
+                items(layout.cards, key = { it.id }) { card ->
+                    val index = layout.cards.indexOf(card)
+                    val row: @Composable () -> Unit = {
+                        CardRow(
+                            card = card,
+                            isFirst = index == 0,
+                            isLast = index == layout.cards.lastIndex,
+                            summary = cardSummary(
+                                card, metadata, model, currentProvider,
+                                toolNames = container.registry.all.associate { it.uid to it.defaultName },
+                                autoNameEnabled = autoNameEnabled,
+                            ) { cardFileNames[it] ?: fileName(it) },
+                            onToggle = { store.updateCard(card.id) { it.copy(enabled = !it.enabled) } },
+                            onMoveUp = { store.moveCard(card.id, up = true) },
+                            onMoveDown = { store.moveCard(card.id, up = false) },
+                            onEdit = { onEditCard(card.id) },
+                        )
+                    }
+                    if (card.isFixed()) {
+                        // Thẻ cố định không xóa được nên không vuốt xóa.
+                        Box(Modifier.animateItem()) { row() }
+                    } else {
+                        // Đợt 8: vuốt sang trái để xóa (vuốt sang phải không làm gì).
+                        val dismissState = rememberSwipeToDismissBoxState(
+                            confirmValueChange = { value ->
+                                if (value == SwipeToDismissBoxValue.EndToStart) {
+                                    deleteWithUndo(card)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        )
+                        SwipeToDismissBox(
+                            state = dismissState,
+                            modifier = Modifier.animateItem(),
+                            enableDismissFromStartToEnd = false,
+                            enableDismissFromEndToStart = true,
+                            backgroundContent = {
+                                if (dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
+                                    Box(
+                                        Modifier.fillMaxSize().padding(vertical = 4.dp),
+                                        contentAlignment = Alignment.CenterEnd,
                                     ) {
-                                        Box(
-                                            Modifier.fillMaxSize().padding(end = 20.dp),
-                                            contentAlignment = Alignment.CenterEnd,
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.errorContainer,
+                                            modifier = Modifier.fillMaxSize(),
                                         ) {
-                                            Icon(
-                                                Icons.Default.Delete,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                            )
+                                            Box(
+                                                Modifier.fillMaxSize().padding(end = 20.dp),
+                                                contentAlignment = Alignment.CenterEnd,
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Delete,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            }
-                        },
-                    ) { row() }
-                }
-                // Ngăn cách các thẻ bằng đường kẻ mỏng, như mẫu FPilot.
-                HorizontalDivider()
-            }
-            item {
-                Spacer(Modifier.height(8.dp))
-                // "Add card" như FPilot: không phải chỉ thêm Free card.
-                // Bấm vào mở menu chọn loại thẻ — System / Time / Tools
-                // (chỉ khi chưa có) và Free card (chọn vai System/User ở màn
-                // sửa). Nhờ vậy thẻ đã xóa thêm lại được từ đây, không cần
-                // Reset toàn bộ panel.
-                Box {
-                    TextButton(onClick = { showAddMenu = true }) {
-                        Icon(Icons.Default.Add, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Add card")
+                            },
+                        ) { row() }
                     }
-                    DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
-                        if (!hasSystem) {
+                    // Ngăn cách các thẻ bằng đường kẻ mỏng, như mẫu FPilot.
+                    HorizontalDivider()
+                }
+                item {
+                    Spacer(Modifier.height(8.dp))
+                    // "Add card" như FPilot: không phải chỉ thêm Free card.
+                    // Bấm vào mở menu chọn loại thẻ — System / Time / Tools
+                    // (chỉ khi chưa có) và Free card (chọn vai System/User ở màn
+                    // sửa). Nhờ vậy thẻ đã xóa thêm lại được từ đây, không cần
+                    // Reset toàn bộ panel.
+                    Box {
+                        TextButton(onClick = { showAddMenu = true }) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Add card")
+                        }
+                        DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }) {
+                            if (!hasSystem) {
+                                DropdownMenuItem(
+                                    text = { Text("System card") },
+                                    onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.SYSTEM)) },
+                                )
+                            }
+                            if (!hasTime) {
+                                DropdownMenuItem(
+                                    text = { Text("Time card") },
+                                    onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.TIME)) },
+                                )
+                            }
+                            if (!hasTools) {
+                                DropdownMenuItem(
+                                    text = { Text("Tools card") },
+                                    onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.TOOLS)) },
+                                )
+                            }
                             DropdownMenuItem(
-                                text = { Text("System card") },
-                                onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.SYSTEM)) },
+                                text = { Text("Free card (you choose the role)") },
+                                onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.FREE)) },
                             )
                         }
-                        if (!hasTime) {
-                            DropdownMenuItem(
-                                text = { Text("Time card") },
-                                onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.TIME)) },
-                            )
-                        }
-                        if (!hasTools) {
-                            DropdownMenuItem(
-                                text = { Text("Tools card") },
-                                onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.TOOLS)) },
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Free card (you choose the role)") },
-                            onClick = { showAddMenu = false; onEditCard(store.addCard(CardKind.FREE)) },
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    // Mục Advanced ở dưới cùng, mặc định thu gọn.
+                    HorizontalDivider()
+                    Row(
+                        Modifier.fillMaxWidth().clickable { advancedExpanded = !advancedExpanded }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Advanced",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            if (advancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (advancedExpanded) "Collapse advanced" else "Expand advanced",
                         )
                     }
-                }
-                Spacer(Modifier.height(8.dp))
-                // Mục Advanced ở dưới cùng, mặc định thu gọn.
-                HorizontalDivider()
-                Row(
-                    Modifier.fillMaxWidth().clickable { advancedExpanded = !advancedExpanded }
-                        .padding(vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "Advanced",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(
-                        if (advancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (advancedExpanded) "Collapse advanced" else "Expand advanced",
-                    )
-                }
-                if (advancedExpanded) {
-                    if (onOpenInspector != null) {
-                        AdvancedRow(label = "Preview", onClick = onOpenInspector)
+                    if (advancedExpanded) {
+                        if (onOpenInspector != null) {
+                            AdvancedRow(label = "Preview", onClick = onOpenInspector)
+                        }
+                        if (onOpenRequestLog != null) {
+                            AdvancedRow(label = "Log", onClick = onOpenRequestLog)
+                        }
+                        AdvancedRow(label = "Reset", onClick = { confirmReset = true })
                     }
-                    if (onOpenRequestLog != null) {
-                        AdvancedRow(label = "Log", onClick = onOpenRequestLog)
-                    }
-                    AdvancedRow(label = "Reset", onClick = { confirmReset = true })
                 }
-                Spacer(Modifier.height(24.dp))
             }
         }
-    }
 
-    if (confirmReset) {
-        ConfirmDialog(
-            title = "Reset the request panel?",
-            message = "The card list returns to the default (Metadata, System, Time, Tools, History, Last turn). Your system prompt text is kept.",
-            confirmLabel = "Reset",
-            onConfirm = { confirmReset = false; store.reset() },
-            onDismiss = { confirmReset = false },
-        )
+        if (confirmReset) {
+            ConfirmDialog(
+                title = "Reset the request panel?",
+                message = "The card list returns to the default (Metadata, System, Time, Tools, History, Last turn). Your system prompt text is kept.",
+                confirmLabel = "Reset",
+                onConfirm = { confirmReset = false; store.reset() },
+                onDismiss = { confirmReset = false },
+            )
+    }
     }
 }
 
@@ -356,12 +372,17 @@ private fun cardSummary(
     metadata: com.example.byokchat.ai.MetadataParams,
     model: String?,
     provider: com.example.byokchat.data.ProviderConfig?,
+    /** Tên hiển thị của tool theo uid — để tóm tắt thẻ Tools (RCP, 17/11/2026). */
+    toolNames: Map<String, String> = emptyMap(),
+    /** Đặt tên + icon tự động có đang bật không (28/11/2026) — chỉ hiện trong tóm tắt thẻ Metadata. */
+    autoNameEnabled: Boolean = false,
     /** Tên hiển thị của file thẻ trỏ tới — mặc định lấy đoạn cuối của giá trị đã lưu; màn hình truyền bản đã tra tên thật của file ngoài (I1). */
     fileDisplayName: (String) -> String = ::fileName,
 ): String = when (card.kind) {
     CardKind.METADATA -> {
         // vd "gpt-4o · effort medium · max 8192".
-        metadata.summary(model.orEmpty(), provider?.maxOutputTokens ?: 8192, provider?.type)
+        metadata.summary(model.orEmpty(), provider?.maxOutputTokens ?: 8192, provider?.type) +
+            if (autoNameEnabled) " · auto-name on" else ""
     }
     CardKind.SYSTEM -> card.file?.let { "File: ${fileDisplayName(it)}" }
         ?: card.text.lineSequence().firstOrNull()?.take(80)?.ifBlank { "(no system prompt)" }
@@ -387,16 +408,19 @@ private fun cardSummary(
         if (extras.isEmpty()) base else base + " · " + extras.joinToString(" · ")
     }
     CardKind.LAST_TURN -> "Your latest message and the tool round in progress. Always sent."
-    CardKind.TOOLS -> when (card.toolsSource) {
-        ToolsSource.TEXT -> {
-            val first = card.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(80)
-            if (first.isNullOrBlank()) "Text input (empty — no tools)."
-            else "Text input: $first"
-        }
-        ToolsSource.FILE -> {
-            val files = card.toolFiles()
-            if (files.isEmpty()) "No file selected — the send will be blocked. Tap Edit to choose tools.md files."
-            else "Tools from: " + files.joinToString(", ") { fileDisplayName(it) }
+    // RCP (17/11/2026): thẻ Tools chỉ chọn trong app (selectedToolUids).
+    // Chưa có lựa chọn đã lưu (null) thì mặc định chọn hết — panel hiện
+    // "All"; đã lưu rỗng thì 0 tools — panel hiện "No tools" (sửa
+    // 17/11/2026: rỗng đã lưu khác với chưa lưu).
+    CardKind.TOOLS -> when {
+        card.selectedToolUids == null ->
+            "All ${toolNames.size} tools — tap Edit to choose fewer."
+        card.selectedToolUids.isEmpty() ->
+            "No tools — nothing is offered to the model."
+        else -> {
+            val names = card.selectedToolUids.map { toolNames[it] ?: it }
+            val noun = if (names.size == 1) "tool" else "tools"
+            "${names.size} $noun: ${names.joinToString(", ")}"
         }
     }
 }
