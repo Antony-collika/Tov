@@ -1,13 +1,19 @@
 package com.example.byokchat.ui
 
+import android.os.Build
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateBottomPadding
+import androidx.compose.foundation.layout.calculateTopPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -17,6 +23,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.R
@@ -44,33 +51,41 @@ internal data class WelcomeTopArt(
 
 /** The movable top art for a theme, or null when the theme has none. */
 internal fun welcomeTopArtFor(theme: ThemeMode): WelcomeTopArt? = when (theme) {
-    ThemeMode.OCEAN -> WelcomeTopArt(R.drawable.welcome_ocean_top, artBottom = 391f)
-    ThemeMode.FOREST -> WelcomeTopArt(R.drawable.welcome_forest_top, artBottom = 383f)
+    ThemeMode.OCEAN -> WelcomeTopArt(R.drawable.welcome_ocean_top, artBottom = 369f)
+    ThemeMode.FOREST -> WelcomeTopArt(R.drawable.welcome_forest_top, artBottom = 361f)
     else -> null
 }
 
 /**
  * Drawable-space bottom edge of the top art in the approved welcome
- * design (the Forest art bottom, 383/800 of the viewport — the level the
+ * design (the Forest art bottom, 361/800 of the viewport — the level the
  * greeting text is pushed up to). Themes with no top art yet (Light,
  * Dark, Ember) measure their push distance against this reference level,
  * so their text ends at the same height a themed block would.
+ *
+ * (Was 383 until 04/12/2026: the top-art content was shifted up 22 in
+ * the XML so the baked greeting rests at its old screen height now that
+ * the background covers the full window height — see [fullWindowHeightDp].)
  */
-internal const val WELCOME_TOP_ART_BOTTOM_REFERENCE = 383f
+internal const val WELCOME_TOP_ART_BOTTOM_REFERENCE = 361f
 
 /**
  * Drawable-space bottom edge of the baked "Hi, Welcome" greeting
  * (Duy 03/12/2026: the greeting is drawn INTO the top art, one block
  * with the scene — no separate Text to sync). The greeting is Roboto
  * Regular 28sp outlines (headlineMedium), centred at x=200, baseline
- * at drawable y=443, so its visible glyphs end at y=445/800 — verified
+ * at drawable y=421, so its visible glyphs end at y=423/800 — verified
  * against the device frames (rendered greeting centroid within 1px of
  * the old Text, exact theme colour). The same value serves both art
  * themes: the text is placed identically in welcome_ocean_top.xml and
  * welcome_forest_top.xml. D is this minus the art bottom, both mapped
  * through the same Crop geometry (see [topArtBottomPxFor]).
+ *
+ * (Was 445 until 04/12/2026: the top-art content was shifted up 22 in
+ * the XML so the greeting rests at its old screen height now that the
+ * background covers the full window height — see [fullWindowHeightDp].)
  */
-internal const val WELCOME_GREETING_BOTTOM_DRAWABLE = 445f
+internal const val WELCOME_GREETING_BOTTOM_DRAWABLE = 423f
 
 /**
  * Bottom edge (window px) of top art with the given drawable-space
@@ -86,16 +101,42 @@ internal fun topArtBottomPxFor(artBottomDrawable: Float, screenWidthPx: Float, s
 }
 
 /**
+ * Full (keyboard-closed) window height, including the area under the
+ * system bars. `Configuration.screenHeightDp` excludes the system bars
+ * on Android < 15, so a background sized from it alone ends short of
+ * the window bottom and leaves a pale gap (Duy 04/12/2026: the chat's
+ * white area at the bottom — the Box went from fillMaxSize to
+ * height(screenHeightDp) in 60191c7). On Android 15+ (apps targeting
+ * API 35) the Configuration already includes the bars, so nothing is
+ * added there. The value never changes with the keyboard (the IME
+ * insets are not system bars), so the background never rescales when
+ * the keyboard opens or closes.
+ */
+@Composable
+internal fun fullWindowHeightDp(): Dp {
+    val config = LocalConfiguration.current
+    return if (Build.VERSION.SDK_INT >= 35) {
+        config.screenHeightDp.dp
+    } else {
+        val bars = WindowInsets.systemBars.asPaddingValues()
+        config.screenHeightDp.dp +
+            bars.calculateTopPadding() +
+            bars.calculateBottomPadding()
+    }
+}
+
+/**
  * Ocean theme background art for the chat screen (spec §4, D15, D16,
  * D29). ONE background, drawn once behind the whole Scaffold, so it
  * shows behind the top bar and the input bar too.
  *
  * The background keeps the FULL (keyboard-closed) window height even
- * when the IME shrinks the window (adjustResize): screenHeightDp never
- * changes with the keyboard, so the hills / gradient never rescale or
- * move when the keyboard opens or closes. Only the top art moves, by
- * [welcomeOffset] (Duy 03/12/2026, Claude-style: the top art + the
- * "Hi, Welcome" text form one block that slides up with the keyboard).
+ * when the IME shrinks the window (adjustResize): [fullWindowHeightDp]
+ * never changes with the keyboard, so the hills / gradient never
+ * rescale or move when the keyboard opens or closes. Only the top art
+ * moves, by [welcomeOffset] (Duy 03/12/2026, Claude-style: the top art
+ * + the "Hi, Welcome" text form one block that slides up with the
+ * keyboard).
  *
  * Split (Duy 03/12/2026): the top illustration lives in its own
  * drawable now (welcome_*_top.xml, same 400x800 viewport), drawn as a
@@ -131,8 +172,10 @@ fun ChatBackground(
     /** Upward push (px, negative = up) of the top art, following the keyboard. */
     welcomeOffset: IntOffset = IntOffset.Zero,
 ) {
-    // Stable full-window height (see the doc above): never shrinks with the IME.
-    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    // Stable full-window height (see [fullWindowHeightDp]): never shrinks
+    // with the IME, and covers the area under the system bars so no pale
+    // gap shows at the bottom.
+    val screenHeight = fullWindowHeightDp()
     // Theme -> asset mapping (the ONLY place theme names appear in this
     // composable; the drawing below is shared by all themes). A theme's
     // chat background (behind messages) and its welcome background + top

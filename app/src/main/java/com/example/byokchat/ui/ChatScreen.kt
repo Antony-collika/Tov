@@ -198,7 +198,10 @@ fun ChatScreen(
     // the keyboard's actual position, so a mid-cancelled animation
     // self-corrects (the block slides back with the keyboard).
     val density = LocalDensity.current
-    val screenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }.roundToInt()
+    // Full window height (see fullWindowHeightDp in ChatBackground.kt):
+    // includes the area under the system bars, so the background and the
+    // push geometry cover the whole window with no pale gap at the bottom.
+    val screenHeightPx = with(density) { fullWindowHeightDp().toPx() }.roundToInt()
     val screenWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }.roundToInt()
     // Stable greeting geometry, captured from the Scaffold's rest padding
     // (see the Scaffold lambda): the top padding and the greeting-area
@@ -683,7 +686,7 @@ fun ChatScreen(
         // pixel-identical to before. The top padding never changes with
         // the keyboard. The block then slides UP from there by
         // welcomeOffset (see above) when the keyboard opens.
-        val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+        val screenHeight = fullWindowHeightDp()
         val imeHeightDp = with(density) { imeBottomPx.toDp() }
         val restBottomPadding = (padding.calculateBottomPadding() - imeHeightDp).coerceAtLeast(0.dp)
         val greetingAreaHeight = screenHeight - padding.calculateTopPadding() - restBottomPadding
