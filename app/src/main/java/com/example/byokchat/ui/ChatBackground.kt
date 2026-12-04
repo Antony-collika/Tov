@@ -1,10 +1,15 @@
 package com.example.byokchat.ui
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Build
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +19,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
@@ -22,14 +28,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.byokchat.R
 import com.example.byokchat.container
 import com.example.byokchat.data.ThemeMode
@@ -197,6 +204,111 @@ internal fun rememberWelcomeOffset(
 }
 
 /**
+ * Draws a vector background through a cached software bitmap (Duy
+ * 05/12/2026: Ember's band_ember, 41 gradients, and welcome_ember_top,
+ * 52 gradients, re-rasterise all their gradient shaders on every screen
+ * switch, so switching screens lags; Ocean/Forest have 0-2 gradients
+ * and are fine — but the same caching helps them too, so every
+ * background site uses this helper).
+ *
+ * Android's guidance for drawing that hardware acceleration does not
+ * handle well (developer.android.com/topic/performance/hardware-accel):
+ * render the affected drawing once into an off-screen software Bitmap
+ * and draw the result; the rest of the UI keeps the hardware path. The
+ * vector files stay small and unchanged; only the heavy rasterising
+ * happens once, here, at the exact displayed size.
+ *
+ * The bitmap is rendered at the exact displayed pixel size (measured
+ * via BoxWithConstraints), with the same ContentScale.Crop geometry the
+ * plain Image used, so the result lands exactly where the vector did.
+ * It is re-rendered only when the drawable or the size changes, and
+ * released when the screen leaves composition.
+ */
+@Composable
+internal fun CachedVectorImage(
+    @DrawableRes drawableRes: Int,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    /**
+     * True when the drawable is fully opaque — all four backgrounds
+     * (the band, the chat waves, the welcome bottom, the members
+     * scene). Verified by rendering every one: all pixels alpha 255,
+     * except band_ember's 1px rasteriser edge columns at 249+, which
+     * are invisible once composited. Opaque bitmaps use RGB_565: half
+     * the memory (~5MB at 1080x2400 instead of ~10MB). The top art is
+     * transparent outside the scene, so it uses ARGB_8888 — pass
+     * false there.
+     */
+    opaque: Boolean = true,
+) {
+    val context = LocalContext.current
+    BoxWithConstraints(modifier) {
+        val density = LocalDensity.current
+        val widthPx = with(density) { maxWidth.toPx() }.roundToInt()
+        val heightPx = with(density) { maxHeight.toPx() }.roundToInt()
+        val bitmap = remember(drawableRes, widthPx, heightPx) {
+            if (widthPx > 0 && heightPx > 0) {
+                renderVectorBitmap(context, drawableRes, widthPx, heightPx, opaque)
+            } else {
+                null
+            }
+        }
+        DisposableEffect(bitmap) {
+            onDispose { bitmap?.recycle() }
+        }
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = contentDescription,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        }
+    }
+}
+
+/**
+ * Renders [drawableRes] once into a software bitmap of exactly
+ * [widthPx] x [heightPx], reproducing ContentScale.Crop: the vector is
+ * scaled by max(width / intrinsicWidth, height / intrinsicHeight) and
+ * centred, so it covers the bitmap exactly as the plain Image did. A
+ * plain Canvas on a Bitmap is software rendering — the gradient
+ * shaders are evaluated once here, never per frame. Loaded with
+ * ContextCompat so no appcompat dependency is needed (minSdk 26
+ * already supports vectors through it).
+ */
+private fun renderVectorBitmap(
+    context: Context,
+    @DrawableRes drawableRes: Int,
+    widthPx: Int,
+    heightPx: Int,
+    opaque: Boolean,
+): Bitmap {
+    val drawable = ContextCompat.getDrawable(context, drawableRes)
+        ?: error("Drawable not found: $drawableRes")
+    val config = if (opaque) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+    val bitmap = Bitmap.createBitmap(widthPx, heightPx, config)
+    val canvas = Canvas(bitmap)
+    val intrinsicWidth = drawable.intrinsicWidth
+    val intrinsicHeight = drawable.intrinsicHeight
+    if (intrinsicWidth > 0 && intrinsicHeight > 0) {
+        val scale = max(widthPx / intrinsicWidth.toFloat(), heightPx / intrinsicHeight.toFloat())
+        val drawWidth = (intrinsicWidth * scale).roundToInt()
+        val drawHeight = (intrinsicHeight * scale).roundToInt()
+        drawable.setBounds(
+            (widthPx - drawWidth) / 2,
+            (heightPx - drawHeight) / 2,
+            (widthPx + drawWidth) / 2,
+            (heightPx + drawHeight) / 2,
+        )
+    } else {
+        drawable.setBounds(0, 0, widthPx, heightPx)
+    }
+    drawable.draw(canvas)
+    return bitmap
+}
+
+/**
  * Ocean theme background art for the chat screen (spec §4, D15, D16,
  * D29). ONE background, drawn once behind the whole Scaffold, so it
  * shows behind the top bar and the input bar too.
@@ -275,11 +387,10 @@ fun ChatBackground(
     if (chatBackgroundRes == null && welcomeBackgroundRes == null && topArt == null) return
     Box(modifier.fillMaxWidth().height(screenHeight)) {
         if (chatBackgroundRes != null) {
-            Image(
-                painter = painterResource(chatBackgroundRes),
+            CachedVectorImage(
+                drawableRes = chatBackgroundRes,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
             )
         }
         Crossfade(
@@ -290,23 +401,23 @@ fun ChatBackground(
             if (empty) {
                 Box(Modifier.fillMaxSize()) {
                     if (welcomeBackgroundRes != null) {
-                        Image(
-                            painter = painterResource(welcomeBackgroundRes),
+                        CachedVectorImage(
+                            drawableRes = welcomeBackgroundRes,
                             contentDescription = null,
                             modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop,
                         )
                     }
                     if (topArt != null) {
-                        Image(
-                            painter = painterResource(topArt.drawableRes),
+                        CachedVectorImage(
+                            drawableRes = topArt.drawableRes,
                             // The greeting is baked into this art (one
                             // block with the scene), so the art's
                             // description announces it to screen readers.
                             contentDescription = "Hi, Welcome",
                             modifier = Modifier.fillMaxSize()
                                 .offset { welcomeOffsetState?.value ?: IntOffset.Zero },
-                            contentScale = ContentScale.Crop,
+                            // Transparent outside the scene: keep alpha.
+                            opaque = false,
                         )
                     }
                 }
@@ -341,11 +452,10 @@ fun SettingsBackground(content: @Composable (hasArtBackground: Boolean) -> Unit)
     }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (backgroundRes != null) {
-            Image(
-                painter = painterResource(backgroundRes),
+            CachedVectorImage(
+                drawableRes = backgroundRes,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
             )
         }
         content(backgroundRes != null)
