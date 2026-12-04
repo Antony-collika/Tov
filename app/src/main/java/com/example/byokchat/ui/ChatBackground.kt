@@ -230,7 +230,8 @@ internal fun rememberWelcomeOffset(
  * background stays.
  *
  * Forest (Duy 03/12/2026): the Welcome scene (`welcome_forest`) plus
- * the static chat art (`chat_forest`, approved mockup v8) — when the
+ * the static chat art (`chat_forest`, new background_theme_forest art,
+ * Duy 04/12/2026) — when the
  * chat has messages the scene fades out through the same Crossfade
  * and the chat art stays behind the messages.
  */
@@ -255,7 +256,7 @@ fun ChatBackground(
     // composable; the drawing below is shared by all themes). A theme's
     // chat background (behind messages) and its welcome background + top
     // art (while empty) are independent. Forest has both now (Duy
-    // 03/12/2026, approved mockups: chat v8 swoosh waves, members v5);
+    // 03/12/2026, approved mockups: members v5);
     // Light/Dark/Ember have neither yet.
     val chatBackgroundRes = when (theme) {
         ThemeMode.OCEAN -> R.drawable.chat_ocean
