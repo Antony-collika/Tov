@@ -81,7 +81,7 @@ fun MainConversationScreen(
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         ChatBackground(theme, isEmpty = loaded && items.isEmpty())
         Scaffold(
-            containerColor = if (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST) Color.Transparent else MaterialTheme.colorScheme.surface,
+            containerColor = if (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST || theme == ThemeMode.EMBER) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),

@@ -43,12 +43,12 @@ import kotlin.math.roundToInt
 // that slides up with the keyboard (Duy 03/12/2026, Claude-style). The
 // push-up logic never names a theme: it only asks whether the current
 // theme has top art (via [welcomeTopArtFor]) and where that art's bottom
-// edge is. A theme with no top art (Light, Dark, Ember — Ember has no
-// welcome art yet) has no entry here, so its block is just the greeting
-// text, pushed up by the same rule against the reference level below.
-// Pattern for a future theme (Ember): split its welcome drawable the
-// same way (top art into welcome_<theme>_top.xml, 400x800 viewport,
-// background stays in welcome_<theme>.xml) and add one line here.
+// edge is. A theme with no top art (Light, Dark) has no entry here, so
+// its block is just the greeting text, pushed up by the same rule
+// against the reference level below.
+// Pattern for a future theme: split its welcome drawable the same way
+// (top art into welcome_<theme>_top.xml, 400x800 viewport, background
+// stays in welcome_<theme>.xml) and add one line here.
 internal data class WelcomeTopArt(
     /** Drawable resource of the movable top art (welcome_<theme>_top.xml). */
     val drawableRes: Int,
@@ -60,6 +60,7 @@ internal data class WelcomeTopArt(
 internal fun welcomeTopArtFor(theme: ThemeMode): WelcomeTopArt? = when (theme) {
     ThemeMode.OCEAN -> WelcomeTopArt(R.drawable.welcome_ocean_top, artBottom = 369f)
     ThemeMode.FOREST -> WelcomeTopArt(R.drawable.welcome_forest_top, artBottom = 361f)
+    ThemeMode.EMBER -> WelcomeTopArt(R.drawable.welcome_ember_top, artBottom = 369f)
     else -> null
 }
 
@@ -67,7 +68,7 @@ internal fun welcomeTopArtFor(theme: ThemeMode): WelcomeTopArt? = when (theme) {
  * Drawable-space bottom edge of the top art in the approved welcome
  * design (the Forest art bottom, 361/800 of the viewport — the level the
  * greeting text is pushed up to). Themes with no top art yet (Light,
- * Dark, Ember) measure their push distance against this reference level,
+ * Dark) measure their push distance against this reference level,
  * so their text ends at the same height a themed block would.
  *
  * (Was 383 until 04/12/2026: the top-art content was shifted up 22 in
@@ -220,7 +221,7 @@ internal fun rememberWelcomeOffset(
  * being empty, in sync with the greeting fading out (see ChatScreen's
  * AnimatedVisibility). The drawing is shared by all themes (see
  * [welcomeTopArtFor]): a theme with no top art simply has no movable
- * layer, and a future theme (Ember) only needs its two drawables + one
+ * layer, and a future theme only needs its two drawables + one
  * line in the lookup — no change to the push logic.
  *
  * `isEmpty` must already mean "truly empty" (messages loaded AND the
@@ -255,17 +256,19 @@ fun ChatBackground(
     // Theme -> asset mapping (the ONLY place theme names appear in this
     // composable; the drawing below is shared by all themes). A theme's
     // chat background (behind messages) and its welcome background + top
-    // art (while empty) are independent. Forest has both now (Duy
-    // 03/12/2026, approved mockups: members v5);
-    // Light/Dark/Ember have neither yet.
+    // art (while empty) are independent. Ocean, Forest and Ember have
+    // all three now (Duy 04/12/2026, approved mockups);
+    // Light/Dark have neither yet.
     val chatBackgroundRes = when (theme) {
         ThemeMode.OCEAN -> R.drawable.chat_ocean
         ThemeMode.FOREST -> R.drawable.chat_forest
+        ThemeMode.EMBER -> R.drawable.chat_ember
         else -> null
     }
     val welcomeBackgroundRes = when (theme) {
         ThemeMode.OCEAN -> R.drawable.welcome_ocean
         ThemeMode.FOREST -> R.drawable.welcome_forest
+        ThemeMode.EMBER -> R.drawable.welcome_ember
         else -> null
     }
     val topArt = welcomeTopArtFor(theme)
@@ -333,6 +336,7 @@ fun SettingsBackground(content: @Composable (hasArtBackground: Boolean) -> Unit)
     val backgroundRes = when (theme) {
         ThemeMode.OCEAN -> R.drawable.band_ocean
         ThemeMode.FOREST -> R.drawable.band_forest
+        ThemeMode.EMBER -> R.drawable.band_ember
         else -> null
     }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {

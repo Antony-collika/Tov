@@ -123,18 +123,20 @@ fun MembersScreen(
     val visibleMembers = if (selectedTab == MemberTab.Available) availableMembers else workingMembers
     val anyWorking = workingMembers.isNotEmpty()
 
-    // Ocean (02/12/2026, Duy) + Forest (03/12/2026, Duy): Members gets
-    // a background too — the full-screen scene behind the whole screen,
-    // top bar included. Both scenes are dark at the top, so the header
-    // text/icons use the inverseOnSurface token (light) when a scene is
-    // drawn; everywhere else the header stays exactly as before.
+    // Ocean (02/12/2026, Duy) + Forest (03/12/2026, Duy) + Ember
+    // (04/12/2026, Duy): Members gets a background too — the
+    // full-screen scene behind the whole screen, top bar included.
+    // All three scenes are dark at the top, so the header text/icons
+    // use the inverseOnSurface token (light) when a scene is drawn;
+    // everywhere else the header stays exactly as before.
     // Renamed 03/12/2026 (was isOcean): Ocean and Forest both draw art
     // here, same as SettingsBackground and the input bar.
     val theme by container.settings.themeMode.collectAsState()
-    val hasArtBackground = theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST
+    val hasArtBackground = theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST || theme == ThemeMode.EMBER
     val membersBackgroundRes = when (theme) {
         ThemeMode.OCEAN -> R.drawable.bg_ocean_members
         ThemeMode.FOREST -> R.drawable.bg_forest_members
+        ThemeMode.EMBER -> R.drawable.bg_ember_members
         else -> null
     }
 

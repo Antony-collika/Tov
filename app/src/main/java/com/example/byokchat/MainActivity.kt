@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
             // App-owned themes (Duy 29/11/2026): the app's colours never
             // follow the Android system mode. A stored SYSTEM choice is
             // treated as Light — the theme is chosen in-app (Light/Dark/
-            // Ocean). Only Dark gets the dark system bars.
+            // Ocean/Forest/Ember). Only Dark gets the dark system bars.
             val dark = mode == ThemeMode.DARK
             DisposableEffect(dark) {
                 val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT)

@@ -64,6 +64,19 @@ val TovForestExtraColors = TovExtraColors(
     settingsBadgeText = Color(0xFF28513E),
 )
 
+val TovEmberExtraColors = TovExtraColors(
+    // Ember (Duy 04/12/2026): bubble gradient from light peach to the
+    // theme cream, following Ocean's saturated-start pattern; input box
+    // a pale peach tint; badge = primaryContainer + primary, as in
+    // Ocean/Forest. (Jolly's picks from the Welcome palette, same
+    // status as Forest's unapproved bubble/input colours.)
+    userBubbleStart = Color(0xFFFFB17B),
+    userBubbleEnd = Color(0xFFFFE7CF),
+    chatInputBackground = Color(0xFFFFF3E2),
+    settingsBadgeBackground = Color(0xFFFFDCC3),
+    settingsBadgeText = Color(0xFF8F2D22),
+)
+
 val LocalTovExtraColors = staticCompositionLocalOf { TovLightExtraColors }
 
 /** The current theme's extra colours. */

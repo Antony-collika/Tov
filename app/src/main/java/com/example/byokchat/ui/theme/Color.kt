@@ -143,6 +143,58 @@ val TovForestColorScheme = lightColorScheme(
 )
 
 /**
+ * Ember theme ("Warm & Energetic", Duy 01/12/2026): the red theme.
+ * Built the same way as Ocean/Forest (light scheme, tinted neutrals,
+ * one dominant colour used selectively — principles A–D, 01/12/2026).
+ * Page #FFE7CF (the cream from the Welcome fire art), white surfaces,
+ * near-black text like Light. Polychromatic, not monochrome (Duy
+ * 01/12/2026): deep terracotta-brown primary #8F2D22 with dusty-blue
+ * secondary and warm-amber tertiary, plus the flame oranges in the art.
+ * Primary is the DARKEST Ember tone, browned (#D93420 mixed 40% toward
+ * #1F2225) so it stays visibly distinct from Error #EF4444 (principle
+ * C — Ember is easy to confuse with Error). Semantic colours stay the
+ * same across themes (principle C): error #EF4444 as in Ocean/Forest.
+ * Secondary #647687 is the dusty blue darkened from #7A8BA0 so white
+ * on it passes WCAG AA (4.68:1; #7A8BA0 was 3.48:1).
+ * Only the Welcome background art exists so far (welcome_ember, Duy
+ * 04/12/2026); a chat with messages is the plain scheme background.
+ */
+val TovEmberColorScheme = lightColorScheme(
+    primary = Color(0xFF8F2D22),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFFFDCC3),
+    onPrimaryContainer = Color(0xFF5C1F16),
+    secondary = Color(0xFF647687),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFE2E8EE),
+    onSecondaryContainer = Color(0xFF33404F),
+    tertiary = Color(0xFFC08A3E),
+    onTertiary = Color(0xFF2E2110),
+    tertiaryContainer = Color(0xFFF7E8C8),
+    onTertiaryContainer = Color(0xFF4A3410),
+    background = Color(0xFFFFE7CF),
+    onBackground = Color(0xFF1F2225),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF1F2225),
+    surfaceVariant = Color(0xFFFBEEDF),
+    onSurfaceVariant = Color(0xFF7A6A5E),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFFFFBF5),
+    surfaceContainer = Color(0xFFFFF7EC),
+    surfaceContainerHigh = Color(0xFFFBEEDC),
+    surfaceContainerHighest = Color(0xFFF5E3CE),
+    outline = Color(0xFFE5CDB8),
+    outlineVariant = Color(0xFFF2E3D2),
+    error = Color(0xFFEF4444),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFDECEA),
+    onErrorContainer = Color(0xFF7A1F1A),
+    inverseSurface = Color(0xFF8F2D22),
+    inverseOnSurface = Color(0xFFFFE7CF),
+    inversePrimary = Color(0xFFFFB17B),
+)
+
+/**
  * Ocean theme ("Calm & Trustworthy", Duy 01–02/12/2026): the blue theme.
  * Sampled from the reference images (medium confidence, ±3 — spec §2.3).
  * Light scheme: pale blue-white page, white surfaces, navy text, blue

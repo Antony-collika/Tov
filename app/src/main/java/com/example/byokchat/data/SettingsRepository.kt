@@ -21,7 +21,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK("Dark"), OCEAN("Ocean"), FOREST("Forest") }
+enum class ThemeMode(val label: String) { SYSTEM("System"), LIGHT("Light"), DARK("Dark"), OCEAN("Ocean"), FOREST("Forest"), EMBER("Ember") }
 
 /**
  * Max tool rounds của Main trong một lượt (16/11/2026): trước đây fix
