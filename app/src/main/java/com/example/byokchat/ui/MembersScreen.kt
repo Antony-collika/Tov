@@ -123,37 +123,44 @@ fun MembersScreen(
     val visibleMembers = if (selectedTab == MemberTab.Available) availableMembers else workingMembers
     val anyWorking = workingMembers.isNotEmpty()
 
-    // Ocean (02/12/2026, Duy): Members gets a background too — the
-    // full-screen scene behind the whole screen, top bar included.
-    // The scene's top is dark navy, so the header text/icons use the
-    // inverseOnSurface token (light) in Ocean mode; everywhere else
-    // the header stays exactly as before.
+    // Ocean (02/12/2026, Duy) + Forest (03/12/2026, Duy): Members gets
+    // a background too — the full-screen scene behind the whole screen,
+    // top bar included. Both scenes are dark at the top, so the header
+    // text/icons use the inverseOnSurface token (light) when a scene is
+    // drawn; everywhere else the header stays exactly as before.
+    // Renamed 03/12/2026 (was isOcean): Ocean and Forest both draw art
+    // here, same as SettingsBackground and the input bar.
     val theme by container.settings.themeMode.collectAsState()
-    val isOcean = theme == ThemeMode.OCEAN
+    val hasArtBackground = theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST
+    val membersBackgroundRes = when (theme) {
+        ThemeMode.OCEAN -> R.drawable.bg_ocean_members
+        ThemeMode.FOREST -> R.drawable.bg_forest_members
+        else -> null
+    }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        if (isOcean) {
+        if (membersBackgroundRes != null) {
             Image(
-                painter = painterResource(R.drawable.bg_ocean_members),
+                painter = painterResource(membersBackgroundRes),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
         }
         Scaffold(
-            containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface,
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 Column {
                     TopAppBar(
                         title = {
-                            Text("Members", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = if (isOcean) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface)
+                            Text("Members", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = if (hasArtBackground) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface)
                         },
                         navigationIcon = {
                             IconButton(onClick = onBack) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "Back",
-                                    tint = if (isOcean) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
+                                    tint = if (hasArtBackground) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
                                 )
                             }
                         },
@@ -164,14 +171,14 @@ fun MembersScreen(
                             TextButton(
                                 onClick = onAddAgent,
                                 modifier = Modifier.padding(end = 12.dp),
-                                colors = ButtonDefaults.textButtonColors(contentColor = if (isOcean) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.primary),
+                                colors = ButtonDefaults.textButtonColors(contentColor = if (hasArtBackground) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.primary),
                             ) {
                                 Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Invite", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                             }
                         },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = if (isOcean) Color.Transparent else MaterialTheme.colorScheme.surface),
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface),
                     )
                     // Không có vạch ngăn dưới tiêu đề (Duy 03/12/2026, như màn
                     // Settings): vạch mỏng làm thẻ cuộn lên trông như bị nuốt xuống dưới nó.
