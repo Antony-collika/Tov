@@ -69,7 +69,6 @@ import com.example.byokchat.data.ThemeMode
 import com.example.byokchat.media.PlayedTrack
 import com.example.byokchat.tools.MediaTools
 import com.example.byokchat.util.TextUtil
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
@@ -86,9 +85,9 @@ private data class Match(val messageId: String, val occurrence: Int)
  * much further than D, so at full open it ends this far above the red
  * line — clear of the input bar on any keyboard height. D itself is
  * unchanged; this is a separate, adjustable clearance on top of it,
- * scaling with imeProgress like D (at rest, progress 0, nothing
- * changes). It applies to every theme — art and text-only share the
- * push logic below.
+ * scaling with the keyboard progress like D (at rest, progress 0,
+ * nothing changes). It applies to every theme — art and text-only share
+ * the push logic below.
  */
 private val WELCOME_PUSH_EXTRA_CLEARANCE = 20.dp
 
@@ -211,25 +210,13 @@ fun ChatScreen(
     // measurement.
     var stableTopPadding by remember { mutableStateOf<Dp?>(null) }
     var stableGreetingAreaHeight by remember { mutableStateOf<Dp?>(null) }
-    // Keyboard progress: current IME height over the remembered full
-    // keyboard height. The height starts as an estimate (40% of the
-    // screen) and is replaced by the measured full height once the
-    // keyboard has settled fully open.
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
-    var keyboardHeightPx by remember(screenHeightPx) { mutableIntStateOf((screenHeightPx * 0.4f).roundToInt()) }
-    LaunchedEffect(imeBottomPx) {
-        if (imeBottomPx <= 0) return@LaunchedEffect
-        val seen = imeBottomPx
-        delay(150)
-        // If this effect was not restarted in the meantime, imeBottomPx
-        // stayed unchanged for 150ms, so the keyboard has settled fully
-        // open at `seen` (any change restarts the effect and cancels this
-        // one, so there is no need to re-read the insets here). Replace
-        // (not max): a keyboard shorter than the 40% estimate must still
-        // reach progress 1.
-        keyboardHeightPx = seen
-    }
-    val imeProgress = if (keyboardHeightPx > 0) (imeBottomPx.toFloat() / keyboardHeightPx).coerceIn(0f, 1f) else 0f
+    // The keyboard progress and the welcome offset live in
+    // [rememberWelcomeOffset] (ChatBackground.kt): the IME inset is read
+    // only in that small scope, so the ChatScreen body does not redraw
+    // per keyboard frame, and the full keyboard height is the REAL
+    // measured height (remembered + persisted), never a % guess
+    // (Duy 04/12/2026). It is created below, once the push distance
+    // below is known.
     // Push distance D (px), PREDETERMINED per theme from the approved rest
     // layout (Duy 03/12/2026): the text bottom minus the art bottom at
     // rest (keyboard closed). Both ends come from the drawable's own
@@ -277,10 +264,16 @@ fun ChatScreen(
     val pushDistancePx = predeterminedPushDistancePx + with(density) { WELCOME_PUSH_EXTRA_CLEARANCE.toPx() }.roundToInt()
     // The block's offset: -(D + extra clearance) at full keyboard progress, 0 when closed.
     // Fixed rule (Duy 03/12/2026): the offset follows the keyboard's own
-    // progress (see imeProgress above) — no separate fixed-duration
-    // animation, never finishing early. The same value reaches the top
-    // art (ChatBackground), which now carries the greeting with it.
-    val welcomeOffset = IntOffset(0, -(pushDistancePx * imeProgress).roundToInt())
+    // progress — no separate fixed-duration animation, never finishing
+    // early. The same State reaches the top art (ChatBackground) and the
+    // text-only greeting, which read it in layout phase (see
+    // [rememberWelcomeOffset]); the ChatScreen body never reads it, so
+    // it never redraws per keyboard frame.
+    val welcomeOffsetState = rememberWelcomeOffset(
+        pushDistancePx = pushDistancePx,
+        keyboardHeightPx = container.settings.keyboardHeightPx,
+        onKeyboardHeightMeasured = container.settings::setKeyboardHeightPx,
+    )
     // Text of the answer being streamed. Deliberately NOT read here (no `by`): only the streaming message reads it,
     // so only that message recomposes while the AI is typing.
     val liveText = container.engine.liveText.collectAsState()
@@ -562,7 +555,7 @@ fun ChatScreen(
         ChatBackground(
             theme,
             isEmpty = visible.isEmpty() && messagesLoaded,
-            welcomeOffset = welcomeOffset,
+            welcomeOffsetState = welcomeOffsetState,
         )
     Scaffold(
         containerColor = if (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST) Color.Transparent else MaterialTheme.colorScheme.surface,
@@ -685,8 +678,13 @@ fun ChatScreen(
         // at rest the IME height is 0, so the rest position is
         // pixel-identical to before. The top padding never changes with
         // the keyboard. The block then slides UP from there by
-        // welcomeOffset (see above) when the keyboard opens.
+        // welcomeOffsetState (see above) when the keyboard opens.
+        // The IME inset is read here, inside the Scaffold content scope
+        // (not in the ChatScreen body), so only this content recomposes
+        // when the keyboard moves — and its children are skipped unless
+        // their inputs changed.
         val screenHeight = fullWindowHeightDp()
+        val imeBottomPx = WindowInsets.ime.getBottom(density)
         val imeHeightDp = with(density) { imeBottomPx.toDp() }
         val restBottomPadding = (padding.calculateBottomPadding() - imeHeightDp).coerceAtLeast(0.dp)
         val greetingAreaHeight = screenHeight - padding.calculateTopPadding() - restBottomPadding
@@ -780,7 +778,7 @@ fun ChatScreen(
                     visible = visible.isEmpty() && messagesLoaded,
                     hasTopArt = topArt != null,
                     greetingAreaHeight = greetingAreaHeight,
-                    welcomeOffset = welcomeOffset,
+                    welcomeOffsetState = welcomeOffsetState,
                     noProvider = providers.isEmpty(),
                     noModel = providers.isNotEmpty() && conv != null && modelName.isBlank(),
                     onConnect = { onOpenProvider(null) },
@@ -966,7 +964,7 @@ private fun EmptyStateBlock(
     visible: Boolean,
     hasTopArt: Boolean,
     greetingAreaHeight: Dp,
-    welcomeOffset: IntOffset,
+    welcomeOffsetState: State<IntOffset>,
     noProvider: Boolean,
     noModel: Boolean,
     onConnect: () -> Unit,
@@ -990,7 +988,7 @@ private fun EmptyStateBlock(
                 // no model) sit below the scene's bottom edge (~49% of
                 // the screen) on any screen height. The "Hi, Welcome"
                 // greeting itself is baked into the top art (Duy
-                // 03/12/2026) and slides up with it by welcomeOffset —
+                // 03/12/2026) and slides up with it by welcomeOffsetState —
                 // there is no separate greeting Text here any more.
                 // Forest is the same: the greeting sits in the pale gap
                 // between the fantasy forest and the hills.
@@ -1001,7 +999,7 @@ private fun EmptyStateBlock(
                     onConnect = onConnect,
                     onPickModel = onPickModel,
                     hasTopArt = hasTopArt,
-                    welcomeOffset = welcomeOffset,
+                    welcomeOffsetState = welcomeOffsetState,
                 )
             }
         } else {
@@ -1020,7 +1018,7 @@ private fun EmptyStateBlock(
                     onPickModel = onPickModel,
                     modifier = Modifier.align(Alignment.Center),
                     hasTopArt = hasTopArt,
-                    welcomeOffset = welcomeOffset,
+                    welcomeOffsetState = welcomeOffsetState,
                 )
             }
         }

@@ -10,6 +10,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -45,7 +46,12 @@ fun ChatEmptyState(
     modifier: Modifier = Modifier,
     /** True when the theme's top art carries the baked greeting. */
     hasTopArt: Boolean,
-    welcomeOffset: IntOffset = IntOffset.Zero,
+    /**
+     * Upward push of the greeting, following the keyboard — as a State
+     * (see [rememberWelcomeOffset]). Read inside Modifier.offset { }
+     * (layout phase), so the text slides with no recomposition.
+     */
+    welcomeOffsetState: State<IntOffset>? = null,
 ) {
     Column(
         modifier.padding(GreetingContentPadding),
@@ -79,7 +85,7 @@ fun ChatEmptyState(
                     "Hi, Welcome",
                     style = MaterialTheme.typography.headlineMedium,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.offset { welcomeOffset },
+                    modifier = Modifier.offset { welcomeOffsetState?.value ?: IntOffset.Zero },
                 )
             }
         }

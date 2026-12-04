@@ -124,6 +124,22 @@ class SettingsRepository(context: Context) {
     fun currentModelProvider(): ProviderConfig? = currentModelProviderId.value?.let { provider(it) }
 
     /**
+     * Chiều cao thật của bàn phím (px, khi mở hết cỡ), đo được trên máy
+     * này — KHÔNG đoán theo % màn hình (Duy 04/12/2026: mỗi máy một
+     * khác, bàn phím tùy biến có kích thước rất khác nhau). 0 = chưa đo
+     * được lần nào (máy mới cài). Đọc từ SharedPreferences nên còn nhớ
+     * sau khi khởi động lại app; chỉ ghi khi giá trị đổi.
+     */
+    private val _keyboardHeightPx = MutableStateFlow(plain.getInt("keyboard_height_px", 0))
+    val keyboardHeightPx: StateFlow<Int> = _keyboardHeightPx.asStateFlow()
+
+    fun setKeyboardHeightPx(px: Int) {
+        if (px <= 0 || _keyboardHeightPx.value == px) return
+        _keyboardHeightPx.value = px
+        plain.edit().putInt("keyboard_height_px", px).apply()
+    }
+
+    /**
      * AI playground: danh sách URI các folder user đã chọn (handoff
      * playground nhiều folder). Key mới "playground_uris", lưu JSON array,
      * giữ thứ tự thêm. Key cũ "workspace_uri" (một folder) bị bỏ qua hoàn

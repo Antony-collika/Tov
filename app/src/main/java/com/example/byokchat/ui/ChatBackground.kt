@@ -13,8 +13,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -27,7 +32,10 @@ import androidx.compose.ui.unit.dp
 import com.example.byokchat.R
 import com.example.byokchat.container
 import com.example.byokchat.data.ThemeMode
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 // One movable top illustration per theme — the part of the Welcome scene
@@ -125,6 +133,68 @@ internal fun fullWindowHeightDp(): Dp {
 }
 
 /**
+ * The welcome block's upward offset, following the keyboard — as a
+ * State, so the caller passes the object down WITHOUT reading .value.
+ * The IME inset is read only inside this small scope, so when the
+ * keyboard moves, only this scope recomposes; the ChatScreen body
+ * (message list, input bar) does not redraw per frame (Duy 04/12/2026:
+ * the push felt jerky). Consumers read .value inside Modifier.offset
+ * { } (layout phase), so the art slides with no recomposition at all.
+ *
+ * The progress is the live IME height over the keyboard's REAL full
+ * height — measured on this device and remembered (see
+ * SettingsRepository.keyboardHeightPx), never a percentage guess
+ * (Duy 04/12/2026: every phone differs, custom keyboards vary a lot).
+ * While the height is still unknown (0, first open ever), the block
+ * moves 1:1 with the keyboard, capped at the full push — smooth, no
+ * jump; once the keyboard settles, the real height is known and the
+ * ratio takes over at exactly the same offset, so the switch is
+ * seamless. If the user switches to a shorter keyboard, the first open
+ * with it stops a little short and corrects on the next open (the
+ * height is re-measured on every settle).
+ */
+@Composable
+internal fun rememberWelcomeOffset(
+    pushDistancePx: Int,
+    keyboardHeightPx: StateFlow<Int>,
+    onKeyboardHeightMeasured: (Int) -> Unit,
+): State<IntOffset> {
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val cachedHeight by keyboardHeightPx.collectAsState()
+    // Measure the real keyboard height once it settles open; persist it.
+    // The 150ms settle rule is unchanged: any change restarts the effect
+    // and cancels the pending write, so a mid-animation value is never kept.
+    LaunchedEffect(imeBottomPx) {
+        if (imeBottomPx <= 0) return@LaunchedEffect
+        val seen = imeBottomPx
+        delay(150)
+        onKeyboardHeightMeasured(seen)
+    }
+    // Stable State object: the caller passes it down without reading
+    // .value, so the caller never recomposes for keyboard frames.
+    // Consumers read .value inside Modifier.offset { } (layout phase).
+    val offsetState = remember { mutableStateOf(IntOffset.Zero) }
+    // Recomputed after every recomposition of this small scope (which
+    // happens on every inset change). Writing the value here only
+    // schedules a relayout of the consumers, never a recomposition.
+    SideEffect {
+        val height = cachedHeight
+        val offsetPx = if (height > 0) {
+            val progress = (imeBottomPx.toFloat() / height).coerceIn(0f, 1f)
+            (pushDistancePx * progress).roundToInt()
+        } else {
+            // Height unknown yet (first open ever): move 1:1 with the
+            // keyboard, capped at the full push. At settle the ratio
+            // branch gives the same offset, so the switch is seamless.
+            min(imeBottomPx, pushDistancePx)
+        }
+        offsetState.value = IntOffset(0, -offsetPx)
+    }
+    return offsetState
+}
+
+/**
  * Ocean theme background art for the chat screen (spec §4, D15, D16,
  * D29). ONE background, drawn once behind the whole Scaffold, so it
  * shows behind the top bar and the input bar too.
@@ -168,8 +238,13 @@ fun ChatBackground(
     theme: ThemeMode,
     isEmpty: Boolean,
     modifier: Modifier = Modifier,
-    /** Upward push (px, negative = up) of the top art, following the keyboard. */
-    welcomeOffset: IntOffset = IntOffset.Zero,
+    /**
+     * Upward push of the top art, following the keyboard — as a State
+     * (see [rememberWelcomeOffset]). Read inside Modifier.offset { }
+     * (layout phase), so the art slides with no recomposition. Null =
+     * no push (Main/Sub conversation screens, which show the art at rest).
+     */
+    welcomeOffsetState: State<IntOffset>? = null,
 ) {
     // Stable full-window height (see [fullWindowHeightDp]): never shrinks
     // with the IME, and covers the area under the system bars so no pale
@@ -225,7 +300,7 @@ fun ChatBackground(
                             // description announces it to screen readers.
                             contentDescription = "Hi, Welcome",
                             modifier = Modifier.fillMaxSize()
-                                .offset { welcomeOffset },
+                                .offset { welcomeOffsetState?.value ?: IntOffset.Zero },
                             contentScale = ContentScale.Crop,
                         )
                     }
