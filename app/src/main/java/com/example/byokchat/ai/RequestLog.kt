@@ -10,6 +10,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.io.File
 
+/** Loại request ghi trong log: request phụ đặt tên + icon (29/11/2026). */
+const val REQUEST_LOG_KIND_NAMING = "naming"
+
 /** Một lần gọi model: JSON gửi đi, phản hồi thô và token thật (nếu hãng báo). */
 @Serializable
 data class RequestLogEntry(
@@ -29,16 +32,32 @@ data class RequestLogEntry(
      */
     val sessionId: String? = null,
     val turnNo: Int? = null,
+    /**
+     * Loại request (29/11/2026): "naming" = request phụ đặt tên + icon,
+     * null = lượt trả lời chính / sub. Chỉ để màn Log hiện thẻ riêng
+     * ("Naming · Turn 1 …") thay vì 2 thẻ "Turn 1" giống hệt nhau.
+     * Mục cũ không có trường này thì decode về null (có giá trị mặc định).
+     */
+    val kind: String? = null,
+    /**
+     * Ghi chú thêm sau khi request xong (29/11/2026): riêng request
+     * naming thì là kết quả parse — tên + icon đã lấy được, lỗi parse,
+     * hay tên không được áp dụng (đã đổi tên tay). Mọi lỗi đều phải hiện
+     * ở đây, không nuốt lặng.
+     */
+    val note: String? = null,
 )
 
 /** Một mục log dưới dạng Markdown — dùng chung cho "Copy turn" và xuất file (F3/F4). */
 fun RequestLogEntry.toMarkdown(): String = buildString {
     append("## ")
+    if (kind == REQUEST_LOG_KIND_NAMING) append("Naming — ")
     if (turnNo != null) append("Turn $turnNo — ")
     append("${fmtTime(timeMillis)} · $provider · $model\n\n")
     append("HTTP ${httpStatus ?: "?"}")
     usage?.let { append(" · ${it.summaryLine()}") }
     if (error != null) append("\nError: $error")
+    if (note != null) append("\n$note")
     append("\n\n### Request\n\n```json\n$requestBody\n```\n\n### Response\n\n")
     append(responseText?.ifBlank { "(no response recorded)" } ?: "(no response recorded)")
     append("\n")
@@ -76,7 +95,7 @@ class RequestLog(
     }
 
     /** Bắt đầu ghi một mục: lưu JSON gửi đi, trả về id để `finishRequest` cập nhật. -1 khi log đang tắt. */
-    fun beginRequest(provider: String, model: String, body: JsonElement, sessionId: String? = null, turnNo: Int? = null): Long {
+    fun beginRequest(provider: String, model: String, body: JsonElement, sessionId: String? = null, turnNo: Int? = null, kind: String? = null): Long {
         if (!enabled()) return -1
         val now = System.currentTimeMillis()
         val id = synchronized(lock) {
@@ -92,9 +111,24 @@ class RequestLog(
             requestBody = json.encodeToString(JsonElement.serializer(), shortenForLog(body)),
             sessionId = sessionId,
             turnNo = turnNo,
+            kind = kind,
         )
         writeEntry(entry)
         return id
+    }
+
+    /**
+     * Ghi thêm ghi chú vào một mục đã xong (29/11/2026): request naming
+     * ghi kết quả parse vào thẻ log của chính nó. Mục đã bị xóa / log
+     * tắt thì bỏ qua lặng lẽ — log không bao giờ làm hỏng chat.
+     */
+    fun setNote(id: Long, sessionId: String?, note: String) {
+        synchronized(lock) {
+            val file = entryFile(id, sessionId)
+            if (!file.exists()) return
+            val current = runCatching { json.decodeFromString<RequestLogEntry>(file.readText()) }.getOrNull() ?: return
+            writeEntry(current.copy(note = note))
+        }
     }
 
     /** Kết thúc một mục: ghi mã HTTP, phản hồi thô, token thật và lỗi (nếu có). */

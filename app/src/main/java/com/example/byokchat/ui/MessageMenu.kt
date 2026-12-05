@@ -8,7 +8,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -37,7 +36,7 @@ internal fun MessageMenuDropdown(actions: List<MenuAction>, lockedNote: String?,
         expanded = true,
         onDismissRequest = onDismiss,
         offset = offset,
-        containerColor = Color.White,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         shadowElevation = 8.dp,
     ) {
         if (lockedNote != null && actions.any { !it.enabled }) {

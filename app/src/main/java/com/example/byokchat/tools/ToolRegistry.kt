@@ -18,13 +18,15 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * Danh sách toàn bộ công cụ + cầu nối với vòng chat.
  * - UID cố định do app đặt; tên/mô tả GỐC lấy từ code, không bao giờ mất.
- *   Tên/mô tả model nhìn thấy chỉ còn đến từ file tools.md của thẻ Tools
- *   (đường "legacy" khi chưa chọn playground folder — fs == null — thì dùng tên/mô
- *   tả gốc; xóa thẻ Tools = 0 tool).
+ *   Tên model thấy luôn là tên gốc; mô tả model thấy là mô tả gốc, trừ
+ *   khi user sửa trong Manage tools (ToolPrefs.description) — thẻ Tools
+ *   chỉ chọn tool nào được offer, không còn đổi tên/mô tả qua file tools.md
+ *   nữa (RCP, 17/11/2026). Xóa thẻ Tools = 0 tool.
  * - Chế độ Auto/Ask/Off (tầng quyền) vẫn ở trong app (ToolPrefs); tool tắt
  *   vẫn được offer cho model, chỉ chặn lúc gọi (quyết định 8, Đợt E).
  * - Mọi thay đổi trong ToolPrefs có hiệu lực từ request kế tiếp (definitions() đọc lại mỗi lần).
@@ -33,20 +35,46 @@ class ToolRegistry(
     private val env: ToolEnv,
     private val prefs: ToolPrefs,
     private val confirmations: ConfirmationBroker,
+    /** The loaded sub-agent team (Phase 3): the delegate tool's agent enum is built from it. */
+    private val teamProvider: () -> List<com.example.byokchat.chat.SubAgentConfig> = { emptyList() },
+    /** Diagnostic log (16/11/2026): the handoff steps, for the Diagnostics screen. Null = no logging. */
+    private val diagnosticsLog: com.example.byokchat.chat.DiagnosticsLog? = null,
+    /** The agent store (recruit_teammate writes agents.json). Null = no recruiting. */
+    private val agentStore: () -> com.example.byokchat.chat.SubAgentStore? = { null },
 ) : ToolRuntime {
-    val all: List<Tool> = FsTools.build() + TextTools.build() + DataTools.build() + DailyTools.build()
+    /** Set by AppContainer after the sub-agent runner is built (it needs this registry for the sub's own tools). */
+    var subRunner: com.example.byokchat.chat.SubAgentRunner? = null
+    /** Wake Main with a message (peer mode, 19/11/2026): set by AppContainer to the engine's text-wake entry. Null = Main cannot be woken. Read lazily by the wake tool, like [subRunner]. */
+    var onMainWakeText: ((String, String) -> Unit)? = null
+
+    val all: List<Tool> = FsTools.build() + TextTools.build() + DataTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, diagnosticsLog, agentStore = agentStore, allTools = { all }, requestMainWakeText = { onMainWakeText })
     private val byUid = all.associateBy { it.uid }
 
     fun tool(uid: String): Tool? = byUid[uid]
 
     /**
-     * Tên/mô tả GỐC của tool, lấy từ code (Đợt E, quyết định 5): không bao
-     * giờ mất, file tools.md không ghi đè. Tên/mô tả model thấy chỉ còn
-     * đến từ file tools.md của thẻ Tools (xem definitions(exposed)); các
-     * override tên/mô tả cũ trong ToolPrefs không còn hiệu lực nữa.
+     * Tên model thấy của tool: luôn là tên gốc trong code (Đợt E, quyết
+     * định 5) — tên không sửa được, kể cả trong Manage tools.
      */
     fun effectiveName(t: Tool): String = t.defaultName
-    fun effectiveDescription(t: Tool): String = t.defaultDescription
+
+    /**
+     * Mô tả model thấy của tool: mô tả sửa trong Manage tools nếu có
+     * (RCP, 17/11/2026), không thì mô tả gốc trong code.
+     */
+    fun effectiveDescription(t: Tool): String =
+        resolveEffectiveDescription(t.defaultDescription, prefs.get(t.uid).description)
+
+    /**
+     * Lưu mô tả user sửa trong Manage tools. Text trống hoặc giống hệt mô
+     * tả gốc thì xóa override (về mặc định) thay vì lưu trùng.
+     */
+    fun setDescription(t: Tool, text: String) {
+        val trimmed = text.trim()
+        prefs.update(t.uid) {
+            it.copy(description = if (trimmed.isEmpty() || trimmed == t.defaultDescription) null else trimmed)
+        }
+    }
 
     fun mode(t: Tool): ToolMode {
         val m = prefs.get(t.uid).mode?.let { runCatching { ToolMode.valueOf(it) }.getOrNull() } ?: t.defaultMode
@@ -58,6 +86,9 @@ class ToolRegistry(
         prefs.update(t.uid) { it.copy(mode = if (m == t.defaultMode) null else m.name) }
     }
 
+    /** All per-tool edits (mode + edited description), for backup export. */
+    fun toolPrefsSnapshot(): Map<String, ToolPref> = prefs.prefs.value
+
     /** Mô tả gốc của một tham số trong code (null nếu tham số không có mô tả). */
     fun defaultParamDescription(t: Tool, param: String): String? {
         val props = t.schema["properties"] as? JsonObject ?: return null
@@ -68,13 +99,14 @@ class ToolRegistry(
     /**
      * Mô tả tham số mà AI nhìn thấy (Đợt E, quyết định 5): luôn là mô tả
      * gốc trong code. Các override mô tả tham số cũ trong ToolPrefs không
-     * còn hiệu lực nữa — file tools.md cũng không đổi được schema tham số.
+     * còn hiệu lực nữa; tham số cũng không sửa được trong Manage tools.
      */
     fun paramDescription(t: Tool, param: String): String =
         defaultParamDescription(t, param).orEmpty()
 
-    /** Schema thật sự gửi cho AI: luôn là schema gốc trong code. */
-    fun effectiveSchema(t: Tool): JsonObject = t.schema
+    /** Schema thật sự gửi cho AI: luôn là schema gốc trong code — hoặc schema
+     *  dựng lại từ đội đã load (tool delegate, Phase 3). */
+    fun effectiveSchema(t: Tool): JsonObject = t.schemaProvider?.invoke() ?: t.schema
 
     fun isAvailable(t: Tool): Boolean =
         (!t.needsWorkspace || env.fs.accessible.value) && t.isAvailable(env)
@@ -85,13 +117,14 @@ class ToolRegistry(
     // ---------- ToolRuntime ----------
 
     /**
-     * Danh sách công cụ đưa cho model (Đợt E).
-     * - exposed == null (legacy, CHỈ khi chưa chọn playground folder — fs == null):
-     *   mọi tool dùng được, tên/mô tả/schema gốc. Không có thẻ Tools
-     *   KHÔNG còn cho null nữa (xóa thẻ = 0 tool).
-     * - exposed != null: chỉ các tool trong file, đúng thứ tự file/khối,
-     *   tên/mô tả từ file, schema tham số lấy từ tool thật theo uid (file
-     *   không đổi được schema).
+     * Danh sách công cụ đưa cho model (RCP, 17/11/2026).
+     * - exposed == null: không còn đường nào tạo ra null nữa (thẻ Tools
+     *   chỉ chọn trong app; xóa thẻ = 0 tool) — coi như không có tool nào,
+     *   giữ lại để tương thích chữ ký.
+     * - exposed != null: chỉ các tool trong danh sách đã chọn, đúng thứ tự
+     *   đó; tên lấy từ danh sách, mô tả lấy từ mô tả hiệu dụng (override
+     *   trong ToolPrefs thắng mô tả trong danh sách), schema tham số lấy từ
+     *   tool thật theo uid.
      * - Cả hai đường đều KHÔNG lọc tool mode OFF (quyết định 8): tool tắt
      *   vẫn được offer, chỉ chặn lúc gọi trong execute(). Chỉ lọc tool
      *   không dùng được (chưa chọn playground folder / thiếu API key) vì model có
@@ -100,35 +133,56 @@ class ToolRegistry(
     override suspend fun definitions(exposed: List<ParsedTool>?): List<ToolDef> {
         withContext(Dispatchers.IO) { env.fs.refreshIfStale() }
         return if (exposed == null) {
-            all.filter { isAvailable(it) }
-                .map { ToolDef(it.defaultName, it.defaultDescription, it.schema) }
+            emptyList()
         } else {
             exposed.mapNotNull { parsed ->
-                val tool = byUid[parsed.uid] ?: return@mapNotNull null // uid đã kiểm tra lúc parse; phòng thủ.
-                if (!isAvailable(tool)) null else ToolDef(parsed.name, parsed.description, tool.schema)
+                val tool = byUid[parsed.uid] ?: return@mapNotNull null // uid đã kiểm tra lúc chọn; phòng thủ.
+                if (!isAvailable(tool)) null else ToolDef(parsed.name, effectiveDescription(tool), effectiveSchema(tool))
             }
         }
     }
 
     /**
-     * Map tên model gọi -> uid thật. Khi có file: CHỈ tra trong file (tool
-     * không trong file thì không được offer nên cũng không chạy được, kể cả
-     * khi tên đó trùng tên gốc của một tool khác). Khi legacy: tra tên gốc.
+     * Map tên model gọi -> uid thật. Khi có danh sách đã chọn: CHỈ tra
+     * trong đó (tool không được chọn thì không được offer nên cũng không
+     * chạy được, kể cả khi tên đó trùng tên gốc của một tool khác). Khi
+     * không có danh sách: tra tên gốc.
      */
     override fun uidForName(name: String, exposed: List<ParsedTool>?): String? =
         if (exposed != null) exposed.firstOrNull { it.name == name }?.uid
         else all.firstOrNull { it.defaultName == name }?.uid
 
-    /** Tên model thấy của một uid: tên trong file nếu có, không thì tên gốc. */
+    /** Tên model thấy của một uid: tên trong danh sách đã chọn nếu có, không thì tên gốc. */
     override fun nameForUid(uid: String, exposed: List<ParsedTool>?): String? =
         exposed?.firstOrNull { it.uid == uid }?.name ?: byUid[uid]?.defaultName
 
+    /**
+     * uid -> mô tả gốc của mọi tool. 17/11/2026 — bỏ hẳn file tools.md
+     * ngoài: không còn chỗ nào trong app dùng nữa (chỉ còn
+     * ToolsMdParser.collectUids, mà cũng chỉ test dùng). Giữ lại vì là
+     * một phần của ToolRuntime, để sau này quyết có xóa hay không.
+     */
     override fun originDescriptions(): Map<String, String> =
         all.associate { it.uid to it.defaultDescription }
 
+    override fun allUids(): List<String> = all.map { it.uid }
+
+    /**
+     * Tool definitions cho các uid đã cho (RCP, 17/11/2026): theo thứ tự
+     * nhóm + registry mặc định (KHÔNG theo thứ tự uid truyền vào — thứ tự
+     * user tích không phải thứ tự offer), tên gốc + mô tả hiệu dụng
+     * (override trong ToolPrefs nếu có), schema hiệu dụng. Chỉ tool dùng
+     * được mới trả về. Main và sub dùng chung (sub cũng thấy mô tả đã sửa).
+     */
+    override fun definitionsForUids(uids: List<String>): List<Pair<String, ToolDef>> {
+        val wanted = uids.toSet()
+        return all.filter { it.uid in wanted && isAvailable(it) }
+            .map { it.uid to ToolDef(it.defaultName, effectiveDescription(it), effectiveSchema(it)) }
+    }
+
     override fun estimateToolTokens(): Int =
         all.filter { isAvailable(it) }
-            .sumOf { TokenEstimator.text(it.defaultName + it.defaultDescription + it.schema.toString()) }
+            .sumOf { TokenEstimator.text(it.defaultName + effectiveDescription(it) + effectiveSchema(it).toString()) }
 
     /**
      * Kiểm tra giới hạn ghi của AI (Đợt E, quyết định 6 + quyết định 14). Trả về câu báo lỗi
@@ -199,11 +253,14 @@ class ToolRegistry(
 
     override fun endTurn(turnId: String) = confirmations.endTurn(turnId)
 
-    override suspend fun execute(call: AiToolCall, turnId: String, exposed: List<ParsedTool>?): ToolOutcome {
+    override fun endRun(runKey: String) = confirmations.endRun(runKey)
+
+    override suspend fun execute(call: AiToolCall, turnId: String, exposed: List<ParsedTool>?, conversationId: String?): ToolOutcome {
         // Mỗi lần chạy công cụ bắt đầu với bộ nhớ đệm metadata sạch (xem WorkspaceFs).
         env.fs.clearMeta()
-        // Tôn trọng danh sách file (Đợt E): tên model gọi phải nằm trong file
-        // (hoặc là tên gốc khi legacy); tool không được offer thì không chạy.
+        // Tôn trọng danh sách đã chọn (RCP): tên model gọi phải nằm trong
+        // danh sách (hoặc là tên gốc khi không có danh sách); tool không
+        // được offer thì không chạy.
         val tool = if (exposed != null) {
             exposed.firstOrNull { it.name == call.name }?.uid?.let(byUid::get)
         } else {
@@ -240,22 +297,52 @@ class ToolRegistry(
             } catch (e: Exception) {
                 ModelFacingText.previewFailed(e.message) + "\n" + args.toString().take(500)
             }
-            val allowed = confirmations.ask(ConfirmRequest(displayName, tool.uid, tool.risk, detail, turnId))
+            // Who is asking (25/11/2026): a sub's id comes from CallerScope
+            // (the runner sets it around each sub tool call); Main has none.
+            // The round is the sub's run, or Main's turn when Main asks.
+            val callerId = currentCallerAgentId()
+            val agentName = callerId?.let { id ->
+                teamProvider().firstOrNull { it.id == id }?.name ?: id
+            } ?: "Main"
+            val roundId = currentRunKey() ?: "main:$turnId"
+            val allowed = confirmations.ask(
+                ConfirmRequest(displayName, tool.uid, tool.risk, detail, turnId, agentName = agentName, roundId = roundId),
+            )
             if (!allowed) return ToolOutcome(tool.uid, ModelFacingText.DENIED_ACTION, true)
         }
 
         return try {
-            ToolOutcome(
+            // ConversationScope: cuộc trò chuyện của lần chạy này, để tool
+            // ghi những thứ theo từng cuộc trò chuyện (như "Recently played").
+            val runContext =
+                Dispatchers.IO + WorkspaceFs.cancelJob.asContextElement(currentCoroutineContext()[Job]) +
+                    ToolProgressScope(call.id) +
+                    if (conversationId != null) ConversationScope(conversationId, turnId) else EmptyCoroutineContext
+            val outcome = ToolOutcome(
                 tool.uid,
-                withContext(Dispatchers.IO + WorkspaceFs.cancelJob.asContextElement(currentCoroutineContext()[Job])) { tool.run(env, args) }.cap(),
+                withContext(runContext) { tool.run(env, args) }.cap(),
                 false,
             )
+            // Handoff step (16/11/2026): the delegate tool returned — the
+            // next step is the engine recording the result in the chat
+            // history. Only the delegate is traced: it is the one whose
+            // result the next request depends on.
+            if (tool.uid == "sub.delegate") {
+                diagnosticsLog?.handoff(
+                    "delegate.execute.return", conversationId ?: "", turnId,
+                    "tool=${call.name} error=${outcome.isError}",
+                )
+            }
+            outcome
         } catch (e: CancellationException) {
             throw e
         } catch (e: ToolException) {
             ToolOutcome(tool.uid, e.message ?: "Unknown error.", true)
         } catch (e: Exception) {
             ToolOutcome(tool.uid, ModelFacingText.toolError(e.message ?: e.javaClass.simpleName), true)
+        } finally {
+            // The call ended: its progress must not linger on the card.
+            env.progress.clear(call.id)
         }
     }
 }

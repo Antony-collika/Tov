@@ -70,7 +70,7 @@ class ChatNotifier(private val context: Context) {
         return true
     }
 
-    /** "AI is waiting for your permission": shown when a tool needs confirmation while the app is in the background. */
+    /** "<Agent> is waiting for your permission": shown when a tool needs confirmation while the app is in the background. */
     fun notifyConfirmation(req: ConfirmRequest) {
         val manager = NotificationManagerCompat.from(context)
         if (!canNotify(manager)) return
@@ -100,9 +100,9 @@ class ChatNotifier(private val context: Context) {
         val detail = req.detail.trim().take(400)
         val builder = NotificationCompat.Builder(context, CHANNEL_CONFIRM)
             .setSmallIcon(R.drawable.ic_stat_tov)
-            .setContentTitle(if (danger) "AI wants to DELETE data" else "AI is waiting for your permission")
-            .setContentText("${req.toolName}: ${detail.lineSequence().firstOrNull().orEmpty()}")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("${req.toolName}\n$detail"))
+            .setContentTitle(if (danger) "${req.agentName} wants to DELETE data" else "${req.agentName} is waiting for your permission")
+            .setContentText("${req.agentName} · ${req.toolName}: ${detail.lineSequence().firstOrNull().orEmpty()}")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("${req.agentName}\n${req.toolName}\n$detail"))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setContentIntent(open)
@@ -129,6 +129,7 @@ class ChatNotifier(private val context: Context) {
 
         const val CHANNEL_ANSWERS = "answers"
         const val CHANNEL_RUNNING = "running"
+        const val CHANNEL_MEDIA = "media"
         const val EXTRA_CONVERSATION_ID = "conversationId"
 
         /** Tạo hai kênh thông báo (an toàn khi gọi nhiều lần). minSdk = 26 nên luôn có kênh. */
@@ -144,6 +145,11 @@ class ChatNotifier(private val context: Context) {
             )
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_CONFIRM, "Permission requests", NotificationManager.IMPORTANCE_HIGH)
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_MEDIA, "Music", NotificationManager.IMPORTANCE_LOW).apply {
+                    setSound(null, null)
+                }
             )
         }
     }

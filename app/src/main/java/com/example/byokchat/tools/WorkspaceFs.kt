@@ -116,6 +116,12 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
     /** Truy cập được = có ít nhất 1 folder truy cập được (đọc + ghi). Công cụ tệp vẫn chạy với các folder còn tốt. */
     private fun computeAccess(): Boolean = accessDetails().any { it.ok }
 
+    /** Display name of a picked folder tree (the folder's own name, or the last path segment). Null when it cannot be read. */
+    fun treeFolderName(uri: Uri): String? =
+        runCatching { DocumentFile.fromTreeUri(ctx, uri)?.name }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: runCatching { DocumentsContract.getTreeDocumentId(uri).substringAfterLast(':').substringAfterLast('/') }
+                .getOrNull()?.takeIf { it.isNotBlank() }
+
     /**
      * Thêm một folder vào playground (handoff §4.2). Chạy chặn, gọi từ luồng nền (đọc tên folder).
      * Thứ tự bắt buộc: (1) tính tên folder mới; (2) so với tên các folder đã có
@@ -124,9 +130,7 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
      * Chọn lại đúng URI cũ cũng là trùng tên — và tuyệt đối không nhả quyền của URI đó.
      */
     fun addFolder(uri: Uri): AddFolderResult {
-        val name = runCatching { DocumentFile.fromTreeUri(ctx, uri)?.name }.getOrNull()?.takeIf { it.isNotBlank() }
-            ?: runCatching { DocumentsContract.getTreeDocumentId(uri).substringAfterLast(':').substringAfterLast('/') }
-                .getOrNull()?.takeIf { it.isNotBlank() }
+        val name = treeFolderName(uri)
             ?: return AddFolderResult.Failed("Could not read the folder name.")
         if (playgroundNameConflict(rootNames(), name)) return AddFolderResult.NameConflict(name)
         return runCatching {
@@ -644,6 +648,39 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
         resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         true
     }.getOrDefault(false)
+
+    /**
+     * Giữ quyền đọc + ghi lâu dài cho file user vừa chọn bằng hộp chọn hệ
+     * thống (đồng bộ cấu hình agent cần ghi lại file, thẻ chỉ cần đọc).
+     * Trả về false khi nhà cung cấp không cho giữ quyền — lúc đó không
+     * nên lưu URI (quyền sẽ mất khi khởi động lại app).
+     */
+    fun takeCardFileReadWritePermission(uri: Uri): Boolean = runCatching {
+        resolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        )
+        true
+    }.getOrDefault(false)
+
+    /**
+     * Ghi nội dung file thẻ trỏ tới (đối xứng [readCardFile]): URI ngoài
+     * ghi qua ContentResolver (cần quyền ghi lâu dài đã giữ lúc chọn
+     * file); đường dẫn tương đối ghi trong playground như cũ. Chạy chặn,
+     * gọi từ luồng nền. Dùng cho đồng bộ cấu hình agent (ghi lại file khi
+     * lưu trong app) — thẻ không ghi lại file nên không dùng chung.
+     */
+    fun writeCardFile(source: String, text: String) {
+        if (isExternalCardFile(source)) {
+            val uri = Uri.parse(source)
+            val doc = DocumentFile.fromSingleUri(ctx, uri)
+                ?: throw ToolException("Could not write to the file.")
+            resolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                ?: throw ToolException("Could not write to '${doc.name ?: source}'.")
+            return
+        }
+        writeText(source, text)
+    }
 
     /** Tên hiển thị đã tra được của file ngoài, để không hỏi lại nhà cung cấp. */
     private val cardFileNames = ConcurrentHashMap<String, String>()

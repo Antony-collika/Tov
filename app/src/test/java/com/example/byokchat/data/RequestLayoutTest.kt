@@ -6,6 +6,7 @@ import com.example.byokchat.chat.SystemSource
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -223,141 +224,71 @@ class RequestLayoutTest {
         assertEquals(listOf("Base", "Extra rules"), layout.systemParts(emptyMap()).map { it.text })
     }
 
-    // ---------- Đợt E phần A: thẻ Tools nhiều file ----------
+    // ---------- RCP (17/11/2026): thẻ Tools chọn trong app, không parse file ----------
 
-    private val origins = mapOf(
-        "txt.write" to "Write text to a file.",
-        "txt.read" to "Read a bounded section of a UTF-8 text file.",
-        "time.now" to "Get the current date and time.",
-    )
+    @Test
+    fun noSavedToolsSelectionDefaultsToAllTools() {
+        // 17/11/2026 — bỏ hẳn file tools.md: thẻ chưa có lựa chọn nào lưu
+        // (null: mới, cũ, thêm lại) thì mặc định chọn hết.
+        val all = listOf("time.now", "txt.read", "web.search")
+        assertEquals(all, RequestLayout.defaultLayout("x").toolsCard()?.effectiveSelectedToolUids(all))
+        assertNull(RequestLayout.defaultLayout("x").toolsCard()?.selectedToolUids)
+    }
 
-    private fun toolsLayout(
-        vararg files: String,
-        enabled: Boolean = true,
-        toolsSource: ToolsSource = ToolsSource.FILE,
-        text: String = "",
-    ): RequestLayout =
-        RequestLayout.defaultLayout("x").copy(
-            cards = RequestLayout.defaultLayout("x").cards.map {
-                if (it.kind == CardKind.TOOLS) {
-                    it.copy(enabled = enabled, files = files.toList(), toolsSource = toolsSource, text = text)
-                } else it
-            }
+    @Test
+    fun savedEmptyToolsSelectionMeansZeroTools() {
+        // Sửa 17/11/2026 (Duy: bỏ hết tick rồi Save = 0 tools, tương đương
+        // tắt thẻ): đã lưu rỗng khác với chưa lưu — rỗng đã lưu là 0 tools,
+        // không phải chọn hết.
+        val card = RequestCard(RequestLayout.TOOLS_ID, CardKind.TOOLS, selectedToolUids = emptyList())
+        assertEquals(emptyList<String>(), card.effectiveSelectedToolUids(listOf("time.now", "txt.read", "web.search")))
+    }
+
+    @Test
+    fun savedToolsSelectionIsKeptAsIs() {
+        val card = RequestCard(RequestLayout.TOOLS_ID, CardKind.TOOLS, selectedToolUids = listOf("txt.read"))
+        assertEquals(listOf("txt.read"), card.effectiveSelectedToolUids(listOf("time.now", "txt.read", "web.search")))
+    }
+
+    @Test
+    fun selectedToolUidsRoundTripThroughJson() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val card = RequestCard(
+            RequestLayout.TOOLS_ID, CardKind.TOOLS,
+            selectedToolUids = listOf("time.now", "txt.read"),
         )
-
-    private fun toolsFile(vararg blocks: String): String = blocks.joinToString("\n\n")
-
-    private fun block(uid: String, name: String, desc: String): String =
-        "## $uid\nuid: $uid\norigin_description: ${origins.getValue(uid)}\nname: $name\ndescription: $desc"
-
-    @Test
-    fun toolsFilesMergeInFileAndBlockOrder() {
-        val files = mapOf(
-            "a.md" to toolsFile(block("txt.write", "write_file", "Write text to a file."), block("time.now", "current_time", "Get the current date and time.")),
-            "b.md" to toolsFile(block("txt.read", "read_file", "Read a bounded section of a UTF-8 text file.")),
+        val decoded = json.decodeFromString(
+            RequestCard.serializer(),
+            json.encodeToString(RequestCard.serializer(), card),
         )
-        val res = toolsLayout("a.md", "b.md").resolveToolFiles({ Result.success(files.getValue(it)) }, origins)
-        assertTrue(res.errors.isEmpty())
-        assertEquals(listOf("txt.write", "time.now", "txt.read"), res.exposed?.map { it.uid })
+        assertEquals(listOf("time.now", "txt.read"), decoded.selectedToolUids)
     }
 
     @Test
-    fun identicalToolInTwoFilesDedupesButDifferentDescriptionIsAnError() {
-        val same = toolsFile(block("txt.write", "write_file", "Write text to a file."))
-        val files = mapOf("a.md" to same, "b.md" to same)
-        val ok = toolsLayout("a.md", "b.md").resolveToolFiles({ Result.success(files.getValue(it)) }, origins)
-        assertTrue(ok.errors.isEmpty())
-        assertEquals(listOf("txt.write"), ok.exposed?.map { it.uid })
-
-        val different = toolsFile(block("txt.write", "write_file", "Write something else."))
-        val bad = toolsLayout("a.md", "b.md").resolveToolFiles(
-            { Result.success(if (it == "a.md") same else different) }, origins,
+    fun savedEmptyToolsSelectionRoundTripsAsEmptyNotNull() {
+        // Rỗng đã lưu phải sống qua JSON thành rỗng (không hóa thành null):
+        // encode ghi "selectedToolUids": [] rõ ràng, decode giữ nguyên [].
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val card = RequestCard(RequestLayout.TOOLS_ID, CardKind.TOOLS, selectedToolUids = emptyList())
+        val decoded = json.decodeFromString(
+            RequestCard.serializer(),
+            json.encodeToString(RequestCard.serializer(), card),
         )
-        assertTrue(bad.errors.any { it.contains("txt.write") && it.contains("a.md") && it.contains("b.md") })
+        assertEquals(emptyList<String>(), decoded.selectedToolUids)
+        assertEquals(emptyList<String>(), decoded.effectiveSelectedToolUids(listOf("time.now")))
     }
 
     @Test
-    fun noToolsCardIsZeroToolsDisabledCardIsZeroToolsEmptyFileIsZeroTools() {
-        // Quyết định 11/11/2026: xóa hẳn thẻ Tools = không gửi tool nào
-        // (0 tool, không lỗi) — app không tự fallback offer-all sau lưng user.
-        val noCard = RequestLayout(listOf(RequestCard(RequestLayout.SYSTEM_ID, CardKind.SYSTEM, text = "x")))
-        val deleted = noCard.resolveToolFiles({ Result.success("") }, origins)
-        assertTrue(deleted.errors.isEmpty())
-        assertEquals(emptyList<com.example.byokchat.tools.ParsedTool>(), deleted.exposed)
-
-        val disabled = toolsLayout("a.md", enabled = false).resolveToolFiles({ Result.success("## x") }, origins)
-        assertEquals(emptyList<com.example.byokchat.tools.ParsedTool>(), disabled.exposed)
-
-        val empty = toolsLayout("a.md").resolveToolFiles({ Result.success("> only notes\n") }, origins)
-        assertTrue(empty.errors.isEmpty())
-        assertEquals(emptyList<com.example.byokchat.tools.ParsedTool>(), empty.exposed)
-    }
-
-    @Test
-    fun fileSourceWithNoFilesIsAnError() {
-        // Sửa luật nguồn 11/11/2026: nguồn File mà chưa chọn file nào thì
-        // chặn gửi + báo rõ, không còn đường "legacy" offer tất cả tool.
-        val res = toolsLayout().resolveToolFiles({ Result.success("") }, origins)
-        assertTrue(res.errors.any { it.contains("No file selected for the Tools card") })
-        assertEquals(emptyList<com.example.byokchat.tools.ParsedTool>(), res.exposed)
-    }
-
-    @Test
-    fun textSourceBlankIsZeroTools() {
-        val blank = toolsLayout(toolsSource = ToolsSource.TEXT, text = "").resolveToolFiles({ Result.success("") }, origins)
-        assertTrue(blank.errors.isEmpty())
-        assertEquals(emptyList<com.example.byokchat.tools.ParsedTool>(), blank.exposed)
-
-        val notesOnly = toolsLayout(toolsSource = ToolsSource.TEXT, text = "> just a note\n").resolveToolFiles({ Result.success("") }, origins)
-        assertTrue(notesOnly.errors.isEmpty())
-        assertEquals(emptyList<com.example.byokchat.tools.ParsedTool>(), notesOnly.exposed)
-    }
-
-    @Test
-    fun textSourceParsesContentAndReportsSyntaxErrors() {
-        val ok = toolsLayout(
-            toolsSource = ToolsSource.TEXT,
-            text = block("time.now", "current_time", "Get the current date and time."),
-        ).resolveToolFiles({ Result.success("") }, origins)
-        assertTrue(ok.errors.isEmpty())
-        assertEquals(listOf("time.now"), ok.exposed?.map { it.uid })
-
-        val bad = toolsLayout(
-            toolsSource = ToolsSource.TEXT,
-            text = "## nope\nuid: nope\nname: nope\ndescription: No such tool.\n",
-        ).resolveToolFiles({ Result.success("") }, origins)
-        assertTrue(bad.errors.any { it.contains("Tools card text") && it.contains("nope") })
-        assertEquals(emptyList<com.example.byokchat.tools.ParsedTool>(), bad.exposed)
-    }
-
-    @Test
-    fun unreadableOrUnparsableToolsFileIsAnError() {
-        val missing = toolsLayout("gone.md").resolveToolFiles({ Result.failure(RuntimeException("Not found")) }, origins)
-        assertTrue(missing.errors.any { it.contains("gone.md") })
-        val bad = toolsLayout("a.md").resolveToolFiles(
-            { Result.success("## nope\nuid: nope\nname: nope\ndescription: No such tool.\n") }, origins,
+    fun toolsSelectionMissingFromJsonMeansNoSavedChoice() {
+        // JSON cũ không có khóa selectedToolUids thì decode thành null
+        // (chưa lưu) — mặc định chọn hết, không phải 0 tools.
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val decoded = json.decodeFromString(
+            RequestCard.serializer(),
+            """{"id":"tools","kind":"TOOLS"}""",
         )
-        assertTrue(bad.errors.any { it.contains("a.md") && it.contains("nope") })
-    }
-
-    @Test
-    fun legacyToolsFileFieldStillWorksAsOneFile() {
-        val card = RequestCard(RequestLayout.TOOLS_ID, CardKind.TOOLS, file = "old.md")
-        assertEquals(listOf("old.md"), card.toolFiles())
-        val layout = RequestLayout(listOf(card))
-        val res = layout.resolveToolFiles(
-            { Result.success(block("time.now", "current_time", "Get the current date and time.")) }, origins,
-        )
-        assertTrue(res.errors.isEmpty())
-        assertEquals(listOf("time.now"), res.exposed?.map { it.uid })
-    }
-
-    @Test
-    fun toolsFileMayHaveAnyExtension() {
-        // Đợt fix 11/11/2026 (I1): như fileMayHaveAnyExtension — file tools
-        // cũng có thể ở bất cứ đâu, đuôi bất kỳ.
-        val layout = toolsLayout("tools.txt")
-        assertTrue(layout.validate().none { it.contains("Tools") && it.contains(".md") })
+        assertNull(decoded.selectedToolUids)
+        assertEquals(listOf("time.now"), decoded.effectiveSelectedToolUids(listOf("time.now")))
     }
 
     @Test

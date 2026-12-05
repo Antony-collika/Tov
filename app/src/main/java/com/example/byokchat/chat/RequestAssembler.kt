@@ -149,6 +149,9 @@ object RequestAssembler {
             )
         }
 
+        // Đặt tên + icon tự động KHÔNG còn inject vào đây (29/11/2026):
+        // nó là một request phụ riêng của ChatEngine, nên system prompt
+        // của lượt trả lời chính không bao giờ mang chỉ dẫn đặt tên nữa.
         val systemParts = layout.systemParts(vars)
         val system = systemParts.joinToString("\n\n") { it.text }
 

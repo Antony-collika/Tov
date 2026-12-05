@@ -1,10 +1,14 @@
 package com.example.byokchat.ui
 
-import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -14,7 +18,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.container
@@ -23,8 +29,7 @@ import com.example.byokchat.tools.Tool
 import com.example.byokchat.tools.ToolGroup
 import com.example.byokchat.tools.ToolMode
 import com.example.byokchat.tools.ToolRegistry
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -66,109 +71,228 @@ fun ToolsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val prefs by container.toolPrefs.prefs.collectAsState()
     val workspaceOk by container.fs.accessible.collectAsState()
     val searchKey by container.settings.searchApiKey.collectAsState()
+    val maxToolRounds by container.settings.maxToolRounds.collectAsState()
+    val maxConsecutiveToolErrors by container.settings.maxConsecutiveToolErrors.collectAsState()
+    val maxToolRoundTimeoutMinutes by container.settings.maxToolRoundTimeoutMinutes.collectAsState()
+    val cardAlpha by container.settings.cardTransparency.collectAsState()
     var query by remember { mutableStateOf("") }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Manage tools") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-            )
-        },
-    ) { padding ->
-        // The registry reads its data from plain flows, so touch the values that can change to refresh the list.
-        @Suppress("UNUSED_VARIABLE") val touch = prefs.size + (if (workspaceOk) 1 else 0) + searchKey.length
-        val q = query.trim()
-        val groups = ToolGroup.entries.map { group ->
-            group to registry.all.filter { t ->
-                t.group == group && (q.isEmpty() ||
-                    registry.effectiveName(t).contains(q, ignoreCase = true) ||
-                    registry.effectiveDescription(t).contains(q, ignoreCase = true) ||
-                    t.uid.contains(q, ignoreCase = true))
-            }
-        }.filter { it.second.isNotEmpty() }
-
-        LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-            item {
-                Text(
-                    "Tap a tool to see its UID, its original name and description, the name and description the model sees " +
-                        "from the Tools card file, and its mode. The name and description the model sees are managed in the " +
-                        "tools.md file (Request panel → Tools card), not here. Mode changes apply from the next message you send.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(16.dp),
-                )
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    placeholder = { Text("Search tools") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) { Icon(Icons.Default.Clear, contentDescription = "Clear search") }
-                        }
+    SettingsBackground { hasArtBackground ->
+        Scaffold(
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    title = { Text("Manage tools") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
                     },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 )
-            }
-            if (groups.isEmpty()) {
+            },
+        ) { padding ->
+            // The registry reads its data from plain flows, so touch the values that can change to refresh the list.
+            @Suppress("UNUSED_VARIABLE") val touch = prefs.size + (if (workspaceOk) 1 else 0) + searchKey.length
+            val q = query.trim()
+            val groups = ToolGroup.entries.map { group ->
+                group to registry.all.filter { t ->
+                    t.group == group && (q.isEmpty() ||
+                        registry.effectiveName(t).contains(q, ignoreCase = true) ||
+                        registry.effectiveDescription(t).contains(q, ignoreCase = true) ||
+                        t.uid.contains(q, ignoreCase = true))
+                }
+            }.filter { it.second.isNotEmpty() }
+
+            LazyColumn(Modifier.fillMaxSize().padding(padding)) {
                 item {
                     Text(
-                        "No tools match.",
+                        "Tap a tool to open, change permission and edit description",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(24.dp),
+                        modifier = Modifier.padding(16.dp),
+                    )
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        placeholder = { Text("Search tools") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                IconButton(onClick = { query = "" }) { Icon(Icons.Default.Clear, contentDescription = "Clear search") }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    )
+                    // Max tool rounds (16/11/2026): trước đây fix cứng 12 ở
+                    // ChatEngine, giờ chỉnh được ở đây (1–50). Chỉ nhận số;
+                    // số ngoài khoảng được kẹp lại lúc lưu, ô trống thì trả
+                    // lại giá trị đang lưu khi rời ô — không bao giờ lưu số
+                    // không hợp lệ, không bao giờ crash.
+                    var roundsText by remember(maxToolRounds) { mutableStateOf(maxToolRounds.toString()) }
+                    var roundsFocused by remember { mutableStateOf(false) }
+                    Text(
+                        "Max tool rounds (1–50)",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                    )
+                    OutlinedTextField(
+                        value = roundsText,
+                        onValueChange = { input ->
+                            val digits = input.filter { it.isDigit() }
+                            roundsText = digits
+                            digits.toIntOrNull()?.let { container.settings.setMaxToolRounds(it) }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                            .onFocusChanged { focus ->
+                                if (roundsFocused && !focus.isFocused && roundsText.toIntOrNull() == null) {
+                                    roundsText = maxToolRounds.toString()
+                                }
+                                roundsFocused = focus.isFocused
+                            },
+                    )
+                    Text(
+                        "Maximum tool rounds Main could run in one turn.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp),
+                    )
+                    // Max consecutive tool errors (24/11/2026): same pattern
+                    // as Max tool rounds above — one common number for every
+                    // tool, default 3. When the same tool fails this many
+                    // times in a row in one run, it is switched off for the
+                    // rest of that run; a new run starts counting again.
+                    var errorsText by remember(maxConsecutiveToolErrors) { mutableStateOf(maxConsecutiveToolErrors.toString()) }
+                    var errorsFocused by remember { mutableStateOf(false) }
+                    Text(
+                        "Max consecutive tool errors (1–10)",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                    )
+                    OutlinedTextField(
+                        value = errorsText,
+                        onValueChange = { input ->
+                            val digits = input.filter { it.isDigit() }
+                            errorsText = digits
+                            digits.toIntOrNull()?.let { container.settings.setMaxConsecutiveToolErrors(it) }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                            .onFocusChanged { focus ->
+                                if (errorsFocused && !focus.isFocused && errorsText.toIntOrNull() == null) {
+                                    errorsText = maxConsecutiveToolErrors.toString()
+                                }
+                                errorsFocused = focus.isFocused
+                            },
+                    )
+                    Text(
+                        "Maximum consecutive error of the same tool-call.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp),
+                    )
+                    // Max tool-round timeout (25/11/2026): same pattern as
+                    // above — minutes, default 3, no upper limit. One run of
+                    // one agent (Main's turn loop, or one sub-agent run), not
+                    // the whole turn: each run has its own time budget.
+                    var timeoutText by remember(maxToolRoundTimeoutMinutes) { mutableStateOf(maxToolRoundTimeoutMinutes.toString()) }
+                    var timeoutFocused by remember { mutableStateOf(false) }
+                    Text(
+                        "Max tool-round timeout (minutes)",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                    )
+                    OutlinedTextField(
+                        value = timeoutText,
+                        onValueChange = { input ->
+                            val digits = input.filter { it.isDigit() }
+                            timeoutText = digits
+                            digits.toIntOrNull()?.let { container.settings.setMaxToolRoundTimeoutMinutes(it) }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                            .onFocusChanged { focus ->
+                                if (timeoutFocused && !focus.isFocused && timeoutText.toIntOrNull() == null) {
+                                    timeoutText = maxToolRoundTimeoutMinutes.toString()
+                                }
+                                timeoutFocused = focus.isFocused
+                            },
+                    )
+                    Text(
+                        "Maximum duration one agent's tool round may run.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp),
                     )
                 }
-            }
-            groups.forEach { (group, tools) ->
-                item(key = "h_" + group.name) {
-                    var menu by remember { mutableStateOf(false) }
-                    Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) { SectionTitle("${group.label} (${tools.size})") }
-                        Box {
-                            TextButton(onClick = { menu = true }) { Text("Set all") }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                GroupChoice.entries.forEach { choice ->
-                                    DropdownMenuItem(
-                                        text = { Text(choice.label) },
-                                        onClick = { menu = false; applyToGroup(registry, tools, choice) },
-                                    )
+                if (groups.isEmpty()) {
+                    item {
+                        Text(
+                            "No tools match.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(24.dp),
+                        )
+                    }
+                }
+                groups.forEach { (group, tools) ->
+                    item(key = "h_" + group.name) {
+                        var menu by remember { mutableStateOf(false) }
+                        Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f)) { SectionTitle("${group.label} (${tools.size})") }
+                            Box {
+                                TextButton(onClick = { menu = true }) { Text("Set all") }
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    GroupChoice.entries.forEach { choice ->
+                                        DropdownMenuItem(
+                                            text = { Text(choice.label) },
+                                            onClick = { menu = false; applyToGroup(registry, tools, choice) },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                    items(tools, key = { it.uid }) { t ->
+                        val mode = registry.mode(t)
+                        val name = registry.effectiveName(t)
+                        val blocked = mode != ToolMode.OFF && !registry.isAvailable(t)
+                        Surface(
+                            onClick = { onOpen(t.uid) },
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                            shape = TovShapes.large,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = cardAlpha),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            ListItem(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                headlineContent = { Text(name) },
+                                supportingContent = {
+                                    Column {
+                                        Text(shortDescription(registry.effectiveDescription(t)), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        val notes = listOfNotNull(
+                                            if (blocked) "blocked: " + (if (t.needsWorkspace && !workspaceOk) "no AI playground folder" else t.unavailableHint ?: "not ready") else null,
+                                        )
+                                        if (notes.isNotEmpty()) {
+                                            Text(
+                                                notes.joinToString(" · "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (blocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
+                                            )
+                                        }
+                                    }
+                                },
+                                trailingContent = { ModeBadge(mode, t.risk) },
+                            )
+                        }
+                    }
                 }
-                items(tools, key = { it.uid }) { t ->
-                    val mode = registry.mode(t)
-                    val name = registry.effectiveName(t)
-                    val blocked = mode != ToolMode.OFF && !registry.isAvailable(t)
-                    ListItem(
-                        modifier = Modifier.clickable { onOpen(t.uid) },
-                        headlineContent = { Text(name) },
-                        supportingContent = {
-                            Column {
-                                Text(shortDescription(registry.effectiveDescription(t)), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                val notes = listOfNotNull(
-                                    if (blocked) "blocked: " + (if (t.needsWorkspace && !workspaceOk) "no AI playground folder" else t.unavailableHint ?: "not ready") else null,
-                                )
-                                if (notes.isNotEmpty()) {
-                                    Text(
-                                        notes.joinToString(" · "),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (blocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
-                                    )
-                                }
-                            }
-                        },
-                        trailingContent = { ModeBadge(mode, t.risk) },
-                    )
-                }
+                item { Spacer(Modifier.height(24.dp)) }
             }
-            item { Spacer(Modifier.height(24.dp)) }
-        }
+    }
     }
 }
 
@@ -193,144 +317,124 @@ fun ToolDetailScreen(uid: String, onBack: () -> Unit) {
     val registry = container.registry
     val tool: Tool? = registry.tool(uid)
     val prefs by container.toolPrefs.prefs.collectAsState()
-    // Tên/mô tả hiệu dụng từ file tools.md của thẻ Tools (nếu tool có trong file).
-    val fileExposure = rememberToolsFileExposure()
+    // RCP (17/11/2026): mô tả model thấy sửa được tại đây (không còn qua
+    // file tools.md). Lưu khi ô mất focus hoặc khi rời màn hình — màn này
+    // không có nút Save, như chế độ Auto/Ask/Off lưu ngay khi bấm.
+    var descText by remember(uid) { mutableStateOf(tool?.let { registry.effectiveDescription(it) }.orEmpty()) }
+    var descFocused by remember(uid) { mutableStateOf(false) }
+    fun saveDescription() {
+        val t = tool ?: return
+        if (descText != registry.effectiveDescription(t)) registry.setDescription(t, descText)
+    }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(if (tool == null) "Tool" else tool.defaultName) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-            )
-        },
-    ) { padding ->
-        if (tool == null) {
-            Text("This tool was not found.", modifier = Modifier.padding(padding).padding(16.dp))
-            return@Scaffold
-        }
-        // Read prefs so the screen refreshes when the mode changes.
-        val mode = remember(prefs) { registry.mode(tool) }
-        val exposed = fileExposure[tool.uid]
-
-        Column(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("UID (fixed, set by the app)", style = MaterialTheme.typography.labelLarge)
-            Text(tool.uid, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
-            Text("Original name", style = MaterialTheme.typography.labelLarge)
-            Text(tool.defaultName, style = MaterialTheme.typography.bodyLarge)
-            Text("Original description (read-only)", style = MaterialTheme.typography.labelLarge)
-            Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium) {
-                Text(tool.defaultDescription, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
-            }
-            Text(
-                "Type: " + when (tool.risk) {
-                    Risk.READ -> "read-only"
-                    Risk.WRITE -> "writes, edits or moves"
-                    Risk.DELETE -> "deletes (always asks first)"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            HorizontalDivider()
-            Text("Control", style = MaterialTheme.typography.labelLarge)
-            // One control for everything: Auto / Ask first / Off. Delete tools can never run on their own.
-            // A tool that is turned off is still offered to the model (Đợt E, quyết định 8) —
-            // the model is told it is turned off only when it tries to call it.
-            val options = if (tool.risk == Risk.DELETE) listOf(ToolMode.ASK, ToolMode.OFF) else ToolMode.entries.toList()
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                options.forEachIndexed { index, m ->
-                    SegmentedButton(
-                        selected = mode == m,
-                        onClick = { registry.setMode(tool, m) },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
-                        label = { Text(m.label) },
-                    )
-                }
-            }
-            if (tool.risk == Risk.DELETE) {
-                Text("Delete tools always ask you first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Text(
-                "A tool that is turned off is still shown to the model, but the model is told it is turned off when it tries to call it.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            HorizontalDivider()
-            Text("What the AI sees", style = MaterialTheme.typography.titleSmall)
-            if (exposed != null) {
-                Text("Name (from the Tools card file)", style = MaterialTheme.typography.labelLarge)
-                Text(exposed.name, style = MaterialTheme.typography.bodyLarge)
-                Text("Description (from the Tools card file)", style = MaterialTheme.typography.labelLarge)
-                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium) {
-                    Text(exposed.description, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
-                }
-                Text(
-                    "This tool is listed in the Tools card file, so the model sees this name and description. " +
-                        "Edit the file (Request panel → Tools card) to change them.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    BackHandler { saveDescription(); onBack() }
+    SettingsBackground { hasArtBackground ->
+        Scaffold(
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    title = { Text(if (tool == null) "Tool" else tool.defaultName) },
+                    navigationIcon = {
+                        IconButton(onClick = { saveDescription(); onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    },
                 )
-            } else {
-                Text("Name (original)", style = MaterialTheme.typography.labelLarge)
+            },
+        ) { padding ->
+            if (tool == null) {
+                Text("This tool was not found.", modifier = Modifier.padding(padding).padding(16.dp))
+                return@Scaffold
+            }
+            // Read prefs so the screen refreshes when the mode changes.
+            val mode = remember(prefs) { registry.mode(tool) }
+            val hasOverride = prefs[tool.uid]?.description != null
+
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("UID (fixed, set by the app)", style = MaterialTheme.typography.labelLarge)
+                Text(tool.uid, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
+                Text("Original name", style = MaterialTheme.typography.labelLarge)
                 Text(tool.defaultName, style = MaterialTheme.typography.bodyLarge)
-                Text("Description (original)", style = MaterialTheme.typography.labelLarge)
+                Text("Original description (read-only)", style = MaterialTheme.typography.labelLarge)
                 Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium) {
                     Text(tool.defaultDescription, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
                 }
                 Text(
-                    "This tool is not listed in any Tools card file, so the model sees the original name and description. " +
-                        "Add it to a tools.md file (Request panel → Tools card) to give it a different name or description.",
+                    "Type: " + when (tool.risk) {
+                        Risk.READ -> "read-only"
+                        Risk.WRITE -> "writes, edits or moves"
+                        Risk.DELETE -> "deletes (always asks first)"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                HorizontalDivider()
+                Text("Control", style = MaterialTheme.typography.labelLarge)
+                // One control for everything: Auto / Ask first / Off. Delete tools can never run on their own.
+                // A tool that is turned off is still offered to the model (Đợt E, quyết định 8) —
+                // the model is told it is turned off only when it tries to call it.
+                val options = if (tool.risk == Risk.DELETE) listOf(ToolMode.ASK, ToolMode.OFF) else ToolMode.entries.toList()
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    options.forEachIndexed { index, m ->
+                        SegmentedButton(
+                            selected = mode == m,
+                            onClick = { registry.setMode(tool, m) },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                            label = { Text(m.label) },
+                        )
+                    }
+                }
+                if (tool.risk == Risk.DELETE) {
+                    Text("Delete tools always ask you first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                HorizontalDivider()
+                Text("What the AI sees", style = MaterialTheme.typography.titleSmall)
+                Text("Name", style = MaterialTheme.typography.labelLarge)
+                Text(tool.defaultName, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "The name is fixed — it cannot be changed.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text("Description (what the AI sees)", style = MaterialTheme.typography.labelLarge)
+                OutlinedTextField(
+                    value = descText,
+                    onValueChange = { descText = it },
+                    minLines = 3,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth()
+                        .onFocusChanged { focus ->
+                            if (descFocused && !focus.isFocused) saveDescription()
+                            descFocused = focus.isFocused
+                        },
+                )
+                if (hasOverride) {
+                    TextButton(onClick = {
+                        descText = tool.defaultDescription
+                        registry.setDescription(tool, tool.defaultDescription)
+                    }) { Text("Use original description") }
+                }
+                Text(
+                    "The description the AI sees.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                HorizontalDivider()
+                Text("Parameters", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    "What each parameter means to the AI.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ParametersSection(tool)
+                Spacer(Modifier.height(24.dp))
             }
-
-            HorizontalDivider()
-            Text("Parameters", style = MaterialTheme.typography.labelLarge)
-            Text(
-                "What each parameter means to the AI. The descriptions come from the app and cannot be changed here — " +
-                    "a tools.md file cannot change a tool's parameters either.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            ParametersSection(tool)
-            Text(
-                "The way the tool works is handled by the app. When the AI calls a tool by the name in the file, " +
-                    "the app maps it back to the UID, so older conversations keep working.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(24.dp))
-        }
     }
-}
-
-/**
- * Tên/mô tả hiệu dụng của từng tool theo file tools.md của thẻ Tools (Đợt E):
- * uid -> ParsedTool, chỉ gồm các tool có trong file đang dùng. Đọc + parse
- * lại mỗi khi bố cục đổi; lỗi đọc/parse thì coi như không có file (hiện tên gốc).
- */
-@Composable
-private fun rememberToolsFileExposure(): Map<String, com.example.byokchat.tools.ParsedTool> {
-    val container = LocalContext.current.container
-    var exposure by remember { mutableStateOf<Map<String, com.example.byokchat.tools.ParsedTool>>(emptyMap()) }
-    val layout by container.layoutStore.effectiveLayout.collectAsState()
-    LaunchedEffect(layout) {
-        exposure = withContext(Dispatchers.IO) {
-            val res = layout.resolveToolFiles(
-                { path -> runCatching { container.fs.readCardFile(path) } },
-                container.registry.originDescriptions(),
-            )
-            res.exposed?.associateBy { it.uid }.orEmpty()
-        }
     }
-    return exposure
 }
 
 /** Danh sách tham số của công cụ, chỉ xem (Đợt E: bỏ sửa mô tả tham số). */

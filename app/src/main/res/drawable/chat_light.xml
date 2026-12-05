@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="400dp"
+    android:height="800dp"
+    android:viewportWidth="400"
+    android:viewportHeight="800">
+
+    <!-- Quiet upper area keeps long chat messages readable. -->
+    <path android:pathData="M0,0H400V800H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="400" android:endY="800">
+        <item android:offset="0" android:color="#FFFFFF" />
+        <item android:offset="0.6" android:color="#FFFBED" />
+        <item android:offset="1" android:color="#FFF2CF" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M0,532C89,578 169,576 246,544C307,519 354,469 400,433V800H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="140" android:startY="470" android:endX="260" android:endY="800">
+        <item android:offset="0" android:color="#FFF7E1" />
+        <item android:offset="1" android:color="#FFEFC4" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M0,609C66,595 119,627 182,614C256,598 310,657 400,585V800H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="0" android:startY="600" android:endX="360" android:endY="780">
+        <item android:offset="0" android:color="#FFF0C7" />
+        <item android:offset="1" android:color="#F9E9B6" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M0,709C99,645 183,713 267,671C332,640 367,616 400,582V800H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="320" android:startY="610" android:endX="190" android:endY="800">
+        <item android:offset="0" android:color="#F7E5AE" />
+        <item android:offset="1" android:color="#FFF5D9" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <!-- Same Ocean wave geometry, misty silver-blue palette. -->
+    <path android:pathData="M0,750C96,723 177,748 245,734C307,722 358,738 400,714V800H0Z" android:fillColor="#F5E1A4" android:fillAlpha="0.65" />
+</vector>

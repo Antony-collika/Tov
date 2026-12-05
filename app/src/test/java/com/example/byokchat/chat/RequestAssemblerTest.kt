@@ -450,4 +450,26 @@ class RequestAssemblerTest {
         val out = assembleLayout(layout, rows)
         assertEquals(listOf("q", "boom", "next"), out.sentMessages.map { it.text })
     }
+
+    @Test
+    fun subAgentMessageIsNotSentToMain() {
+        // 17/11/2026: a sub's short message used to reach Main with a
+        // "[Review] ..." prefix — but a request ending with those model
+        // messages is rejected by Gemini with a 400, and Main already has
+        // the detailed report as the delegate tool's result. The message
+        // stays in the DB and on screen; it is no longer sent to Main.
+        val out = RequestAssembler.assemble(
+            systemPrompt = "Be helpful",
+            rows = listOf(
+                row("u1", "t1", 1, "user", "Find something."),
+                row("a1", "t1", 2, "assistant", "Done — found 5 sources.").copy(sender = "review"),
+            ),
+            toolDefs = emptyList(),
+            budget = 100_000,
+            nameForUid = ::noRename,
+        )
+        val sent = out.sentMessages
+        assertEquals(listOf("Find something."), sent.map { it.text })
+        assertTrue(sent.none { it.text.contains("[Review]") })
+    }
 }

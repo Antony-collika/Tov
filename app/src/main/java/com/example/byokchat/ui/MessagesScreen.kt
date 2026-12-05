@@ -29,6 +29,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -38,7 +39,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -127,83 +130,85 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
     var deleteTurn by remember { mutableStateOf<Pair<String, Int>?>(null) }
     var deleteMessage by remember { mutableStateOf<MessageEntity?>(null) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Messages of this chat") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-            )
-        },
-    ) { padding ->
-        LazyColumn(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // Đợt fix 11/11/2026 (E1): nút mở history.md của session này, ở
-            // trên cùng màn. Chỉ hiện khi file đã có.
-            if (historyExists && historyPath != null) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Button(
-                            onClick = {
-                                openFileAt(context, container.fs, historyPath, onError = { historyError = it }, inSessionStorage = true)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Open history.md") }
-                        if (historyError != null) {
-                            Text(historyError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    SettingsBackground { hasArtBackground ->
+        Scaffold(
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    title = { Text("Messages of this chat") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    },
+                )
+            },
+        ) { padding ->
+            LazyColumn(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Đợt fix 11/11/2026 (E1): nút mở history.md của session này, ở
+                // trên cùng màn. Chỉ hiện khi file đã có.
+                if (historyExists && historyPath != null) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Button(
+                                onClick = {
+                                    openFileAt(context, container.fs, historyPath, onError = { historyError = it }, inSessionStorage = true)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Open history.md") }
+                            if (historyError != null) {
+                                Text(historyError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
                 }
-            }
-            item {
-                Text(
-                    "Editing or deleting here changes what the model sees from that point on, " +
-                        "so the provider reads the chat again from there (its cache restarts at " +
-                        "that message). Turn numbers are never reused, even after a turn is deleted.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            item {
-                FilesCard(
-                    messages = messages,
-                    numbers = numbers,
-                    usedFiles = usedFiles,
-                    fileExists = fileExists,
-                    workspaceOk = workspaceOk,
-                )
-            }
-            if (generating) {
                 item {
                     Text(
-                        "An answer is being written. Editing is paused until it is finished.",
+                        "Editing or deleting here changes what the AI sees from that point on. Turn numbers are never reused.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                item {
+                    FilesCard(
+                        messages = messages,
+                        numbers = numbers,
+                        usedFiles = usedFiles,
+                        fileExists = fileExists,
+                        workspaceOk = workspaceOk,
+                    )
+                }
+                if (generating) {
+                    item {
+                        Text(
+                            "An answer is being written. Editing is paused until it is finished.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (turns.isEmpty()) {
+                    item { Text("No messages yet.", style = MaterialTheme.typography.bodySmall) }
+                }
+                items(turns, key = { it.key }) { (turnId, rows) ->
+                    val n = numbers[turnId] ?: 0
+                    TurnCard(
+                        turnNo = n,
+                        rows = rows,
+                        generating = generating,
+                        editing = editing,
+                        onEditStart = { m -> editing = EditState(m.id, m.turnId, m.text, regen = false, allowBlank = true) },
+                        onEditChange = { t -> editing = editing?.copy(text = t) },
+                        onEditSave = { st -> editing = null; vm.saveEdit(st.messageId, st.text) },
+                        onEditCancel = { editing = null },
+                        onDeleteMessage = { m -> deleteMessage = m },
+                        onDeleteTurn = { deleteTurn = turnId to n },
+                    )
+                }
+                item { Spacer(Modifier.height(24.dp)) }
             }
-            if (turns.isEmpty()) {
-                item { Text("No messages yet.", style = MaterialTheme.typography.bodySmall) }
-            }
-            items(turns, key = { it.key }) { (turnId, rows) ->
-                val n = numbers[turnId] ?: 0
-                TurnCard(
-                    turnNo = n,
-                    rows = rows,
-                    generating = generating,
-                    editing = editing,
-                    onEditStart = { m -> editing = EditState(m.id, m.turnId, m.text, regen = false, allowBlank = true) },
-                    onEditChange = { t -> editing = editing?.copy(text = t) },
-                    onEditSave = { st -> editing = null; vm.saveEdit(st.messageId, st.text) },
-                    onEditCancel = { editing = null },
-                    onDeleteMessage = { m -> deleteMessage = m },
-                    onDeleteTurn = { deleteTurn = turnId to n },
-                )
-            }
-            item { Spacer(Modifier.height(24.dp)) }
         }
     }
 
@@ -354,7 +359,7 @@ private fun TurnCard(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.align(Alignment.End)) {
                             TextButton(onClick = onEditCancel) { Text("Cancel") }
-                            Button(onClick = { onEditSave(edit) }, enabled = edit.text.isNotBlank() || edit.allowBlank) { Text("Save") }
+                            TextButton(onClick = { onEditSave(edit) }, enabled = edit.text.isNotBlank() || edit.allowBlank) { Text("Save", fontWeight = FontWeight.Bold) }
                         }
                     } else if (m.text.isNotBlank()) {
                         ExpandableText(m.text)
