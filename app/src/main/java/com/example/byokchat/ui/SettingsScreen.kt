@@ -81,14 +81,14 @@ fun SettingsScreen(
     val container = context.container
     val settings = container.settings
     val theme by settings.themeMode.collectAsState()
-    // Theme -> asset mapping (renamed 03/12/2026, was `isOcean`): Ocean,
-    // Forest, Ember and Light all draw art behind Settings, same as
-    // SettingsBackground.
+    // Theme -> asset mapping (renamed 03/12/2026, was `isOcean`): all
+    // five themes draw art behind Settings, same as SettingsBackground.
     val backgroundRes = when (theme) {
         ThemeMode.LIGHT -> R.drawable.band_light
         ThemeMode.OCEAN -> R.drawable.band_ocean
         ThemeMode.FOREST -> R.drawable.band_forest
         ThemeMode.EMBER -> R.drawable.band_ember
+        ThemeMode.DARK -> R.drawable.band_dark
         else -> null
     }
     val hasArtBackground = backgroundRes != null

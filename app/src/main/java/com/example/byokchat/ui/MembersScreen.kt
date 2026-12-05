@@ -129,7 +129,9 @@ fun MembersScreen(
     // Light is the exception (Duy 05/12/2026, yellow theme): its scene
     // is light at the top, so its header keeps the dark onSurface text
     // even though a background is drawn — light text on pale yellow
-    // would be unreadable. hasArtBackground (draw the scene, transparent
+    // would be unreadable. Dark is pale at the top too, and in the Dark
+    // theme the dark header text is inverseOnSurface, so Dark joins the
+    // inverse-text group. hasArtBackground (draw the scene, transparent
     // containers) and hasDarkArtBackground (light header text) are
     // therefore separate flags.
     // Renamed 03/12/2026 (was isOcean): Ocean and Forest both draw art
@@ -140,10 +142,11 @@ fun MembersScreen(
         ThemeMode.OCEAN -> R.drawable.bg_ocean_members
         ThemeMode.FOREST -> R.drawable.bg_forest_members
         ThemeMode.EMBER -> R.drawable.bg_ember_members
+        ThemeMode.DARK -> R.drawable.bg_dark_members
         else -> null
     }
     val hasArtBackground = membersBackgroundRes != null
-    val hasDarkArtBackground = theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST || theme == ThemeMode.EMBER
+    val hasDarkArtBackground = theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST || theme == ThemeMode.EMBER || theme == ThemeMode.DARK
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (membersBackgroundRes != null) {

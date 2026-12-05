@@ -229,11 +229,13 @@ fun ChatScreen(
     // art keep their approved positions, and D is this fixed gap —
     // never a hardcoded dp value, and never a live position measurement.
     // The push logic never names a theme: it only asks whether the
-    // current theme has top art. A theme with no top art (Dark)
-    // has a text-only block — its greeting is still a real Text,
-    // centred in the stable greeting area, pushed up by the same rule
-    // against the shared reference level (formula below, unchanged), so
-    // its text ends at the same height a themed block would.
+    // current theme has top art. All five themes have top art now
+    // (Duy 05/12/2026, Dark wired); the text-only block below is only
+    // a fallback for a future theme without art — its greeting is still
+    // a real Text, centred in the stable greeting area, pushed up by
+    // the same rule against the shared reference level (formula below,
+    // unchanged), so its text ends at the same height a themed block
+    // would.
     val topArt = welcomeTopArtFor(theme)
     val artBottomDrawable = topArt?.artBottom ?: WELCOME_TOP_ART_BOTTOM_REFERENCE
     val predeterminedArtBottomPx = topArtBottomPxFor(artBottomDrawable, screenWidthPx.toFloat(), screenHeightPx.toFloat())
@@ -544,8 +546,8 @@ fun ChatScreen(
 
     // Ocean (spec §4, D16): the waves ARE the screen's background — this
     // Box puts them behind the whole Scaffold, so they show behind the
-    // top bar and the input bar too, drawn once, static. Dark keeps
-    // the plain scheme surface (its Scaffold container colour below).
+    // top bar and the input bar too, drawn once, static. All five themes
+    // draw art here now (Duy 05/12/2026, Dark wired).
     // Round 2 (02/12/2026): the Box carries the scheme background so the
     // transparent parts of the wave art show pale blue, not the white
     // window background (the top of the screen was plain white).
@@ -558,7 +560,7 @@ fun ChatScreen(
             welcomeOffsetState = welcomeOffsetState,
         )
     Scaffold(
-        containerColor = if (theme == ThemeMode.LIGHT || theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST || theme == ThemeMode.EMBER) Color.Transparent else MaterialTheme.colorScheme.surface,
+        containerColor = if (theme == ThemeMode.LIGHT || theme == ThemeMode.DARK || theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST || theme == ThemeMode.EMBER) Color.Transparent else MaterialTheme.colorScheme.surface,
         snackbarHost = { SnackbarHost(snackbar) },
         // The input bar lives in bottomBar so snackbars (e.g. "Undo") appear above it instead of covering it.
         bottomBar = {
@@ -580,15 +582,14 @@ fun ChatScreen(
                 modelLabel = chipLabel,
                 modelMissing = modelMissing,
                 onPickModel = { showModelPicker = true },
-                hasArtBackground = theme == ThemeMode.LIGHT || theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST || theme == ThemeMode.EMBER,
+                hasArtBackground = theme == ThemeMode.LIGHT || theme == ThemeMode.DARK || theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST || theme == ThemeMode.EMBER,
             )
         },
         topBar = {
             if (searchOpen) {
                 TopAppBar(
                     // Transparent so the theme's chat background art (Ocean
-                    // waves/illustration) shows behind it. Dark is
-                    // identical to before — its background equals the surface.
+                    // waves/illustration) shows behind it.
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     navigationIcon = {
                         IconButton(onClick = { searchOpen = false; query = "" }) {
@@ -630,8 +631,7 @@ fun ChatScreen(
             } else {
                 TopAppBar(
                     // Transparent so the theme's chat background art (Ocean
-                    // waves/illustration) shows behind it. Dark is
-                    // identical to before — its background equals the surface.
+                    // waves/illustration) shows behind it.
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = {
                         Text(displayTitle(conv?.title ?: ""), maxLines = 1, overflow = TextOverflow.Ellipsis)

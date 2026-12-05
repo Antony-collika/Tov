@@ -75,6 +75,7 @@ internal fun welcomeTopArtFor(theme: ThemeMode): WelcomeTopArt? = when (theme) {
     ThemeMode.OCEAN -> WelcomeTopArt(R.drawable.welcome_ocean_top, artBottom = 369f)
     ThemeMode.FOREST -> WelcomeTopArt(R.drawable.welcome_forest_top, artBottom = 361f)
     ThemeMode.EMBER -> WelcomeTopArt(R.drawable.welcome_ember_top, artBottom = 369f)
+    ThemeMode.DARK -> WelcomeTopArt(R.drawable.welcome_dark_top, artBottom = 369f)
     else -> null
 }
 
@@ -545,14 +546,14 @@ fun ChatBackground(
     // Theme -> asset mapping (the ONLY place theme names appear in this
     // composable; the drawing below is shared by all themes). A theme's
     // chat background (behind messages) and its welcome background + top
-    // art (while empty) are independent. Ocean, Forest, Ember and Light
-    // have all three now (Duy 05/12/2026, yellow theme approved);
-    // Dark has neither yet.
+    // art (while empty) are independent. All five themes have all
+    // three now (Duy 05/12/2026, Dark wired).
     val chatBackgroundRes = when (theme) {
         ThemeMode.LIGHT -> R.drawable.chat_light
         ThemeMode.OCEAN -> R.drawable.chat_ocean
         ThemeMode.FOREST -> R.drawable.chat_forest
         ThemeMode.EMBER -> R.drawable.chat_ember
+        ThemeMode.DARK -> R.drawable.chat_dark
         else -> null
     }
     val welcomeBackgroundRes = when (theme) {
@@ -560,6 +561,7 @@ fun ChatBackground(
         ThemeMode.OCEAN -> R.drawable.welcome_ocean
         ThemeMode.FOREST -> R.drawable.welcome_forest
         ThemeMode.EMBER -> R.drawable.welcome_ember
+        ThemeMode.DARK -> R.drawable.welcome_dark
         else -> null
     }
     val topArt = welcomeTopArtFor(theme)
@@ -614,8 +616,7 @@ fun ChatBackground(
  * 02/12/2026): the same full-height theme scene as Settings, behind
  * the whole screen — top bar included. The caller wraps its Scaffold
  * in this and sets the Scaffold container colour to Transparent when
- * `hasArtBackground` is true, so the scene shows through. Dark is
- * identical to before (no image, plain scheme background).
+ * `hasArtBackground` is true, so the scene shows through.
  *
  * The scene is `band_ocean` / `band_forest` (the Settings background),
  * NOT `chat_ocean` (the Chat waves): sub-screens belong to Settings,
@@ -632,6 +633,7 @@ fun SettingsBackground(content: @Composable (hasArtBackground: Boolean) -> Unit)
         ThemeMode.OCEAN -> R.drawable.band_ocean
         ThemeMode.FOREST -> R.drawable.band_forest
         ThemeMode.EMBER -> R.drawable.band_ember
+        ThemeMode.DARK -> R.drawable.band_dark
         else -> null
     }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
