@@ -100,13 +100,7 @@ fun SettingsScreen(
     val playgroundUris by settings.playgroundUris.collectAsState()
     val sessionStorageUri by settings.sessionStorageUri.collectAsState()
     // Reading the folder name touches the document provider, so it is done off the main thread.
-    // Giá trị đầu lấy từ URI đã lưu (tên suy từ URI) để dòng tóm tắt
-    // "Playground: ./tên" hiện ngay từ khung hình đầu thay vì trống rồi
-    // mới nhảy ra; tên thật về sau qua IO.
-    val playgroundPaths by produceState<List<String>>(
-        playgroundUris.map { "./${container.fs.fallbackRootName(it)}" }.filter { it != "./" },
-        playgroundUris,
-    ) {
+    val playgroundPaths by produceState<List<String>>(emptyList(), playgroundUris) {
         value = withContext(Dispatchers.IO) { container.fs.playgroundDisplayPaths() }
     }
     val sessionPath by produceState<String?>(null, sessionStorageUri) {
