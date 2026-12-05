@@ -6,7 +6,10 @@
     android:viewportWidth="400"
     android:viewportHeight="800">
 
-    <!-- Dark Welcome background: night sky + starfield, city glow and skyline at the bottom. Movable moon art + greeting live in welcome_dark_top. -->
+    <!-- Dark Welcome background: one static night scene — night sky + starfield,
+         crescent moon + clouds + falling star (moved in from welcome_dark_top),
+         city glow and skyline at the bottom. Only the "Hi, Welcome" greeting
+         still lives in welcome_dark_top, so it can slide up with the keyboard. -->
 
     <!-- Deep night gradient, anchored to the Dark page colour. -->
     <path android:pathData="M0,0H400V800H0Z">
@@ -60,6 +63,41 @@
     </path>
     <!-- A few brighter sparkles. -->
     <path android:pathData="M 64 91.8 L 64.92 95.08 L 68.2 96 L 64.92 96.92 L 64 100.2 L 63.08 96.92 L 59.8 96 L 63.08 95.08 ZM 352 172.6 L 352.75 175.25 L 355.4 176 L 352.75 176.75 L 352 179.4 L 351.25 176.75 L 348.6 176 L 351.25 175.25 ZM 96 293 L 96.66 295.34 L 99 296 L 96.66 296.66 L 96 299 L 95.34 296.66 L 93 296 L 95.34 295.34 ZM 316 316.2 L 316.84 319.16 L 319.8 320 L 316.84 320.84 L 316 323.8 L 315.16 320.84 L 312.2 320 L 315.16 319.16 Z" android:fillColor="#E8EFF4" android:fillAlpha="0.95" />
+    <!-- Moon + stars + clouds, moved in from welcome_dark_top (Duy 05/12/2026):
+         the night scene is one static background now; the top art keeps only
+         the greeting text, which still slides up. Far-city silhouette removed. -->
+    <path android:pathData="M 159 228 a 46 46 0 1 0 92 0 a 46 46 0 1 0 -92 0">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="205" android:centerY="228" android:gradientRadius="46">
+        <item android:offset="0" android:color="#468FB3CC" />
+        <item android:offset="1" android:color="#008FB3CC" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M 175 228 a 30 30 0 1 0 60 0 a 30 30 0 1 0 -60 0">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="205" android:centerY="228" android:gradientRadius="30">
+        <item android:offset="0" android:color="#5C8FB3CC" />
+        <item android:offset="1" android:color="#008FB3CC" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M 185 228 a 20 20 0 1 0 40 0 a 20 20 0 1 0 -40 0 Z M 191.4 225.1 a 16.5 16.5 0 1 0 33 0 a 16.5 16.5 0 1 0 -33 0 Z " android:fillColor="#E6ECF1" android:fillType="evenOdd" />
+    <path android:pathData="M 312 210 C 330 224 350 238 368 252 L 366 254 C 348 240 328 226 310 212 Z ">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="312" android:startY="210" android:endX="368" android:endY="252">
+        <item android:offset="0" android:color="#E8EFF4" />
+        <item android:offset="1" android:color="#00E8EFF4" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M 19 268 Q 78 258 137 268 Q 78 273.5 19 268 Z" android:fillColor="#1D2731" android:fillAlpha="0.9" />
+    <path android:pathData="M 73 254 Q 108 247 143 254 Q 108 257.85 73 254 Z" android:fillColor="#223040" android:fillAlpha="0.6" />
+    <path android:pathData="M 276 286 Q 330 277 384 286 Q 330 290.95 276 286 Z" android:fillColor="#1D2731" android:fillAlpha="0.9" />
+    <path android:pathData="M 270 272 Q 300 266 330 272 Q 300 275.3 270 272 Z" android:fillColor="#223040" android:fillAlpha="0.55" />
+    <path android:pathData="M 102 204 Q 146 198 190 204 Q 146 207.3 102 204 Z" android:fillColor="#1A232C" android:fillAlpha="0.8" />
+    <path android:pathData="M 315.26 235.76 a 0.8 0.8 0 1 0 1.59 0 a 0.8 0.8 0 1 0 -1.59 0 Z M 324.26 210.04 a 0.89 0.89 0 1 0 1.78 0 a 0.89 0.89 0 1 0 -1.78 0 Z M 221.7 270.58 a 0.76 0.76 0 1 0 1.52 0 a 0.76 0.76 0 1 0 -1.52 0 Z M 249.65 257.08 a 1.04 1.04 0 1 0 2.08 0 a 1.04 1.04 0 1 0 -2.08 0 Z M 16.23 312.78 a 0.77 0.77 0 1 0 1.54 0 a 0.77 0.77 0 1 0 -1.54 0 Z M 320.55 257.89 a 1.03 1.03 0 1 0 2.07 0 a 1.03 1.03 0 1 0 -2.07 0 Z M 76.22 235.22 a 0.73 0.73 0 1 0 1.47 0 a 0.73 0.73 0 1 0 -1.47 0 Z M 307.36 261.14 a 0.78 0.78 0 1 0 1.56 0 a 0.78 0.78 0 1 0 -1.56 0 Z M 79.59 205.88 a 0.78 0.78 0 1 0 1.56 0 a 0.78 0.78 0 1 0 -1.56 0 Z " android:fillColor="#D9E2EA" android:fillAlpha="0.8" />
+    <path android:pathData="M 172 198.4 L 172.79 201.21 L 175.6 202 L 172.79 202.79 L 172 205.6 L 171.21 202.79 L 168.4 202 L 171.21 201.21 ZM 243 191 L 243.66 193.34 L 246 194 L 243.66 194.66 L 243 197 L 242.34 194.66 L 240 194 L 242.34 193.34 ZM 252 256.8 L 252.7 259.3 L 255.2 260 L 252.7 260.7 L 252 263.2 L 251.3 260.7 L 248.8 260 L 251.3 259.3 Z" android:fillColor="#E8EFF4" android:fillAlpha="0.95" />
     <!-- City light pollution glowing just above the skyline. -->
     <path android:pathData="M0,540H400V690H0Z">
     <aapt:attr name="android:fillColor">

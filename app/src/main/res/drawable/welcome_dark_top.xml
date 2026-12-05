@@ -6,49 +6,11 @@
     android:viewportWidth="400"
     android:viewportHeight="800">
 
-    <!-- Dark Welcome top art (Ocean method): crescent moon + night clouds over a far-city silhouette, scene bottom y=369. "Hi, Welcome" baked in (Dark onBackground #F0F1F2). -->
-
-    <path android:pathData="M 159 228 a 46 46 0 1 0 92 0 a 46 46 0 1 0 -92 0">
-    <aapt:attr name="android:fillColor">
-      <gradient android:type="radial" android:centerX="205" android:centerY="228" android:gradientRadius="46">
-        <item android:offset="0" android:color="#468FB3CC" />
-        <item android:offset="1" android:color="#008FB3CC" />
-      </gradient>
-    </aapt:attr>
-    </path>
-    <path android:pathData="M 175 228 a 30 30 0 1 0 60 0 a 30 30 0 1 0 -60 0">
-    <aapt:attr name="android:fillColor">
-      <gradient android:type="radial" android:centerX="205" android:centerY="228" android:gradientRadius="30">
-        <item android:offset="0" android:color="#5C8FB3CC" />
-        <item android:offset="1" android:color="#008FB3CC" />
-      </gradient>
-    </aapt:attr>
-    </path>
-    <!-- Crescent moon; the art stays transparent outside the scene. -->
-    <path android:pathData="M 185 228 a 20 20 0 1 0 40 0 a 20 20 0 1 0 -40 0 Z M 191.4 225.1 a 16.5 16.5 0 1 0 33 0 a 16.5 16.5 0 1 0 -33 0 Z " android:fillColor="#E6ECF1" android:fillType="evenOdd" />
-    <!-- A falling star, drifting toward the city. -->
-    <path android:pathData="M 312 210 C 330 224 350 238 368 252 L 366 254 C 348 240 328 226 310 212 Z ">
-    <aapt:attr name="android:fillColor">
-      <gradient android:type="linear" android:startX="312" android:startY="210" android:endX="368" android:endY="252">
-        <item android:offset="0" android:color="#E8EFF4" />
-        <item android:offset="1" android:color="#00E8EFF4" />
-      </gradient>
-    </aapt:attr>
-    </path>
-    <!-- Thin night clouds drift under the moon. -->
-    <path android:pathData="M 19 268 Q 78 258 137 268 Q 78 273.5 19 268 Z" android:fillColor="#1D2731" android:fillAlpha="0.9" />
-    <path android:pathData="M 73 254 Q 108 247 143 254 Q 108 257.85 73 254 Z" android:fillColor="#223040" android:fillAlpha="0.6" />
-    <path android:pathData="M 276 286 Q 330 277 384 286 Q 330 290.95 276 286 Z" android:fillColor="#1D2731" android:fillAlpha="0.9" />
-    <path android:pathData="M 270 272 Q 300 266 330 272 Q 300 275.3 270 272 Z" android:fillColor="#223040" android:fillAlpha="0.55" />
-    <path android:pathData="M 102 204 Q 146 198 190 204 Q 146 207.3 102 204 Z" android:fillColor="#1A232C" android:fillAlpha="0.8" />
-    <path android:pathData="M 315.26 235.76 a 0.8 0.8 0 1 0 1.59 0 a 0.8 0.8 0 1 0 -1.59 0 Z M 324.26 210.04 a 0.89 0.89 0 1 0 1.78 0 a 0.89 0.89 0 1 0 -1.78 0 Z M 221.7 270.58 a 0.76 0.76 0 1 0 1.52 0 a 0.76 0.76 0 1 0 -1.52 0 Z M 249.65 257.08 a 1.04 1.04 0 1 0 2.08 0 a 1.04 1.04 0 1 0 -2.08 0 Z M 16.23 312.78 a 0.77 0.77 0 1 0 1.54 0 a 0.77 0.77 0 1 0 -1.54 0 Z M 320.55 257.89 a 1.03 1.03 0 1 0 2.07 0 a 1.03 1.03 0 1 0 -2.07 0 Z M 76.22 235.22 a 0.73 0.73 0 1 0 1.47 0 a 0.73 0.73 0 1 0 -1.47 0 Z M 307.36 261.14 a 0.78 0.78 0 1 0 1.56 0 a 0.78 0.78 0 1 0 -1.56 0 Z M 79.59 205.88 a 0.78 0.78 0 1 0 1.56 0 a 0.78 0.78 0 1 0 -1.56 0 Z " android:fillColor="#D9E2EA" android:fillAlpha="0.8" />
-    <path android:pathData="M 172 198.4 L 172.79 201.21 L 175.6 202 L 172.79 202.79 L 172 205.6 L 171.21 202.79 L 168.4 202 L 171.21 201.21 ZM 243 191 L 243.66 193.34 L 246 194 L 243.66 194.66 L 243 197 L 242.34 194.66 L 240 194 L 242.34 193.34 ZM 252 256.8 L 252.7 259.3 L 255.2 260 L 252.7 260.7 L 252 263.2 L 251.3 260.7 L 248.8 260 L 251.3 259.3 Z" android:fillColor="#E8EFF4" android:fillAlpha="0.95" />
-    <!-- Far-city silhouette grounds the scene; bottom edge y=369 (artBottom, Ocean geometry). -->
-    <path android:pathData="M 0 369 L 0 346.96 H 23.36 L 23.36 341.86 H 44.92 L 44.92 346.16 H 68.01 L 68.01 348.64 H 106.39 L 106.39 343.3 H 145.68 L 145.68 344.94 H 175.74 L 175.74 349.24 H 206.64 L 206.64 348.54 H 246.56 L 246.56 341.36 H 286.21 L 286.21 350.87 H 304.83 L 304.83 341.97 H 333.34 L 333.34 345.15 H 355.25 L 355.25 342.43 H 381.33 L 381.33 342.81 H 400 L 400 369 Z " android:fillColor="#10151B" />
-    <!-- Ground fog under the far city. -->
-    <path android:pathData="M 0 364 Q 200 359 400 364 Q 200 366.75 0 364 Z" android:fillColor="#1A232C" android:fillAlpha="0.85" />
-    <path android:pathData="M 28.63 347.86 h 1.8 v 2.6 h -1.8 Z M 150.55 350.94 h 1.8 v 2.6 h -1.8 Z M 157.59 350.94 h 1.8 v 2.6 h -1.8 Z " android:fillColor="#D9A85E" android:fillAlpha="0.8" />
-    <path android:pathData="M 309.45 347.97 h 1.8 v 2.6 h -1.8 Z M 337.75 351.15 h 1.8 v 2.6 h -1.8 Z " android:fillColor="#8FB3CC" android:fillAlpha="0.5" />
+    <!-- Dark Welcome top art: ONLY the "Hi, Welcome" greeting, baked in
+         (Dark onBackground #F0F1F2, Roboto 28sp outlines, baseline y=421).
+         The moon/stars/clouds moved into welcome_dark (static background);
+         the far-city silhouette was removed. This art still slides up
+         with the keyboard (artBottom 369, D 52). -->
     <path android:pathData="M 149.82 421 H 147.62 V 413.33 H 139.26 V 421 H 137.07 V 404.41 H 139.26 V 411.54 H 147.62 V 404.41 H 149.82 Z" android:fillColor="#F0F1F2" android:fillType="evenOdd" />
     <path android:pathData="M 155.66 421 H 153.56 V 408.67 H 155.66 Z M 153.38 405.4 Q 153.38 404.89 153.7 404.54 Q 154.01 404.18 154.63 404.18 Q 155.24 404.18 155.56 404.54 Q 155.88 404.89 155.88 405.4 Q 155.88 405.92 155.56 406.26 Q 155.24 406.6 154.63 406.6 Q 154.01 406.6 153.7 406.26 Q 153.38 405.92 153.38 405.4 Z" android:fillColor="#F0F1F2" android:fillType="evenOdd" />
     <path android:pathData="M 158.97 424.3 157.77 423.48 Q 158.84 421.99 158.89 420.41 V 418.5 H 160.95 V 420.16 Q 160.95 421.31 160.39 422.46 Q 159.82 423.61 158.97 424.3 Z" android:fillColor="#F0F1F2" android:fillType="evenOdd" />
