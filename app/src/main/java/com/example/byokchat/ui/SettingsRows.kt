@@ -1,0 +1,416 @@
+package com.example.byokchat.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+/**
+ * Shared row + bottom-sheet helpers for the rebuilt settings screens
+ * (05/12/2026): the same pattern as the Sub-agent config screen
+ * (AgentSettingsScreen) — a short list of solid white cards, each row a
+ * title + current value + chevron, editing in a bottom sheet. No long
+ * explanations on the main screens; text is neutral only (dark title,
+ * dark/grey value), except error red for genuine error states and
+ * destructive actions.
+ */
+
+/** One row in a settings card: title + current value + chevron, no description line. */
+@Composable
+fun SettingsRow(
+    title: String,
+    value: String,
+    onClick: (() -> Unit)? = null,
+    valueColor: Color = Color.Unspecified,
+    titleFontFamily: FontFamily = FontFamily.Default,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Bold,
+            fontFamily = titleFontFamily,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f),
+        )
+        if (onClick != null) {
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+/** An action row: title only, no value, no chevron (e.g. "+ Add folder"). */
+@Composable
+fun SettingsActionRow(
+    title: String,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Bold,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+fun SettingsRowDivider() {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+/** Sheet header: centred title + X close button at the right. */
+@Composable
+fun SettingsSheetHeader(title: String, onDismiss: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Spacer(Modifier.width(48.dp))
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onDismiss) {
+            Icon(Icons.Default.Close, contentDescription = "Close")
+        }
+    }
+}
+
+/** A full-width, left-aligned text action inside a management sheet. */
+@Composable
+fun SettingsSheetAction(
+    text: String,
+    color: Color = MaterialTheme.colorScheme.primary,
+    onClick: () -> Unit,
+) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(text, color = color, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/** One key-value line inside a read-only sheet. */
+@Composable
+fun SettingsSheetKeyValue(label: String, value: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** One-line preview of a long text: its first line, or "(empty)" when blank. */
+fun settingsFirstLinePreview(text: String): String {
+    val line = text.lineSequence().firstOrNull()?.trim().orEmpty()
+    return line.ifEmpty { "(empty)" }
+}
+
+/**
+ * Choice sheet: a vertical list of options, the current one marked with
+ * a ✓. Tapping one applies it at once (the caller closes the sheet).
+ * Pass selected = null when there is no current value (an action list).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsChoiceSheet(
+    title: String,
+    options: List<String>,
+    selected: String?,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            SettingsSheetHeader(title, onDismiss)
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                items(options) { option ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(option) }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            option,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (option == selected) {
+                            Text(
+                                "✓",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+/**
+ * Text field sheet: one text field + Clear and Save buttons. For API
+ * keys (password = true) the field is masked with a Show/Hide toggle.
+ * Clear only empties the field; Save persists whatever is in it
+ * (empty = not set).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsTextFieldSheet(
+    title: String,
+    initialText: String,
+    label: String,
+    password: Boolean,
+    showClear: Boolean = true,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var text by remember(initialText) { mutableStateOf(initialText) }
+    var showText by remember { mutableStateOf(false) }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SettingsSheetHeader(title, onDismiss)
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                label = { Text(label) },
+                singleLine = true,
+                visualTransformation = if (password && !showText) PasswordVisualTransformation() else VisualTransformation.None,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (password) KeyboardType.Password else KeyboardType.Text,
+                ),
+                trailingIcon = if (password) {
+                    {
+                        TextButton(onClick = { showText = !showText }) {
+                            Text(if (showText) "Hide" else "Show")
+                        }
+                    }
+                } else null,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (showClear) {
+                    OutlinedButton(
+                        onClick = { text = "" },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Clear") }
+                }
+                Button(
+                    onClick = { onSave(text) },
+                    modifier = Modifier.weight(1f),
+                ) { Text("Save") }
+            }
+        }
+    }
+}
+
+/**
+ * Stepper sheet: − / + buttons, a large number, a "Range …" line and
+ * Done. The value is clamped to [min, max] by the buttons; Done saves
+ * whatever is shown.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsStepperSheet(
+    title: String,
+    value: Int,
+    min: Int,
+    max: Int,
+    unit: String,
+    onDone: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var current by remember(value) { mutableStateOf(value) }
+    val rangeText = if (unit.isBlank()) "Range $min–$max" else "Range $min–$max $unit"
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            SettingsSheetHeader(title, onDismiss)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+            ) {
+                IconButton(
+                    onClick = { if (current > min) current-- },
+                    enabled = current > min,
+                ) {
+                    Icon(Icons.Default.Remove, contentDescription = "Decrease")
+                }
+                Text(
+                    current.toString(),
+                    style = MaterialTheme.typography.displaySmall,
+                )
+                IconButton(
+                    onClick = { if (current < max) current++ },
+                    enabled = current < max,
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Increase")
+                }
+            }
+            Text(
+                rangeText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+                onClick = { onDone(current) },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            ) { Text("Done") }
+        }
+    }
+}
+
+/** Confirm sheet: a short message with Cancel and a danger action. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsConfirmSheet(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SettingsSheetHeader(title, onDismiss)
+            Text(message, style = MaterialTheme.typography.bodyMedium)
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Cancel") }
+                Button(
+                    onClick = onConfirm,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier.weight(1f),
+                ) { Text(confirmLabel) }
+            }
+        }
+    }
+}

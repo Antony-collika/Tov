@@ -25,8 +25,9 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -36,10 +37,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -48,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -85,6 +89,7 @@ import com.example.byokchat.backup.isBackupFile
 import com.example.byokchat.backup.needsReview
 import com.example.byokchat.backup.openBackupFile
 import com.example.byokchat.container
+import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -136,6 +141,9 @@ fun BackupScreen(onBack: () -> Unit, onOpenArchived: () -> Unit) {
     var plan by remember { mutableStateOf<RestorePlan?>(null) }
     val decisions = remember { mutableStateMapOf<String, ConflictChoice>() }
     var done by remember { mutableStateOf<ApplyResult?>(null) }
+    var openSheet by remember { mutableStateOf<BackupSheet?>(null) }
+    // Archived chats, for the count shown in the Archived chats sheet.
+    val archived by container.db.conversations().observeArchived().collectAsState(initial = emptyList())
     // Image bytes of the opened backup, kept until the restore is applied.
     var pendingImages by remember { mutableStateOf<Map<String, ByteArray>>(emptyMap()) }
 
@@ -348,33 +356,52 @@ fun BackupScreen(onBack: () -> Unit, onOpenArchived: () -> Unit) {
                         )
                     }
                     else -> {
-                        Text(
-                            "One encrypted file: providers and keys, sub-agents, chats, notes, tool edits and the default system prompt. Not included: Request panel, theme, limits, request log, playground files.",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        // Archived chats live on their own sub-screen now (drawer
-                        // fix round 2, 28/11/2026): this card is always visible,
-                        // even with no archived chats. All three cards are
-                        // titles only, with no subtitle.
-                        Card(onClick = onOpenArchived, modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(12.dp)) {
-                                Text("Archived chat", style = MaterialTheme.typography.titleSmall)
-                            }
-                        }
-                        Card(onClick = { showExportPassword = true }, modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(12.dp)) {
-                                Text("Backup data", style = MaterialTheme.typography.titleSmall)
-                            }
-                        }
-                        Card(onClick = { openLauncher.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(12.dp)) {
-                                Text("Restore data", style = MaterialTheme.typography.titleSmall)
+                        // The three actions as rows in one card (05/12/2026):
+                        // the paragraph that used to sit above them now
+                        // lives in the Backup data sheet instead.
+                        SectionTitle("Data")
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = TovShapes.large,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Column {
+                                SettingsRow(title = "Archived chats", value = "") {
+                                    openSheet = BackupSheet.ARCHIVED
+                                }
+                                SettingsRowDivider()
+                                SettingsRow(title = "Backup data", value = "") {
+                                    openSheet = BackupSheet.BACKUP
+                                }
+                                SettingsRowDivider()
+                                SettingsRow(title = "Restore data", value = "") {
+                                    openSheet = BackupSheet.RESTORE
+                                }
                             }
                         }
                     }
                 }
                 Spacer(Modifier.height(24.dp))
             }
+        }
+
+        // One overlay at a time.
+        when (openSheet) {
+            BackupSheet.ARCHIVED -> ArchivedInfoSheet(
+                count = archived.size,
+                onViewArchived = { openSheet = null; onOpenArchived() },
+                onDismiss = { openSheet = null },
+            )
+            BackupSheet.BACKUP -> BackupInfoSheet(
+                onBackUpNow = { openSheet = null; showExportPassword = true },
+                onDismiss = { openSheet = null },
+            )
+            BackupSheet.RESTORE -> RestoreInfoSheet(
+                onChooseFile = { openSheet = null; openLauncher.launch(arrayOf("*/*")) },
+                onDismiss = { openSheet = null },
+            )
+            null -> {}
         }
 
         if (showExportPassword) {
@@ -409,6 +436,100 @@ fun BackupScreen(onBack: () -> Unit, onOpenArchived: () -> Unit) {
                 confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } },
             )
     }
+    }
+}
+
+/** Which overlay is open on the Backup screen. */
+private enum class BackupSheet { ARCHIVED, BACKUP, RESTORE }
+
+/** Archived chats: how many there are, with a way to open the list. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ArchivedInfoSheet(
+    count: Int,
+    onViewArchived: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SettingsSheetHeader("Archived chats", onDismiss)
+            SettingsSheetKeyValue("Archived chats", count.toString())
+            SettingsSheetAction("View archived chats", onClick = onViewArchived)
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+/** Backup data: what goes into the one encrypted file, and what does not. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BackupInfoSheet(
+    onBackUpNow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SettingsSheetHeader("Backup data", onDismiss)
+            Text("Included", style = MaterialTheme.typography.titleSmall)
+            listOf(
+                "Providers & keys",
+                "Sub-agents",
+                "Chats",
+                "Notes",
+                "Tool edits",
+                "Default system prompt",
+            ).forEach { item ->
+                Text("✓ $item", style = MaterialTheme.typography.bodyMedium)
+            }
+            Text("Not included", style = MaterialTheme.typography.titleSmall)
+            listOf(
+                "Request panel",
+                "Theme",
+                "Limits",
+                "Request log",
+                "Playground files",
+            ).forEach { item ->
+                Text("— $item", style = MaterialTheme.typography.bodyMedium)
+            }
+            Button(
+                onClick = onBackUpNow,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            ) { Text("Back up now") }
+        }
+    }
+}
+
+/** Restore data: pick a backup file. New items are added; nothing is replaced. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RestoreInfoSheet(
+    onChooseFile: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SettingsSheetHeader("Restore data", onDismiss)
+            Text(
+                "Pick a backup file to restore. New items are added; nothing is replaced.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Button(
+                onClick = onChooseFile,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            ) { Text("Choose file…") }
+        }
     }
 }
 
