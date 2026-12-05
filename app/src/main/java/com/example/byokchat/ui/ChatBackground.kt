@@ -379,15 +379,17 @@ private object VectorBitmapDiskCache {
         File(File(context.cacheDir, DIR), "$key.png")
 
     /** Decode a cached PNG, or null when the file is missing/corrupt. */
-    fun decode(file: File, opaque: Boolean): Bitmap? = try {
+    fun decode(file: File, opaque: Boolean): Bitmap? {
         if (!file.exists()) return null
-        val options = BitmapFactory.Options().apply {
-            inPreferredConfig =
-                if (opaque) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+        return try {
+            val options = BitmapFactory.Options().apply {
+                inPreferredConfig =
+                    if (opaque) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeFile(file.absolutePath, options)
+        } catch (_: Exception) {
+            null
         }
-        BitmapFactory.decodeFile(file.absolutePath, options)
-    } catch (_: Exception) {
-        null
     }
 
     /** Save best-effort, atomically: write to a temp file, then rename. */
