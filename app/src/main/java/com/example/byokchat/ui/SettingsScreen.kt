@@ -1,7 +1,6 @@
 package com.example.byokchat.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,9 +42,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -103,7 +100,13 @@ fun SettingsScreen(
     val playgroundUris by settings.playgroundUris.collectAsState()
     val sessionStorageUri by settings.sessionStorageUri.collectAsState()
     // Reading the folder name touches the document provider, so it is done off the main thread.
-    val playgroundPaths by produceState<List<String>>(emptyList(), playgroundUris) {
+    // Giá trị đầu lấy từ URI đã lưu (tên suy từ URI) để dòng tóm tắt
+    // "Playground: ./tên" hiện ngay từ khung hình đầu thay vì trống rồi
+    // mới nhảy ra; tên thật về sau qua IO.
+    val playgroundPaths by produceState<List<String>>(
+        playgroundUris.map { "./${container.fs.fallbackRootName(it)}" }.filter { it != "./" },
+        playgroundUris,
+    ) {
         value = withContext(Dispatchers.IO) { container.fs.playgroundDisplayPaths() }
     }
     val sessionPath by produceState<String?>(null, sessionStorageUri) {
@@ -127,11 +130,16 @@ fun SettingsScreen(
     // identical to before (no waves, opaque surface everywhere).
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (backgroundRes != null) {
-            Image(
-                painter = painterResource(backgroundRes),
+            // CachedVectorImage (ChatBackground.kt, Duy 05/12/2026):
+            // every screen that draws a band background goes through the
+            // RAM + disk bitmap cache, so the heavy Ember art (band_ember,
+            // 41 gradients) is rendered once and reused — never
+            // re-rasterised on every entry. Same helper the Settings
+            // sub-screens use (SettingsBackground).
+            CachedVectorImage(
+                drawableRes = backgroundRes,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
             )
         }
         Scaffold(
