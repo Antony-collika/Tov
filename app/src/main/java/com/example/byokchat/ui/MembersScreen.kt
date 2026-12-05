@@ -126,16 +126,24 @@ fun MembersScreen(
     // All three scenes are dark at the top, so the header text/icons
     // use the inverseOnSurface token (light) when a scene is drawn;
     // everywhere else the header stays exactly as before.
+    // Light is the exception (Duy 05/12/2026, yellow theme): its scene
+    // is light at the top, so its header keeps the dark onSurface text
+    // even though a background is drawn — light text on pale yellow
+    // would be unreadable. hasArtBackground (draw the scene, transparent
+    // containers) and hasDarkArtBackground (light header text) are
+    // therefore separate flags.
     // Renamed 03/12/2026 (was isOcean): Ocean and Forest both draw art
     // here, same as SettingsBackground and the input bar.
     val theme by container.settings.themeMode.collectAsState()
-    val hasArtBackground = theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST || theme == ThemeMode.EMBER
     val membersBackgroundRes = when (theme) {
+        ThemeMode.LIGHT -> R.drawable.bg_light_members
         ThemeMode.OCEAN -> R.drawable.bg_ocean_members
         ThemeMode.FOREST -> R.drawable.bg_forest_members
         ThemeMode.EMBER -> R.drawable.bg_ember_members
         else -> null
     }
+    val hasArtBackground = membersBackgroundRes != null
+    val hasDarkArtBackground = theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST || theme == ThemeMode.EMBER
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (membersBackgroundRes != null) {
@@ -151,14 +159,14 @@ fun MembersScreen(
                 Column {
                     TopAppBar(
                         title = {
-                            Text("Members", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = if (hasArtBackground) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface)
+                            Text("Members", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = if (hasDarkArtBackground) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface)
                         },
                         navigationIcon = {
                             IconButton(onClick = onBack) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "Back",
-                                    tint = if (hasArtBackground) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
+                                    tint = if (hasDarkArtBackground) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface,
                                 )
                             }
                         },
@@ -169,7 +177,7 @@ fun MembersScreen(
                             TextButton(
                                 onClick = onAddAgent,
                                 modifier = Modifier.padding(end = 12.dp),
-                                colors = ButtonDefaults.textButtonColors(contentColor = if (hasArtBackground) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.primary),
+                                colors = ButtonDefaults.textButtonColors(contentColor = if (hasDarkArtBackground) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.primary),
                             ) {
                                 Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))

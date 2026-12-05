@@ -56,7 +56,7 @@ import kotlin.math.roundToInt
 // that slides up with the keyboard (Duy 03/12/2026, Claude-style). The
 // push-up logic never names a theme: it only asks whether the current
 // theme has top art (via [welcomeTopArtFor]) and where that art's bottom
-// edge is. A theme with no top art (Light, Dark) has no entry here, so
+// edge is. A theme with no top art (Dark) has no entry here, so
 // its block is just the greeting text, pushed up by the same rule
 // against the reference level below.
 // Pattern for a future theme: split its welcome drawable the same way
@@ -71,6 +71,7 @@ internal data class WelcomeTopArt(
 
 /** The movable top art for a theme, or null when the theme has none. */
 internal fun welcomeTopArtFor(theme: ThemeMode): WelcomeTopArt? = when (theme) {
+    ThemeMode.LIGHT -> WelcomeTopArt(R.drawable.welcome_light_top, artBottom = 369f)
     ThemeMode.OCEAN -> WelcomeTopArt(R.drawable.welcome_ocean_top, artBottom = 369f)
     ThemeMode.FOREST -> WelcomeTopArt(R.drawable.welcome_forest_top, artBottom = 361f)
     ThemeMode.EMBER -> WelcomeTopArt(R.drawable.welcome_ember_top, artBottom = 369f)
@@ -80,9 +81,9 @@ internal fun welcomeTopArtFor(theme: ThemeMode): WelcomeTopArt? = when (theme) {
 /**
  * Drawable-space bottom edge of the top art in the approved welcome
  * design (the Forest art bottom, 361/800 of the viewport — the level the
- * greeting text is pushed up to). Themes with no top art yet (Light,
- * Dark) measure their push distance against this reference level,
- * so their text ends at the same height a themed block would.
+ * greeting text is pushed up to). The theme with no top art yet (Dark)
+ * measures its push distance against this reference level,
+ * so its text ends at the same height a themed block would.
  *
  * (Was 383 until 04/12/2026: the top-art content was shifted up 22 in
  * the XML so the baked greeting rests at its old screen height now that
@@ -544,16 +545,18 @@ fun ChatBackground(
     // Theme -> asset mapping (the ONLY place theme names appear in this
     // composable; the drawing below is shared by all themes). A theme's
     // chat background (behind messages) and its welcome background + top
-    // art (while empty) are independent. Ocean, Forest and Ember have
-    // all three now (Duy 04/12/2026, approved mockups);
-    // Light/Dark have neither yet.
+    // art (while empty) are independent. Ocean, Forest, Ember and Light
+    // have all three now (Duy 05/12/2026, yellow theme approved);
+    // Dark has neither yet.
     val chatBackgroundRes = when (theme) {
+        ThemeMode.LIGHT -> R.drawable.chat_light
         ThemeMode.OCEAN -> R.drawable.chat_ocean
         ThemeMode.FOREST -> R.drawable.chat_forest
         ThemeMode.EMBER -> R.drawable.chat_ember
         else -> null
     }
     val welcomeBackgroundRes = when (theme) {
+        ThemeMode.LIGHT -> R.drawable.welcome_light
         ThemeMode.OCEAN -> R.drawable.welcome_ocean
         ThemeMode.FOREST -> R.drawable.welcome_forest
         ThemeMode.EMBER -> R.drawable.welcome_ember
@@ -611,8 +614,8 @@ fun ChatBackground(
  * 02/12/2026): the same full-height theme scene as Settings, behind
  * the whole screen — top bar included. The caller wraps its Scaffold
  * in this and sets the Scaffold container colour to Transparent when
- * `hasArtBackground` is true, so the scene shows through. Light/Dark
- * are identical to before (no image, plain scheme background).
+ * `hasArtBackground` is true, so the scene shows through. Dark is
+ * identical to before (no image, plain scheme background).
  *
  * The scene is `band_ocean` / `band_forest` (the Settings background),
  * NOT `chat_ocean` (the Chat waves): sub-screens belong to Settings,
@@ -625,6 +628,7 @@ fun SettingsBackground(content: @Composable (hasArtBackground: Boolean) -> Unit)
     val theme by LocalContext.current.container.settings.themeMode.collectAsState()
     // Theme -> asset mapping (the ONLY place theme names appear here).
     val backgroundRes = when (theme) {
+        ThemeMode.LIGHT -> R.drawable.band_light
         ThemeMode.OCEAN -> R.drawable.band_ocean
         ThemeMode.FOREST -> R.drawable.band_forest
         ThemeMode.EMBER -> R.drawable.band_ember
