@@ -2,8 +2,10 @@ package com.example.byokchat.ui
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.os.Build
+import android.util.LruCache
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Image
@@ -19,7 +21,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
@@ -27,6 +28,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -40,8 +42,12 @@ import androidx.core.content.ContextCompat
 import com.example.byokchat.R
 import com.example.byokchat.container
 import com.example.byokchat.data.ThemeMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -218,11 +224,28 @@ internal fun rememberWelcomeOffset(
  * vector files stay small and unchanged; only the heavy rasterising
  * happens once, here, at the exact displayed size.
  *
+ * TWO-LEVEL cache (Duy 05/12/2026: the RAM-only version still rendered
+ * once per screen entry, and that first-entry render is the stutter he
+ * feels — disk space is not the concern, the per-entry render is):
+ *  1. RAM — a process-wide LRU of decoded bitmaps, checked first, so
+ *     re-entering a screen in the same session costs nothing.
+ *  2. Disk — PNG files in the app cache dir, keyed by drawable +
+ *     pixel size + app version + install time, so the art is rendered
+ *     once ever and later sessions just decode the file. A cache miss
+ *     (first run, new art, new size, new install) renders exactly as
+ *     before and saves the result; a corrupt or wrong-size file is
+ *     treated as a miss and re-rendered. The cache dir is the right
+ *     home for a regenerable render cache: the system may clear it
+ *     when low on storage, and a miss just re-renders.
+ * Nothing here ever runs on the main thread except the final state
+ * write: file I/O and PNG decode run on Dispatchers.IO, the vector
+ * render on Dispatchers.Default. While the first load is pending the
+ * plain scheme background colour shows — never the raw vector, which
+ * would reintroduce the render cost.
+ *
  * The bitmap is rendered at the exact displayed pixel size (measured
  * via BoxWithConstraints), with the same ContentScale.Crop geometry the
  * plain Image used, so the result lands exactly where the vector did.
- * It is re-rendered only when the drawable or the size changes, and
- * released when the screen leaves composition.
  */
 @Composable
 internal fun CachedVectorImage(
@@ -240,31 +263,182 @@ internal fun CachedVectorImage(
      * false there.
      */
     opaque: Boolean = true,
+    /**
+     * Draw the plain scheme background colour while the first load is
+     * pending. True for the base layers (chat, welcome bottom, band,
+     * members). False for the top art: it is an overlay, and a solid
+     * backdrop would cover the welcome background behind it — while
+     * the top art is pending the welcome scene shows through instead.
+     */
+    showPendingBackground: Boolean = true,
 ) {
     val context = LocalContext.current
     BoxWithConstraints(modifier) {
         val density = LocalDensity.current
         val widthPx = with(density) { maxWidth.toPx() }.roundToInt()
         val heightPx = with(density) { maxHeight.toPx() }.roundToInt()
-        val bitmap = remember(drawableRes, widthPx, heightPx) {
+        val key = remember(drawableRes, widthPx, heightPx) {
             if (widthPx > 0 && heightPx > 0) {
-                renderVectorBitmap(context, drawableRes, widthPx, heightPx, opaque)
+                vectorBitmapCacheKey(context, drawableRes, widthPx, heightPx)
             } else {
                 null
             }
         }
-        DisposableEffect(bitmap) {
-            onDispose { bitmap?.recycle() }
+        var bitmap by remember(key) {
+            mutableStateOf(key?.let { VectorBitmapMemoryCache.get(it) })
+        }
+        LaunchedEffect(key) {
+            if (key == null || bitmap != null) return@LaunchedEffect
+            bitmap = loadOrRenderVectorBitmap(
+                context, drawableRes, widthPx, heightPx, opaque, key,
+            )
+        }
+        if (showPendingBackground && bitmap == null) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
         }
         if (bitmap != null) {
             Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = bitmap!!.asImageBitmap(),
                 contentDescription = contentDescription,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
         }
     }
+}
+
+/**
+ * Process-wide RAM layer of the background bitmap cache (first check,
+ * in-memory for the session). Bitmaps are shared between compositions,
+ * so they are never recycled on dispose — a composition may still be
+ * drawing one while another entry evicts it. Evicted entries are
+ * simply dropped; the garbage collector reclaims the pixels. Capped
+ * at 32 MB (worst case alive is the empty Welcome screen at ~21 MB).
+ */
+private object VectorBitmapMemoryCache {
+    private const val MAX_KB = 32 * 1024
+    private val cache = object : LruCache<String, Bitmap>(MAX_KB) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+
+    fun get(key: String): Bitmap? = cache.get(key)
+    fun put(key: String, bitmap: Bitmap) {
+        cache.put(key, bitmap)
+    }
+}
+
+/**
+ * Cache key for one rendered background. Every part that can change
+ * what the pixels should be is in the key, so a stale key can never
+ * serve old art:
+ *  - drawable resource entry name (which art),
+ *  - pixel width x height (which size it was rendered at),
+ *  - app versionCode AND install time (which build is installed).
+ * The install time matters because this app is installed over CI APKs
+ * that share a versionCode: a new APK with the same versionCode still
+ * changes lastUpdateTime, so its art is never confused with the old
+ * one. BuildConfig is not generated for this module (no buildFeatures
+ * buildConfig), so the version comes from PackageManager instead.
+ */
+private fun vectorBitmapCacheKey(
+    context: Context,
+    @DrawableRes drawableRes: Int,
+    widthPx: Int,
+    heightPx: Int,
+): String {
+    val entryName = context.resources.getResourceEntryName(drawableRes)
+    val (versionCode, lastUpdateTime) = try {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                android.content.pm.PackageManager.PackageInfoFlags.of(0),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+        code to info.lastUpdateTime
+    } catch (_: Exception) {
+        0L to 0L
+    }
+    return "${entryName}_${widthPx}x${heightPx}_v${versionCode}_${lastUpdateTime}"
+}
+
+/** Disk layer of the background bitmap cache: PNG files in cacheDir. */
+private object VectorBitmapDiskCache {
+    private const val DIR = "vector_bitmaps"
+
+    fun fileFor(context: Context, key: String): File =
+        File(File(context.cacheDir, DIR), "$key.png")
+
+    /** Decode a cached PNG, or null when the file is missing/corrupt. */
+    fun decode(file: File, opaque: Boolean): Bitmap? = try {
+        if (!file.exists()) return null
+        val options = BitmapFactory.Options().apply {
+            inPreferredConfig =
+                if (opaque) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+        }
+        BitmapFactory.decodeFile(file.absolutePath, options)
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Save best-effort, atomically: write to a temp file, then rename. */
+    fun save(file: File, bitmap: Bitmap) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        try {
+            FileOutputStream(tmp).use { out ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) return
+            }
+            if (!tmp.renameTo(file)) tmp.delete()
+        } catch (_: Exception) {
+            tmp.delete()
+        }
+    }
+}
+
+/**
+ * Two-level load: RAM first, then the disk PNG, then a fresh render
+ * (which also populates both layers). Disk I/O and PNG decode run on
+ * Dispatchers.IO, the vector render on Dispatchers.Default — nothing
+ * heavy runs on the main thread. A corrupt or wrong-size disk file is
+ * deleted and treated as a miss, so it can never serve wrong pixels.
+ */
+private suspend fun loadOrRenderVectorBitmap(
+    context: Context,
+    @DrawableRes drawableRes: Int,
+    widthPx: Int,
+    heightPx: Int,
+    opaque: Boolean,
+    key: String,
+): Bitmap {
+    VectorBitmapMemoryCache.get(key)?.let { return it }
+    val file = VectorBitmapDiskCache.fileFor(context, key)
+    val decoded = withContext(Dispatchers.IO) { VectorBitmapDiskCache.decode(file, opaque) }
+    if (decoded != null) {
+        if (decoded.width == widthPx && decoded.height == heightPx) {
+            VectorBitmapMemoryCache.put(key, decoded)
+            return decoded
+        }
+        // Wrong size for this key: stale file, drop it and re-render.
+        withContext(Dispatchers.IO) { runCatching { file.delete() } }
+    }
+    val rendered = withContext(Dispatchers.Default) {
+        renderVectorBitmap(context, drawableRes, widthPx, heightPx, opaque)
+    }
+    VectorBitmapMemoryCache.put(key, rendered)
+    withContext(Dispatchers.IO) {
+        runCatching { VectorBitmapDiskCache.save(file, rendered) }
+    }
+    return rendered
 }
 
 /**
@@ -418,6 +592,10 @@ fun ChatBackground(
                                 .offset { welcomeOffsetState?.value ?: IntOffset.Zero },
                             // Transparent outside the scene: keep alpha.
                             opaque = false,
+                            // Overlay on the welcome background: no solid
+                            // backdrop while pending, or it would cover
+                            // the scene behind it.
+                            showPendingBackground = false,
                         )
                     }
                 }
