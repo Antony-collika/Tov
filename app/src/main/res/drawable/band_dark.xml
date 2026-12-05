@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="400dp"
+    android:height="800dp"
+    android:viewportWidth="400"
+    android:viewportHeight="800">
+
+    <!-- Dark Settings band (Ocean method): night stratus + crescent moon behind the toolbar, low-contrast dark bands between the cards (Ocean geometry). -->
+
+    <!-- Settings scene: layered night stratus behind the toolbar. -->
+    <path android:pathData="M0,0H400V800H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="400" android:endY="800">
+        <item android:offset="0" android:color="#0E1318" />
+        <item android:offset="0.5" android:color="#151B22" />
+        <item android:offset="1" android:color="#181D24" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M0,0H400V800H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="120" android:centerY="80" android:gradientRadius="170">
+        <item android:offset="0" android:color="#22303E" />
+        <item android:offset="1" android:color="#0022303E" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M0,0H400V800H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="330" android:centerY="150" android:gradientRadius="150">
+        <item android:offset="0" android:color="#2A3B4C" />
+        <item android:offset="1" android:color="#002A3B4C" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <!-- Stars behind the stratus. -->
+    <path android:pathData="M 39.98 267.95 a 1.07 1.07 0 1 0 2.15 0 a 1.07 1.07 0 1 0 -2.15 0 Z M 291.5 241.26 a 1.37 1.37 0 1 0 2.75 0 a 1.37 1.37 0 1 0 -2.75 0 Z M 121.79 121.8 a 1.36 1.36 0 1 0 2.72 0 a 1.36 1.36 0 1 0 -2.72 0 Z M 379.4 197.68 a 1.27 1.27 0 1 0 2.54 0 a 1.27 1.27 0 1 0 -2.54 0 Z M 155.15 135 a 1.36 1.36 0 1 0 2.72 0 a 1.36 1.36 0 1 0 -2.72 0 Z M 171.09 166.34 a 1.32 1.32 0 1 0 2.63 0 a 1.32 1.32 0 1 0 -2.63 0 Z M 250.3 46.01 a 1.12 1.12 0 1 0 2.23 0 a 1.12 1.12 0 1 0 -2.23 0 Z M 278.42 175.16 a 1.42 1.42 0 1 0 2.84 0 a 1.42 1.42 0 1 0 -2.84 0 Z M 25.11 92.54 a 1.25 1.25 0 1 0 2.5 0 a 1.25 1.25 0 1 0 -2.5 0 Z M 301.52 136.14 a 1.15 1.15 0 1 0 2.31 0 a 1.15 1.15 0 1 0 -2.31 0 Z " android:fillColor="#D9E2EA" android:fillAlpha="0.85" />
+    <path android:pathData="M 326.85 58.92 a 0.98 0.98 0 1 0 1.96 0 a 0.98 0.98 0 1 0 -1.96 0 Z M 125.72 127.82 a 0.76 0.76 0 1 0 1.52 0 a 0.76 0.76 0 1 0 -1.52 0 Z M 186.81 257.41 a 0.77 0.77 0 1 0 1.53 0 a 0.77 0.77 0 1 0 -1.53 0 Z M 220.17 148.86 a 0.79 0.79 0 1 0 1.58 0 a 0.79 0.79 0 1 0 -1.58 0 Z M 55.69 218.43 a 0.82 0.82 0 1 0 1.65 0 a 0.82 0.82 0 1 0 -1.65 0 Z M 187.5 192.72 a 0.73 0.73 0 1 0 1.46 0 a 0.73 0.73 0 1 0 -1.46 0 Z M 322.5 270.52 a 0.78 0.78 0 1 0 1.55 0 a 0.78 0.78 0 1 0 -1.55 0 Z M 321.83 218.69 a 0.79 0.79 0 1 0 1.58 0 a 0.79 0.79 0 1 0 -1.58 0 Z M 109.88 52.66 a 0.82 0.82 0 1 0 1.65 0 a 0.82 0.82 0 1 0 -1.65 0 Z M 180.22 161.45 a 0.84 0.84 0 1 0 1.69 0 a 0.84 0.84 0 1 0 -1.69 0 Z M 218.11 63.69 a 0.77 0.77 0 1 0 1.53 0 a 0.77 0.77 0 1 0 -1.53 0 Z M 222.2 157.55 a 0.75 0.75 0 1 0 1.5 0 a 0.75 0.75 0 1 0 -1.5 0 Z M 112.46 294.36 a 0.94 0.94 0 1 0 1.88 0 a 0.94 0.94 0 1 0 -1.88 0 Z M 287.22 125.93 a 0.83 0.83 0 1 0 1.65 0 a 0.83 0.83 0 1 0 -1.65 0 Z " android:fillColor="#AFC3D1" android:fillAlpha="0.5" />
+    <path android:pathData="M 0 150 C 11.67 147 45 137 70 132 C 95 127 121.67 123.33 150 120 C 178.33 116.67 210 115.33 240 112 C 270 108.67 303.33 103.33 330 100 C 356.67 96.67 388.33 93.33 400 92 V 208 H 0 Z " android:fillColor="#1A212A" />
+    <path android:pathData="M 0 182 C 13.33 178.33 51.67 165.67 80 160 C 108.33 154.33 140 151 170 148 C 200 145 221.67 145 260 142 C 298.33 139 376.67 132 400 130 V 226 H 0 Z " android:fillColor="#1E2731" android:fillAlpha="0.85" />
+    <path android:pathData="M 0 200 C 15 197 60 187 90 182 C 120 177 148.33 173.33 180 170 C 211.67 166.67 243.33 165.33 280 162 C 316.67 158.67 380 152 400 150 V 242 H 0 Z " android:fillColor="#222C37" />
+    <path android:pathData="M 0 222 C 16.67 219 66.67 208.33 100 204 C 133.33 199.67 166.67 198.67 200 196 C 233.33 193.33 266.67 191 300 188 C 333.33 185 383.33 179.67 400 178 V 262 H 0 Z " android:fillColor="#1D262F" />
+    <path android:pathData="M 0 242 C 18.33 239.33 73.33 230 110 226 C 146.67 222 183.33 220.67 220 218 C 256.67 215.33 300 213 330 210 C 360 207 388.33 201.67 400 200 L 400 286 M 0 288 C 15 286.67 56.67 282.33 90 280 C 123.33 277.67 163.33 274.33 200 274 C 236.67 273.67 276.67 276 310 278 C 343.33 280 385 284.67 400 286 Z " android:fillColor="#232D38" />
+    <!-- Lowest stratus end on a wavy edge, no hard cutoff. -->
+    <path android:pathData="M 0 268 C 20 265.33 80 256 120 252 C 160 248 200 246.67 240 244 C 280 241.33 333.33 238.67 360 236 C 386.67 233.33 393.33 229.33 400 228 L 400 320 M 0 322 C 10 320.67 30 316.67 60 314 C 90 311.33 140 306.67 180 306 C 220 305.33 263.33 307.67 300 310 C 336.67 312.33 383.33 318.33 400 320 Z " android:fillColor="#19212B" android:fillAlpha="0.9" />
+    <!-- Soft haze blending the sky into the settings area. -->
+    <path android:pathData="M0,300H400V400H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="0" android:startY="300" android:endX="0" android:endY="400">
+        <item android:offset="0" android:color="#801D2630" />
+        <item android:offset="1" android:color="#001D2630" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <!-- Small crescent moon in the upper-right sky. -->
+    <path android:pathData="M 294 76 a 24 24 0 1 0 48 0 a 24 24 0 1 0 -48 0">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="318" android:centerY="76" android:gradientRadius="24">
+        <item android:offset="0" android:color="#408FB3CC" />
+        <item android:offset="1" android:color="#008FB3CC" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M 304 76 a 14 14 0 1 0 28 0 a 14 14 0 1 0 -28 0">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="318" android:centerY="76" android:gradientRadius="14">
+        <item android:offset="0" android:color="#5A8FB3CC" />
+        <item android:offset="1" android:color="#008FB3CC" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M 308 76 a 10 10 0 1 0 20 0 a 10 10 0 1 0 -20 0 Z M 311.8 74.4 a 7.8 7.8 0 1 0 15.6 0 a 7.8 7.8 0 1 0 -15.6 0 Z " android:fillColor="#EDF2F6" android:fillType="evenOdd" />
+    <path android:pathData="M 274 52.6 L 274.75 55.25 L 277.4 56 L 274.75 56.75 L 274 59.4 L 273.25 56.75 L 270.6 56 L 273.25 55.25 ZM 352 125.2 L 352.62 127.38 L 354.8 128 L 352.62 128.62 L 352 130.8 L 351.38 128.62 L 349.2 128 L 351.38 127.38 ZM 70 117 L 70.66 119.34 L 73 120 L 70.66 120.66 L 70 123 L 69.34 120.66 L 67 120 L 69.34 119.34 Z" android:fillColor="#E8EFF4" android:fillAlpha="0.9" />
+    <path android:pathData="M0,397C72,432 119,397 190,416C273,437 334,373 400,395V496C330,471 265,508 192,482C118,456 66,491 0,466Z" android:fillColor="#1E242C" android:fillAlpha="0.65" />
+    <path android:pathData="M0,471C90,513 143,462 214,476C289,490 340,463 400,451V524C327,513 284,544 210,529C132,513 62,542 0,524Z" android:fillColor="#242B33" android:fillAlpha="0.7" />
+    <path android:pathData="M0,603C71,578 142,633 218,602C290,574 338,577 400,550V658C334,635 270,674 191,647C114,621 57,662 0,647Z" android:fillColor="#1B222A" android:fillAlpha="0.7" />
+    <path android:pathData="M0,664C77,633 136,681 210,655C294,626 342,650 400,611V700C331,735 276,689 200,714C124,739 64,705 0,729Z" android:fillColor="#212931" />
+    <path android:pathData="M0,727C74,695 145,748 230,716C309,685 357,707 400,676V800H0Z" android:fillColor="#1A2129" android:fillAlpha="0.65" />
+    <path android:pathData="M0,771C95,743 161,784 243,755C303,734 356,752 400,734V800H0Z" android:fillColor="#232B34" />
+</vector>
