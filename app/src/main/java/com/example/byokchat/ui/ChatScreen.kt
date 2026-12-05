@@ -558,7 +558,7 @@ fun ChatScreen(
             welcomeOffsetState = welcomeOffsetState,
         )
     Scaffold(
-        containerColor = if (theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST || theme == ThemeMode.EMBER) Color.Transparent else MaterialTheme.colorScheme.surface,
+        containerColor = if (theme == ThemeMode.LIGHT || theme == ThemeMode.OCEAN || theme == ThemeMode.FOREST || theme == ThemeMode.EMBER) Color.Transparent else MaterialTheme.colorScheme.surface,
         snackbarHost = { SnackbarHost(snackbar) },
         // The input bar lives in bottomBar so snackbars (e.g. "Undo") appear above it instead of covering it.
         bottomBar = {
