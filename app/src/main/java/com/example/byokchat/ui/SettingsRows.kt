@@ -60,14 +60,15 @@ import androidx.compose.ui.unit.dp
  * destructive actions.
  */
 
-/** One row in a settings card: title + current value + chevron, no description line. */
+/** One row in a settings card: title + current value + chevron, no description line.
+ * onClick is last so call sites can use a trailing lambda for it. */
 @Composable
 fun SettingsRow(
     title: String,
     value: String,
-    onClick: (() -> Unit)? = null,
     valueColor: Color = Color.Unspecified,
     titleFontFamily: FontFamily = FontFamily.Default,
+    onClick: (() -> Unit)? = null,
 ) {
     Row(
         Modifier
