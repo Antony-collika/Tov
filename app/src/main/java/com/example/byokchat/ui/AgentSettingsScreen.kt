@@ -69,6 +69,7 @@ import com.example.byokchat.chat.SubAgentConfig
 import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.chat.agentIdSlug
 import com.example.byokchat.container
+import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.ui.theme.TovColors
 import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
@@ -165,7 +166,10 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     fun formConfig() = SubAgentConfig(
         id = if (isNew) agentIdSlug(name) else agent?.id ?: agentIdSlug(name),
         name = name, role = role, description = description,
-        systemPrompt = systemPrompt, toolUids = toolUids.toList(),
+        systemPrompt = systemPrompt,
+        // Đợt wake/tools (06/12/2026): stop_subagent stays Main-only —
+        // a sub never saves it, even if a linked config file listed it.
+        toolUids = (toolUids - SubAgentTools.STOP_TOOL_UID).toList(),
         workspaceFolder = workspaceFolder,
         roundCap = roundCapText.toIntOrNull() ?: SubAgentConfig.DEFAULT_ROUND_CAP,
         tokenBudget = tokenBudgetText.toIntOrNull() ?: SubAgentConfig.DEFAULT_TOKEN_BUDGET,
