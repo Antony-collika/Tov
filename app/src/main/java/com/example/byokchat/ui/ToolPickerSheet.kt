@@ -1,5 +1,6 @@
 package com.example.byokchat.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -12,10 +13,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Icon
 import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.tools.Tool
@@ -38,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -231,6 +237,7 @@ private fun ToolPickerBody(
     // Chip lọc: null = "Tất cả". selectedOnly = chip "Đã chọn".
     var groupFilter by remember { mutableStateOf<ToolGroup?>(null) }
     var selectedOnly by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     val q = query.trim()
     // Tool khóa xám không tích được theo vai: Main không cầm wake_agent
     // và send_message (sub-only); sub không cầm stop_subagent
@@ -358,9 +365,26 @@ private fun ToolPickerBody(
                 items(visible, key = { tool -> "tool:${tool.uid}" }) { tool ->
                     val info = displayInfoFor(tool)
                     val locked = tool.uid in lockedOffUids
+                    // Hàng khóa (06/12/2026): không còn checkbox trống bấm
+                    // không được (trông như app lỗi) — thay bằng icon ổ
+                    // khóa + chữ mờ theo màu disabled của theme, bấm vào
+                    // hiện lý do khóa. Hậu tố "(sub-only)"/"(main only)"
+                    // trong nhãn giữ nguyên.
+                    val lockedColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                     Row(
                         Modifier.fillMaxWidth()
-                            .clickable(enabled = !locked) { onSelectionChange(toggleOne(effectiveSelected, tool.uid)) }
+                            .clickable {
+                                if (locked) {
+                                    Toast.makeText(
+                                        context,
+                                        if (isMain) "Only sub-agents can use this tool"
+                                        else "Only Main can use this tool",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                } else {
+                                    onSelectionChange(toggleOne(effectiveSelected, tool.uid))
+                                }
+                            }
                             .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -369,14 +393,24 @@ private fun ToolPickerBody(
                                 info.label,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
+                                color = if (locked) lockedColor else MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
                                 info.description,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (locked) lockedColor else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Checkbox(checked = tool.uid in effectiveSelected, enabled = !locked, onCheckedChange = null)
+                        if (locked) {
+                            Icon(
+                                Icons.Default.Lock,
+                                contentDescription = "Locked",
+                                tint = lockedColor,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        } else {
+                            Checkbox(checked = tool.uid in effectiveSelected, onCheckedChange = null)
+                        }
                     }
                 }
             }
