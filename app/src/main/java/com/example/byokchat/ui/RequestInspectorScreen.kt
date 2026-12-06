@@ -1,27 +1,36 @@
 package com.example.byokchat.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -29,10 +38,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -171,6 +182,7 @@ private fun stopLine(metadata: MetadataParams, type: ProviderType): String =
     if (type == ProviderType.OPENAI) "Stop sequences: not sent — the Responses API doesn't support stop phrases"
     else "Stop sequences: " + if (metadata.stopSequences.isEmpty()) "none" else metadata.stopSequences.joinToString(", ")
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun InspectorContent(a: AssembledRequest, ready: PreviewResult.Ready, modifier: Modifier = Modifier) {
     val providerName = ready.providerName
@@ -191,108 +203,214 @@ private fun InspectorContent(a: AssembledRequest, ready: PreviewResult.Ready, mo
     }
     val sentGroups = numbered.filter { it.second.sent }.groupBy({ it.first }, { it.second })
     val droppedGroups = numbered.filter { !it.second.sent }.groupBy({ it.first }, { it.second })
+    // Hub (06/12/2026, Duy): màn hình chỉ còn thẻ Summary + thẻ Sections;
+    // từng mục mở ra bottom sheet riêng. Tool không còn nằm trong
+    // Messages — có khu vực Toolbox riêng.
+    var openSheet by remember { mutableStateOf<InspectorSheet?>(null) }
+    var selectedTool by remember { mutableStateOf<ToolDef?>(null) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // Đợt 6: hiện đúng metadata lần gửi này dùng — cùng giá trị
+    // ChatEngine gửi. Tool luôn được gửi đủ, với mọi hãng.
+    // Đợt provider 12/11/2026 (Q6): truyền model để hiện đúng effort hãng
+    // thực sự gửi (model không hỗ trợ effort thì không gửi).
+    val effortValue = metadata.effortValueFor(type, model)
+    val metadataRows = buildList {
+        add("Model" to model)
+        add(
+            "Reasoning effort" to metadata.effectiveEffort(type).name.lowercase() +
+                (if (effortValue != null) " (${metadata.effortFieldName(type)}: $effortValue)" else " (not sent — the provider uses its default)")
+        )
+        add("Max output tokens" to ready.maxOutputTokens.toString())
+        add("Stream" to "On")
+        add("Stop sequences" to if (metadata.stopSequences.isEmpty()) "None" else metadata.stopSequences.joinToString(", "))
+        if (type == ProviderType.OPENAI) add("Request format" to "Responses API")
+        add("Tools offered" to "${a.toolDefs.size} tools")
+    }
+    val systemValue = if (a.systemParts.isEmpty()) "No prompt"
+        else if (a.systemParts.size == 1) "1 part" else "${a.systemParts.size} parts"
+    // Chỉ đếm tin user + assistant — tin tool không nằm trong Messages nữa.
+    val sentVisible = sentGroups.values.flatten().count { it.message.role != Role.TOOL }
+    val messagesValue = when {
+        sentGroups.isEmpty() -> "No messages"
+        sentGroups.size == 1 -> "Turn T${sentGroups.keys.first()} · $sentVisible"
+        else -> "${sentGroups.size} turns · $sentVisible"
+    }
+    val messagesTitle = if (sentGroups.size == 1) "Messages — Turn T${sentGroups.keys.first()}" else "Messages"
 
     LazyColumn(modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        item { InspectorSectionTitle("Summary") }
         item {
-            Text(
-                "Provider: $providerName · Model: $model",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Text(
-                "Estimated tokens: ${formatTokens(a.estimatedTokens)} " +
-                    "(system ${formatTokens(TokenEstimator.text(a.system))} · " +
-                    "history ${formatTokens(a.historyTokens)})",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Spacer(Modifier.height(12.dp))
-        }
-        item { SectionTitle("Metadata") }
-        item {
-            // Đợt 6: hiện đúng metadata lần gửi này dùng — cùng giá trị
-            // ChatEngine gửi. Tool luôn được gửi đủ, với mọi hãng.
-            // Đợt provider 12/11/2026: thêm ghi chú stop của Responses và
-            // định dạng request của OpenAI. Đợt provider 12/11/2026 (Q6):
-            // truyền model để hiện đúng effort hãng thực sự gửi (model không
-            // hỗ trợ effort thì không gửi).
-            val effortValue = metadata.effortValueFor(type, model)
-            val toolsLine = "Tools: ${a.toolDefs.size} tool(s) offered."
-            val formatNote = if (type == ProviderType.OPENAI) {
-                "\nRequest format: Responses API — reasoning, messages and tool calls are sent as items in order"
-            } else ""
-            Text(
-                "Model: $model\n" +
-                    "Reasoning effort: ${metadata.effectiveEffort(type).name.lowercase()}" +
-                    (if (effortValue != null) " (${metadata.effortFieldName(type)}: $effortValue)" else " (not sent — the provider uses its default)") + "\n" +
-                    "Max output tokens: ${ready.maxOutputTokens}\n" +
-                    "Stream: on (always on — this app only streams)\n" +
-                    stopLine(metadata, type) + formatNote + "\n" +
-                    toolsLine,
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Spacer(Modifier.height(12.dp))
-        }
-        item { SectionTitle("System") }
-        if (a.systemParts.isEmpty()) {
-            item { Text("No system prompt.", style = MaterialTheme.typography.bodySmall) }
-        } else {
-            items(a.systemParts) { part ->
-                Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(
-                            if (part.source == SystemSource.USER_PROMPT) "You wrote" else "Added by the app",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        ExpandableText(part.text)
-                    }
+            SettingsCardShell {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    SettingsSheetKeyValue("Provider", providerName)
+                    SettingsRowDivider()
+                    SettingsSheetKeyValue("Model", model)
+                    SettingsRowDivider()
+                    SettingsSheetKeyValue(
+                        "Estimated tokens",
+                        "${formatTokens(a.estimatedTokens)} " +
+                            "(system ${formatTokens(TokenEstimator.text(a.system))} · " +
+                            "history ${formatTokens(a.historyTokens)})",
+                    )
                 }
             }
         }
+        item { InspectorSectionTitle("Sections") }
         item {
-            Spacer(Modifier.height(8.dp))
-            SectionTitle("Messages")
-            // Đợt provider 12/11/2026: OpenAI gửi dạng items của Responses API,
-            // không phải danh sách message thường — ghi rõ để user không nhầm.
-            if (type == ProviderType.OPENAI) {
-                Text(
-                    "Reasoning, messages and tool calls are replayed in order.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            SettingsCardShell {
+                Column {
+                    SettingsRow(title = "Metadata", value = "${metadataRows.size} fields") { openSheet = InspectorSheet.METADATA }
+                    SettingsRowDivider()
+                    SettingsRow(title = "System", value = systemValue) { openSheet = InspectorSheet.SYSTEM }
+                    SettingsRowDivider()
+                    SettingsRow(title = "Messages", value = messagesValue) { openSheet = InspectorSheet.MESSAGES }
+                    SettingsRowDivider()
+                    SettingsRow(title = "Toolbox", value = "${a.toolDefs.size} tools") { openSheet = InspectorSheet.TOOLBOX }
+                }
             }
-        }
-        if (sentGroups.isEmpty()) {
-            item { Text("No messages will be sent.", style = MaterialTheme.typography.bodySmall) }
-        } else {
-            sentGroups.forEach { (t, msgs) ->
-                item { Text("Turn T$t", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
-                items(msgs) { m -> MessageCard(t, m, metadata, type, a.toolDefs.isNotEmpty()) }
-            }
-        }
-        if (droppedGroups.isNotEmpty()) {
-            item {
-                Spacer(Modifier.height(8.dp))
-                SectionTitle("Not sent (over budget)")
-                Text(
-                    "The oldest turns are left out so the chat fits the limit.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            droppedGroups.forEach { (t, msgs) ->
-                item { Text("Turn T$t (not sent)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
-                items(msgs) { m -> MessageCard(t, m, metadata, type, a.toolDefs.isNotEmpty()) }
-            }
-        }
-        item {
-            Spacer(Modifier.height(8.dp))
-            SectionTitle("Tools (${a.toolDefs.size})")
-        }
-        if (a.toolDefs.isEmpty()) {
-            item { Text("No tools will be offered.", style = MaterialTheme.typography.bodySmall) }
-        } else {
-            items(a.toolDefs) { t -> ToolCard(t) }
         }
         item { Spacer(Modifier.height(24.dp)) }
+    }
+    // Bottom sheets cho từng mục trong thẻ Sections.
+    val sheet = openSheet
+    if (sheet != null) {
+        ModalBottomSheet(
+            onDismissRequest = { openSheet = null; selectedTool = null },
+            sheetState = sheetState,
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                when (sheet) {
+                    InspectorSheet.METADATA -> {
+                        SettingsSheetHeader("Metadata", onDismiss = { openSheet = null })
+                        LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                            items(metadataRows) { (label, value) ->
+                                SettingsSheetKeyValue(label, value)
+                            }
+                        }
+                    }
+                    InspectorSheet.SYSTEM -> {
+                        SettingsSheetHeader("System", onDismiss = { openSheet = null })
+                        if (a.systemParts.isEmpty()) {
+                            Text("No system prompt.", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                                items(a.systemParts) { part ->
+                                    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                        Column(Modifier.padding(12.dp)) {
+                                            Text(
+                                                if (part.source == SystemSource.USER_PROMPT) "You wrote" else "Added by the app",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                            ExpandableText(part.text)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    InspectorSheet.MESSAGES -> {
+                        SettingsSheetHeader(messagesTitle, onDismiss = { openSheet = null })
+                        LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                            // Đợt provider 12/11/2026: OpenAI gửi dạng items của Responses API,
+                            // không phải danh sách message thường — ghi rõ để user không nhầm.
+                            if (type == ProviderType.OPENAI) {
+                                item {
+                                    Text(
+                                        "Reasoning, messages and tool calls are replayed in order.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (sentGroups.isEmpty()) {
+                                item { Text("No messages will be sent.", style = MaterialTheme.typography.bodySmall) }
+                            } else {
+                                sentGroups.forEach { (t, msgs) ->
+                                    val visible = msgs.filter { it.message.role != Role.TOOL }
+                                    if (visible.isNotEmpty()) {
+                                        item { Text("Turn T$t", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
+                                        items(visible) { m -> MessageCard(t, m, metadata, type, a.toolDefs.isNotEmpty()) }
+                                    }
+                                }
+                                item {
+                                    Text(
+                                        "Tool definitions are not part of Messages — see the Toolbox section.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(vertical = 8.dp),
+                                    )
+                                }
+                            }
+                            if (droppedGroups.isNotEmpty()) {
+                                item {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("Not sent (over budget)", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "The oldest turns are left out so the chat fits the limit.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                droppedGroups.forEach { (t, msgs) ->
+                                    val visible = msgs.filter { it.message.role != Role.TOOL }
+                                    if (visible.isNotEmpty()) {
+                                        item { Text("Turn T$t (not sent)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
+                                        items(visible) { m -> MessageCard(t, m, metadata, type, a.toolDefs.isNotEmpty()) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    InspectorSheet.TOOLBOX -> {
+                        val selected = selectedTool
+                        if (selected == null) {
+                            SettingsSheetHeader("Toolbox — ${a.toolDefs.size} tools", onDismiss = { openSheet = null })
+                            if (a.toolDefs.isEmpty()) {
+                                Text("No tools will be offered.", style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                                    items(a.toolDefs) { t ->
+                                        Row(
+                                            Modifier.fillMaxWidth().clickable { selectedTool = t }.padding(vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                t.name,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontFamily = FontFamily.Monospace,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Icon(
+                                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    "Tap a tool to see its description and parameters.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                )
+                            }
+                        } else {
+                            ToolboxToolDetail(
+                                tool = selected,
+                                onBack = { selectedTool = null },
+                                onDismiss = { openSheet = null; selectedTool = null },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
     }
 }
 
@@ -432,22 +550,45 @@ private fun MessageCard(turn: Int, m: AssembledMessage, metadata: MetadataParams
     }
 }
 
+/** Mục nào trong thẻ Sections đang mở thành bottom sheet. */
+private enum class InspectorSheet { METADATA, SYSTEM, MESSAGES, TOOLBOX }
+
+/**
+ * Tiêu đề nhóm trong màn Preview (Summary / Sections): cùng kiểu với
+ * SectionTitle nhưng không thụt thêm 16dp — nhãn thẳng hàng với thẻ.
+ */
 @Composable
-private fun ToolCard(t: ToolDef) {
-    var showParams by remember { mutableStateOf(false) }
-    val pretty = remember(t.schema) {
-        Json { prettyPrint = true }.encodeToString(JsonElement.serializer(), t.schema)
+private fun InspectorSectionTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
+    )
+}
+
+/** Chi tiết một tool trong sheet Toolbox: mô tả + parameters (JSON). */
+@Composable
+private fun ToolboxToolDetail(tool: ToolDef, onBack: () -> Unit, onDismiss: () -> Unit) {
+    var showParams by remember(tool) { mutableStateOf(false) }
+    val pretty = remember(tool.schema) {
+        Json { prettyPrint = true }.encodeToString(JsonElement.serializer(), tool.schema)
     }
-    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Column(Modifier.padding(12.dp)) {
-            Text(t.name, style = MaterialTheme.typography.titleSmall)
-            Text(t.description, style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { showParams = !showParams }) {
-                Text(if (showParams) "Hide parameters" else "Show parameters")
-            }
-            if (showParams) ExpandableText(pretty, previewChars = 1000)
-        }
+    SettingsSheetHeader(tool.name, onDismiss = onDismiss)
+    Row(Modifier.fillMaxWidth()) {
+        TextButton(onClick = onBack) { Text("‹ Toolbox") }
     }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(tool.description, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+    }
+    TextButton(onClick = { showParams = !showParams }) {
+        Text(if (showParams) "Hide parameters" else "Show parameters")
+    }
+    if (showParams) ExpandableText(pretty, previewChars = 1000)
 }
 
 /** Bản Markdown để Copy: cùng nội dung với màn hình, để đối chiếu với Request log. */
@@ -481,9 +622,10 @@ private fun inspectorMarkdown(a: AssembledRequest, ready: PreviewResult.Ready): 
     appendLine()
     appendLine("## Messages")
     // Nhãn lượt lấy từ số lượt ổn định (Đợt 4), cùng cách đánh số với màn hình.
+    // Tool không nằm trong Messages nữa (06/12/2026, Duy) — xem mục Tools.
     var userIndex = 0
     var current = 0
-    a.messages.forEach { m ->
+    a.messages.filter { it.message.role != Role.TOOL }.forEach { m ->
         if (m.message.role == Role.USER) {
             current = a.turnNumbers.getOrNull(userIndex)?.takeIf { it > 0 } ?: (userIndex + 1)
             userIndex++
