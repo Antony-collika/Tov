@@ -78,6 +78,7 @@ import com.example.byokchat.data.RequestCard
 import com.example.byokchat.data.FreeRole
 import com.example.byokchat.data.HistoryPolicy
 import com.example.byokchat.data.ProviderType
+import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
@@ -278,7 +279,15 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                 file = if (c.kind == CardKind.TOOLS) null
                 else file.trim().ifEmpty { null },
                 selectedToolUids = if (c.kind == CardKind.TOOLS) {
-                    container.registry.all.map { tool -> tool.uid }.filter { it in selectedUids }
+                    // Đợt wake/tools (06/12/2026): 2 tool sub-only không
+                    // bao giờ lưu vào lựa chọn của thẻ — dọn cả dữ liệu cũ
+                    // còn kẹt wake_agent từ trước khi sheet hiện nó ra.
+                    container.registry.all.map { tool -> tool.uid }
+                        .filter {
+                            it in selectedUids &&
+                                it != SubAgentTools.WAKE_TOOL_UID &&
+                                it != SubAgentRunner.SEND_TOOL_UID
+                        }
                 } else it.selectedToolUids,
             )
         }
