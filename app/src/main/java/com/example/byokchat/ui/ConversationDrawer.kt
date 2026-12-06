@@ -59,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -565,7 +566,7 @@ private fun PinIcon(
     }
 }
 
-/** One filter chip above the conversation list ("All chats 12", "Pinned 3"): text only, no border, no background. The touch area (padding + clickable) is kept exactly as the old chip — only the visible frame is gone. */
+/** One filter chip above the conversation list ("All chats 12", "Pinned 3"): text only, no border, no background. The touch area (padding + clickable) is kept exactly as the old chip — only the visible frame is gone. The selected chip gets an underline under its text (drawBehind, same as the Members tabs) so it reads as a tab, not a link. */
 @Composable
 private fun FilterChip(
     label: String,
@@ -573,6 +574,9 @@ private fun FilterChip(
     onClick: () -> Unit,
     icon: @Composable (tint: Color) -> Unit,
 ) {
+    // Hoisted out of drawBehind: MaterialTheme is @Composable, the draw
+    // scope is not, so the colour must be read here first.
+    val primary = MaterialTheme.colorScheme.primary
     val contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
@@ -584,7 +588,20 @@ private fun FilterChip(
             color = contentColor,
             fontSize = 14.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-            modifier = Modifier.padding(start = 6.dp),
+            modifier = Modifier
+                .padding(start = 6.dp, bottom = 4.dp)
+                .drawBehind {
+                    if (selected) {
+                        val stroke = 2.dp.toPx()
+                        val y = size.height - stroke / 2
+                        drawLine(
+                            color = primary,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = stroke,
+                        )
+                    }
+                },
         )
     }
 }
