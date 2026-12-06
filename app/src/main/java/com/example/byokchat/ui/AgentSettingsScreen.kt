@@ -69,7 +69,6 @@ import com.example.byokchat.chat.SubAgentConfig
 import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.chat.agentIdSlug
 import com.example.byokchat.container
-import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.ui.theme.TovColors
 import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
@@ -328,20 +327,13 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
         }
     }
 
-    // Tools a sub may use (peer mode, 19/11/2026): the whole pool, except
-    // stop_subagent — stopping a running sub stays Main-only. Delegate,
-    // recall and wake are pickable, so a sub can hand work to a peer, read
-    // a peer's result back, and wake whoever needs its result next.
-    // The send_message tool is added to every run by the runner, so it is
-    // not a checkbox anywhere — it is shown as a built-in row instead
-    // (always on, Main cannot use it).
-    val pickableTools = container.registry.all.filter { tool ->
-        !tool.uid.startsWith("sub.") ||
-            tool.uid == SubAgentTools.RECRUIT_TOOL_UID ||
-            tool.uid == SubAgentTools.DELEGATE_TOOL_UID ||
-            tool.uid == SubAgentTools.RECALL_TOOL_UID ||
-            tool.uid == SubAgentTools.WAKE_TOOL_UID
-    }
+    // Tools a sub may use (peer mode, 19/11/2026): the whole pool — the
+    // sheet shows ALL tools and locks the Main-only one (stop_subagent)
+    // greyed out instead of hiding it (đợt wake/tools, 06/12/2026).
+    // Delegate, recall, wake and send_message are pickable, so a sub can
+    // hand work to a peer, read a peer's result back, wake whoever needs
+    // its result next, and message the user or Main.
+    val pickableTools = container.registry.all
     val modelLabel = modelChoice?.let { (pid, m) ->
         providers.firstOrNull { it.id == pid }?.let { "${it.name} — $m" } ?: "$pid — $m"
     } ?: "Follow Main's model"
@@ -568,6 +560,7 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                 selected = toolUids,
                 onSelectionChange = { toolUids = it },
                 onDismiss = { openSheet = null },
+                isMain = false,
             )
             AgentSettingsSheet.LIMITS -> RunLimitsSheet(
                 roundCapText = roundCapText,

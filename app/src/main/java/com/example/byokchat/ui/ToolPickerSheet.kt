@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import com.example.byokchat.tools.SubAgentRunner
+import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.tools.Tool
 import com.example.byokchat.tools.ToolGroup
 import com.example.byokchat.ui.theme.TovShapes
@@ -182,14 +184,18 @@ internal fun toolSelectionSummary(selected: Set<String>, namesByUid: Map<String,
     return if (names.size == 1) "1 tool: ${names[0]}" else "${names.size} tools: ${names.joinToString(", ")}"
 }
 
-/** Dòng send_message luôn bật ở cuối mục AGENTS: chỉ hiển thị, checkbox cứng luôn tích, không bỏ tích được. Không nằm trong tập chọn nên không tính vào n/m của nhóm, không bị checkbox nhóm bật/tắt theo, không tính vào tổng "N tools", không lưu vào danh sách tool của agent (runner tự thêm send_message vào mọi lượt chạy). */
-private const val SEND_MESSAGE_LABEL = "send_message — always on"
-
 /**
  * Bottom sheet chọn tool, bắt chước y hệt sheet chọn model ([ModelPickerSheet]):
  * ModalBottomSheet 2 điểm neo, không code nested-scroll tự viết, nhóm là
  * nhãn tĩnh (không gập/mở). Lựa chọn lưu ngay qua [onSelectionChange] như
  * cơ chế cũ; nút "Xong" chỉ đóng sheet.
+ *
+ * Khóa cứng (06/12/2026, đợt wake/tools): [isMain] cho biết sheet này của
+ * Main (thẻ Tools trong RCP) hay của một sub-agent — tool của vai còn lại
+ * hiện ra nhưng khóa xám không tích được (chỉ xám untick, không xám tick:
+ * không agent nào bị bắt phải chọn tool). Tool bị khóa thật sự không nằm
+ * trong tập chọn: mọi hiển thị và mọi thao tác đều tính trên tập đã trừ
+ * khóa, nên khóa là thật trong code chứ không chỉ xám trên giao diện.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -198,10 +204,12 @@ fun ToolPickerSheet(
     selected: Set<String>,
     onSelectionChange: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
+    /** True = sheet của Main (thẻ Tools trong RCP), false = sheet của một sub-agent. */
+    isMain: Boolean,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        ToolPickerBody(tools, selected, onSelectionChange, onDismiss)
+        ToolPickerBody(tools, selected, onSelectionChange, onDismiss, isMain)
     }
 }
 
@@ -212,27 +220,34 @@ private fun ToolPickerBody(
     selected: Set<String>,
     onSelectionChange: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
+    isMain: Boolean,
 ) {
     var query by remember { mutableStateOf("") }
     // Chip lọc: null = "Tất cả". selectedOnly = chip "Đã chọn".
     var groupFilter by remember { mutableStateOf<ToolGroup?>(null) }
     var selectedOnly by remember { mutableStateOf(false) }
     val q = query.trim()
+    // Tool khóa xám không tích được theo vai: Main không cầm wake_agent
+    // và send_message (sub-only); sub không cầm stop_subagent
+    // (main-only). Hàng khóa không tính vào n/m của nhóm và không tính
+    // vào "Đã chọn" — chỉ tool chọn được mới được đếm.
+    val lockedOffUids: Set<String> = if (isMain) {
+        setOf(SubAgentTools.WAKE_TOOL_UID, SubAgentRunner.SEND_TOOL_UID)
+    } else {
+        setOf(SubAgentTools.STOP_TOOL_UID)
+    }
     val toolUids = tools.map { it.uid }
-    val selectedHere = selected.intersect(toolUids.toSet())
+    val toggleableUids = toolUids - lockedOffUids
+    val effectiveSelected = selected - lockedOffUids
+    val selectedHere = effectiveSelected.intersect(toolUids.toSet())
     val grouped = groupTools(tools)
     // Nhóm còn hiện sau khi lọc theo chip + tìm kiếm (nhóm rỗng thì ẩn hẳn).
     val visibleGroups: List<Triple<ToolGroup, List<Tool>, List<Tool>>> = grouped.mapNotNull { (group, groupTools) ->
         if (groupFilter != null && groupFilter != group) return@mapNotNull null
         val visible = groupTools.filter { tool ->
-            (!selectedOnly || tool.uid in selected) && toolMatchesQuery(tool, q)
+            (!selectedOnly || tool.uid in effectiveSelected) && toolMatchesQuery(tool, q)
         }
-        // send_message luôn bật nên mục AGENTS hiện cả khi lọc "Đã chọn"
-        // (nó luôn nằm trong các tool đã chọn) và khi tìm kiếm khớp nhãn
-        // của nó — hàng này hiện mỗi khi mục AGENTS hiện.
-        val keep = visible.isNotEmpty() ||
-            (group == ToolGroup.AGENTS && selectedOnly) ||
-            (group == ToolGroup.AGENTS && q.isNotEmpty() && SEND_MESSAGE_LABEL.contains(q, ignoreCase = true))
+        val keep = visible.isNotEmpty()
         if (!keep) null else Triple(group, groupTools, visible)
     }
 
@@ -289,12 +304,13 @@ private fun ToolPickerBody(
         // không đổi khi đổi chip lọc.
         LazyColumn(Modifier.height(420.dp)) {
             // Dòng chọn tất cả thật sự: chỉ hiện ở chip "Tất cả", bấm là
-            // chọn/bỏ chọn mọi tool ở mọi nhóm (kể cả tool đang bị ẩn).
+            // chọn/bỏ chọn mọi tool chọn được ở mọi nhóm (kể cả tool đang
+            // bị ẩn). Tool khóa không bao giờ vào tập chọn.
             if (!selectedOnly && groupFilter == null) {
                 item(key = "all-tools") {
                     Row(
                         Modifier.fillMaxWidth()
-                            .clickable { onSelectionChange(toggleAll(selected, toolUids)) }
+                            .clickable { onSelectionChange(toggleAll(effectiveSelected, toggleableUids)) }
                             .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -305,7 +321,7 @@ private fun ToolPickerBody(
                             modifier = Modifier.weight(1f),
                         )
                         TriStateCheckbox(
-                            state = toToggleableState(selectionState(tools.size, selectedHere.size)),
+                            state = toToggleableState(selectionState(toggleableUids.size, selectedHere.size)),
                             onClick = null,
                         )
                     }
@@ -313,31 +329,33 @@ private fun ToolPickerBody(
             }
             visibleGroups.forEach { (group, groupTools, visible) ->
                 val groupUids = groupTools.map { it.uid }
-                val selectedInGroup = groupUids.count { it in selected }
+                val toggleableGroupUids = groupUids - lockedOffUids
+                val selectedInGroup = toggleableGroupUids.count { it in effectiveSelected }
                 item(key = "h:${group.name}") {
                     Row(
                         Modifier.fillMaxWidth()
-                            .clickable { onSelectionChange(toggleGroup(selected, groupUids)) }
+                            .clickable { onSelectionChange(toggleGroup(effectiveSelected, toggleableGroupUids)) }
                             .padding(top = 8.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "${group.label.uppercase()} $selectedInGroup/${groupTools.size}",
+                            "${group.label.uppercase()} $selectedInGroup/${toggleableGroupUids.size}",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                         )
                         TriStateCheckbox(
-                            state = toToggleableState(selectionState(groupTools.size, selectedInGroup)),
+                            state = toToggleableState(selectionState(toggleableGroupUids.size, selectedInGroup)),
                             onClick = null,
                         )
                     }
                 }
                 items(visible, key = { tool -> "tool:${tool.uid}" }) { tool ->
                     val info = displayInfoFor(tool)
+                    val locked = tool.uid in lockedOffUids
                     Row(
                         Modifier.fillMaxWidth()
-                            .clickable { onSelectionChange(toggleOne(selected, tool.uid)) }
+                            .clickable(enabled = !locked) { onSelectionChange(toggleOne(effectiveSelected, tool.uid)) }
                             .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -353,26 +371,7 @@ private fun ToolPickerBody(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Checkbox(checked = tool.uid in selected, onCheckedChange = null)
-                    }
-                }
-                // Hàng send_message luôn bật ở cuối mục AGENTS: chỉ hiển thị,
-                // không bấm được, checkbox cứng luôn tích. Không nằm trong
-                // tập chọn nên không tính vào n/m của nhóm.
-                if (group == ToolGroup.AGENTS) {
-                    item(key = "tool:send_message") {
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                SEND_MESSAGE_LABEL,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Checkbox(checked = true, enabled = false, onCheckedChange = null)
-                        }
+                        Checkbox(checked = tool.uid in effectiveSelected, enabled = !locked, onCheckedChange = null)
                     }
                 }
             }

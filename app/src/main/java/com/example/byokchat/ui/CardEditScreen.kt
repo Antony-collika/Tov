@@ -712,16 +712,16 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                         TextButton(onClick = { showToolPicker = true }) { Text("Choose tools") }
                         if (showToolPicker) {
                             ToolPickerSheet(
-                                // 19/11/2026: tools are one shared pool — the
-                                // whole registry is offered here; who holds
-                                // what is the user's choice, never hardcoded.
-                                // One exception, decided by the user: wake_agent
-                                // is sub-only (Main never wakes itself — it
-                                // talks to agents with delegate and recall).
-                                tools = container.registry.all.filter { it.uid != SubAgentTools.WAKE_TOOL_UID },
+                                // Đợt wake/tools (06/12/2026): sheet hiện
+                                // TẤT CẢ tools — wake_agent và send_message
+                                // vẫn hiện nhưng khóa xám không tích được
+                                // (sub-only); picker tự trừ chúng khỏi tập
+                                // chọn nên khóa là thật trong code.
+                                tools = container.registry.all,
                                 selected = selectedUids,
                                 onSelectionChange = { selectedUids = it },
                                 onDismiss = { showToolPicker = false },
+                                isMain = true,
                             )
                         }
                         val namesByUid = container.registry.all.associate { it.uid to it.defaultName }
