@@ -28,7 +28,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -219,11 +219,14 @@ fun OnboardingScreen(onExit: (String?) -> Unit) {
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            TovTopBar(
                 title = { Text("Step ${vm.step}/3") },
                 actions = {
                     TextButton(onClick = { vm.skip(); onExit(null) }) { Text("Skip") }
                 },
+                // Giữ màu mặc định (surface) như TopAppBar cũ — màn này
+                // không có nền art nên không dùng Transparent.
+                colors = TopAppBarDefaults.topAppBarColors(),
             )
         },
     ) { padding ->

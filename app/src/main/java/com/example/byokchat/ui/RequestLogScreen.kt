@@ -28,7 +28,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -116,7 +115,7 @@ fun RequestLogScreen(conversationId: String? = null, onBack: () -> Unit) {
         Scaffold(
             containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
-                TopAppBar(
+                TovTopBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text("Log") },
                     navigationIcon = {

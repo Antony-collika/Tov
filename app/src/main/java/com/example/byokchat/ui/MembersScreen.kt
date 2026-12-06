@@ -35,7 +35,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -160,9 +159,9 @@ fun MembersScreen(
             containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
                 Column {
-                    TopAppBar(
+                    TovTopBar(
                         title = {
-                            Text("Members", fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = if (hasDarkArtBackground) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface)
+                            Text("Members", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = if (hasDarkArtBackground) MaterialTheme.colorScheme.inverseOnSurface else MaterialTheme.colorScheme.onSurface)
                         },
                         navigationIcon = {
                             IconButton(onClick = onBack) {

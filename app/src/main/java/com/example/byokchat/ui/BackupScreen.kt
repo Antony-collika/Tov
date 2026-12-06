@@ -49,7 +49,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -306,7 +305,7 @@ fun BackupScreen(onBack: () -> Unit, onOpenArchived: () -> Unit) {
         Scaffold(
             containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
-                TopAppBar(
+                TovTopBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text("Backup") },
                     navigationIcon = {
@@ -791,7 +790,7 @@ fun ArchivedChatsScreen(onBack: () -> Unit, onOpenConversation: (String) -> Unit
         Scaffold(
             containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
-                TopAppBar(
+                TovTopBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text("Archived chat") },
                     navigationIcon = {

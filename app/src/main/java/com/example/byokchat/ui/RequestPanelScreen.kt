@@ -49,7 +49,6 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -159,7 +158,7 @@ fun RequestPanelScreen(
                 // dưới cùng. Lưu ý: Preview chỉ có khi mở panel từ một cuộc
                 // chat (onOpenInspector != null) — mở từ Settings thì không có
                 // cuộc nào để xem trước, nên nút Preview không hiện.
-                TopAppBar(
+                TovTopBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text("Request Control Panel") },
                     navigationIcon = {

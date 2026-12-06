@@ -92,7 +92,7 @@ fun ToolsScreen(onBack: () -> Unit) {
         Scaffold(
             containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
-                TopAppBar(
+                TovTopBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text("Manage tools") },
                     navigationIcon = {

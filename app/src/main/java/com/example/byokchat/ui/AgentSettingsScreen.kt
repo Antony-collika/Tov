@@ -371,7 +371,8 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                 ) {
                     Text(
                         "Members",
-                        style = MaterialTheme.typography.titleLarge,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.align(Alignment.Center),
                     )

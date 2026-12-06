@@ -589,6 +589,10 @@ fun ChatScreen(
         topBar = {
             if (searchOpen) {
                 TopAppBar(
+                    // Chỉ hạ chiều cao 56dp (Duy 06/12/2026) — title là
+                    // TextField nên KHÔNG dùng TovTopBar (không áp
+                    // style title 20sp SemiBold vào ô nhập).
+                    expandedHeight = 56.dp,
                     // Transparent so the theme's chat background art (Ocean
                     // waves/illustration) shows behind it.
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
@@ -634,7 +638,7 @@ fun ChatScreen(
                     },
                 )
             } else {
-                TopAppBar(
+                TovTopBar(
                     // Transparent so the theme's chat background art (Ocean
                     // waves/illustration) shows behind it.
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
