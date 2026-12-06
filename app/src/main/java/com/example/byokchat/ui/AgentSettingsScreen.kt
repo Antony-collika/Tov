@@ -1,5 +1,6 @@
 package com.example.byokchat.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -130,6 +131,26 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     var syncNote by remember { mutableStateOf<String?>(null) }
     var configFileName by remember(configFile) { mutableStateOf(configFile.substringAfterLast('/').ifEmpty { configFile }) }
     val scope = rememberCoroutineScope()
+
+    // Hộp Save | Discard | Cancel khi Back mà chưa lưu (quy tắc chung
+    // 06/12/2026, như màn sửa thẻ): so nháp với agent đã lưu (mới: với
+    // mặc định). Trước đây màn này bấm Back là lặng lẽ bỏ thay đổi.
+    val initialModelChoice = if (agent?.hasOwnModel == true) agent.modelProviderId!! to agent.model!! else null
+    val dirty = name != (agent?.name ?: "") ||
+        role != (agent?.role ?: "") ||
+        description != (agent?.description ?: "") ||
+        systemPrompt != (agent?.systemPrompt ?: "") ||
+        workspaceFolder != (agent?.workspaceFolder ?: "") ||
+        roundCapText != (agent?.roundCap?.toString() ?: SubAgentConfig.DEFAULT_ROUND_CAP.toString()) ||
+        tokenBudgetText != (agent?.tokenBudget?.toString() ?: SubAgentConfig.DEFAULT_TOKEN_BUDGET.toString()) ||
+        toolUids != (agent?.toolUids?.toSet() ?: setOf("web.search", "web.fetch")) ||
+        modelChoice != initialModelChoice ||
+        history != (agent?.historyVisibility ?: HistoryVisibility.BRIEF_ONLY) ||
+        enabled != (agent?.enabled ?: true) ||
+        configFile != (agent?.configFile ?: "")
+    var confirmDiscard by remember { mutableStateOf(false) }
+    BackHandler(enabled = dirty) { confirmDiscard = true }
+    val goBack: () -> Unit = { if (dirty) confirmDiscard = true else onBack() }
 
     /** The agent as the form stands now (id slugged from the name for a new agent). */
     fun formConfig() = SubAgentConfig(
@@ -353,7 +374,7 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = onBack) {
+                        IconButton(onClick = goBack) {
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Back")
                         }
                         TextButton(onClick = { saveAgent() }) {
@@ -611,6 +632,32 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                     ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                 },
                 dismissButton = { TextButton(onClick = { showDelete = false }) { Text("Cancel") } },
+            )
+        }
+
+        // Hộp hỏi khi Back mà chưa lưu (Duy, 06/12/2026): 3 lựa chọn —
+        // Save (lưu rồi thoát), Discard (thoát không lưu), Cancel (ở lại
+        // sửa tiếp). Chạm ngoài hộp / nút Back của máy = Cancel (ở lại).
+        // Lưu từ hộp chạy đúng saveAgent() như nút Save góc phải trên
+        // (lỗi thì hiện lỗi, màn hình ở lại).
+        if (confirmDiscard) {
+            AlertDialog(
+                onDismissRequest = { confirmDiscard = false },
+                title = { Text("Discard changes?") },
+                text = { Text("Your edits to this agent have not been saved.") },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { confirmDiscard = false; saveAgent() }) {
+                            Text("Save", fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(onClick = { confirmDiscard = false; onBack() }) {
+                            Text("Discard")
+                        }
+                        TextButton(onClick = { confirmDiscard = false }) {
+                            Text("Cancel")
+                        }
+                    }
+                },
             )
         }
     }
