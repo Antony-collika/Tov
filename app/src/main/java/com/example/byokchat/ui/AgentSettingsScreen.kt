@@ -35,6 +35,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -406,15 +407,32 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                         Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        // Hộp nhập (06/12/2026, Duy): nền là màu thẻ (cùng
+                        // màu các thẻ bên dưới) để chữ luôn nằm trên nền ô
+                        // nhập, không nằm thẳng trên nền background — contrast
+                        // ổn định bất kể theme gì. Chỉ 2 ô này đổi, còn lại
+                        // của màn giữ nguyên.
                         OutlinedTextField(
                             value = name, onValueChange = { name = it },
                             placeholder = { Text("Name") },
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            shape = TovShapes.large,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ),
                         )
                         OutlinedTextField(
                             value = role, onValueChange = { role = it },
                             placeholder = { Text("Role") },
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            shape = TovShapes.large,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ),
                         )
                         if (!isNew) {
                             Text(
