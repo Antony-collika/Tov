@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import com.example.byokchat.tools.SubAgentRunner
+import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.tools.Tool
 import com.example.byokchat.tools.ToolGroup
