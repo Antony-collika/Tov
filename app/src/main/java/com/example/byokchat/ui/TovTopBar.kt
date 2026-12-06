@@ -1,7 +1,7 @@
 package com.example.byokchat.ui
 
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.text.ProvideTextStyle
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarColors
