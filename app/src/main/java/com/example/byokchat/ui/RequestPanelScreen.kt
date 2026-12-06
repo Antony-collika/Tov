@@ -421,16 +421,22 @@ private fun cardSummary(
     // RCP (17/11/2026): thẻ Tools chỉ chọn trong app (selectedToolUids).
     // Chưa có lựa chọn đã lưu (null) thì mặc định chọn hết — panel hiện
     // "All"; đã lưu rỗng thì 0 tools — panel hiện "No tools" (sửa
-    // 17/11/2026: rỗng đã lưu khác với chưa lưu).
-    CardKind.TOOLS -> when {
-        card.selectedToolUids == null ->
-            "All ${toolNames.size} tools — tap Edit to choose fewer."
-        card.selectedToolUids.isEmpty() ->
-            "No tools — nothing is offered to the model."
-        else -> {
-            val names = card.selectedToolUids.map { toolNames[it] ?: it }
-            val noun = if (names.size == 1) "tool" else "tools"
-            "${names.size} $noun: ${names.joinToString(", ")}"
+    // 17/11/2026: rỗng đã lưu khác với chưa lưu). Tóm tắt luôn đọc qua
+    // lựa chọn hiệu dụng (06/12/2026, đợt wake/tools): 2 tool sub-only
+    // không hiện tên và không tính vào "All" — panel hiện đúng những gì
+    // sẽ gửi, như Preview.
+    CardKind.TOOLS -> {
+        val effective = card.effectiveSelectedToolUids(toolNames.keys.toList())
+        when {
+            card.selectedToolUids == null ->
+                "All ${effective.size} tools — tap Edit to choose fewer."
+            card.selectedToolUids.isEmpty() ->
+                "No tools — nothing is offered to the model."
+            else -> {
+                val names = effective.map { toolNames[it] ?: it }
+                val noun = if (names.size == 1) "tool" else "tools"
+                "${names.size} $noun: ${names.joinToString(", ")}"
+            }
         }
     }
 }
