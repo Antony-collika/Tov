@@ -123,12 +123,17 @@ private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
     "youtube_download" to ToolDisplayInfo("download from YouTube", "Tải audio, video hoặc phụ đề"),
     "youtube.media.play" to ToolDisplayInfo("stream video audio", "Phát audio trực tuyến, không tải"),
     "local.media.play" to ToolDisplayInfo("play local media", "Tìm và phát nhạc trong thư mục"),
-    // Agents
-    "sub.delegate" to ToolDisplayInfo("delegate work to sub-agent", "Giao việc cho agent con"),
-    "sub.stop" to ToolDisplayInfo("stop working sub-agent", "Dừng agent con đang làm việc"),
-    "sub.recall" to ToolDisplayInfo("review sub-agent work", "Xem lại một lượt làm việc của agent con"),
-    "sub.recruit" to ToolDisplayInfo("recruit a new teammate", "Tạo thêm agent con mới"),
-    "sub.wake" to ToolDisplayInfo("message a working sub-agent", "Nhắn thêm cho agent con đang làm"),
+    // Agents — nhãn ngắn (06/12/2026, đợt wake/tools): một dòng có giới
+    // hạn diện tích, bỏ từ thừa; hậu tố main only / sub-only cố định ở
+    // cả hai sheet, trạng thái khóa khác nhau theo ngữ cảnh. Chỉ tiếng
+    // Anh cho chữ mới; mô tả tiếng Việt sẵn có giữ nguyên, chờ đợt làm
+    // lại ngôn ngữ sau.
+    "sub.delegate" to ToolDisplayInfo("Delegate to agent", "Giao việc cho agent con"),
+    "sub.stop" to ToolDisplayInfo("Stop working agent (main only)", "Dừng agent con đang làm việc"),
+    "sub.recall" to ToolDisplayInfo("Review agent work", "Xem lại một lượt làm việc của agent con"),
+    "sub.recruit" to ToolDisplayInfo("Recruit teammates", "Tạo thêm agent con mới"),
+    "sub.wake" to ToolDisplayInfo("Wake inactive agent (sub-only)", "Wake Main or agent with message"),
+    "sub.send" to ToolDisplayInfo("Send message (sub-only)", "Send a message to the user or to Main."),
 )
 
 /** Nhãn hiển thị của một tool: theo bảng riêng; tool mới chưa có trong bảng thì suy ra từ UID/name. Nhóm luôn lấy từ registry ([Tool.group]). */
