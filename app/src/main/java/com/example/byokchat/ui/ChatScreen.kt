@@ -68,6 +68,7 @@ import com.example.byokchat.data.images
 import com.example.byokchat.data.ThemeMode
 import com.example.byokchat.media.PlayedTrack
 import com.example.byokchat.tools.MediaTools
+import com.example.byokchat.ui.theme.TovShapes
 import com.example.byokchat.util.TextUtil
 import kotlinx.coroutines.launch
 import java.io.File
@@ -605,12 +606,16 @@ fun ChatScreen(
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             // Enter jumps to the next match (and keeps the keyboard open)
                             keyboardActions = KeyboardActions(onSearch = { nextMatch() }),
+                            // Hộp nền (06/12/2026, Duy): như ô nhập màn
+                            // Members — nền màu thẻ, chữ nằm trên nền của
+                            // chính ô nhập, không nằm thẳng trên nền chat.
                             colors = TextFieldDefaults.colors(
-                                focusedContainerColor = Color.Transparent,
-                                unfocusedContainerColor = Color.Transparent,
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                 focusedIndicatorColor = Color.Transparent,
                                 unfocusedIndicatorColor = Color.Transparent,
                             ),
+                            shape = TovShapes.large,
                             modifier = Modifier.fillMaxWidth().focusRequester(searchFocus),
                         )
                     },
@@ -799,18 +804,11 @@ fun ChatScreen(
                     items(visible, key = { it.id }, contentType = { it.role }) { m ->
                         val cur = matches.getOrNull(currentIdx)
                         val hl = if (searchOpen && query.isNotBlank()) Highlight(query, if (cur?.messageId == m.id) cur.occurrence else -1) else null
-                        val edit = editing?.takeIf { it.messageId == m.id }
                         if (m.role == "user") {
                             UserMessage(
-                                m, generating, hl, edit, actions,
+                                m, generating, hl, actions,
                                 canRegen = m.turnId !in turnsWithAnswer,
                                 turnLabel = turnLabels[m.turnId]?.let { "T$it" },
-                                onEditChange = { t -> editing = editing?.copy(text = t) },
-                                onEditSave = { st ->
-                                    editing = null
-                                    if (st.regen) requestRegen(st.turnId, st.text) else vm.saveEdit(st.messageId, st.text)
-                                },
-                                onEditCancel = { editing = null },
                             )
                         } else {
                             val fix = if (m.status == "error") errorFix(m.error, provider, modelName) else null
@@ -835,7 +833,7 @@ fun ChatScreen(
                                     { onOpenSubConversation(sid) }
                                 } ?: { onOpenMainConversation() }
                                 AssistantMessage(
-                                m, generating, hl, edit, actions,
+                                m, generating, hl, actions,
                                 workSegments = (segmentsByHost[m.id].orEmpty() +
                                     if (m.id in standaloneAnchors) listOfNotNull(segmentsByAnchor[m.id]) else emptyList()),
                                 pillWaitingForName = (segmentsByHost[m.id].orEmpty() +
@@ -865,9 +863,6 @@ fun ChatScreen(
                                 showNewChat = m.status == "error" && m.turnId in retriedTurns,
                                 onNewChat = onNewChat,
                                 liveText = if (m.status == "streaming") liveText.value[m.id] else null,
-                                onEditChange = { t -> editing = editing?.copy(text = t) },
-                                onEditSave = { st -> editing = null; vm.saveEdit(st.messageId, st.text) },
-                                onEditCancel = { editing = null },
                                 )
                             }
                         }
@@ -896,6 +891,21 @@ fun ChatScreen(
             onTogglePin = { pid, model -> vm.togglePin(pid, model) },
             onConnect = { showModelPicker = false; onOnboarding() },
             onDismiss = { showModelPicker = false },
+        )
+    }
+    // Sửa message trong bottom sheet (06/12/2026, Duy) — mở một lần ở
+    // cấp màn hình, không nằm trong từng dòng chat nữa.
+    val editState = editing
+    if (editState != null) {
+        MessageEditSheet(
+            state = editState,
+            saveLabel = if (editState.regen) "Save & regenerate" else "Save",
+            onChange = { t -> editing = editing?.copy(text = t) },
+            onSave = { st ->
+                editing = null
+                if (st.regen) requestRegen(st.turnId, st.text) else vm.saveEdit(st.messageId, st.text)
+            },
+            onCancel = { editing = null },
         )
     }
     if (showMemory) memoryStats?.let { st ->

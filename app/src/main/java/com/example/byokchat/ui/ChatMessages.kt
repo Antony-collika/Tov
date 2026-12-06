@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -32,18 +34,22 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -137,13 +143,9 @@ internal fun UserMessage(
     m: MessageEntity,
     generating: Boolean,
     hl: Highlight?,
-    edit: EditState?,
     actions: Actions,
     canRegen: Boolean,
     turnLabel: String? = null,
-    onEditChange: (String) -> Unit,
-    onEditSave: (EditState) -> Unit,
-    onEditCancel: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var selectOpen by remember { mutableStateOf(false) }
@@ -192,44 +194,40 @@ internal fun UserMessage(
                 MessageMenuDropdown(items, LOCKED_NOTE, offset = menuOffset) { menuOpen = false }
             }
         }
-        if (edit != null) {
-            MessageEditor(edit, if (edit.regen) "Save & regenerate" else "Save", onEditChange, onEditSave, onEditCancel)
-        } else {
-            // User bubble: diagonal gradient from the theme tokens (spec
-            // §1.8, D5) — never a flat fill, never a hardcoded colour.
-            Box(
-                modifier = Modifier.widthIn(max = 300.dp).combinedClickable(
-                    onClick = {},
-                    onLongClickLabel = "Message options",
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        menuOpen = true
-                    },
-                ).clip(TovShapes.bubbleMine).background(userBubbleBrush(), TovShapes.bubbleMine),
-            ) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (imgs.isNotEmpty()) {
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            imgs.forEachIndexed { idx, path ->
-                                AsyncImage(
-                                    model = File(path),
-                                    contentDescription = "Attached image",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(96.dp).clip(TovShapes.medium).clickable { viewerIndex = idx },
-                                )
-                            }
+        // User bubble: diagonal gradient from the theme tokens (spec
+        // §1.8, D5) — never a flat fill, never a hardcoded colour.
+        Box(
+            modifier = Modifier.widthIn(max = 300.dp).combinedClickable(
+                onClick = {},
+                onLongClickLabel = "Message options",
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    menuOpen = true
+                },
+            ).clip(TovShapes.bubbleMine).background(userBubbleBrush(), TovShapes.bubbleMine),
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (imgs.isNotEmpty()) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        imgs.forEachIndexed { idx, path ->
+                            AsyncImage(
+                                model = File(path),
+                                contentDescription = "Attached image",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(96.dp).clip(TovShapes.medium).clickable { viewerIndex = idx },
+                            )
                         }
                     }
-                    if (m.text.isNotEmpty()) {
-                        Text(annotated, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                    }
-                    // No timestamp on a user message (28/11/2026: it
-                    // wastes space). The turn label above the bubble
-                    // stays.
                 }
+                if (m.text.isNotEmpty()) {
+                    Text(annotated, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+                // No timestamp on a user message (28/11/2026: it
+                // wastes space). The turn label above the bubble
+                // stays.
             }
-            if (m.edited) EditedLabel()
         }
+        if (m.edited) EditedLabel()
     }
     viewerIndex?.let { idx -> ImageViewerDialog(imgs.map { File(it) }, idx) { viewerIndex = null } }
     if (selectOpen) SelectTextSheet(m.text, onCopyAll = { actions.copy(m.text) }, onDismiss = { selectOpen = false })
@@ -248,7 +246,6 @@ internal fun AssistantMessage(
     m: MessageEntity,
     generating: Boolean,
     hl: Highlight?,
-    edit: EditState?,
     actions: Actions,
     /** The work segments whose stream renders on this message (the
      * bursts attached to it, in order; empty = no work here). A burst
@@ -273,9 +270,6 @@ internal fun AssistantMessage(
     showActions: Boolean,
     errorFix: ErrorFix?,
     onErrorFix: (ErrorFix) -> Unit,
-    onEditChange: (String) -> Unit,
-    onEditSave: (EditState) -> Unit,
-    onEditCancel: () -> Unit,
     liveText: String? = null,
     /** Câu giải thích nguyên nhân lỗi bằng lời dễ hiểu (đợt bỏ provider 12/11/2026) — null = lỗi đã tự giải thích. */
     errorExplanation: String? = null,
@@ -326,11 +320,9 @@ internal fun AssistantMessage(
     // TextView, which swallows the Compose gesture) opens it too. A null offset
     // keeps the last recorded press position.
     val openMenu: (Offset?) -> Unit = { offset ->
-        if (edit == null) {
-            if (offset != null) pressOffset = offset
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            menuOpen = true
-        }
+        if (offset != null) pressOffset = offset
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        menuOpen = true
     }
     // The menu anchor lives in this outer Box, not inside the spaced Column below:
     // adding it as a child of the Column would insert an extra 8.dp gap and push
@@ -359,10 +351,6 @@ internal fun AssistantMessage(
                 ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (edit != null) {
-                MessageEditor(edit, "Save", onEditChange, onEditSave, onEditCancel)
-                return@Column
-            }
             // Work stream order (28/11/2026 revision, Duy): one
             // block per agent — Avatar + Name first, then that agent's
             // work, then its text. The work is inline text lines under
@@ -602,8 +590,18 @@ private fun FileCard(path: String, onOpen: () -> Unit) {
 
 // ============ Editing ============
 
+/**
+ * Edit a message in a bottom sheet (06/12/2026, Duy): the inline editor
+ * sat right in the chat, blended into the background and was easy to
+ * confuse with the main chat input. The sheet is ~75% of the screen
+ * (like the tool picker); Expand opens it full screen, because message
+ * content can be very long. The full-screen dialog is the same Expand
+ * pattern the inline editor already had. Rendered once at the chat
+ * screen level (not inside a list item), so scrolling never disposes it.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MessageEditor(
+internal fun MessageEditSheet(
     state: EditState,
     saveLabel: String,
     onChange: (String) -> Unit,
@@ -612,19 +610,32 @@ private fun MessageEditor(
 ) {
     var full by remember { mutableStateOf(false) }
     val canSave = state.text.isNotBlank() || state.allowBlank
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedTextField(
-            value = state.text,
-            onValueChange = onChange,
-            modifier = Modifier.fillMaxWidth(),
-            maxLines = 12,
-            label = { Text("Edit message (text only; images stay the same)") },
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { full = true }) { Text("Expand") }
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = onCancel) { Text("Cancel") }
-            TextButton(onClick = { onSave(state) }, enabled = canSave) { Text(saveLabel, fontWeight = FontWeight.Bold) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onCancel, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().fillMaxHeight(0.75f).padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Edit message", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                IconButton(onClick = { full = true }) {
+                    Icon(Icons.Default.OpenInFull, contentDescription = "Expand")
+                }
+                IconButton(onClick = onCancel) {
+                    Icon(Icons.Default.Close, contentDescription = "Close")
+                }
+            }
+            OutlinedTextField(
+                value = state.text,
+                onValueChange = onChange,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                label = { Text("Edit message (text only; images stay the same)") },
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onCancel) { Text("Cancel") }
+                TextButton(onClick = { onSave(state) }, enabled = canSave) { Text(saveLabel, fontWeight = FontWeight.Bold) }
+            }
         }
     }
     if (full) {
