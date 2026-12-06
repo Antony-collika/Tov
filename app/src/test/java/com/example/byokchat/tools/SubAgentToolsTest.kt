@@ -61,21 +61,19 @@ class SubAgentToolsTest {
         assertNull(enumOf(SubAgentTools.delegateSchema(emptyList())))
     }
 
-    @Test fun sendMessageIsNotInTheRegistry_MainCannotCallIt() {
-        // The registry is what Main sees: the delegate, the stop, the
-        // recall, the recruit and the wake are the sub tools in it.
-        // send_message is offered by the runner to subs only, so Main can
-        // never call it — but it is still shown in the agent settings as
-        // a built-in row, so the user knows the sub has it. The wake tool
-        // IS in the registry (subs pick it in their settings), but Main
-        // never holds it: the Tools picker and the engine's selection both
-        // filter it out — Main talks to agents with delegate and recall.
+    @Test fun sendMessageIsInTheRegistry_MainCannotHoldIt() {
+        // 06/12/2026 (đợt wake/tools, bình thường hóa send_message):
+        // send_message là tool thường trong registry — 6 tool nhóm Agents.
+        // Main vẫn không bao giờ cầm được nó: lựa chọn hiệu dụng của thẻ
+        // Tools lọc tool sub-only (xem RequestLayoutTest) và sheet chọn
+        // tool khóa xám nó ở phía Main. Runner vẫn trả lời nó tại chỗ.
         val tools = SubAgentTools.build({ null })
-        assertEquals(listOf("sub.delegate", "sub.stop", "sub.recall", "sub.recruit", "sub.wake"), tools.map { it.uid })
-        assertTrue(tools.none { it.uid == SubAgentRunner.SEND_TOOL_UID })
-        assertTrue(tools.none { it.defaultName == SubAgentRunner.SEND_TOOL_NAME })
+        assertEquals(listOf("sub.delegate", "sub.stop", "sub.recall", "sub.recruit", "sub.wake", "sub.send"), tools.map { it.uid })
         assertEquals("sub.send", SubAgentRunner.SEND_TOOL_UID)
         assertEquals("send_message", SubAgentRunner.SEND_TOOL_NAME)
+        val send = tools.first { it.uid == SubAgentRunner.SEND_TOOL_UID }
+        assertEquals("send_message", send.defaultName)
+        assertEquals("Send a message to the user or to Main.", send.defaultDescription)
         assertEquals("recruit_teammate", tools.first { it.uid == SubAgentTools.RECRUIT_TOOL_UID }.defaultName)
         assertEquals("wake_agent", tools.first { it.uid == SubAgentTools.WAKE_TOOL_UID }.defaultName)
         assertEquals("get_completed_subagent_run", tools.first { it.uid == SubAgentTools.RECALL_TOOL_UID }.defaultName)

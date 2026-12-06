@@ -226,6 +226,28 @@ object SubAgentTools {
                 "Woke ${agent.name} up."
             }
         },
+        Tool(
+            uid = SubAgentRunner.SEND_TOOL_UID,
+            group = ToolGroup.AGENTS,
+            risk = Risk.READ,
+            defaultName = SubAgentRunner.SEND_TOOL_NAME,
+            defaultDescription = "Send a message to the user or to Main.",
+            schema = sendSchema(),
+        ) { _, _ ->
+            // Bình thường hóa (06/12/2026, đợt wake/tools): send_message
+            // là tool thường trong registry — hiện trong sheet chọn tool,
+            // tính vào số đếm, lưu trong lựa chọn của agent. Nhưng runner
+            // vẫn trả lời nó tại chỗ (handleSend) thay vì chạy qua
+            // tools.execute, nên handler này không bao giờ chạy trong app:
+            // vòng chạy của sub chặn call send_message theo tên/uid trước
+            // khi execute, còn Main không bao giờ được offer nó (lựa chọn
+            // hiệu dụng của thẻ Tools lọc tool sub-only). Ném lỗi rõ ràng
+            // thay vì lặng lẽ làm gì đó sai nếu giả định trên vỡ.
+            throw ToolException(
+                "send_message is delivered by the sub-agent runner inside a sub run, " +
+                    "not through the tool registry.",
+            )
+        },
     )
 
     /**
@@ -268,6 +290,22 @@ object SubAgentTools {
             str("agent", agentDesc, required = true, enum = listOf("main") + enabled.map { it.id })
             str("message", "What to tell them: the result to hand over, or what you need.", required = true)
         }
+    }
+
+    /**
+     * Schema for the send tool (06/12/2026, send_message normalization):
+     * receiver + text — the same shape the runner used to build locally
+     * in sendToolDef, now owned by the registry Tool so the picker,
+     * the counts and the selection all see the same tool. Pure, so it
+     * can be unit-tested without Android.
+     */
+    fun sendSchema(): JsonObject = schema {
+        str(
+            "receiver",
+            "Who receives the message: \"user\" (shown in the chat) or \"main\" (included in your final report to Main).",
+            required = true, enum = listOf("user", "main"),
+        )
+        str("text", "The message to send.", required = true)
     }
 
     /**

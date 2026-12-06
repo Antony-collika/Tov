@@ -7,7 +7,6 @@ import com.example.byokchat.ai.AiToolCall
 import com.example.byokchat.ai.ProviderFactory
 import com.example.byokchat.ai.RequestLog
 import com.example.byokchat.ai.Role
-import com.example.byokchat.ai.ToolDef
 import com.example.byokchat.data.AppDatabase
 import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.SubRunEntity
@@ -18,7 +17,6 @@ import com.example.byokchat.tools.CallerScope
 import com.example.byokchat.tools.ParsedTool
 import com.example.byokchat.tools.RunScope
 import com.example.byokchat.tools.WorkspaceFs
-import com.example.byokchat.tools.schema
 import com.example.byokchat.tools.str
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -124,9 +122,12 @@ class SubAgentRunner(
     private val historySync: HistorySync? = null,
 ) {
     companion object {
-        /** Uid + model-facing name of the sub's send tool (Phase 3). It is
-         *  NOT in the registry: the runner offers it to the sub and answers
-         *  it itself, so Main never sees it. */
+        /** Uid + model-facing name of the sub's send tool (Phase 3).
+         *  Bình thường hóa (06/12/2026, đợt wake/tools): nó là tool
+         *  thường trong registry, offer theo lựa chọn của agent như mọi
+         *  tool khác — Main không bao giờ có nó vì lựa chọn hiệu dụng của
+         *  thẻ Tools lọc tool sub-only. Runner vẫn trả lời nó tại chỗ
+         *  (handleSend) thay vì chạy qua tools.execute. */
         const val SEND_TOOL_UID = "sub.send"
         const val SEND_TOOL_NAME = "send_message"
 
@@ -426,13 +427,14 @@ class SubAgentRunner(
                 status = SubRunStatus.FAILED
                 error = "No model is selected."
             } else if (status != SubRunStatus.FAILED && cfg != null) {
-                val sendDef = sendToolDef()
                 val defs = tools.definitionsForUids(agent.toolUids)
-                // The send tool is added to every sub run, on top of the
-                // agent's own tools — it is never part of toolUids.
-                val exposed = defs.map { (uid, def) -> ParsedTool(uid, def.name, def.description) } +
-                    ParsedTool(SEND_TOOL_UID, sendDef.name, sendDef.description)
-                val toolDefs = defs.map { it.second } + sendDef
+                // Bình thường hóa send_message (06/12/2026, đợt
+                // wake/tools): nó là tool thường trong registry, chỉ offer
+                // khi sub có chọn nó — runner không tự thêm vào mọi lượt
+                // chạy nữa. Vẫn trả lời nó tại chỗ (handleSend) thay vì
+                // chạy qua tools.execute (xem vòng lặp bên dưới).
+                val exposed = defs.map { (uid, def) -> ParsedTool(uid, def.name, def.description) }
+                val toolDefs = defs.map { it.second }
                 val system = agent.systemPrompt
                 val subMessages = mutableListOf<AiMessage>()
                 if (agent.historyVisibility == HistoryVisibility.SEES_HISTORY) {
@@ -532,7 +534,13 @@ class SubAgentRunner(
                         .map { it.copy(uid = tools.uidForName(it.name, exposed)) }
                     var toolRowWritten = false
                     for (call in calls) {
-                        val outcome = if (call.name == SEND_TOOL_NAME) {
+                        // send_message là tool thường trong registry
+                        // (06/12/2026) nhưng runner vẫn trả lời nó tại chỗ:
+                        // không ghi thẻ tool, không tính là work, không bị
+                        // error-blocker đếm. Khớp theo tên hoặc uid đã tra
+                        // — đổi tên tool cũng không lọt qua tools.execute.
+                        val callUid = call.uid ?: tools.uidForName(call.name, exposed)
+                        val outcome = if (call.name == SEND_TOOL_NAME || callUid == SEND_TOOL_UID) {
                             handleSend(call, agent, key, title, conversationId, turnId, turnNo, mainOutbox, sentToUser)
                         } else {
                             workCallRecords += SubRunToolCall(call.name, call.argsJson)
@@ -675,20 +683,6 @@ class SubAgentRunner(
             current + (key to active.copy(rounds = rounds, roundCap = agent.roundCap, tokensUsed = tokensUsed, tokenBudget = agent.tokenBudget))
         }
     }
-
-    /** The send_message tool, offered to every sub: user → chat at once, main → collected for the detailed report. */
-    private fun sendToolDef(): ToolDef = ToolDef(
-        SEND_TOOL_NAME,
-        "Send a message to the user or to Main.",
-        schema {
-            str(
-                "receiver",
-                "Who receives the message: \"user\" (shown in the chat) or \"main\" (included in your final report to Main).",
-                required = true, enum = listOf("user", "main"),
-            )
-            str("text", "The message to send.", required = true)
-        },
-    )
 
     /** Answer one send_message call from the sub. Plain text the sub writes without this tool never reaches the user. */
     private suspend fun handleSend(
