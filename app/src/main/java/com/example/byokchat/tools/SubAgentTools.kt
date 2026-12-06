@@ -171,7 +171,11 @@ object SubAgentTools {
                 systemPrompt = args.reqStr("system_prompt"),
                 workspaceFolder = args.reqStr("workspace_folder"),
                 tools = args.strList("tools") ?: throw ToolException("Missing parameter 'tools'."),
-                availableTools = allTools().map { it.uid to it.defaultName },
+                // Đợt wake/tools (06/12/2026): a recruited agent is a sub,
+                // and stop_subagent stays Main-only — it is not offered
+                // here, so the recruiter cannot give it to a new sub.
+                availableTools = allTools().filter { it.uid != STOP_TOOL_UID }
+                    .map { it.uid to it.defaultName },
                 existingIds = store.team.value.agents.map { it.id }.toSet(),
             )
             store.addAgent(config).onFailure { throw ToolException(it.message ?: "Could not save the new agent.") }

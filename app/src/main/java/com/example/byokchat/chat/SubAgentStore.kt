@@ -1,5 +1,6 @@
 package com.example.byokchat.chat
 
+import com.example.byokchat.tools.SubAgentTools
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,7 +62,7 @@ class SubAgentStore(private val file: File) {
         }
         return try {
             val parsed = json.decodeFromString<SubAgentTeam>(file.readText()).sanitized()
-            val migrated = migrateDropResearch(parsed)
+            val migrated = migrateAddSendMessage(migrateDropResearch(parsed))
             if (migrated != parsed) runCatching { writeFile(migrated) }
             snapshot = migrated
             migrated
@@ -85,6 +86,31 @@ class SubAgentStore(private val file: File) {
     private fun migrateDropResearch(team: SubAgentTeam): SubAgentTeam {
         if (team.byId("research") == null) return team
         return team.copy(agents = team.agents.filterNot { it.id == "research" })
+    }
+
+    /**
+     * One-time migration (06/12/2026, đợt wake/tools — bình thường hóa
+     * send_message): every stored sub keeps send_message. Before this
+     * batch the runner added it to every sub run, so no stored toolUids
+     * list ever contained it; without the migration every existing sub
+     * would silently lose its only way to greet the user and message
+     * Main. At the same time stop_subagent is dropped from stored subs
+     * (it stays Main-only). Runs once: the team version moves 1 -> 2,
+     * so a later explicit removal by the user is never re-added. The
+     * file is rewritten only when something actually changed, like the
+     * research migration above.
+     */
+    private fun migrateAddSendMessage(team: SubAgentTeam): SubAgentTeam {
+        if (team.version >= 2) return team
+        return team.copy(
+            version = 2,
+            agents = team.agents.map { agent ->
+                agent.copy(
+                    toolUids = (agent.toolUids + SubAgentRunner.SEND_TOOL_UID)
+                        .distinct() - SubAgentTools.STOP_TOOL_UID,
+                )
+            },
+        )
     }
 
     private fun writeFile(team: SubAgentTeam) {

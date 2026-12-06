@@ -66,6 +66,7 @@ import com.example.byokchat.chat.AgentConfigMd
 import com.example.byokchat.chat.HistoryVisibility
 import com.example.byokchat.chat.ParsedAgentConfig
 import com.example.byokchat.chat.SubAgentConfig
+import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.chat.agentIdSlug
 import com.example.byokchat.container
 import com.example.byokchat.tools.SubAgentTools
@@ -110,8 +111,17 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     var workspaceFolder by remember(key) { mutableStateOf(agent?.workspaceFolder ?: "") }
     var roundCapText by remember(key) { mutableStateOf(agent?.roundCap?.toString() ?: SubAgentConfig.DEFAULT_ROUND_CAP.toString()) }
     var tokenBudgetText by remember(key) { mutableStateOf(agent?.tokenBudget?.toString() ?: SubAgentConfig.DEFAULT_TOKEN_BUDGET.toString()) }
-    // A new agent starts with the web tools (the common case); uncheck to take them away.
-    var toolUids by remember(key) { mutableStateOf(agent?.toolUids?.toSet() ?: setOf("web.search", "web.fetch")) }
+    // A new agent starts with the web tools (the common case) plus
+    // send_message — the sub greets the user and messages Main with it
+    // (taught in its system prompt), so a new sub has it selected by
+    // default, like every sub did before the send_message normalization
+    // (06/12/2026). Uncheck to take any of them away.
+    var toolUids by remember(key) {
+        mutableStateOf(
+            agent?.toolUids?.toSet()
+                ?: setOf("web.search", "web.fetch", SubAgentRunner.SEND_TOOL_UID),
+        )
+    }
     var modelChoice by remember(key) {
         mutableStateOf<Pair<String, String>?>(
             if (agent?.hasOwnModel == true) agent.modelProviderId!! to agent.model!! else null,
@@ -143,7 +153,7 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
         workspaceFolder != (agent?.workspaceFolder ?: "") ||
         roundCapText != (agent?.roundCap?.toString() ?: SubAgentConfig.DEFAULT_ROUND_CAP.toString()) ||
         tokenBudgetText != (agent?.tokenBudget?.toString() ?: SubAgentConfig.DEFAULT_TOKEN_BUDGET.toString()) ||
-        toolUids != (agent?.toolUids?.toSet() ?: setOf("web.search", "web.fetch")) ||
+        toolUids != (agent?.toolUids?.toSet() ?: setOf("web.search", "web.fetch", SubAgentRunner.SEND_TOOL_UID)) ||
         modelChoice != initialModelChoice ||
         history != (agent?.historyVisibility ?: HistoryVisibility.BRIEF_ONLY) ||
         enabled != (agent?.enabled ?: true) ||
