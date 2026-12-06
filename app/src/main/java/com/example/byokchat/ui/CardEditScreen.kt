@@ -899,7 +899,6 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
             }
         }
     }
-    }
 }
 
 @Composable
