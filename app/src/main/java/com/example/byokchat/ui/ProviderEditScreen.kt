@@ -82,7 +82,7 @@ private enum class ProviderSheet { INFO, CONFIG }
 fun ProviderEditScreen(providerId: String?, newType: String?, onDone: () -> Unit) {
     val context = LocalContext.current
     val settings = context.container.settings
-    val existing = remember { providerId?.let { settings.provider(it) } }
+    val existing: ProviderConfig? = remember { providerId?.let { settings.provider(it) } }
     val type = existing?.type ?: runCatching { ProviderType.valueOf(newType ?: "") }.getOrDefault(ProviderType.OPENAI)
     val scope = rememberCoroutineScope()
 
@@ -136,11 +136,11 @@ fun ProviderEditScreen(providerId: String?, newType: String?, onDone: () -> Unit
     val dirty = name != (existing?.name ?: type.label.substringBefore(" (")) ||
         apiKey != (existing?.apiKey ?: "") ||
         baseUrl != (existing?.baseUrl ?: "") ||
-        models != (existing?.models ?: emptyList()) ||
+        models.toList() != (existing?.models ?: emptyList<String>()) ||
         contextText != (existing?.contextTokens?.takeIf { it > 0 }?.toString() ?: "") ||
         maxOutText != ((existing?.maxOutputTokens ?: 8192).toString()) ||
         includeUsage != (existing?.includeUsage ?: true) ||
-        headers != (existing?.customHeaders ?: emptyList())
+        headers.toList() != (existing?.customHeaders ?: emptyList<CustomHeader>())
     BackHandler(enabled = dirty) { confirmDiscard = true }
     val goBack: () -> Unit = { if (dirty) confirmDiscard = true else onDone() }
 
