@@ -121,7 +121,7 @@ fun buildSessionInfo(
 
 /** The two members every chat starts with. */
 fun defaultMembers(): List<GroupMember> = listOf(
-    GroupMember(id = "you", name = "You", role = "You", status = MemberStatus.IDLE, isUser = true),
+    GroupMember(id = "you", name = "You", role = "User", status = MemberStatus.IDLE, isUser = true),
     GroupMember(id = "main", name = "Main", role = "Main agent", status = MemberStatus.IDLE),
 )
 

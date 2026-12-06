@@ -184,7 +184,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             return pillLabel(last, running = running, done = !running, agentNameFor = agentNameFor)
         }
         val base = listOf(
-            GroupMember(id = "you", name = "You", role = "You", status = MemberStatus.IDLE, isUser = true),
+            GroupMember(id = "you", name = "You", role = "User", status = MemberStatus.IDLE, isUser = true),
             GroupMember(
                 id = "main", name = "Main", role = "Main agent",
                 status = if (gen) MemberStatus.WORKING else MemberStatus.IDLE,
