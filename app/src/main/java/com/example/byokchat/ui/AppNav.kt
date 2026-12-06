@@ -248,10 +248,7 @@ fun AppNav() {
                 )
             }
             composable("tools") {
-                ToolsScreen(onBack = { nav.popBackStack() }, onOpen = { uid -> nav.navigate("tool/" + Uri.encode(uid)) })
-            }
-            composable("tool/{uid}", arguments = listOf(navArgument("uid") { type = NavType.StringType })) { entry ->
-                ToolDetailScreen(uid = entry.arguments?.getString("uid") ?: "", onBack = { nav.popBackStack() })
+                ToolsScreen(onBack = { nav.popBackStack() })
             }
             composable("notes") { NotesScreen(onBack = { nav.popBackStack() }) }
             composable("inspector/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->

@@ -1,6 +1,5 @@
 package com.example.byokchat.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.BorderStroke
@@ -16,7 +15,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.clickable
@@ -35,10 +33,6 @@ import com.example.byokchat.tools.ToolGroup
 import com.example.byokchat.tools.ToolMode
 import com.example.byokchat.tools.ToolRegistry
 import com.example.byokchat.ui.theme.TovShapes
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 
 /** First sentence of a tool description, cut to [max] characters: the short line shown in the tool list. */
 fun shortDescription(description: String, max: Int = 110): String {
@@ -70,11 +64,7 @@ private fun applyToGroup(registry: ToolRegistry, tools: List<Tool>, choice: Grou
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ToolsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
-    // onOpen is kept for the call site but no longer used: tapping a
-    // tool now opens a bottom sheet instead of the tool detail screen
-    // (05/12/2026). The detail screen and its route stay in the code
-    // for now — see the open point in the report.
+fun ToolsScreen(onBack: () -> Unit) {
     val container = LocalContext.current.container
     val registry = container.registry
     val prefs by container.toolPrefs.prefs.collectAsState()
@@ -397,171 +387,4 @@ private fun ModeBadge(mode: ToolMode, risk: Risk) {
         style = MaterialTheme.typography.labelMedium,
         color = color,
     )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ToolDetailScreen(uid: String, onBack: () -> Unit) {
-    val container = LocalContext.current.container
-    val registry = container.registry
-    val tool: Tool? = registry.tool(uid)
-    val prefs by container.toolPrefs.prefs.collectAsState()
-    // RCP (17/11/2026): mô tả model thấy sửa được tại đây (không còn qua
-    // file tools.md). Lưu khi ô mất focus hoặc khi rời màn hình — màn này
-    // không có nút Save, như chế độ Auto/Ask/Off lưu ngay khi bấm.
-    var descText by remember(uid) { mutableStateOf(tool?.let { registry.effectiveDescription(it) }.orEmpty()) }
-    var descFocused by remember(uid) { mutableStateOf(false) }
-    fun saveDescription() {
-        val t = tool ?: return
-        if (descText != registry.effectiveDescription(t)) registry.setDescription(t, descText)
-    }
-
-    BackHandler { saveDescription(); onBack() }
-    SettingsBackground { hasArtBackground ->
-        Scaffold(
-            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
-            topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                    title = { Text(if (tool == null) "Tool" else tool.defaultName) },
-                    navigationIcon = {
-                        IconButton(onClick = { saveDescription(); onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                    },
-                )
-            },
-        ) { padding ->
-            if (tool == null) {
-                Text("This tool was not found.", modifier = Modifier.padding(padding).padding(16.dp))
-                return@Scaffold
-            }
-            // Read prefs so the screen refreshes when the mode changes.
-            val mode = remember(prefs) { registry.mode(tool) }
-            val hasOverride = prefs[tool.uid]?.description != null
-
-            Column(
-                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("UID (fixed, set by the app)", style = MaterialTheme.typography.labelLarge)
-                Text(tool.uid, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
-                Text("Original name", style = MaterialTheme.typography.labelLarge)
-                Text(tool.defaultName, style = MaterialTheme.typography.bodyLarge)
-                Text("Original description (read-only)", style = MaterialTheme.typography.labelLarge)
-                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium) {
-                    Text(tool.defaultDescription, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
-                }
-                Text(
-                    "Type: " + when (tool.risk) {
-                        Risk.READ -> "read-only"
-                        Risk.WRITE -> "writes, edits or moves"
-                        Risk.DELETE -> "deletes (always asks first)"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                HorizontalDivider()
-                Text("Control", style = MaterialTheme.typography.labelLarge)
-                // One control for everything: Auto / Ask first / Off. Delete tools can never run on their own.
-                // A tool that is turned off is still offered to the model (Đợt E, quyết định 8) —
-                // the model is told it is turned off only when it tries to call it.
-                val options = if (tool.risk == Risk.DELETE) listOf(ToolMode.ASK, ToolMode.OFF) else ToolMode.entries.toList()
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    options.forEachIndexed { index, m ->
-                        SegmentedButton(
-                            selected = mode == m,
-                            onClick = { registry.setMode(tool, m) },
-                            shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
-                            label = { Text(m.label) },
-                        )
-                    }
-                }
-                if (tool.risk == Risk.DELETE) {
-                    Text("Delete tools always ask you first.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                HorizontalDivider()
-                Text("What the AI sees", style = MaterialTheme.typography.titleSmall)
-                Text("Name", style = MaterialTheme.typography.labelLarge)
-                Text(tool.defaultName, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    "The name is fixed — it cannot be changed.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text("Description (what the AI sees)", style = MaterialTheme.typography.labelLarge)
-                OutlinedTextField(
-                    value = descText,
-                    onValueChange = { descText = it },
-                    minLines = 3,
-                    maxLines = 8,
-                    modifier = Modifier.fillMaxWidth()
-                        .onFocusChanged { focus ->
-                            if (descFocused && !focus.isFocused) saveDescription()
-                            descFocused = focus.isFocused
-                        },
-                )
-                if (hasOverride) {
-                    TextButton(onClick = {
-                        descText = tool.defaultDescription
-                        registry.setDescription(tool, tool.defaultDescription)
-                    }) { Text("Use original description") }
-                }
-                Text(
-                    "The description the AI sees.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                HorizontalDivider()
-                Text("Parameters", style = MaterialTheme.typography.labelLarge)
-                Text(
-                    "What each parameter means to the AI.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ParametersSection(tool)
-                Spacer(Modifier.height(24.dp))
-            }
-    }
-    }
-}
-
-/** Danh sách tham số của công cụ, chỉ xem (Đợt E: bỏ sửa mô tả tham số). */
-@Composable
-private fun ParametersSection(tool: Tool) {
-    val container = LocalContext.current.container
-    val registry = container.registry
-    val props = remember(tool) {
-        (tool.schema["properties"] as? JsonObject)?.entries?.toList().orEmpty()
-    }
-    if (props.isEmpty()) {
-        Text(
-            "This tool takes no parameters.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        return
-    }
-    val required = remember(tool) {
-        (tool.schema["required"] as? JsonArray)
-            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty().toSet()
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        props.forEach { (paramName, schemaEl) ->
-            val paramObj = schemaEl as? JsonObject
-            val type = (paramObj?.get("type") as? JsonPrimitive)?.contentOrNull
-            val desc = registry.paramDescription(tool, paramName)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    paramName + (if (paramName in required) " (required)" else "") + (type?.let { " · $it" } ?: ""),
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                Text(
-                    if (desc.isBlank()) "(no description)" else desc,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
-    }
 }
