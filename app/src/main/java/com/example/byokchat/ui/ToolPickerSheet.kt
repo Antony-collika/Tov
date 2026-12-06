@@ -320,7 +320,7 @@ private fun ToolPickerBody(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "Tất cả tool ${selectedHere.size}/${tools.size}",
+                            "Tất cả tool ${selectedHere.size}/${toggleableUids.size}",
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
