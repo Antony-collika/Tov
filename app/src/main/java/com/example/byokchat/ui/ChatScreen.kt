@@ -27,7 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -653,7 +653,7 @@ fun ChatScreen(
                         // thành nút trên thanh trên cùng (thứ tự: panel – new
                         // chat – menu); Search chuyển vào trong menu.
                         IconButton(onClick = onOpenRequestPanel) { Icon(Icons.Default.Tune, contentDescription = "Request panel") }
-                        IconButton(onClick = onNewChat) { Icon(Icons.Default.Edit, contentDescription = "New chat") }
+                        IconButton(onClick = onNewChat) { Icon(Icons.Default.Add, contentDescription = "New chat") }
                         Box {
                             IconButton(onClick = { showMenu = true }) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "More")
