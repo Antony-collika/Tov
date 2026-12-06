@@ -1,8 +1,10 @@
 package com.example.byokchat.data
 
 import com.example.byokchat.ai.ToolDef
+import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.chat.SystemPart
 import com.example.byokchat.chat.SystemSource
+import com.example.byokchat.tools.SubAgentTools
 import kotlinx.serialization.Serializable
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -68,9 +70,16 @@ data class RequestCard(
      * [allUids] theo thứ tự registry; đã lưu lựa chọn (kể cả rỗng) thì
      * dùng đúng danh sách đó — rỗng nghĩa là 0 tools. Người dùng chỉ bỏ
      * tick những cái không muốn; tắt thẻ thì không offer tool nào.
+     *
+     * Hai tool sub-only (wake_agent, send_message) không bao giờ offer
+     * cho Main, kể cả khi lựa chọn đã lưu (hoặc mặc định chọn hết) còn
+     * chứa chúng — wake từng kẹt trong lựa chọn đã lưu vì sheet chọn tool
+     * ẩn nó đi mà không bỏ được (06/12/2026), còn send_message vào
+     * registry nhưng vẫn chỉ dành cho sub. Đây là chỗ duy nhất lọc chúng
+     * cho thẻ Tools, nên RCP, Preview và đường gửi luôn khớp nhau.
      */
     fun effectiveSelectedToolUids(allUids: List<String>): List<String> =
-        selectedToolUids ?: allUids
+        (selectedToolUids ?: allUids).filter { it != SubAgentTools.WAKE_TOOL_UID && it != SubAgentRunner.SEND_TOOL_UID }
     /** Tên hiển thị trên Panel. Đợt 8: thẻ System cũng dùng label khi user đặt tên (màn sửa có ô Name); mặc định vẫn là "System". */
     fun displayName(): String = when (kind) {
         CardKind.METADATA -> "Metadata"

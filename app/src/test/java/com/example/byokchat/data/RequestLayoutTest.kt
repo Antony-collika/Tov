@@ -251,6 +251,23 @@ class RequestLayoutTest {
     }
 
     @Test
+    fun subOnlyToolsAreNeverOfferedToMain() {
+        // 06/12/2026 (đợt wake/tools): wake_agent và send_message chỉ
+        // dành cho sub — thẻ Tools của Main không offer chúng, kể cả khi
+        // chưa lưu (mặc định chọn hết) hay lựa chọn đã lưu còn chứa chúng.
+        val all = listOf("time.now", "sub.wake", "sub.send", "web.search")
+        assertEquals(
+            listOf("time.now", "web.search"),
+            RequestLayout.defaultLayout("x").toolsCard()?.effectiveSelectedToolUids(all),
+        )
+        val card = RequestCard(
+            RequestLayout.TOOLS_ID, CardKind.TOOLS,
+            selectedToolUids = listOf("sub.wake", "web.search", "sub.send"),
+        )
+        assertEquals(listOf("web.search"), card.effectiveSelectedToolUids(all))
+    }
+
+    @Test
     fun selectedToolUidsRoundTripThroughJson() {
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
         val card = RequestCard(
