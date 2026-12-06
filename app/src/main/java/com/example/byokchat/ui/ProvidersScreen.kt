@@ -48,7 +48,6 @@ import com.example.byokchat.ui.theme.TovShapes
 fun ProvidersScreen(onBack: () -> Unit, onAdd: (ProviderType) -> Unit, onEdit: (String) -> Unit) {
     val settings = LocalContext.current.container.settings
     val providers by settings.providers.collectAsState()
-    val activeId by settings.activeProviderId.collectAsState()
     val cardAlpha by settings.cardTransparency.collectAsState()
     var addMenu by remember { mutableStateOf(false) }
 
@@ -112,7 +111,7 @@ fun ProvidersScreen(onBack: () -> Unit, onAdd: (ProviderType) -> Unit, onEdit: (
                             ListItem(
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                headlineContent = { Text(p.name + if (p.id == activeId) "  (default)" else "") },
+                                headlineContent = { Text(p.name) },
                                 supportingContent = {
                                     Text(
                                         p.type.label +
