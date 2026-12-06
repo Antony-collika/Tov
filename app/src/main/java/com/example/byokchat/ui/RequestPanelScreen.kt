@@ -71,6 +71,7 @@ import com.example.byokchat.container
 import com.example.byokchat.data.CardKind
 import com.example.byokchat.data.HistoryPolicy
 import com.example.byokchat.data.RequestCard
+import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -225,9 +226,13 @@ fun RequestPanelScreen(
                             onEdit = { onEditCard(card.id) },
                         )
                     }
+                    // Card hóa (06/12/2026, Duy): mỗi thẻ nằm trong một thẻ
+                    // như màn Settings — chữ nằm trên nền thẻ, không viết
+                    // thẳng lên background nữa. Nội dung và bố cục của thẻ
+                    // giữ nguyên, chỉ bọc thêm thẻ (xem CardRow).
                     if (card.isFixed()) {
                         // Thẻ cố định không xóa được nên không vuốt xóa.
-                        Box(Modifier.animateItem()) { row() }
+                        Box(Modifier.animateItem()) { SettingsCardShell { row() } }
                     } else {
                         // Đợt 8: vuốt sang trái để xóa (vuốt sang phải không làm gì).
                         val dismissState = rememberSwipeToDismissBoxState(
@@ -247,32 +252,29 @@ fun RequestPanelScreen(
                             enableDismissFromEndToStart = true,
                             backgroundContent = {
                                 if (dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
-                                    Box(
-                                        Modifier.fillMaxSize().padding(vertical = 4.dp),
-                                        contentAlignment = Alignment.CenterEnd,
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                        shape = TovShapes.large,
+                                        modifier = Modifier.fillMaxSize(),
                                     ) {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.errorContainer,
-                                            modifier = Modifier.fillMaxSize(),
+                                        Box(
+                                            Modifier.fillMaxSize().padding(end = 20.dp),
+                                            contentAlignment = Alignment.CenterEnd,
                                         ) {
-                                            Box(
-                                                Modifier.fillMaxSize().padding(end = 20.dp),
-                                                contentAlignment = Alignment.CenterEnd,
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.Delete,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                                )
-                                            }
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            )
                                         }
                                     }
                                 }
                             },
-                        ) { row() }
+                        ) { SettingsCardShell { row() } }
                     }
-                    // Ngăn cách các thẻ bằng đường kẻ mỏng, như mẫu FPilot.
-                    HorizontalDivider()
+                    // Khoảng cách giữa các thẻ như màn Settings (10dp), thay
+                    // cho đường kẻ mỏng ngăn cách trước đây.
+                    Spacer(Modifier.height(10.dp))
                 }
                 item {
                     Spacer(Modifier.height(8.dp))
@@ -331,13 +333,21 @@ fun RequestPanelScreen(
                         )
                     }
                     if (advancedExpanded) {
-                        if (onOpenInspector != null) {
-                            AdvancedRow(label = "Preview", onClick = onOpenInspector)
+                        // Card hóa (06/12/2026, Duy): các hàng Advanced cũng
+                        // nằm trong một thẻ như màn Settings.
+                        SettingsCardShell {
+                            Column {
+                                if (onOpenInspector != null) {
+                                    AdvancedRow(label = "Preview", onClick = onOpenInspector)
+                                    SettingsRowDivider()
+                                }
+                                if (onOpenRequestLog != null) {
+                                    AdvancedRow(label = "Log", onClick = onOpenRequestLog)
+                                    SettingsRowDivider()
+                                }
+                                AdvancedRow(label = "Reset", onClick = { confirmReset = true })
+                            }
                         }
-                        if (onOpenRequestLog != null) {
-                            AdvancedRow(label = "Log", onClick = onOpenRequestLog)
-                        }
-                        AdvancedRow(label = "Reset", onClick = { confirmReset = true })
                     }
                 }
             }
@@ -359,7 +369,7 @@ fun RequestPanelScreen(
 @Composable
 private fun AdvancedRow(label: String, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = MaterialTheme.typography.bodyLarge)
@@ -430,8 +440,9 @@ private fun fileName(path: String): String = path.substringAfterLast('/').ifEmpt
 
 /**
  * Một thẻ trong Panel, bố cục giống mẫu FPilot (ảnh IMG_20261110_235313):
- * nền trắng, các thẻ ngăn cách bằng đường kẻ mỏng (HorizontalDivider đặt ở
- * chỗ gọi CardRow). Hàng trên: icon riêng của từng loại thẻ · tên + tóm tắt
+ * mỗi thẻ nằm trong một thẻ như màn Settings (06/12/2026, Duy — bọc ở
+ * chỗ gọi CardRow bằng SettingsCardShell). Hàng trên: icon riêng của từng
+ * loại thẻ · tên + tóm tắt
  * (tối đa 2 dòng, cắt bằng "…"), chạm vào mở màn sửa; vùng chữ chỉ chiếm
  * phần trái, không lấn sang nút sửa bên phải. Hàng nút (trừ Metadata và
  * Last turn): lên/xuống · switch nhỏ · … · sửa (bút chì). Không còn nút
@@ -457,7 +468,9 @@ private fun CardRow(
     onMoveDown: () -> Unit,
     onEdit: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+    // Lề trong thẻ như màn Settings (16dp ngang, 14dp dọc) — icon nằm
+    // sát mép thẻ, nút lên/xuống thẳng hàng với tên thẻ như trước.
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
         // Hàng trên: icon + tên/tóm tắt. Metadata có nút sửa ở đây.
         Row(verticalAlignment = Alignment.Top) {
             Icon(

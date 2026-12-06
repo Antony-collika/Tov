@@ -1,5 +1,6 @@
 package com.example.byokchat.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -30,10 +31,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +44,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import com.example.byokchat.container
+import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -137,6 +143,23 @@ fun SettingsActionRow(
 @Composable
 fun SettingsRowDivider() {
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+/**
+ * A bare Settings-style card shell: the same surface, border and shape
+ * as the Settings cards (SettingsScreen) — for content that is not a
+ * plain title/value row, e.g. the RCP cards. Spacing between cards is
+ * the caller's job.
+ */
+@Composable
+fun SettingsCardShell(content: @Composable () -> Unit) {
+    val cardAlpha by LocalContext.current.container.settings.cardTransparency.collectAsState()
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = TovShapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = cardAlpha),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) { content() }
 }
 
 /** Sheet header: centred title + X close button at the right. */
