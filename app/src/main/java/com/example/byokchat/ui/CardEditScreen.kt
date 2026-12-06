@@ -24,6 +24,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
@@ -81,6 +84,41 @@ import kotlinx.coroutines.withContext
 
 private const val VARS_HELP = "You can use {date}, {time}, {model} and {provider} — they are replaced when sending. " +
     "Note: {time} changes every minute, so the AI's cache is not reused while it is in the prompt."
+
+/** Nội dung giải thích sau icon ⓘ (06/12/2026, Duy): các dòng này dời
+ * khỏi màn chính, chỉ hiện khi bấm ⓘ. */
+private const val FILE_HELP = "Re-read on every send. Saving here writes back to the file."
+private const val ROLE_SYSTEM_HELP = "Sent as part of the system prompt."
+private const val ROLE_USER_HELP = "Sent as a message from you, at this card's position in the list."
+
+/** File mẫu vừa tạo, đang chờ hỏi có thay prompt không. */
+private data class CreatedTemplate(val uri: String, val content: String, val pathText: String)
+
+/** Hàng nhãn trên một ô dài: tên + icon ⓘ + (tùy chọn) nút mở rộng toàn màn hình. */
+@Composable
+private fun FieldHeader(
+    title: String,
+    onInfoClick: (() -> Unit)? = null,
+    onExpandClick: (() -> Unit)? = null,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, style = MaterialTheme.typography.labelLarge)
+        if (onInfoClick != null) {
+            IconButton(onClick = onInfoClick, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.Info, contentDescription = "About $title", modifier = Modifier.size(20.dp))
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        if (onExpandClick != null) {
+            IconButton(onClick = onExpandClick, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.OpenInFull, contentDescription = "Expand", modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
 
 /** Sửa một thẻ trong Request panel (Đợt C). */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -144,6 +182,16 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
     val maxTokensValid = currentProvider == null || maxTokens.toIntOrNull()?.let { it >= 256 } == true
     var confirmDiscard by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // Hộp ⓘ (06/12/2026, Duy): giải thích dài dời khỏi màn chính, bấm
+    // icon mới xem — (tiêu đề, nội dung); null = không mở hộp nào.
+    var infoDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+    // Ô text dài mở rộng toàn màn hình (06/12/2026, Duy): true = đang
+    // mở dialog toàn màn hình cho ô System prompt / Text.
+    var textExpanded by remember { mutableStateOf(false) }
+    // Tạo mẫu (06/12/2026, Duy): file vừa tạo đang chờ hỏi có thay
+    // prompt không; đường dẫn file vừa tạo để báo trong popup.
+    var templateAsk by remember { mutableStateOf<CreatedTemplate?>(null) }
+    var templateCreatedPath by remember { mutableStateOf<String?>(null) }
 
     /**
      * RCP (17/11/2026): đồng bộ hai chiều thẻ System/Free với file ngoài,
@@ -282,19 +330,25 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
     }
 
     /**
-     * Tạo file mẫu MỚI trong Storage/template/ rồi trỏ thẻ tới URI của file
-     * đó (chỉ thẻ System/Free — thẻ Tools không còn file nữa, RCP
-     * 17/11/2026). Mỗi lần bấm là một file mới (quyết định 13/11/2026):
-     * tên gốc là `<loại>_template.md`; trùng tên thì tự thêm số, vd
-     * system_template_(01).md, _(02)... — KHÔNG dùng lại hay ghi đè file
-     * cũ, nên dù cậu có dùng chính file mẫu đó rồi sửa hỏng thì lần bấm
-     * sau vẫn tạo ra bản chuẩn mới. Thẻ lưu URI content:// của file (đường
-     * file ngoài đã có sẵn), không lưu đường dẫn tương đối trong playground.
+     * Tạo file mẫu MỚI trong Storage/template/ rồi (tùy prompt đang có
+     * gì) trỏ thẻ tới URI của file đó (chỉ thẻ System/Free — thẻ Tools
+     * không còn file nữa, RCP 17/11/2026). Tên gốc: thẻ System là
+     * `system_prompt.md`, thẻ Free là `<tên-thẻ>_template.md`; trùng tên
+     * thì tự thêm số, vd system_prompt_(01).md — KHÔNG dùng lại hay ghi
+     * đè file cũ (quyết định 13/11/2026). Thẻ lưu URI content:// của
+     * file (đường file ngoài đã có sẵn), không lưu đường dẫn tương đối
+     * trong playground.
+     *
+     * Luồng (Duy, 06/12/2026): tạo file xong báo bằng popup kèm đường
+     * dẫn. Prompt đang trống thì tự link file mẫu và hiện chữ lên.
+     * Prompt đã có chữ thì HỎI có thay prompt bằng default prompt
+     * không — Không: chỉ tạo file + báo đã tạo, không đè prompt cũ;
+     * Có: link vào file mới và điền chữ mẫu. Không đoán ý user nữa.
      */
     fun createTemplate() {
         val c = card ?: return
         val (baseName, content) = when (c.kind) {
-            CardKind.SYSTEM -> "system_template.md" to templateText(c.kind)
+            CardKind.SYSTEM -> "system_prompt.md" to templateText(c.kind)
             else -> {
                 val slug = label.trim().lowercase()
                     .replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "free-card" }
@@ -318,15 +372,23 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                 // lỗi (handoff §4.9), chỉ cần đọc lại được là đủ.
                 runCatching { container.fs.takeCardFilePermission(doc.uri) }
                 container.fs.readCardFile(uriString)
-                uriString
-            }.onSuccess { uriString ->
+                // Đường dẫn hiện cho user: tên thư mục storage + đường dẫn
+                // tương đối trong đó (vd "Tov storage/template/system_prompt.md").
+                val folderName = container.fs.sessionRootOrNull()?.name ?: "storage"
+                uriString to "$folderName/$relPath"
+            }.onSuccess { (uriString, pathText) ->
                 withContext(Dispatchers.Main) {
-                    // RCP (17/11/2026): file mẫu mới trở thành file liên
-                    // kết và nội dung mẫu điền vào ô text (như agent).
-                    file = uriString
-                    text = content
-                    syncNote = "Filled from the new template file."
                     fileError = null
+                    if (text.isBlank()) {
+                        // Prompt trống: link luôn file mẫu và hiện chữ lên.
+                        file = uriString
+                        text = content
+                        syncNote = "Filled from the new template file."
+                        templateCreatedPath = pathText
+                    } else {
+                        // Prompt đã có chữ: hỏi trước, không đoán.
+                        templateAsk = CreatedTemplate(uriString, content, pathText)
+                    }
                 }
             }.onFailure { e ->
                 withContext(Dispatchers.Main) { fileError = e.message ?: "Could not create the file." }
@@ -446,25 +508,43 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                     }
                     CardKind.SYSTEM -> {
                         // Đợt 8: ô Name (lưu vào label đã có; tên hiện trên Panel).
+                        // Hộp nhập (06/12/2026, Duy): nền là màu thẻ, như 2 ô
+                        // màn Members — chữ luôn nằm trên nền ô nhập.
                         OutlinedTextField(
                             value = label,
                             onValueChange = { label = it },
                             label = { Text("Card name") },
                             singleLine = true,
+                            shape = TovShapes.large,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         // RCP (17/11/2026): không còn chọn 1 trong 2 nguồn nữa —
                         // luôn có ô text VÀ mục File, đồng bộ hai chiều: mở màn
                         // thì file điền vào ô, lúc Save thì ô ghi đè lại file.
+                        // Ô cao 10 dòng, có nút mở rộng toàn màn hình (06/12/2026).
+                        FieldHeader(
+                            title = "System prompt",
+                            onInfoClick = { infoDialog = "System prompt" to VARS_HELP },
+                            onExpandClick = { textExpanded = true },
+                        )
                         OutlinedTextField(
                             value = text,
                             onValueChange = { text = it },
-                            label = { Text("System prompt") },
-                            minLines = 6,
-                            maxLines = 12,
+                            minLines = 10,
+                            maxLines = 10,
+                            shape = TovShapes.large,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text(VARS_HELP, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (syncNote != null) {
                             Text(syncNote!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         }
@@ -476,6 +556,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                             onFilePicked = { file = it; fileError = null; fillTextFromFile(it) },
                             onPickError = { fileError = it },
                             onUnlink = { file = ""; fileError = null; syncNote = "File unlinked — the text above is used." },
+                            onInfoClick = { infoDialog = "File" to FILE_HELP },
                         )
                     }
                     CardKind.FREE -> {
@@ -484,9 +565,20 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                             onValueChange = { label = it },
                             label = { Text("Card name") },
                             singleLine = true,
+                            shape = TovShapes.large,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text("Role", style = MaterialTheme.typography.labelLarge)
+                        FieldHeader(
+                            title = "Role",
+                            onInfoClick = {
+                                infoDialog = "Role" to if (role == FreeRole.SYSTEM) ROLE_SYSTEM_HELP else ROLE_USER_HELP
+                            },
+                        )
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                             FreeRole.entries.forEachIndexed { index, r ->
                                 SegmentedButton(
@@ -497,23 +589,27 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                                 )
                             }
                         }
-                        Text(
-                            if (role == FreeRole.SYSTEM) "Sent as part of the system prompt."
-                            else "Sent as a message from you, at this card's position in the list.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                         // RCP (17/11/2026): như thẻ System — luôn có ô text VÀ
                         // mục File, đồng bộ hai chiều.
+                        // Ô cao 10 dòng, có nút mở rộng toàn màn hình (06/12/2026).
+                        FieldHeader(
+                            title = "Text",
+                            onInfoClick = { infoDialog = "Text" to VARS_HELP },
+                            onExpandClick = { textExpanded = true },
+                        )
                         OutlinedTextField(
                             value = text,
                             onValueChange = { text = it },
-                            label = { Text("Text") },
-                            minLines = 4,
+                            minLines = 10,
                             maxLines = 10,
+                            shape = TovShapes.large,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text(VARS_HELP, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (syncNote != null) {
                             Text(syncNote!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         }
@@ -525,6 +621,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                             onFilePicked = { file = it; fileError = null; fillTextFromFile(it) },
                             onPickError = { fileError = it },
                             onUnlink = { file = ""; fileError = null; syncNote = "File unlinked — the text above is used." },
+                            onInfoClick = { infoDialog = "File" to FILE_HELP },
                         )
                     }
                     CardKind.TIME -> TimeCardEditor()
@@ -551,6 +648,12 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                                 isError = !lastTurnsValid,
                                 supportingText = { if (!lastTurnsValid) Text("Enter a number from 1 to 100.") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                shape = TovShapes.large,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                ),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -706,6 +809,95 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                     }
                 },
             )
+        }
+
+        // Hộp giải thích sau icon ⓘ (06/12/2026, Duy).
+        if (infoDialog != null) {
+            AlertDialog(
+                onDismissRequest = { infoDialog = null },
+                title = { Text(infoDialog!!.first) },
+                text = { Text(infoDialog!!.second) },
+                confirmButton = {
+                    TextButton(onClick = { infoDialog = null }) { Text("Close") }
+                },
+            )
+        }
+
+        // Hỏi có thay prompt bằng default prompt không (06/12/2026, Duy):
+        // file mẫu đã tạo rồi; Không = chỉ tạo file, giữ prompt cũ (vẫn
+        // báo đã tạo); Có = link vào file mới và điền chữ mẫu. Chạm ngoài
+        // hộp / Back = Không thay.
+        if (templateAsk != null) {
+            val created = templateAsk!!
+            AlertDialog(
+                onDismissRequest = { templateCreatedPath = created.pathText; templateAsk = null },
+                title = { Text("Replace the prompt?") },
+                text = { Text("Created ${created.pathText}. Replace the current prompt with the default prompt?") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            file = created.uri
+                            text = created.content
+                            syncNote = "Filled from the new template file."
+                            templateAsk = null
+                        },
+                    ) { Text("Replace", fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { templateCreatedPath = created.pathText; templateAsk = null }) {
+                        Text("Keep current prompt")
+                    }
+                },
+            )
+        }
+
+        // Popup báo đã tạo file mẫu, kèm đường dẫn (06/12/2026, Duy).
+        if (templateCreatedPath != null) {
+            AlertDialog(
+                onDismissRequest = { templateCreatedPath = null },
+                title = { Text("Template created") },
+                text = { Text("Created $templateCreatedPath in your storage folder.") },
+                confirmButton = {
+                    TextButton(onClick = { templateCreatedPath = null }) { Text("OK") }
+                },
+            )
+        }
+
+        // Ô text dài mở rộng toàn màn hình (06/12/2026, Duy): sửa thẳng
+        // vào nháp của màn, Done chỉ thu lại (vẫn phải Save mới lưu).
+        if (textExpanded) {
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { textExpanded = false },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+            ) {
+                Surface(Modifier.fillMaxSize()) {
+                    Column(Modifier.systemBarsPadding().imePadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (card?.kind == CardKind.SYSTEM) "System prompt" else "Text",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { textExpanded = false }) { Text("Collapse") }
+                        }
+                        OutlinedTextField(
+                            value = text,
+                            onValueChange = { text = it },
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            shape = TovShapes.large,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.align(Alignment.End)) {
+                            TextButton(onClick = { textExpanded = false }) { Text("Done") }
+                        }
+                    }
+                }
+            }
+        }
     }
     }
 }
@@ -964,6 +1156,8 @@ private fun FileSection(
     onPickError: (String) -> Unit,
     /** Gỡ liên kết file (null = không cho gỡ); văn bản trong thẻ giữ nguyên. */
     onUnlink: (() -> Unit)? = null,
+    /** Mở hộp giải thích về mục File (icon ⓘ). */
+    onInfoClick: () -> Unit,
 ) {
     val fs = LocalContext.current.container.fs
     val pickFile = rememberCardFilePicker(onPicked = onFilePicked, onPickError = onPickError)
@@ -974,7 +1168,15 @@ private fun FileSection(
     LaunchedEffect(file) {
         if (file.isNotBlank()) displayName = withContext(Dispatchers.IO) { fs.cardFileDisplayName(file) }
     }
-    Text("File", style = MaterialTheme.typography.labelLarge)
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("File", style = MaterialTheme.typography.labelLarge)
+        IconButton(onClick = onInfoClick, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Default.Info, contentDescription = "About File", modifier = Modifier.size(20.dp))
+        }
+    }
     if (file.isBlank()) {
         Text(
             "(no file chosen)",
@@ -984,11 +1186,6 @@ private fun FileSection(
     } else {
         Text(displayName, style = MaterialTheme.typography.bodyMedium)
     }
-    Text(
-        "Re-read on every send. Saving here writes back to the file.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
     Column {
         TextButton(onClick = { pickFile.launch(arrayOf("*/*")) }) {
             Text(if (file.isBlank()) "Choose file" else "Change file")
