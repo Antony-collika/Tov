@@ -446,7 +446,7 @@ fun ConversationDrawerContent(
             }
             // Fixed footer: always visible at the bottom of the drawer, never
             // scrolls with the conversation list. Split in two halves —
-            // Setting on the left, New Chat on the right — with a thin
+            // Settings on the left, New Chat on the right — with a thin
             // vertical divider between them, on a white background.
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(
@@ -460,7 +460,7 @@ fun ConversationDrawerContent(
                 ) {
                     Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(20.dp))
                     Text(
-                        "Setting",
+                        "Settings",
                         fontSize = 15.sp,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(start = 8.dp),
