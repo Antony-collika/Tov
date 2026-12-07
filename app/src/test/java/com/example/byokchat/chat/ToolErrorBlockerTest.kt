@@ -73,4 +73,14 @@ class ToolErrorBlockerTest {
         assertEquals(1, clampMaxConsecutiveToolErrors(-5))
         assertEquals(10, clampMaxConsecutiveToolErrors(99))
     }
+
+    @Test fun refusalCarriesTheMarkerTheChatCardFilterUses() {
+        // The file-card rule (07/12/2026) tells a refusal apart from a
+        // real result by this phrase — it must stay in the refusal text.
+        val blocker = ToolErrorBlocker(3)
+        repeat(3) { blocker.record("txt.write", true) }
+        val refusal = blocker.refusalFor("txt.write", "write_file")
+        assertNotNull(refusal)
+        assertTrue(refusal!!.contains(ToolErrorBlocker.REFUSAL_MARKER))
+    }
 }

@@ -452,19 +452,23 @@ fun ChatScreen(
     // text message — or under the segment's anchor message when the turn
     // has no text at all. Paths are deduplicated, in call order.
     // Only a write that really succeeded gets a card (29/11/2026, Duy):
-    // a step counts only when its tool result exists and is not an
-    // error — before this the card was drawn from the call's arguments
-    // alone, so a failed write (e.g. Bob's wrong-path write of
-    // weather_hanoi_2026-11-29.txt) still showed a card that opens
-    // nothing. A failed write shows only its error line, no card.
-    // While the tool is still running (no result yet) there is no card
-    // yet; it appears once the write succeeds.
+    // a step counts only when its tool result proves the write succeeded
+    // ([isSuccessfulWriteResult]) — before this the card was drawn from
+    // the call's arguments alone, so a failed write (e.g. Bob's
+    // wrong-path write of weather_hanoi_2026-11-29.txt) still showed a
+    // card that opens nothing. A failed write shows only its error line,
+    // no card. The plain-error case has been filtered since 29/11; the
+    // helper also excludes the two non-error stand-ins (07/12/2026):
+    // the error-blocker's refusal and the Interrupted marker, which
+    // carry isError=false but prove no file was written. While the tool
+    // is still running (no result yet) there is no card yet; it appears
+    // once the write succeeds.
     val fileCardsByMessageId = remember(chrono, segments) {
         buildMap<String, List<String>> {
             for (segment in segments) {
                 val paths = segment.toolSteps
                     .filter { it.call.uid == "txt.create" || it.call.uid == "txt.write" }
-                    .filter { it.result != null && !it.result.toolIsError }
+                    .filter { isSuccessfulWriteResult(it.result) }
                     .mapNotNull { stepTarget(it) }
                     .distinct()
                 if (paths.isEmpty()) continue

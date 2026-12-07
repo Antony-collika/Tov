@@ -21,6 +21,11 @@ package com.example.byokchat.chat
  * SubAgentRunner (a sub's run) each own one per run.
  */
 class ToolErrorBlocker(private val maxConsecutiveErrors: Int) {
+    companion object {
+        /** Distinctive phrase in every blocker refusal, so the chat can tell a refusal apart from a real tool result (07/12/2026): a refused call never ran, so it proves no file was written — but it carries isError=false, like a success. */
+        const val REFUSAL_MARKER = "switched off for the rest of this run"
+    }
+
     private val limit = maxConsecutiveErrors.coerceAtLeast(1)
     private val consecutiveErrors = mutableMapOf<String, Int>()
     private val disabled = mutableSetOf<String>()
@@ -34,7 +39,7 @@ class ToolErrorBlocker(private val maxConsecutiveErrors: Int) {
      */
     fun refusalFor(uid: String, displayName: String): String? {
         if (uid !in disabled) return null
-        return "Tool '$displayName' failed $limit times in a row, so it is switched off for the rest of this run. " +
+        return "Tool '$displayName' failed $limit times in a row, so it is $REFUSAL_MARKER. " +
             "Do not call it again in this run. Use another tool, or finish your turn with what you have."
     }
 

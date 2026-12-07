@@ -1,10 +1,13 @@
 package com.example.byokchat.ui
 
 import com.example.byokchat.ai.AiToolCall
+import com.example.byokchat.chat.ModelFacingText
+import com.example.byokchat.chat.ToolErrorBlocker
 import com.example.byokchat.data.MessageEntity
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -37,6 +40,7 @@ class WorkSegmentsTest {
         toolCallsJson: String? = null,
         reasoningText: String? = null,
         toolCallId: String? = null,
+        toolIsError: Boolean = false,
         status: String = "done",
     ) = MessageEntity(
         id = id,
@@ -49,6 +53,7 @@ class WorkSegmentsTest {
         toolCallsJson = toolCallsJson,
         reasoningText = reasoningText,
         toolCallId = toolCallId,
+        toolIsError = toolIsError,
         status = status,
         createdAt = seq,
     )
@@ -255,5 +260,40 @@ class WorkSegmentsTest {
 
     @Test fun emptyListGivesNoSegments() {
         assertEquals(emptyList<WorkSegment>(), groupWorkSegments(emptyList(), results()))
+    }
+
+    // File cards (29/11/2026, Duy; hardened 07/12/2026): only a write
+    // that really succeeded gets a card.
+    @Test fun successfulWriteResultCountsForCard() {
+        val ok = row("r1", "t1", 1, role = "tool", toolCallId = "c0", text = "Wrote 'weather.txt' (3 lines).")
+        assertTrue(isSuccessfulWriteResult(ok))
+    }
+
+    @Test fun errorWriteResultHasNoCard() {
+        val err = row("r1", "t1", 1, role = "tool", toolCallId = "c0", text = "No such file.", toolIsError = true)
+        assertFalse(isSuccessfulWriteResult(err))
+    }
+
+    @Test fun missingWriteResultHasNoCard() {
+        assertFalse(isSuccessfulWriteResult(null))
+    }
+
+    @Test fun interruptedWriteHasNoCard() {
+        // The user stopped the turn before the tool answered: the marker
+        // is not an error, but it proves no write completed.
+        val stopped = row("r1", "t1", 1, role = "tool", toolCallId = "c0", text = ModelFacingText.INTERRUPTED)
+        assertFalse(isSuccessfulWriteResult(stopped))
+    }
+
+    @Test fun blockedWriteRefusalHasNoCard() {
+        // Bob failing the same wrong-path write over and over: the
+        // blocker switches the tool off and the next call returns a
+        // refusal — isError=false, but the tool never ran, so no file
+        // was written.
+        val blocker = ToolErrorBlocker(2)
+        repeat(2) { blocker.record("txt.write", true) }
+        val refusal = blocker.refusalFor("txt.write", "write_file")!!
+        val refused = row("r1", "t1", 1, role = "tool", toolCallId = "c0", text = refusal)
+        assertFalse(isSuccessfulWriteResult(refused))
     }
 }

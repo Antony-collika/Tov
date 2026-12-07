@@ -1,6 +1,8 @@
 package com.example.byokchat.ui
 
 import com.example.byokchat.ai.AiToolCall
+import com.example.byokchat.chat.ModelFacingText
+import com.example.byokchat.chat.ToolErrorBlocker
 import com.example.byokchat.data.MessageEntity
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -45,6 +47,24 @@ data class WorkSegment(
 ) {
     val toolSteps: List<WorkStep.Tool> get() = steps.filterIsInstance<WorkStep.Tool>()
     val hasTools: Boolean get() = toolSteps.isNotEmpty()
+}
+
+/**
+ * Whether a tool result proves its write really succeeded — the rule for
+ * file cards (29/11/2026, Duy): only a write that really succeeded gets
+ * a card; a failed write shows only its error line. "Not an error" alone
+ * is not proof (hardened 07/12/2026): two stand-in results carry
+ * isError=false but prove nothing — the error-blocker's refusal (the
+ * tool never ran, so no file was written) and the Interrupted marker
+ * (the user stopped the turn before the tool answered). Either used to
+ * show a card for a file that was never written. Pure, so it can be
+ * unit-tested without Android.
+ */
+fun isSuccessfulWriteResult(result: MessageEntity?): Boolean {
+    if (result == null || result.toolIsError) return false
+    if (result.text == ModelFacingText.INTERRUPTED) return false
+    if (result.text.contains(ToolErrorBlocker.REFUSAL_MARKER)) return false
+    return true
 }
 
 private fun parseCalls(toolCallsJson: String?): List<AiToolCall> =
