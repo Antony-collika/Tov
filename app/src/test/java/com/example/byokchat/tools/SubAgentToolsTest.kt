@@ -400,12 +400,14 @@ class SubAgentToolsTest {
         } catch (e: ToolException) {
             assertTrue(e.message!!.contains("system_prompt"))
         }
-        try {
-            recruitConfig(workspaceFolder = "")
-            fail("Expected ToolException for a blank workspace folder.")
-        } catch (e: ToolException) {
-            assertTrue(e.message!!.contains("workspace_folder"))
-        }
+    }
+
+    @Test fun buildRecruitConfigAllowsBlankWorkspaceFolder() {
+        // Workspace folder không bắt buộc (Duy 05/12/2026): Main tuyển
+        // thêm đồng đội không cần chọn folder.
+        val config = recruitConfig(workspaceFolder = "")
+        assertEquals("", config.workspaceFolder)
+        assertTrue(config.validate().isEmpty())
     }
 
     @Test fun buildRecruitConfigRejectsDuplicateId() {
@@ -423,6 +425,8 @@ class SubAgentToolsTest {
         assertEquals("string", ((props["name"] as JsonObject)["type"] as JsonPrimitive).content)
         assertEquals("array", ((props["tools"] as JsonObject)["type"] as JsonPrimitive).content)
         val required = (schema["required"] as JsonArray).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-        assertEquals(listOf("name", "role", "description", "system_prompt", "workspace_folder", "tools"), required)
+        assertEquals(listOf("name", "role", "description", "system_prompt", "tools"), required)
+        // Workspace folder có trong schema nhưng không bắt buộc (Duy 05/12/2026).
+        assertTrue((props["workspace_folder"] as JsonObject).containsKey("description"))
     }
 }

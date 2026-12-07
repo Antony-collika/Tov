@@ -49,6 +49,61 @@ object ModelFacingText {
     fun playgroundFolderProtected(name: String): String =
         "Folder '$name' is a playground folder and cannot be deleted, renamed or moved. You can change what is inside it."
 
+    /** Sub-agent không có workspace folder mà gọi tool tệp (chroot, 12/2026). */
+    fun noWorkspaceFolder(): String =
+        "This agent has no workspace folder, so it cannot use file tools. Ask the user to choose a workspace folder for it in Agent settings."
+
+    /**
+     * Câu báo cho sub-agent khi thao tác chạm tới chính folder workspace của
+     * nó — giống [playgroundFolderProtected]/[writeToPlaygroundFolder] nhưng
+     * KHÔNG nêu tên folder (sub không được biết folder đã chọn cho nó).
+     */
+    fun workspaceFolderProtected(): String =
+        "Your workspace folder cannot be deleted, renamed or moved. You can change what is inside it."
+
+    fun writeToWorkspaceFolder(): String =
+        "Your workspace is a folder. Write a file inside it instead, e.g. 'file.txt'."
+
+    fun topLevelChangeDeniedWorkspace(): String =
+        "You cannot create or change items at the top level of your workspace. Use a path inside your workspace instead."
+
+    /**
+     * Viết lại mô tả tool cho sub-agent đã bị nhốt (chroot, 12/2026): đường
+     * dẫn của sub là tương đối so với workspace của nó, không bắt đầu bằng
+     * tên folder. Chỉ thay các cụm đã biết — cụm nào không khớp thì giữ
+     * nguyên, không bao giờ lộ tên folder.
+     */
+    fun jailToolText(text: String): String {
+        var out = text
+        val replacements = listOf(
+            " Path starting with a playground folder name (e.g. 'folder_01/reports/november.md')." to
+                " Paths are relative to your workspace (e.g. 'reports/november.md'). Leave the path empty for your workspace root.",
+            "Download one file from one YouTube video — audio, video, or transcript — to a path inside the Playground folders the user granted. The path is relative to the virtual root and its first segment must be a granted folder name, for example \"Nhac/YouTube/\". Missing subfolders are created automatically; paths outside the granted folders are refused." to
+                "Download one file from one YouTube video — audio, video, or transcript — to a path inside your workspace. Paths are relative to your workspace (e.g. 'Nhac/YouTube/'). Missing subfolders are created automatically.",
+            "Destination in the Playground: a folder (the app names the file) or a full file path. The first segment must be a granted folder name." to
+                "Destination in your workspace: a folder (the app names the file) or a full file path, relative to your workspace.",
+            "List the files and subfolders inside a playground folder. Leave path empty to list the playground folders." to
+                "List the files and subfolders in your workspace. Leave path empty to list your workspace.",
+            "Show the folder tree of the AI playground (nested subfolders)." to
+                "Show the folder tree of your workspace (nested subfolders).",
+            "Extract a .zip file into a folder inside the AI playground (overwrites files with the same name)." to
+                "Extract a .zip file into a folder inside your workspace (overwrites files with the same name).",
+            "Compress files/folders into a .zip file inside a playground folder." to
+                "Compress files/folders into a .zip file inside your workspace.",
+            "Destination folder inside a playground folder (e.g. 'folder_01/extracted')." to
+                "Destination folder inside your workspace (e.g. 'extracted').",
+            "Output zip file path (e.g. 'folder_01/backup.zip')." to
+                "Output zip file path (e.g. 'backup.zip').",
+            "Music file paths in the playground, e.g. ['Music/song A.mp3', 'Music/song B.mp3']." to
+                "Music file paths in your workspace, e.g. ['Music/song A.mp3', 'Music/song B.mp3'].",
+            "Play local music files from the AI playground, in order, in the background." to
+                "Play local music files from your workspace, in order, in the background.",
+            "(default: playground folders)" to "(default: your workspace)",
+        )
+        for ((from, to) in replacements) out = out.replace(from, to)
+        return out
+    }
+
     /** AI thử ghi vào chính một folder đã chọn (không phải file bên trong nó). */
     fun writeToPlaygroundFolder(name: String): String =
         "Folder '$name' is a playground folder. Write a file inside it instead, e.g. '$name/file.txt'."

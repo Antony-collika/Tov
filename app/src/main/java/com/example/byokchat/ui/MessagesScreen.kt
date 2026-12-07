@@ -91,6 +91,7 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
     val messages by vm.messages.collectAsState()
     val generating by vm.generating.collectAsState()
     val workspaceOk by container.fs.accessible.collectAsState()
+    val playgroundUris by container.settings.playgroundUris.collectAsState()
     val conv by vm.conversation.collectAsState()
     // Đợt fix 11/11/2026 (E1): file history.md của session này — chỉ có sau
     // lần gửi đầu (và chỉ khi đã chọn data storage). Chưa có file thì ẩn
@@ -117,7 +118,9 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
     // playground folder thì không kiểm chứng được (null = chưa kiểm chứng).
     var fileExists by remember { mutableStateOf<Map<String, Boolean?>>(emptyMap()) }
     LaunchedEffect(usedFiles, workspaceOk) {
-        fileExists = if (!workspaceOk) {
+        // workspaceOk == null = chưa kiểm tra xong: chưa kiểm chứng được,
+        // giống như chưa chọn folder (null = chưa kiểm chứng).
+        fileExists = if (workspaceOk != true) {
             usedFiles.associate { it.path to null }
         } else withContext(Dispatchers.IO) {
             usedFiles.associate { f ->
@@ -177,7 +180,7 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
                         numbers = numbers,
                         usedFiles = usedFiles,
                         fileExists = fileExists,
-                        workspaceOk = workspaceOk,
+                        showWorkspaceNote = playgroundUris.isEmpty() || workspaceOk == false,
                     )
                 }
                 if (generating) {
@@ -247,7 +250,8 @@ private fun FilesCard(
     numbers: Map<String, Int>,
     usedFiles: List<UsedWorkspaceFile>,
     fileExists: Map<String, Boolean?>,
-    workspaceOk: Boolean,
+    /** Hiện câu "chưa chọn folder nên không kiểm chứng được" — chỉ khi biết chắc (chưa chọn, hoặc kiểm tra xong mà mất quyền), không phải lúc chưa kiểm tra xong. */
+    showWorkspaceNote: Boolean,
 ) {
     val attachments = remember(messages) {
         messages.filter { it.role == "user" }.flatMap { m ->
@@ -286,7 +290,7 @@ private fun FilesCard(
                 }
             }
             Text("Playground files used by the model", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-            if (!workspaceOk) {
+            if (showWorkspaceNote) {
                 Text(
                     "No AI playground folder is chosen, so file existence could not be checked. " +
                         "The paths below come from successful tool calls.",

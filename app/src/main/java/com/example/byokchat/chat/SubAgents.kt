@@ -105,7 +105,10 @@ data class SubAgentConfig(
     fun validate(): List<String> = buildList {
         if (id.isBlank()) add("Agent id is empty.")
         if (name.isBlank()) add("Name is empty.")
-        if (workspaceFolder.isBlank()) add("Workspace folder is empty.")
+        // Workspace folder KHÔNG bắt buộc (Duy 05/12/2026): tạo agent
+        // không nên bắt chọn folder. Folder trống vẫn lưu được; công cụ
+        // tệp dùng chung gốc ảo playground, không đọc folder riêng của
+        // agent lúc chạy, nên agent không có folder vẫn làm việc được.
         if (systemPrompt.isBlank()) add("System prompt is empty.")
         if ((modelProviderId == null) != (model == null)) {
             add("Model needs both a provider and a model name, or neither (follow Main).")

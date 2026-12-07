@@ -427,7 +427,10 @@ class SubAgentRunner(
                 error = "No model is selected."
             } else if (status != SubRunStatus.FAILED && cfg != null) {
                 val sendDef = sendToolDef()
-                val defs = tools.definitionsForUids(agent.toolUids)
+                // Chroot (12/2026): definitions theo từng agent — sub không
+                // có folder thì không được offer tool tệp, sub có folder thì
+                // mô tả tool tệp viết cho workspace của nó.
+                val defs = tools.definitionsForAgent(agent, agent.toolUids)
                 // The send tool is added to every sub run, on top of the
                 // agent's own tools — it is never part of toolUids.
                 val exposed = defs.map { (uid, def) -> ParsedTool(uid, def.name, def.description) } +

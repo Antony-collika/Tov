@@ -33,15 +33,24 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class WorkspaceFs(private val ctx: Context, private val settings: SettingsRepository) {
     private val resolver: ContentResolver get() = ctx.contentResolver
-    private val _accessible = MutableStateFlow(false)
-    val accessible: StateFlow<Boolean> = _accessible.asStateFlow()
+    private val _accessible = MutableStateFlow<Boolean?>(null)
+    /**
+     * True khi ít nhất một folder playground còn truy cập được, false khi
+     * đã kiểm tra xong mà không folder nào còn dùng được, null khi CHƯA
+     * kiểm tra xong (lúc khởi động, refresh() còn đang hỏi nhà cung cấp
+     * tài liệu). UI không được đọc null như "chưa chọn folder" — xem
+     * ChatScreen: chưa chọn thì biết ngay từ playgroundUris (đọc đồng
+     * bộ từ prefs), còn đã chọn thì phải chờ kiểm tra xong mới báo.
+     */
+    val accessible: StateFlow<Boolean?> = _accessible.asStateFlow()
 
     // ---------- Playground roots ----------
 
     /** Một folder user đã chọn trong playground: URI cây, tên hiển thị, và DocumentFile (null khi không truy cập được). */
     data class RootEntry(val uri: Uri, val name: String, val doc: DocumentFile?) {
         fun requireDoc(): DocumentFile = doc
-            ?: throw ToolException("The playground folder '$name' is not available. Remove it and add it again.")
+            ?: if (WorkspaceFs.scopedRootName() != null) throw ToolException("Your workspace folder is not available. Ask the user to check it in Settings.")
+            else throw ToolException("The playground folder '$name' is not available. Remove it and add it again.")
     }
 
     /** Trạng thái truy cập của một folder đã chọn, để màn Storage nêu tên folder lỗi. */
@@ -105,9 +114,9 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
 
     /**
      * Chỉ kiểm tra lại quyền khi lần trước đã cũ hơn [maxAgeMs]. Dùng cho mỗi lượt gửi tới AI,
-     * để không hỏi nhà cung cấp tài liệu lại mỗi lần.
+     * để không hỏi nhà cung cấp tài liệu lại mỗi lần. Chưa kiểm tra lần nào thì trả null.
      */
-    fun refreshIfStale(maxAgeMs: Long = 10_000): Boolean {
+    fun refreshIfStale(maxAgeMs: Long = 10_000): Boolean? {
         val last = lastRefreshAt
         if (last >= 0 && SystemClock.elapsedRealtime() - last < maxAgeMs) return _accessible.value
         return refresh()
@@ -121,6 +130,18 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
         runCatching { DocumentFile.fromTreeUri(ctx, uri)?.name }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: runCatching { DocumentsContract.getTreeDocumentId(uri).substringAfterLast(':').substringAfterLast('/') }
                 .getOrNull()?.takeIf { it.isNotBlank() }
+
+    /**
+     * Tên folder suy ra từ URI mà KHÔNG hỏi nhà cung cấp tài liệu (chỉ
+     * tách chuỗi trong URI) — dùng làm tên tạm lúc màn hình mới mở, trước
+     * khi tên thật (qua DocumentFile) về. Nhờ vậy các dòng "./tên" hiện
+     * ngay từ khung hình đầu thay vì trống rồi mới nhảy ra.
+     */
+    fun fallbackRootName(uriString: String): String =
+        runCatching {
+            DocumentsContract.getTreeDocumentId(Uri.parse(uriString))
+                .substringAfterLast(':').substringAfterLast('/')
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: ""
 
     /**
      * Thêm một folder vào playground (handoff §4.2). Chạy chặn, gọi từ luồng nền (đọc tên folder).
@@ -217,13 +238,45 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
 
     fun segments(path: String): List<String> = parsePlaygroundSegments(path)
 
-    fun display(path: String): String = segments(path).joinToString("/").ifEmpty { "." }
+    /**
+     * Đoạn đường dẫn AI, đã gắn gốc nhốt khi sub đang chạy tool: đường dẫn
+     * của sub được hiểu là bên trong folder workspace của nó. Lũy đẳng
+     * (xem [jailSegments]) nên đường dẫn đã có tên folder vẫn đúng.
+     * Các hàm nhận đường dẫn tương đối theo một thư mục gốc đã biết
+     * ([findUnder], [writeTextUnder], [appendTextUnder]) KHÔNG dùng hàm này
+     * mà dùng [segments] thô.
+     */
+    fun effectiveSegments(path: String): List<String> {
+        val segs = segments(path)
+        val root = scopedRootName() ?: return segs
+        // Folder workspace của sub đã bị user gỡ khỏi playground thì mọi
+        // đường dẫn đều lỗi — báo câu không nêu tên folder và không liệt kê
+        // các folder còn lại (không để resolvePlaygroundPath lộ danh sách).
+        if (rootNames().none { it.equals(root, ignoreCase = true) }) {
+            throw ToolException("Your workspace folder is no longer available. Ask the user to check it in Settings.")
+        }
+        return jailSegments(root, segs)
+    }
+
+    /** Sub đang chạy tool trong jail của nó (có folder workspace) không. */
+    fun isJailed(): Boolean = scopedRootName() != null
+
+    /**
+     * Hiển thị đường dẫn cho AI — không bao giờ lộ tên folder workspace của
+     * sub: đoạn đầu là tên folder nhốt thì bỏ đi.
+     */
+    fun display(path: String): String {
+        val segs = segments(path)
+        val root = scopedRootName()
+        val shown = if (root != null) stripJailPrefix(root, segs) else segs
+        return shown.joinToString("/").ifEmpty { "." }
+    }
 
     /** Vị trí của đường dẫn trong mô hình gốc ảo (không chạm file, chỉ cần tên các folder). */
-    fun locate(path: String): PlaygroundPath = resolvePlaygroundPath(rootNames(), segments(path))
+    fun locate(path: String): PlaygroundPath = resolvePlaygroundPath(rootNames(), effectiveSegments(path))
 
     /** Folder playground mà đường dẫn bắt đầu bằng. Ném lỗi khi là gốc ảo hoặc tên folder không có. */
-    fun rootForPath(path: String): RootEntry = rootForSegs(segments(path))
+    fun rootForPath(path: String): RootEntry = rootForSegs(effectiveSegments(path))
 
     private fun rootForSegs(segs: List<String>): RootEntry =
         when (val loc = resolvePlaygroundPath(rootNames(), segs)) {
@@ -238,17 +291,21 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
 
     /** Ném lỗi (câu báo cho AI) khi thao tác không được phép ở vị trí này — xem ma trận §4.5. */
     fun checkOp(op: PlaygroundOp, path: String) {
-        val loc = resolvePlaygroundPath(rootNames(), segments(path))
+        val loc = resolvePlaygroundPath(rootNames(), effectiveSegments(path))
         if (!isPlaygroundOpAllowed(op, loc)) throw ToolException(deniedMessage(op, loc))
     }
 
     private fun deniedMessage(op: PlaygroundOp, loc: PlaygroundPath): String = when (loc) {
-        is PlaygroundPath.VirtualRoot -> ModelFacingText.topLevelChangeDenied(rootNames())
+        is PlaygroundPath.VirtualRoot ->
+            if (isJailed()) ModelFacingText.topLevelChangeDeniedWorkspace()
+            else ModelFacingText.topLevelChangeDenied(rootNames())
         is PlaygroundPath.PlaygroundFolder ->
             if (op == PlaygroundOp.READ_FILE || op == PlaygroundOp.WRITE_FILE) {
-                ModelFacingText.writeToPlaygroundFolder(loc.rootName)
+                if (isJailed()) ModelFacingText.writeToWorkspaceFolder()
+                else ModelFacingText.writeToPlaygroundFolder(loc.rootName)
             } else {
-                ModelFacingText.playgroundFolderProtected(loc.rootName)
+                if (isJailed()) ModelFacingText.workspaceFolderProtected()
+                else ModelFacingText.playgroundFolderProtected(loc.rootName)
             }
         is PlaygroundPath.InsideFolder -> "Operation not allowed."
     }
@@ -260,7 +317,7 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
     }
 
     private fun resolve(path: String): ResolvedPath {
-        val segs = segments(path)
+        val segs = effectiveSegments(path)
         return when (val loc = resolvePlaygroundPath(rootNames(), segs)) {
             is PlaygroundPath.VirtualRoot -> ResolvedPath.VirtualRoot
             is PlaygroundPath.PlaygroundFolder -> ResolvedPath.Node(entryForName(loc.rootName), emptyList())
@@ -537,7 +594,10 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
         val r = resolve(path)
         if (r is ResolvedPath.VirtualRoot) throw ToolException(ModelFacingText.topLevelChangeDenied(rootNames()))
         r as ResolvedPath.Node
-        if (r.rest.isEmpty()) throw ToolException(ModelFacingText.writeToPlaygroundFolder(r.root.name))
+        if (r.rest.isEmpty()) throw ToolException(
+            if (isJailed()) ModelFacingText.writeToWorkspaceFolder()
+            else ModelFacingText.writeToPlaygroundFolder(r.root.name),
+        )
         writeTextUnder(r.root.requireDoc(), r.rest.joinToString("/"), text, mustNotExist, createParents)
     }
 
@@ -772,9 +832,9 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
      * (xem checkOp trước khi gọi hàm này).
      */
     fun resolveTarget(srcPath: String, destPath: String): Triple<DocumentFile, String, List<String>> {
-        val srcSegs = segments(srcPath)
+        val srcSegs = effectiveSegments(srcPath)
         if (srcSegs.isEmpty()) throw ToolException("Cannot operate on the virtual root.")
-        val destSegs = segments(destPath)
+        val destSegs = effectiveSegments(destPath)
         val existing = find(destPath)
         val finalSegs: List<String>
         if (existing != null && existing.isDirectory && destSegs.isNotEmpty()) {
@@ -785,11 +845,14 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
             finalSegs = destSegs
         }
         // Đích phải nằm BÊN TRONG một folder đã chọn: ít hơn 2 đoạn là ở
-        // cấp gốc ảo (bị từ chối); rồi đoạn đầu phải là tên folder đã chọn.
-        if (finalSegs.size < 2) throw ToolException(ModelFacingText.topLevelChangeDenied(rootNames()))
+        // cấp gốc ảo (bị chối); rồi đoạn đầu phải là tên folder đã chọn.
+        if (finalSegs.size < 2) throw ToolException(
+            if (isJailed()) ModelFacingText.topLevelChangeDeniedWorkspace()
+            else ModelFacingText.topLevelChangeDenied(rootNames()),
+        )
         val destRoot = rootForSegs(finalSegs)
         if (find(finalSegs.joinToString("/")) != null) {
-            throw ToolException("The destination '${finalSegs.joinToString("/")}' already exists.")
+            throw ToolException("The destination '${display(finalSegs.joinToString("/"))}' already exists.")
         }
         if (finalSegs.size >= srcSegs.size && finalSegs.take(srcSegs.size) == srcSegs) {
             throw ToolException("Cannot copy/move a folder into itself.")
@@ -821,5 +884,17 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
          * Việc của công cụ đang chạy (ToolRegistry gắn vào luồng công việc). Đọc từ luồng công cụ để biết đã bị hủy chưa.
          */
         val cancelJob = ThreadLocal<Job?>()
+
+        /**
+         * Chroot cho sub-agent (12/2026): tên folder workspace của sub đang
+         * chạy tool (ToolRegistry gắn vào luồng công việc, giống [cancelJob]).
+         * Null = Main hoặc sub không bị nhốt (không có folder thì tool tệp đã
+         * bị chặn ở ToolRegistry, không tới đây). Chỉ có hiệu lực trong lúc
+         * chạy/preview một tool call của sub; ngoài đó luôn null.
+         */
+        val agentWorkspaceRoot = ThreadLocal<String?>()
+
+        /** Tên folder workspace của sub đang chạy tool, null khi không bị nhốt. */
+        fun scopedRootName(): String? = agentWorkspaceRoot.get()
     }
 }

@@ -172,6 +172,7 @@ fun ChatScreen(
     val currentModelName by vm.currentModel.collectAsState()
     val modelsRefreshing by vm.modelsRefreshing.collectAsState()
     val workspaceOk by container.fs.accessible.collectAsState()
+    val playgroundUris by container.settings.playgroundUris.collectAsState()
     val sessionStorageUri by container.settings.sessionStorageUri.collectAsState()
     val toolPrefs by container.toolPrefs.prefs.collectAsState()
     // Đợt bỏ provider 12/11/2026 (sửa theo ý Duy): cài đặt Metadata hiện tại
@@ -701,16 +702,29 @@ fun ChatScreen(
             // Thanh mini-player (kế hoạch media player, Đợt 3): đầu vùng nội
             // dung chat, ngay dưới top bar; chỉ hiện khi đang có nhạc.
             MediaMiniPlayerHost(container)
-            val showBanner = remember(toolPrefs) { container.registry.hasEnabledWorkspaceTools() } && !workspaceOk
-            if (showBanner) {
+            // Banner playground — kiểm tra rồi mới báo (05/12/2026):
+            // chưa chọn folder nào thì biết ngay từ playgroundUris (đọc
+            // đồng bộ từ prefs) nên báo ngay; đã chọn mà accessible còn
+            // null (refresh() chưa xong) thì KHÔNG báo gì — trước đây
+            // null/false gộp chung nên banner "No playground folder is
+            // chosen" chớp lên lúc khởi động rồi mới biến mất. Chỉ khi
+            // kiểm tra xong mà mất quyền (false) mới báo mất quyền, kèm
+            // nút mở Settings để gỡ rồi chọn lại (chọn lại đúng folder
+            // cũ ở đây sẽ bị báo trùng tên).
+            val hasWorkspaceTools = remember(toolPrefs) { container.registry.hasEnabledWorkspaceTools() }
+            val showNoFolderBanner = hasWorkspaceTools && playgroundUris.isEmpty()
+            val showLostAccessBanner = hasWorkspaceTools && playgroundUris.isNotEmpty() && workspaceOk == false
+            if (showNoFolderBanner || showLostAccessBanner) {
                 Surface(color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "No playground folder is chosen",
+                            if (showLostAccessBanner) "Playground folder access was lost. Remove it and add it again in Settings."
+                            else "No playground folder is chosen",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = pickFolder) { Text("Add folder") }
+                        if (showLostAccessBanner) TextButton(onClick = onOpenStorage) { Text("Open Settings") }
+                        else TextButton(onClick = pickFolder) { Text("Add folder") }
                     }
                 }
             }

@@ -90,8 +90,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Kiểm tra lại quyền truy cập thư mục làm việc (có thể đã bị thu hồi / xóa)
-        lifecycleScope.launch(Dispatchers.IO) { container.fs.refresh() }
+        // Kiểm tra lại quyền truy cập thư mục làm việc (có thể đã bị thu hồi / xóa).
+        // refreshIfStale: App.onCreate đã refresh() lúc khởi động nên lần
+        // onResume đầu tiên ngay sau đó không hỏi lại nhà cung cấp tài
+        // liệu một lần nữa — chỉ kiểm tra lại khi lần trước đã cũ.
+        lifecycleScope.launch(Dispatchers.IO) { container.fs.refreshIfStale() }
     }
 
     override fun onDestroy() {

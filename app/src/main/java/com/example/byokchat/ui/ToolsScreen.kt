@@ -70,6 +70,7 @@ fun ToolsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val registry = container.registry
     val prefs by container.toolPrefs.prefs.collectAsState()
     val workspaceOk by container.fs.accessible.collectAsState()
+    val playgroundUris by container.settings.playgroundUris.collectAsState()
     val searchKey by container.settings.searchApiKey.collectAsState()
     val maxToolRounds by container.settings.maxToolRounds.collectAsState()
     val maxConsecutiveToolErrors by container.settings.maxConsecutiveToolErrors.collectAsState()
@@ -91,7 +92,8 @@ fun ToolsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
             },
         ) { padding ->
             // The registry reads its data from plain flows, so touch the values that can change to refresh the list.
-            @Suppress("UNUSED_VARIABLE") val touch = prefs.size + (if (workspaceOk) 1 else 0) + searchKey.length
+            // workspaceOk == null = chưa kiểm tra xong: không tính là bị chặn (xem ToolRegistry.isAvailable).
+            @Suppress("UNUSED_VARIABLE") val touch = prefs.size + (if (workspaceOk == true) 1 else 0) + searchKey.length
             val q = query.trim()
             val groups = ToolGroup.entries.map { group ->
                 group to registry.all.filter { t ->
@@ -274,7 +276,7 @@ fun ToolsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                                     Column {
                                         Text(shortDescription(registry.effectiveDescription(t)), maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         val notes = listOfNotNull(
-                                            if (blocked) "blocked: " + (if (t.needsWorkspace && !workspaceOk) "no AI playground folder" else t.unavailableHint ?: "not ready") else null,
+                                            if (blocked) "blocked: " + (if (t.needsWorkspace && workspaceOk == false) "playground folder access was lost" else if (t.needsWorkspace && playgroundUris.isEmpty()) "no AI playground folder" else t.unavailableHint ?: "not ready") else null,
                                         )
                                         if (notes.isNotEmpty()) {
                                             Text(
