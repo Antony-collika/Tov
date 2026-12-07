@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="400dp"
+    android:height="800dp"
+    android:viewportWidth="400"
+    android:viewportHeight="800">
+
+    <!-- Moonlit pale header (Dark inverseSurface) sinking into deep night; header text (Dark inverseOnSurface) stays readable. -->
+    <path android:pathData="M0,0H400V800H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="0" android:endY="800">
+        <item android:offset="0" android:color="#E8EAED" />
+        <item android:offset="0.12" android:color="#ABBAC5" />
+        <item android:offset="0.29" android:color="#44525F" />
+        <item android:offset="0.47" android:color="#1D2329" />
+        <item android:offset="1" android:color="#17191C" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M0,0H400V235C323,202 274,219 204,170C129,119 66,151 0,111Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="50" android:startY="0" android:endX="300" android:endY="245">
+        <item android:offset="0" android:color="#D6DFE6" />
+        <item android:offset="1" android:color="#8FA0AE" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M55,0C148,67 231,11 308,52C344,71 374,70 400,60V0Z" android:fillColor="#F0F1F2" android:fillAlpha="0.15" />
+    <path android:pathData="M0,245C76,207 133,265 210,226C291,185 343,228 400,198V351C323,322 260,348 189,317C118,287 59,328 0,306Z" android:fillColor="#46586A" android:fillAlpha="0.16" />
+    <path android:pathData="M0,530C92,505 150,553 223,525C300,496 344,522 400,500V800H0Z" android:fillColor="#1D242C" android:fillAlpha="0.25" />
+    <!-- Moon low over the city, inside the pale header. -->
+    <path android:pathData="M 278 66 a 34 34 0 1 0 68 0 a 34 34 0 1 0 -68 0">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="312" android:centerY="66" android:gradientRadius="34">
+        <item android:offset="0" android:color="#3D8FB3CC" />
+        <item android:offset="1" android:color="#008FB3CC" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M 299 66 a 13 13 0 1 0 26 0 a 13 13 0 1 0 -26 0" android:fillColor="#F2F5F8" />
+    <path android:pathData="M 159.25 184.43 a 0.97 0.97 0 1 0 1.94 0 a 0.97 0.97 0 1 0 -1.94 0 Z M 247.8 299.07 a 0.91 0.91 0 1 0 1.82 0 a 0.91 0.91 0 1 0 -1.82 0 Z M 336.02 353.25 a 0.74 0.74 0 1 0 1.48 0 a 0.74 0.74 0 1 0 -1.48 0 Z M 390.05 161.61 a 0.74 0.74 0 1 0 1.48 0 a 0.74 0.74 0 1 0 -1.48 0 Z M 72.35 259.47 a 0.9 0.9 0 1 0 1.8 0 a 0.9 0.9 0 1 0 -1.8 0 Z M 59.28 175.7 a 0.84 0.84 0 1 0 1.68 0 a 0.84 0.84 0 1 0 -1.68 0 Z M 339.23 140.51 a 0.97 0.97 0 1 0 1.94 0 a 0.97 0.97 0 1 0 -1.94 0 Z M 101.25 418.87 a 0.77 0.77 0 1 0 1.53 0 a 0.77 0.77 0 1 0 -1.53 0 Z " android:fillColor="#AFC3D1" android:fillAlpha="0.4" />
+    <!-- Skyline hint along the bottom, under the member list. -->
+    <path android:pathData="M 0 800 L 0 729.5 H 31.12 L 31.12 720.43 H 55.31 L 55.31 720.02 H 97.4 L 97.4 740.01 H 127.19 L 127.19 740.15 H 152.39 L 152.39 727.71 H 176.93 L 176.93 724.61 H 208.97 L 208.97 736.27 H 249.71 L 249.71 736.31 H 277.38 L 277.38 728.79 H 302.04 L 302.04 741.28 H 330.22 L 330.22 734.07 H 373.76 L 373.76 720.49 H 400 L 400 800 Z " android:fillColor="#10151B" />
+    <path android:pathData="M 69.49 726.02 h 2.4 v 3.4 h -2.4 Z M 79.01 778.02 h 2.4 v 3.4 h -2.4 Z M 102.33 756.41 h 2.4 v 3.4 h -2.4 Z M 157.16 733.71 h 2.4 v 3.4 h -2.4 Z M 191.5 751.41 h 2.4 v 3.4 h -2.4 Z M 344.15 740.07 h 2.4 v 3.4 h -2.4 Z M 335.59 760.87 h 2.4 v 3.4 h -2.4 Z M 335.55 781.67 h 2.4 v 3.4 h -2.4 Z " android:fillColor="#D9A85E" android:fillAlpha="0.7" />
+    <path android:pathData="M 5.11 735.5 h 2.4 v 3.4 h -2.4 Z M 132.14 777.35 h 2.4 v 3.4 h -2.4 Z M 306.67 747.28 h 2.4 v 3.4 h -2.4 Z M 307.34 768.08 h 2.4 v 3.4 h -2.4 Z M 335.04 740.07 h 2.4 v 3.4 h -2.4 Z M 354.15 740.07 h 2.4 v 3.4 h -2.4 Z " android:fillColor="#8FB3CC" android:fillAlpha="0.45" />
+</vector>

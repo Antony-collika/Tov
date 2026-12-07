@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
@@ -28,6 +28,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,6 +49,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.byokchat.ui.theme.tovExtraColors
 import java.io.File
 
 /**
@@ -69,12 +71,32 @@ internal fun InputBar(
     modelMissing: Boolean,
     onPickModel: () -> Unit,
     inputFocus: FocusRequester,
+    // Renamed 03/12/2026 (was isOcean): Ocean and Forest both draw art
+    // behind the chat, so the bar must be transparent for both.
+    hasArtBackground: Boolean = false,
 ) {
     var attachMenu by remember { mutableStateOf(false) }
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
-    Surface(tonalElevation = 3.dp) {
+    // Ocean (spec §4, D16): the outer bar is transparent, so the waves
+    // background shows around the input card — no straight cut line
+    // across the screen. The input card itself is a rounded card on the
+    // waves. Forest is the same (the hills show around the card).
+    // Light/Dark keep the solid bar as before.
+    Surface(
+        color = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
+        tonalElevation = if (hasArtBackground) 0.dp else 3.dp,
+    ) {
         // As a Scaffold bottomBar it must handle the navigation bar and the keyboard itself (order matters).
-        Column(Modifier.navigationBarsPadding().imePadding().padding(horizontal = 8.dp, vertical = 8.dp)) {
+        // Không chừa hở trên (Duy 03/12/2026, như app Claude): mép trên
+        // của thẻ nhập chạm thẳng vào vùng cuộn — chữ bị nuốt trực tiếp,
+        // không có khoảng hở khi cuộn.
+        // Đáy ô nhập (03/12/2026): thẻ phải nằm hẳn trên mép đáy. Đo trên
+        // máy: navigationBarsPadding() về đây gần như bằng 0 nên thẻ chỉ
+        // cách mép đúng 8dp đệm của chính nó, trông như bị mép nuốt mất.
+        // Giữ navigationBarsPadding() cho máy nào báo đệm thật, và nâng
+        // đệm đáy lên 16dp (cùng khoảng thở như màn Members) để thẻ luôn
+        // nằm rõ trên mép đáy, mọi theme, mọi máy.
+        Column(Modifier.navigationBarsPadding().imePadding().padding(start = 8.dp, end = 8.dp, bottom = 16.dp)) {
             if (images.isNotEmpty()) {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     images.forEachIndexed { idx, path ->
@@ -84,7 +106,7 @@ internal fun InputBar(
                                 model = File(path),
                                 contentDescription = "Image waiting to be sent",
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.align(Alignment.BottomStart).size(64.dp).clip(RoundedCornerShape(10.dp)).clickable { viewerIndex = idx },
+                                modifier = Modifier.align(Alignment.BottomStart).size(64.dp).clip(TovShapes.medium).clickable { viewerIndex = idx },
                             )
                             IconButton(
                                 onClick = { onRemoveImage(path) },
@@ -108,8 +130,8 @@ internal fun InputBar(
                 }
             }
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = TovShapes.sheet,
+                color = tovExtraColors().chatInputBackground,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column {
@@ -156,12 +178,31 @@ internal fun InputBar(
                                 modifier = Modifier.widthIn(max = 260.dp),
                             )
                         }
-                        if (generating) {
+                        // One button, toggling state: while generating with
+                        // nothing typed it is Stop; as soon as there is a
+                        // draft (or images) it becomes Send, and sending
+                        // while generating stops the old turn and sends the
+                        // new message in the same tap.
+                        if (generating && draft.isBlank() && images.isEmpty()) {
                             FilledIconButton(onClick = onStop) {
-                                Box(Modifier.size(14.dp).background(MaterialTheme.colorScheme.onPrimary, RoundedCornerShape(3.dp)))
+                                Box(Modifier.size(14.dp).background(MaterialTheme.colorScheme.onPrimary, TovShapes.extraSmall))
                             }
                         } else {
-                            FilledIconButton(onClick = onSend, enabled = draft.isNotBlank() || images.isNotEmpty()) {
+                            // Send button (Duy 02/12/2026, D19): round button,
+                            // arrow inside. Empty: light background (surface)
+                            // + dark arrow (onPrimaryContainer). Has text or
+                            // an image: coloured background (primary) + light
+                            // arrow (onPrimary). Never greyed out — the
+                            // button is always enabled and always shows one
+                            // of these two states; an empty tap is a no-op.
+                            val hasContent = draft.isNotBlank() || images.isNotEmpty()
+                            FilledIconButton(
+                                onClick = { if (hasContent) onSend() },
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = if (hasContent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                    contentColor = if (hasContent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+                                ),
+                            ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
                             }
                         }
@@ -170,5 +211,5 @@ internal fun InputBar(
             }
         }
     }
-    viewerIndex?.let { idx -> ImageViewerDialog(images, idx) { viewerIndex = null } }
+    viewerIndex?.let { idx -> ImageViewerDialog(images.map { File(it) }, idx) { viewerIndex = null } }
 }

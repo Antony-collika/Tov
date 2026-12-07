@@ -3,8 +3,10 @@ package com.example.byokchat.ui
 import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -19,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.example.byokchat.container
 import kotlinx.coroutines.launch
 
@@ -47,6 +50,12 @@ fun ChatHost(
     onPanel: () -> Unit,
     /** Opens the Messages screen (chat history) for this chat. */
     onOpenMessages: () -> Unit,
+    /** Opens the Members screen for this chat. */
+    onOpenMembers: () -> Unit,
+    /** Opens the Main↔sub conversation for a whole session (tapping a sub's avatar on the chat screen). */
+    onOpenSubConversation: (agentId: String) -> Unit,
+    /** Opens Main's inbox for a whole session (tapping Main's avatar on the chat screen). */
+    onOpenMainConversation: () -> Unit,
     onOpenStorage: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -82,7 +91,14 @@ fun ChatHost(
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet {
+            // The drawer is 90% of the screen width (the chat screen peeks out
+            // behind it). Its container follows the theme (surfaceContainerLow),
+            // so it stays readable in both Light and Dark.
+            ModalDrawerSheet(
+                modifier = Modifier.fillMaxWidth(0.9f),
+                drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                drawerTonalElevation = 0.dp,
+            ) {
                 ConversationDrawerContent(
                     isOpen = drawerOpen,
                     currentId = conversationId,
@@ -125,6 +141,9 @@ fun ChatHost(
                 onNewChat = onNewChat,
                 onOpenInspector = onInspector,
                 onOpenMessages = onOpenMessages,
+                onOpenMembers = onOpenMembers,
+                onOpenSubConversation = onOpenSubConversation,
+                onOpenMainConversation = onOpenMainConversation,
                 onOpenRequestLog = onRequestLog,
                 onOpenRequestPanel = onPanel,
                 onOpenStorage = onOpenStorage,

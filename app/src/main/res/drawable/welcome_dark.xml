@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="400dp"
+    android:height="800dp"
+    android:viewportWidth="400"
+    android:viewportHeight="800">
+
+    <!-- Dark Welcome background: one static night scene — night sky + starfield,
+         crescent moon + clouds + falling star (moved in from welcome_dark_top),
+         city glow and skyline at the bottom. Only the "Hi, Welcome" greeting
+         still lives in welcome_dark_top, so it can slide up with the keyboard. -->
+
+    <!-- Deep night gradient, anchored to the Dark page colour. -->
+    <path android:pathData="M0,0H400V800H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="400" android:endY="800">
+        <item android:offset="0" android:color="#0D1216" />
+        <item android:offset="0.5" android:color="#141A21" />
+        <item android:offset="1" android:color="#17191C" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <!-- Deep, mysterious sky: layered nebula washes. -->
+    <path android:pathData="M0,0H400V800H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="130" android:centerY="180" android:gradientRadius="190">
+        <item android:offset="0" android:color="#2E3F52" />
+        <item android:offset="1" android:color="#002E3F52" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M0,0H400V800H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="320" android:centerY="110" android:gradientRadius="160">
+        <item android:offset="0" android:color="#26303C" />
+        <item android:offset="1" android:color="#0026303C" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M0,0H400V800H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="60" android:centerY="330" android:gradientRadius="150">
+        <item android:offset="0" android:color="#1E3A42" />
+        <item android:offset="1" android:color="#001E3A42" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <!-- Scattered stars, three depths. -->
+    <path android:pathData="M 50.86 269.17 a 1.36 1.36 0 1 0 2.71 0 a 1.36 1.36 0 1 0 -2.71 0 Z M 338.47 83.62 a 1.21 1.21 0 1 0 2.42 0 a 1.21 1.21 0 1 0 -2.42 0 Z M 237.71 294.24 a 1.49 1.49 0 1 0 2.98 0 a 1.49 1.49 0 1 0 -2.98 0 Z M 217.07 374.97 a 1.48 1.48 0 1 0 2.97 0 a 1.48 1.48 0 1 0 -2.97 0 Z M 296.18 308.15 a 1.22 1.22 0 1 0 2.44 0 a 1.22 1.22 0 1 0 -2.44 0 Z M 242.8 87.38 a 1.51 1.51 0 1 0 3.02 0 a 1.51 1.51 0 1 0 -3.02 0 Z M 270.64 351.24 a 1.21 1.21 0 1 0 2.41 0 a 1.21 1.21 0 1 0 -2.41 0 Z M 102.02 490.68 a 1.56 1.56 0 1 0 3.13 0 a 1.56 1.56 0 1 0 -3.13 0 Z M 317.04 499.84 a 1.36 1.36 0 1 0 2.71 0 a 1.36 1.36 0 1 0 -2.71 0 Z M 34.23 193.94 a 1.38 1.38 0 1 0 2.76 0 a 1.38 1.38 0 1 0 -2.76 0 Z M 117.81 248.26 a 1.54 1.54 0 1 0 3.08 0 a 1.54 1.54 0 1 0 -3.08 0 Z M 278.03 303.92 a 1.11 1.11 0 1 0 2.22 0 a 1.11 1.11 0 1 0 -2.22 0 Z " android:fillColor="#D9E2EA" android:fillAlpha="0.92" />
+    <path android:pathData="M 280.87 208.14 a 0.95 0.95 0 1 0 1.9 0 a 0.95 0.95 0 1 0 -1.9 0 Z M 159.75 317 a 0.97 0.97 0 1 0 1.95 0 a 0.97 0.97 0 1 0 -1.95 0 Z M 50.12 278.12 a 1.06 1.06 0 1 0 2.13 0 a 1.06 1.06 0 1 0 -2.13 0 Z M 237.74 270.61 a 1.12 1.12 0 1 0 2.24 0 a 1.12 1.12 0 1 0 -2.24 0 Z M 105.23 235.78 a 1.12 1.12 0 1 0 2.25 0 a 1.12 1.12 0 1 0 -2.25 0 Z M 191.12 283.81 a 0.81 0.81 0 1 0 1.62 0 a 0.81 0.81 0 1 0 -1.62 0 Z M 92.3 93.21 a 0.82 0.82 0 1 0 1.63 0 a 0.82 0.82 0 1 0 -1.63 0 Z M 278.57 464.54 a 0.84 0.84 0 1 0 1.67 0 a 0.84 0.84 0 1 0 -1.67 0 Z M 246.49 260.32 a 0.97 0.97 0 1 0 1.94 0 a 0.97 0.97 0 1 0 -1.94 0 Z M 93.8 464.1 a 1.02 1.02 0 1 0 2.04 0 a 1.02 1.02 0 1 0 -2.04 0 Z M 182.11 260.01 a 1.13 1.13 0 1 0 2.25 0 a 1.13 1.13 0 1 0 -2.25 0 Z M 388.05 297.36 a 1 1 0 1 0 1.99 0 a 1 1 0 1 0 -1.99 0 Z M 264.78 180.74 a 1.08 1.08 0 1 0 2.16 0 a 1.08 1.08 0 1 0 -2.16 0 Z M 199.63 264.66 a 1.11 1.11 0 1 0 2.22 0 a 1.11 1.11 0 1 0 -2.22 0 Z M 173.14 174.24 a 0.89 0.89 0 1 0 1.79 0 a 0.89 0.89 0 1 0 -1.79 0 Z M 17.84 351.26 a 1.01 1.01 0 1 0 2.02 0 a 1.01 1.01 0 1 0 -2.02 0 Z " android:fillColor="#AFC3D1" android:fillAlpha="0.55" />
+    <path android:pathData="M 183.1 291.44 a 0.7 0.7 0 1 0 1.39 0 a 0.7 0.7 0 1 0 -1.39 0 Z M 362.85 160.06 a 0.7 0.7 0 1 0 1.39 0 a 0.7 0.7 0 1 0 -1.39 0 Z M 318.67 308.92 a 0.82 0.82 0 1 0 1.64 0 a 0.82 0.82 0 1 0 -1.64 0 Z M 327.76 188.33 a 0.83 0.83 0 1 0 1.65 0 a 0.83 0.83 0 1 0 -1.65 0 Z M 43.38 374.67 a 0.79 0.79 0 1 0 1.57 0 a 0.79 0.79 0 1 0 -1.57 0 Z M 205.05 256.46 a 0.84 0.84 0 1 0 1.68 0 a 0.84 0.84 0 1 0 -1.68 0 Z M 380.61 451.22 a 0.69 0.69 0 1 0 1.39 0 a 0.69 0.69 0 1 0 -1.39 0 Z M 30.25 163.23 a 0.7 0.7 0 1 0 1.4 0 a 0.7 0.7 0 1 0 -1.4 0 Z M 42.83 403.78 a 0.67 0.67 0 1 0 1.35 0 a 0.67 0.67 0 1 0 -1.35 0 Z M 179.82 37.02 a 0.55 0.55 0 1 0 1.1 0 a 0.55 0.55 0 1 0 -1.1 0 Z M 230.71 496.09 a 0.57 0.57 0 1 0 1.15 0 a 0.57 0.57 0 1 0 -1.15 0 Z M 313.25 153.92 a 0.74 0.74 0 1 0 1.47 0 a 0.74 0.74 0 1 0 -1.47 0 Z M 296.97 508.18 a 0.75 0.75 0 1 0 1.5 0 a 0.75 0.75 0 1 0 -1.5 0 Z M 251.89 107.38 a 0.64 0.64 0 1 0 1.29 0 a 0.64 0.64 0 1 0 -1.29 0 Z M 373.81 275.99 a 0.77 0.77 0 1 0 1.53 0 a 0.77 0.77 0 1 0 -1.53 0 Z M 57.6 141.46 a 0.73 0.73 0 1 0 1.45 0 a 0.73 0.73 0 1 0 -1.45 0 Z M 377.11 468 a 0.7 0.7 0 1 0 1.4 0 a 0.7 0.7 0 1 0 -1.4 0 Z M 37.93 364.28 a 0.83 0.83 0 1 0 1.66 0 a 0.83 0.83 0 1 0 -1.66 0 Z M 309.33 487.51 a 0.64 0.64 0 1 0 1.28 0 a 0.64 0.64 0 1 0 -1.28 0 Z M 207.22 128.35 a 0.55 0.55 0 1 0 1.11 0 a 0.55 0.55 0 1 0 -1.11 0 Z M 46.61 473.89 a 0.57 0.57 0 1 0 1.13 0 a 0.57 0.57 0 1 0 -1.13 0 Z M 139.86 206.7 a 0.78 0.78 0 1 0 1.56 0 a 0.78 0.78 0 1 0 -1.56 0 Z M 15.36 285.19 a 0.65 0.65 0 1 0 1.3 0 a 0.65 0.65 0 1 0 -1.3 0 Z M 123.24 193.02 a 0.59 0.59 0 1 0 1.17 0 a 0.59 0.59 0 1 0 -1.17 0 Z " android:fillColor="#8FA6B8" android:fillAlpha="0.32" />
+    <!-- Mid-sky stars between the greeting and the skyline. -->
+    <path android:pathData="M 373.09 497.73 a 1.04 1.04 0 1 0 2.08 0 a 1.04 1.04 0 1 0 -2.08 0 Z M 64.78 493.21 a 0.93 0.93 0 1 0 1.86 0 a 0.93 0.93 0 1 0 -1.86 0 Z M 135.53 500.05 a 1 1 0 1 0 2.01 0 a 1 1 0 1 0 -2.01 0 Z M 32.11 482.73 a 0.86 0.86 0 1 0 1.72 0 a 0.86 0.86 0 1 0 -1.72 0 Z M 362.56 451.94 a 0.96 0.96 0 1 0 1.93 0 a 0.96 0.96 0 1 0 -1.93 0 Z M 330.5 487.31 a 1.03 1.03 0 1 0 2.05 0 a 1.03 1.03 0 1 0 -2.05 0 Z M 78.09 509.85 a 1.06 1.06 0 1 0 2.13 0 a 1.06 1.06 0 1 0 -2.13 0 Z " android:fillColor="#AFC3D1" android:fillAlpha="0.45" />
+    <!-- A last faint nebula breath above the city. -->
+    <path android:pathData="M0,0H400V800H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="90" android:centerY="505" android:gradientRadius="130">
+        <item android:offset="0" android:color="#1B2A38" />
+        <item android:offset="1" android:color="#001B2A38" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <!-- A few brighter sparkles. -->
+    <path android:pathData="M 64 91.8 L 64.92 95.08 L 68.2 96 L 64.92 96.92 L 64 100.2 L 63.08 96.92 L 59.8 96 L 63.08 95.08 ZM 352 172.6 L 352.75 175.25 L 355.4 176 L 352.75 176.75 L 352 179.4 L 351.25 176.75 L 348.6 176 L 351.25 175.25 ZM 96 293 L 96.66 295.34 L 99 296 L 96.66 296.66 L 96 299 L 95.34 296.66 L 93 296 L 95.34 295.34 ZM 316 316.2 L 316.84 319.16 L 319.8 320 L 316.84 320.84 L 316 323.8 L 315.16 320.84 L 312.2 320 L 315.16 319.16 Z" android:fillColor="#E8EFF4" android:fillAlpha="0.95" />
+    <!-- Moon + stars + clouds, moved in from welcome_dark_top (Duy 05/12/2026):
+         the night scene is one static background now; the top art keeps only
+         the greeting text, which still slides up. Far-city silhouette removed. -->
+    <path android:pathData="M 159 228 a 46 46 0 1 0 92 0 a 46 46 0 1 0 -92 0">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="205" android:centerY="228" android:gradientRadius="46">
+        <item android:offset="0" android:color="#468FB3CC" />
+        <item android:offset="1" android:color="#008FB3CC" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M 175 228 a 30 30 0 1 0 60 0 a 30 30 0 1 0 -60 0">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="205" android:centerY="228" android:gradientRadius="30">
+        <item android:offset="0" android:color="#5C8FB3CC" />
+        <item android:offset="1" android:color="#008FB3CC" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M 185 228 a 20 20 0 1 0 40 0 a 20 20 0 1 0 -40 0 Z M 191.4 225.1 a 16.5 16.5 0 1 0 33 0 a 16.5 16.5 0 1 0 -33 0 Z " android:fillColor="#E6ECF1" android:fillType="evenOdd" />
+    <path android:pathData="M 312 210 C 330 224 350 238 368 252 L 366 254 C 348 240 328 226 310 212 Z ">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="312" android:startY="210" android:endX="368" android:endY="252">
+        <item android:offset="0" android:color="#E8EFF4" />
+        <item android:offset="1" android:color="#00E8EFF4" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M 19 268 Q 78 258 137 268 Q 78 273.5 19 268 Z" android:fillColor="#1D2731" android:fillAlpha="0.9" />
+    <path android:pathData="M 73 254 Q 108 247 143 254 Q 108 257.85 73 254 Z" android:fillColor="#223040" android:fillAlpha="0.6" />
+    <path android:pathData="M 276 286 Q 330 277 384 286 Q 330 290.95 276 286 Z" android:fillColor="#1D2731" android:fillAlpha="0.9" />
+    <path android:pathData="M 270 272 Q 300 266 330 272 Q 300 275.3 270 272 Z" android:fillColor="#223040" android:fillAlpha="0.55" />
+    <path android:pathData="M 102 204 Q 146 198 190 204 Q 146 207.3 102 204 Z" android:fillColor="#1A232C" android:fillAlpha="0.8" />
+    <path android:pathData="M 315.26 235.76 a 0.8 0.8 0 1 0 1.59 0 a 0.8 0.8 0 1 0 -1.59 0 Z M 324.26 210.04 a 0.89 0.89 0 1 0 1.78 0 a 0.89 0.89 0 1 0 -1.78 0 Z M 221.7 270.58 a 0.76 0.76 0 1 0 1.52 0 a 0.76 0.76 0 1 0 -1.52 0 Z M 249.65 257.08 a 1.04 1.04 0 1 0 2.08 0 a 1.04 1.04 0 1 0 -2.08 0 Z M 16.23 312.78 a 0.77 0.77 0 1 0 1.54 0 a 0.77 0.77 0 1 0 -1.54 0 Z M 320.55 257.89 a 1.03 1.03 0 1 0 2.07 0 a 1.03 1.03 0 1 0 -2.07 0 Z M 76.22 235.22 a 0.73 0.73 0 1 0 1.47 0 a 0.73 0.73 0 1 0 -1.47 0 Z M 307.36 261.14 a 0.78 0.78 0 1 0 1.56 0 a 0.78 0.78 0 1 0 -1.56 0 Z M 79.59 205.88 a 0.78 0.78 0 1 0 1.56 0 a 0.78 0.78 0 1 0 -1.56 0 Z " android:fillColor="#D9E2EA" android:fillAlpha="0.8" />
+    <path android:pathData="M 172 198.4 L 172.79 201.21 L 175.6 202 L 172.79 202.79 L 172 205.6 L 171.21 202.79 L 168.4 202 L 171.21 201.21 ZM 243 191 L 243.66 193.34 L 246 194 L 243.66 194.66 L 243 197 L 242.34 194.66 L 240 194 L 242.34 193.34 ZM 252 256.8 L 252.7 259.3 L 255.2 260 L 252.7 260.7 L 252 263.2 L 251.3 260.7 L 248.8 260 L 251.3 259.3 Z" android:fillColor="#E8EFF4" android:fillAlpha="0.95" />
+    <!-- City light pollution glowing just above the skyline. -->
+    <path android:pathData="M0,540H400V690H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="0" android:startY="540" android:endX="0" android:endY="690">
+        <item android:offset="0" android:color="#008FB3CC" />
+        <item android:offset="0.6" android:color="#218FB3CC" />
+        <item android:offset="1" android:color="#008FB3CC" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M0,560H400V700H0Z">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="radial" android:centerX="210" android:centerY="630" android:gradientRadius="150">
+        <item android:offset="0" android:color="#19D9A85E" />
+        <item android:offset="1" android:color="#00D9A85E" />
+      </gradient>
+    </aapt:attr>
+    </path>
+    <path android:pathData="M 0 800 L 0 693.26 H 22.27 L 22.27 658.97 H 52.91 L 52.91 693.25 H 77.96 L 77.96 654.54 H 105.06 L 105.06 655.56 H 130.31 L 130.31 691.81 H 166.87 L 166.87 673.13 H 200.66 L 200.66 640.22 H 231.73 L 231.73 698.78 H 255.78 L 255.78 675.82 H 298.46 L 298.46 680.18 H 324.83 L 324.83 642.69 H 354.85 L 354.85 686.98 H 381.48 L 381.48 667.16 H 400 L 400 800 Z " android:fillColor="#141A21" />
+    <path android:pathData="M 0 800 L 0 666.11 H 27.86 L 27.86 621.49 H 61.13 L 61.13 633.18 H 99.04 L 99.04 646.92 H 127.45 L 127.45 646.02 H 173.68 L 173.68 622.68 H 222.36 L 222.36 679.95 H 257.26 L 257.26 671.78 H 301.38 L 301.38 632.51 H 327.61 L 327.61 625.62 H 373.84 L 373.84 666.89 H 400 L 400 800 Z " android:fillColor="#10151B" />
+    <path android:pathData="M 0 800 L 0 602.58 H 45.97 L 45.97 629.2 H 98.85 L 98.85 583.19 H 147.1 L 147.1 636.01 H 202.54 L 202.54 603.72 H 250.79 L 250.79 577.54 H 294.89 L 294.89 616.61 H 339.68 L 339.68 602.33 H 396.1 L 396.1 626.81 H 400 L 400 800 Z " android:fillColor="#0B0F14" />
+    <!-- Tiny lit windows — warm and cool specks. -->
+    <path android:pathData="M 34.71 697.77 h 1.6 v 2.2 h -1.6 Z M 64.57 707.45 h 1.6 v 2.2 h -1.6 Z M 142.72 714.21 h 1.6 v 2.2 h -1.6 Z M 142.79 747.01 h 1.6 v 2.2 h -1.6 Z M 185.92 703.73 h 1.6 v 2.2 h -1.6 Z M 172.29 720.13 h 1.6 v 2.2 h -1.6 Z M 205.84 711.82 h 1.6 v 2.2 h -1.6 Z M 205.3 736.42 h 1.6 v 2.2 h -1.6 Z M 260.81 714.62 h 1.6 v 2.2 h -1.6 Z M 275.35 714.62 h 1.6 v 2.2 h -1.6 Z M 274.98 731.02 h 1.6 v 2.2 h -1.6 Z M 282.67 739.22 h 1.6 v 2.2 h -1.6 Z M 274.99 763.82 h 1.6 v 2.2 h -1.6 Z M 267.82 780.22 h 1.6 v 2.2 h -1.6 Z M 310.47 768.18 h 1.6 v 2.2 h -1.6 Z M 303.39 784.58 h 1.6 v 2.2 h -1.6 Z M 329.79 714.29 h 1.6 v 2.2 h -1.6 Z M 336.5 755.29 h 1.6 v 2.2 h -1.6 Z M 329.66 779.89 h 1.6 v 2.2 h -1.6 Z M 367.04 701.18 h 1.6 v 2.2 h -1.6 Z M 385.9 722.36 h 1.6 v 2.2 h -1.6 Z " android:fillColor="#8FB3CC" android:fillAlpha="0.38" />
+    <path android:pathData="M 34.15 746.97 h 1.6 v 2.2 h -1.6 Z M 57.36 748.45 h 1.6 v 2.2 h -1.6 Z M 89.68 750.74 h 1.6 v 2.2 h -1.6 Z M 82.65 758.94 h 1.6 v 2.2 h -1.6 Z M 110.17 686.16 h 1.6 v 2.2 h -1.6 Z M 117.18 710.76 h 1.6 v 2.2 h -1.6 Z M 135.3 706.01 h 1.6 v 2.2 h -1.6 Z M 149.9 706.01 h 1.6 v 2.2 h -1.6 Z M 149.83 747.01 h 1.6 v 2.2 h -1.6 Z M 172.28 695.53 h 1.6 v 2.2 h -1.6 Z M 213.17 687.22 h 1.6 v 2.2 h -1.6 Z M 205.74 752.82 h 1.6 v 2.2 h -1.6 Z M 213.23 777.42 h 1.6 v 2.2 h -1.6 Z M 237.27 737.58 h 1.6 v 2.2 h -1.6 Z M 236.88 770.38 h 1.6 v 2.2 h -1.6 Z M 237.24 778.58 h 1.6 v 2.2 h -1.6 Z M 329.62 706.09 h 1.6 v 2.2 h -1.6 Z M 367.21 725.78 h 1.6 v 2.2 h -1.6 Z M 387.02 730.56 h 1.6 v 2.2 h -1.6 Z " android:fillColor="#8FB3CC" android:fillAlpha="0.38" />
+    <!-- Tiny lit windows — warm and cool specks. -->
+    <path android:pathData="M 4.73 683.21 h 3.2 v 4.6 h -3.2 Z M 4.91 727.61 h 3.2 v 4.6 h -3.2 Z M 5.01 738.71 h 3.2 v 4.6 h -3.2 Z M 5.18 749.81 h 3.2 v 4.6 h -3.2 Z M 33.41 638.59 h 3.2 v 4.6 h -3.2 Z M 32.53 716.29 h 3.2 v 4.6 h -3.2 Z M 42.24 716.29 h 3.2 v 4.6 h -3.2 Z M 42.83 760.69 h 3.2 v 4.6 h -3.2 Z M 65.91 661.38 h 3.2 v 4.6 h -3.2 Z M 66.73 739.08 h 3.2 v 4.6 h -3.2 Z M 75.29 739.08 h 3.2 v 4.6 h -3.2 Z M 103.96 686.22 h 3.2 v 4.6 h -3.2 Z M 132.76 652.02 h 3.2 v 4.6 h -3.2 Z M 132.24 663.12 h 3.2 v 4.6 h -3.2 Z M 132.43 685.32 h 3.2 v 4.6 h -3.2 Z M 132.42 696.42 h 3.2 v 4.6 h -3.2 Z M 132.12 729.72 h 3.2 v 4.6 h -3.2 Z M 142.31 740.82 h 3.2 v 4.6 h -3.2 Z M 141.67 774.12 h 3.2 v 4.6 h -3.2 Z M 188.27 639.78 h 3.2 v 4.6 h -3.2 Z M 188.32 650.88 h 3.2 v 4.6 h -3.2 Z M 178.67 695.28 h 3.2 v 4.6 h -3.2 Z M 178.78 750.78 h 3.2 v 4.6 h -3.2 Z M 198.64 750.78 h 3.2 v 4.6 h -3.2 Z M 198.55 761.88 h 3.2 v 4.6 h -3.2 Z M 227.61 685.95 h 3.2 v 4.6 h -3.2 Z M 227.01 730.35 h 3.2 v 4.6 h -3.2 Z M 237.44 774.75 h 3.2 v 4.6 h -3.2 Z M 281.2 677.78 h 3.2 v 4.6 h -3.2 Z M 272.12 699.98 h 3.2 v 4.6 h -3.2 Z M 281.57 711.08 h 3.2 v 4.6 h -3.2 Z M 271.51 755.48 h 3.2 v 4.6 h -3.2 Z M 261.96 777.68 h 3.2 v 4.6 h -3.2 Z M 306.67 705.11 h 3.2 v 4.6 h -3.2 Z M 332.24 653.82 h 3.2 v 4.6 h -3.2 Z M 333.18 687.12 h 3.2 v 4.6 h -3.2 Z M 352.52 720.42 h 3.2 v 4.6 h -3.2 Z M 342.51 742.62 h 3.2 v 4.6 h -3.2 Z M 378.58 717.29 h 3.2 v 4.6 h -3.2 Z " android:fillColor="#D9A85E" android:fillAlpha="0.8" />
+    <path android:pathData="M 33.23 627.49 h 3.2 v 4.6 h -3.2 Z M 42.07 638.59 h 3.2 v 4.6 h -3.2 Z M 32.58 749.59 h 3.2 v 4.6 h -3.2 Z M 76.36 661.38 h 3.2 v 4.6 h -3.2 Z M 75.69 761.28 h 3.2 v 4.6 h -3.2 Z M 76.1 783.48 h 3.2 v 4.6 h -3.2 Z M 104.54 741.72 h 3.2 v 4.6 h -3.2 Z M 152.3 674.22 h 3.2 v 4.6 h -3.2 Z M 142.2 707.52 h 3.2 v 4.6 h -3.2 Z M 151.62 707.52 h 3.2 v 4.6 h -3.2 Z M 141.83 751.92 h 3.2 v 4.6 h -3.2 Z M 151.41 751.92 h 3.2 v 4.6 h -3.2 Z M 198.68 673.08 h 3.2 v 4.6 h -3.2 Z M 197.94 695.28 h 3.2 v 4.6 h -3.2 Z M 197.84 728.58 h 3.2 v 4.6 h -3.2 Z M 178.8 761.88 h 3.2 v 4.6 h -3.2 Z M 227.31 719.25 h 3.2 v 4.6 h -3.2 Z M 237.46 752.55 h 3.2 v 4.6 h -3.2 Z M 262.58 722.18 h 3.2 v 4.6 h -3.2 Z M 281.15 733.28 h 3.2 v 4.6 h -3.2 Z M 306.9 660.71 h 3.2 v 4.6 h -3.2 Z M 306.83 782.81 h 3.2 v 4.6 h -3.2 Z M 332.53 698.22 h 3.2 v 4.6 h -3.2 Z M 342.22 775.92 h 3.2 v 4.6 h -3.2 Z M 378.81 772.79 h 3.2 v 4.6 h -3.2 Z " android:fillColor="#8FB3CC" android:fillAlpha="0.62" />
+    <!-- Tiny lit windows — warm and cool specks. -->
+    <path android:pathData="M 5.24 608.58 h 3.4 v 5 h -3.4 Z M 4.92 632.58 h 3.4 v 5 h -3.4 Z M 15.41 656.58 h 3.4 v 5 h -3.4 Z M 5.47 692.58 h 3.4 v 5 h -3.4 Z M 15.51 728.58 h 3.4 v 5 h -3.4 Z M 25.35 752.58 h 3.4 v 5 h -3.4 Z M 61.74 635.2 h 3.4 v 5 h -3.4 Z M 71.39 719.2 h 3.4 v 5 h -3.4 Z M 61.32 731.2 h 3.4 v 5 h -3.4 Z M 71.92 755.2 h 3.4 v 5 h -3.4 Z M 50.82 767.2 h 3.4 v 5 h -3.4 Z M 113.7 589.19 h 3.4 v 5 h -3.4 Z M 104.02 601.19 h 3.4 v 5 h -3.4 Z M 124.85 613.19 h 3.4 v 5 h -3.4 Z M 124.63 697.19 h 3.4 v 5 h -3.4 Z M 103.66 709.19 h 3.4 v 5 h -3.4 Z M 103.8 745.19 h 3.4 v 5 h -3.4 Z M 124.76 745.19 h 3.4 v 5 h -3.4 Z M 183.7 654.01 h 3.4 v 5 h -3.4 Z M 152.31 690.01 h 3.4 v 5 h -3.4 Z M 173.1 690.01 h 3.4 v 5 h -3.4 Z M 162.29 714.01 h 3.4 v 5 h -3.4 Z M 152.25 726.01 h 3.4 v 5 h -3.4 Z M 183.46 726.01 h 3.4 v 5 h -3.4 Z M 183.63 738.01 h 3.4 v 5 h -3.4 Z M 151.86 750.01 h 3.4 v 5 h -3.4 Z M 207.92 633.72 h 3.4 v 5 h -3.4 Z M 228.28 633.72 h 3.4 v 5 h -3.4 Z M 207.7 645.72 h 3.4 v 5 h -3.4 Z M 218.26 657.72 h 3.4 v 5 h -3.4 Z M 207.05 669.72 h 3.4 v 5 h -3.4 Z M 227.88 669.72 h 3.4 v 5 h -3.4 Z M 228.26 705.72 h 3.4 v 5 h -3.4 Z M 218.08 717.72 h 3.4 v 5 h -3.4 Z M 208.08 729.72 h 3.4 v 5 h -3.4 Z M 207.72 741.72 h 3.4 v 5 h -3.4 Z M 217.72 741.72 h 3.4 v 5 h -3.4 Z M 265.74 583.54 h 3.4 v 5 h -3.4 Z M 255.32 595.54 h 3.4 v 5 h -3.4 Z M 255.94 619.54 h 3.4 v 5 h -3.4 Z M 276.91 655.54 h 3.4 v 5 h -3.4 Z M 266.45 703.54 h 3.4 v 5 h -3.4 Z M 276.78 715.54 h 3.4 v 5 h -3.4 Z M 265.8 727.54 h 3.4 v 5 h -3.4 Z M 255.39 739.54 h 3.4 v 5 h -3.4 Z M 321.07 622.61 h 3.4 v 5 h -3.4 Z M 299.87 658.61 h 3.4 v 5 h -3.4 Z M 310.07 766.61 h 3.4 v 5 h -3.4 Z M 321.28 778.61 h 3.4 v 5 h -3.4 Z M 344.78 608.33 h 3.4 v 5 h -3.4 Z M 344.24 620.33 h 3.4 v 5 h -3.4 Z M 364.99 692.33 h 3.4 v 5 h -3.4 Z M 365.17 716.33 h 3.4 v 5 h -3.4 Z M 365.53 728.33 h 3.4 v 5 h -3.4 Z M 376.36 752.33 h 3.4 v 5 h -3.4 Z M 401.14 680.81 h 3.4 v 5 h -3.4 Z " android:fillColor="#D9A85E" android:fillAlpha="0.85" />
+    <path android:pathData="M 26.22 644.58 h 3.4 v 5 h -3.4 Z M 14.87 680.58 h 3.4 v 5 h -3.4 Z M 15.83 692.58 h 3.4 v 5 h -3.4 Z M 15.55 704.58 h 3.4 v 5 h -3.4 Z M 5.42 728.58 h 3.4 v 5 h -3.4 Z M 25.93 728.58 h 3.4 v 5 h -3.4 Z M 15.39 740.58 h 3.4 v 5 h -3.4 Z M 15.96 752.58 h 3.4 v 5 h -3.4 Z M 50.37 647.2 h 3.4 v 5 h -3.4 Z M 72.05 647.2 h 3.4 v 5 h -3.4 Z M 71.42 683.2 h 3.4 v 5 h -3.4 Z M 71.87 695.2 h 3.4 v 5 h -3.4 Z M 60.98 707.2 h 3.4 v 5 h -3.4 Z M 71.82 731.2 h 3.4 v 5 h -3.4 Z M 50.53 755.2 h 3.4 v 5 h -3.4 Z M 60.78 755.2 h 3.4 v 5 h -3.4 Z M 60.93 767.2 h 3.4 v 5 h -3.4 Z M 124.31 601.19 h 3.4 v 5 h -3.4 Z M 114.76 661.19 h 3.4 v 5 h -3.4 Z M 113.78 673.19 h 3.4 v 5 h -3.4 Z M 125.23 685.19 h 3.4 v 5 h -3.4 Z M 113.81 709.19 h 3.4 v 5 h -3.4 Z M 103.46 757.19 h 3.4 v 5 h -3.4 Z M 124.26 757.19 h 3.4 v 5 h -3.4 Z M 183.3 642.01 h 3.4 v 5 h -3.4 Z M 151.8 654.01 h 3.4 v 5 h -3.4 Z M 162.08 666.01 h 3.4 v 5 h -3.4 Z M 162.23 762.01 h 3.4 v 5 h -3.4 Z M 217.87 621.72 h 3.4 v 5 h -3.4 Z M 218.04 633.72 h 3.4 v 5 h -3.4 Z M 218.13 681.72 h 3.4 v 5 h -3.4 Z M 276.8 607.54 h 3.4 v 5 h -3.4 Z M 276.95 619.54 h 3.4 v 5 h -3.4 Z M 266.59 643.54 h 3.4 v 5 h -3.4 Z M 255.61 667.54 h 3.4 v 5 h -3.4 Z M 255.95 691.54 h 3.4 v 5 h -3.4 Z M 256.38 703.54 h 3.4 v 5 h -3.4 Z M 310.8 646.61 h 3.4 v 5 h -3.4 Z M 310.16 658.61 h 3.4 v 5 h -3.4 Z M 300.27 706.61 h 3.4 v 5 h -3.4 Z M 310.2 742.61 h 3.4 v 5 h -3.4 Z M 375.85 608.33 h 3.4 v 5 h -3.4 Z M 365.84 632.33 h 3.4 v 5 h -3.4 Z M 355.49 692.33 h 3.4 v 5 h -3.4 Z M 354.9 716.33 h 3.4 v 5 h -3.4 Z M 401.18 716.81 h 3.4 v 5 h -3.4 Z M 401.18 740.81 h 3.4 v 5 h -3.4 Z " android:fillColor="#8FB3CC" android:fillAlpha="0.65" />
+    <path android:pathData="M 114.33 569.4 h 1.3 v 13.78 h -1.3 Z " android:fillColor="#0A0E13" />
+    <!-- Antenna beacon. -->
+    <path android:pathData="M 113.88 567.2 a 1.1 1.1 0 1 0 2.2 0 a 1.1 1.1 0 1 0 -2.2 0 Z " android:fillColor="#D9A85E" android:fillAlpha="0.9" />
+    <path android:pathData="M 114.33 569.4 h 1.3 v 13.78 h -1.3 Z " android:fillColor="#0A0E13" />
+    <!-- Antenna beacon. -->
+    <path android:pathData="M 113.88 567.2 a 1.1 1.1 0 1 0 2.2 0 a 1.1 1.1 0 1 0 -2.2 0 Z " android:fillColor="#D9A85E" android:fillAlpha="0.9" />
+</vector>

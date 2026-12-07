@@ -83,6 +83,13 @@ data class AiRequest(
      */
     val sessionId: String? = null,
     val turnNo: Int? = null,
+    /**
+     * Loại request, chỉ để ghi log cho phân biệt (29/11/2026): "naming"
+     * = request phụ đặt tên + icon, null = lượt trả lời chính / sub như
+     * thường. Provider truyền sang `RequestLog.beginRequest` để thẻ log
+     * hiện "Naming" thay vì chìm trong 2 thẻ "Turn 1" giống hệt nhau.
+     */
+    val logKind: String? = null,
 )
 
 sealed interface AiEvent {

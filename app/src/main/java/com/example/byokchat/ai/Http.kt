@@ -1,5 +1,7 @@
 package com.example.byokchat.ai
 
+import com.example.byokchat.data.ProviderConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -18,6 +20,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -82,17 +85,65 @@ fun OkHttpClient.sseFlow(
         if (currentCoroutineContext().isActive) {
             throw AiException(networkErrorMessage(e.message ?: e.javaClass.simpleName))
         } else {
-            throw e
+            // The read failed because the coroutine was cancelled (Stop
+            // press: OkHttp cancels the call, the read throws a raw
+            // IOException). Surface it as a cancellation, never as a
+            // network error, so a Stop is seen as a stop, not a failure —
+            // the sub run is recorded INTERRUPTED and Main is told
+            // "Interrupted by the user." (17/11/2026).
+            throw CancellationException("Cancelled")
         }
     } finally {
         handle?.dispose()
     }
 }.flowOn(Dispatchers.IO)
 
+/**
+ * Execute an OkHttp call so that cancelling the coroutine also cancels the
+ * call — the same pattern sseFlow uses for the chat stream. The response is
+ * consumed inside [block], so a cancelled read is cut short too. An
+ * IOException caused by cancellation surfaces as CancellationException,
+ * never as a network error, so a Stop press is seen as a stop, not a failure.
+ */
+suspend fun <T> OkHttpClient.executeCancellable(request: Request, block: suspend (Response) -> T): T =
+    withContext(Dispatchers.IO) {
+        val call = newCall(request)
+        val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+        try {
+            val resp = call.execute()
+            try {
+                block(resp)
+            } finally {
+                resp.close()
+            }
+        } catch (e: IOException) {
+            if (!currentCoroutineContext().isActive) throw CancellationException("Cancelled")
+            throw e
+        } finally {
+            handle?.dispose()
+        }
+    }
+
+/** Gắn các header HTTP tùy chỉnh của provider lên request. Gọi TRƯỚC
+ * withAuth() để header xác thực không bao giờ bị custom header đè.
+ * Hàng trùng tên: hàng sau thắng (OkHttp header() thay thế header cũ
+ * cùng tên). Hàng có tên không phải token HTTP hợp lệ (vd có khoảng
+ * trắng) thì bỏ qua để một hàng lỗi không làm hỏng cả request. */
+fun Request.Builder.withCustomHeaders(cfg: ProviderConfig): Request.Builder {
+    cfg.customHeaders.forEach { h ->
+        val name = h.name.trim()
+        if (name.isNotBlank() && TOKEN_REGEX.matches(name)) header(name, h.value.trim())
+    }
+    return this
+}
+
+/** Token HTTP (RFC 7230): tên header chỉ gồm các ký tự này. */
+private val TOKEN_REGEX = Regex("[!#\$%&'*+\\-.^_`|~0-9A-Za-z]+")
+
 /** Gửi một yêu cầu thường (không streaming) và trả về JSON. */
-suspend fun OkHttpClient.getJson(request: Request): JsonElement = withContext(Dispatchers.IO) {
+suspend fun OkHttpClient.getJson(request: Request): JsonElement {
     try {
-        newCall(request).execute().use { resp ->
+        return executeCancellable(request) { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw AiException(errorMessage(resp.code, body))
             Json.parseToJsonElement(body)

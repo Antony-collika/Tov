@@ -8,7 +8,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.DisposableEffect
@@ -49,18 +48,18 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val mode by settings.themeMode.collectAsState()
-            val dark = when (mode) {
-                ThemeMode.SYSTEM -> isSystemInDarkTheme()
-                ThemeMode.LIGHT -> false
-                ThemeMode.DARK -> true
-            }
+            // App-owned themes (Duy 29/11/2026): the app's colours never
+            // follow the Android system mode. A stored SYSTEM choice is
+            // treated as Light — the theme is chosen in-app (Light/Dark/
+            // Ocean/Forest/Ember). Only Dark gets the dark system bars.
+            val dark = mode == ThemeMode.DARK
             DisposableEffect(dark) {
                 val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT)
                 else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
                 onDispose { }
             }
-            ByokTheme(dark) {
+            ByokTheme(mode) {
                 Surface(Modifier.fillMaxSize()) { AppNav() }
             }
         }
@@ -91,8 +90,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Kiểm tra lại quyền truy cập thư mục làm việc (có thể đã bị thu hồi / xóa)
-        lifecycleScope.launch(Dispatchers.IO) { container.fs.refresh() }
+        // Kiểm tra lại quyền truy cập thư mục làm việc (có thể đã bị thu hồi / xóa).
+        // refreshIfStale: App.onCreate đã refresh() lúc khởi động nên lần
+        // onResume đầu tiên ngay sau đó không hỏi lại nhà cung cấp tài
+        // liệu một lần nữa — chỉ kiểm tra lại khi lần trước đã cũ.
+        lifecycleScope.launch(Dispatchers.IO) { container.fs.refreshIfStale() }
     }
 
     override fun onDestroy() {

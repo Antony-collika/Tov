@@ -9,22 +9,31 @@ import com.example.byokchat.chat.AppVisibility
 import com.example.byokchat.ai.RequestLog
 import com.example.byokchat.chat.ChatEngine
 import com.example.byokchat.chat.ChatNotifier
+import com.example.byokchat.chat.DiagnosticsLog
 import com.example.byokchat.chat.HistorySync
+import com.example.byokchat.chat.SubAgentRunner
+import com.example.byokchat.chat.SubAgentStore
 import com.example.byokchat.chat.GenerationService
 import com.example.byokchat.chat.ChatOps
+import com.example.byokchat.media.MediaPlayback
+import com.example.byokchat.media.RecentlyPlayedStore
 import com.example.byokchat.data.AppDatabase
 import com.example.byokchat.data.ConversationRepository
+import com.example.byokchat.data.RoomRecentlyPlayedStorage
 import com.example.byokchat.data.RequestLayoutStore
 import com.example.byokchat.data.SettingsRepository
 import com.example.byokchat.tools.ConfirmationBroker
 import com.example.byokchat.tools.PermissionBroker
 import com.example.byokchat.tools.ToolEnv
 import com.example.byokchat.tools.ToolPrefs
+import com.example.byokchat.tools.ToolProgressBroker
 import com.example.byokchat.tools.ToolRegistry
 import com.example.byokchat.tools.WorkspaceFs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.debug.DebugProbes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,12 +47,33 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        installCoroutineDebugProbes()
         container = AppContainer(this)
         CoroutineScope(Dispatchers.IO).launch {
             container.db.messages().markInterrupted()
             container.fs.refresh()
         }
         keepServiceWhileAnswering()
+    }
+
+    /**
+     * Coroutine debug probes (16/11/2026, diagnostic-only): installed once
+     * at startup, before any coroutine is created, so a later coroutine
+     * dump can show where a parked coroutine is suspended — a thread dump
+     * cannot show that (a suspended coroutine has no thread and no stack).
+     * Creation stacktraces are recorded too, so the dump also shows where
+     * each coroutine was created. It slows coroutine creation down; that
+     * overhead is accepted while the sub-agent handoff stall is being
+     * diagnosed. Best-effort: if install ever fails (e.g. the hooks were
+     * stripped), the app still starts and DiagnosticsLog.coroutineDump()
+     * degrades to a note line instead of a dump.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun installCoroutineDebugProbes() {
+        runCatching {
+            DebugProbes.enableCreationStackTraces = true
+            DebugProbes.install()
+        }
     }
 
     /** Có cuộc trò chuyện đang được AI trả lời -> bật dịch vụ nền; hết -> tắt. */
@@ -80,9 +110,19 @@ class AppContainer(val context: Context) {
     val fs = WorkspaceFs(context, settings)
     val permissions = PermissionBroker(context)
     val confirmations = ConfirmationBroker()
+    /** Live progress of running tool calls (download %, shown in the tool card). */
+    val toolProgress = ToolProgressBroker()
     val toolPrefs = ToolPrefs(context)
-    private val env = ToolEnv(context, fs, db, settings, permissions)
-    val registry = ToolRegistry(env, toolPrefs, confirmations)
+    private val env = ToolEnv(context, fs, db, settings, permissions, toolProgress)
+    /** Sub-agent team (Phase 3): loaded from agents.json in the app's private files dir; the team starts empty and the user adds agents in the Agent settings screen, which edits that file. Declared before the registry because the delegate tool is built from the loaded team. */
+    val agentStore = SubAgentStore(java.io.File(context.filesDir, SubAgentStore.FILE_NAME))
+    /** Diagnostic log (16/11/2026): the delegate handoff steps, shown on the Diagnostics screen. Declared before the registry because the delegate tool logs through it. */
+    val diagnosticsLog = DiagnosticsLog(java.io.File(context.filesDir, "diagnostics-log"))
+    val registry = ToolRegistry(env, toolPrefs, confirmations, { agentStore.team.value.agents }, diagnosticsLog, agentStore = { agentStore })
+    /** Phát nhạc (kế hoạch media player): một controller duy nhất cho tool, service và UI. */
+    val media = MediaPlayback(context)
+    /** Những bài AI đã phát trong từng cuộc trò chuyện ("Recently played", menu ⋮): lưu vào DB (bảng recently_played) nên không mất khi app bị kill; store giữ một bản sao trong bộ nhớ để UI đọc ngay. */
+    val recentlyPlayed = RecentlyPlayedStore(RoomRecentlyPlayedStorage(db.recentlyPlayed()))
     val notifier = ChatNotifier(context)
     /** Bố cục Request panel (Đợt C): danh sách thẻ toàn cục, lưu SharedPreferences. */
     val layoutStore = RequestLayoutStore(context, settings)
@@ -90,7 +130,9 @@ class AppContainer(val context: Context) {
     val requestLog = RequestLog(java.io.File(context.filesDir, "request-log"), enabled = { settings.requestLogEnabled.value })
     /** Đồng bộ hai chiều history.md (Đợt E): hash + parse khi mở chat + ghi ra ngay khi sửa trong app. */
     val historySync = HistorySync(context, db, fs)
-    val engine = ChatEngine(db, settings, registry, notifier, requestLog, layoutStore, fs, historySync)
+    /** Sub-agent runner (Phase 2): runs a sub synchronously inside Main's turn; the delegate tool calls it through the registry. Declared after historySync because it takes historySync as a constructor argument (Phase 4 fix, 18/11/2026). */
+    val subRunner = SubAgentRunner(settings, db, registry, fs, requestLog, diagnosticsLog, historySync)
+    val engine = ChatEngine(db, settings, registry, notifier, requestLog, layoutStore, fs, historySync, diagnosticsLog)
 
     /** Mở cuộc trò chuyện được yêu cầu từ thông báo (MainActivity ghi vào, AppNav đọc rồi xóa). */
     val pendingConversation = MutableStateFlow<String?>(null)
@@ -104,6 +146,16 @@ class AppContainer(val context: Context) {
     val ops = ChatOps(db)
 
     init {
+        // The delegate tool runs the sub through this runner (the runner
+        // needs the registry for the sub's own tools, so it is set here,
+        // after both are built).
+        registry.subRunner = subRunner
+        // Wake Main (GĐ4 batch): finished subs report to the engine, which
+        // wakes Main with their outcomes when the chat is free.
+        subRunner.onWake = { conv, outcomes -> engine.requestWake(conv, outcomes) }
+        // Manual wake (peer mode, 19/11/2026): a sub wakes Main with a
+        // message through the wake tool.
+        registry.onMainWakeText = { conv, text -> engine.requestWakeText(conv, text) }
         // A tool is waiting for confirmation: if the app is not on screen, tell the user with a notification.
         confirmations.onRequested = { req -> if (!AppVisibility.inForeground) notifier.notifyConfirmation(req) }
         confirmations.onFinished = { req -> notifier.cancelConfirmation(req.id) }

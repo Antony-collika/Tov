@@ -104,3 +104,21 @@ fun underWriteSubfolder(path: String, subfolder: String): Boolean {
     val rest = segs.drop(1)
     return rest.size >= subSegs.size && rest.take(subSegs.size) == subSegs
 }
+
+/**
+ * Chroot cho sub-agent (12/2026): folder workspace của sub được gắn làm
+ * gốc ảo của riêng nó — đường dẫn AI đưa vào được hiểu là BÊN TRONG folder
+ * đó, không bao giờ thấy tên folder, folder mẹ hay folder khác.
+ * - [jailSegments]: gắn tên folder vào đầu danh sách đoạn (lũy đẳng: đường
+ *   dẫn đã bắt đầu bằng tên folder thì giữ nguyên, để các hàm đã nhận đoạn
+ *   hiệu dụng vẫn đúng).
+ * - [stripJailPrefix]: bỏ tên folder ở đầu, để câu báo cho AI không bao giờ
+ *   lộ tên folder đã chọn.
+ */
+fun jailSegments(rootName: String, segments: List<String>): List<String> =
+    if (segments.firstOrNull()?.equals(rootName, ignoreCase = true) == true) segments
+    else listOf(rootName) + segments
+
+fun stripJailPrefix(rootName: String, segments: List<String>): List<String> =
+    if (segments.firstOrNull()?.equals(rootName, ignoreCase = true) == true) segments.drop(1)
+    else segments

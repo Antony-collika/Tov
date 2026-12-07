@@ -6,7 +6,9 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Test cho Đợt E phần A: parser tools.md. */
+/** Test cho Đợt E phần A: parser tools.md.
+ * 17/11/2026 — bỏ hẳn file tools.md ngoài: parser chỉ còn là code chết
+ * test dùng; các test collectUids (đã mất mục đích) bị xóa. */
 class ToolsMdParserTest {
 
     private val origins = mapOf(

@@ -2,17 +2,25 @@ package com.example.byokchat.chat
 
 import com.example.byokchat.ai.AiEvent
 import com.example.byokchat.ai.AiException
+import com.example.byokchat.ai.AiMessage
 import com.example.byokchat.ai.AiRequest
 import com.example.byokchat.ai.AiToolCall
+import com.example.byokchat.ai.MetadataParams
+import com.example.byokchat.ai.Role
 import com.example.byokchat.ai.ProviderFactory
+import com.example.byokchat.ai.REQUEST_LOG_KIND_NAMING
 import com.example.byokchat.ai.RequestLog
 import com.example.byokchat.data.AppDatabase
+import com.example.byokchat.data.MessageDao
+import com.example.byokchat.data.DEFAULT_TITLE
 import com.example.byokchat.data.displayTitle
+import com.example.byokchat.data.isDefaultTitle
 import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.ProviderType
 import com.example.byokchat.data.RequestLayout
 import com.example.byokchat.data.RequestLayoutStore
 import com.example.byokchat.data.SettingsRepository
+import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.tools.WorkspaceFs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -21,14 +29,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -65,11 +80,35 @@ class ChatEngine(
     private val fs: WorkspaceFs? = null,
     /** Đồng bộ hai chiều history.md (Đợt E); null = chỉ xuất một chiều như Đợt D. */
     private val historySync: HistorySync? = null,
+    /** Diagnostic log (16/11/2026): the handoff steps, for the Diagnostics screen. Null = no logging. */
+    private val diagnosticsLog: DiagnosticsLog? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val jobs = ConcurrentHashMap<String, Job>()
+    // Serializes Interrupted-marker writes: a Stop press, a superseding
+    // send and the unwinding old job can all write markers for the same
+    // turn at once (see writeInterruptedResults).
+    private val interruptedWriteMutex = Mutex()
+    // The turn a stop abandoned, per conversation: stop() / start() capture
+    // it so the settle targets exactly that turn, even if a new turn starts
+    // right after. Cleared when the turn's job ends (same conditional
+    // remove as jobs).
+    private val turnIds = ConcurrentHashMap<String, String>()
+    // Serializes settles with each other and with the unwind fallback (see
+    // settleTurn): a settle must never interleave with a delete of the same
+    // message. Always acquired before interruptedWriteMutex, never after.
+    private val settleMutex = Mutex()
     private val _active = MutableStateFlow<Set<String>>(emptySet())
     val activeConversations: StateFlow<Set<String>> = _active.asStateFlow()
+    /** Finished sub runs waiting for a wake turn (wake, GĐ4 batch):
+     *  conversation → outcomes not yet handed to Main. */
+    private val pendingWake = ConcurrentHashMap<String, MutableList<SubRunResult>>()
+    /** Manual wake texts waiting for a wake turn (peer mode, 19/11/2026):
+     *  conversation → messages subs sent Main with the wake tool. Drains
+     *  together with [pendingWake] into one wake turn. */
+    private val pendingWakeTexts = ConcurrentHashMap<String, MutableList<String>>()
+    /** Serializes the wake queue ([requestWake] and the turn-end wake in [start]'s finally). */
+    private val wakeMutex = Mutex()
 
     // Text of the answers being streamed right now (messageId -> text so far). Kept in memory so the UI can
     // update just the streaming message without waiting for the database; the DB is only written every
@@ -80,32 +119,206 @@ class ChatEngine(
     private val json = Json { ignoreUnknownKeys = true }
     private val callsSer = ListSerializer(AiToolCall.serializer())
 
-    fun start(conversationId: String, turnId: String, repair: RepairMode = RepairMode.NONE) {
-        if (jobs[conversationId]?.isActive == true) return
+    fun start(conversationId: String, turnId: String, repair: RepairMode = RepairMode.NONE, wakeText: String? = null, wakeTurnNo: Int? = null) {
+        // A new turn supersedes the running one (send while generating):
+        // cancel it, but do not wait — the old turn's network calls are
+        // abandoned and its late results are discarded (see run()).
+        // Whoever supersedes also settles the old turn (Interrupted markers,
+        // no lingering spinner): stop() does this when it runs first, and
+        // start() does it when a turn is superseded without a stop (a
+        // regenerate or retry that slipped past its guard). Only the caller
+        // that removes the turn id settles it, so it is never settled twice.
+        val oldTurnId = turnIds.remove(conversationId)
+        jobs[conversationId]?.cancel()
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                run(conversationId, turnId, repair)
+                run(conversationId, turnId, repair, wakeText, wakeTurnNo)
             } finally {
                 tools.endTurn(turnId)
-                jobs.remove(conversationId)
-                _active.update { it - conversationId }
+                turnIds.remove(conversationId, turnId)
+                // Only the job that still owns the conversation clears the
+                // active flag; a superseded job must not switch the UI back
+                // to Send while the new turn is still running. (The job is
+                // read from this coroutine's own context: the launch result
+                // cannot be named inside its own initializer.)
+                if (jobs.remove(conversationId, currentCoroutineContext()[Job])) {
+                    _active.update { it - conversationId }
+                    // Wake Main (GĐ4 batch): subs that finished while this
+                    // turn ran left their outcomes in pendingWake — start a
+                    // wake turn with them now, so Main learns the results
+                    // without being asked. A stopped or superseded turn
+                    // never reaches here (the guard above), so a user Stop
+                    // never triggers a wake from this turn's end.
+                    withContext(NonCancellable) {
+                        wakeMutex.withLock {
+                            takeWake(conversationId)?.let { startWake(conversationId, it) }
+                        }
+                    }
+                }
             }
         }
         jobs[conversationId] = job
+        turnIds[conversationId] = turnId
         _active.update { it + conversationId }
         job.start()
+        if (oldTurnId != null) scope.launch {
+            settleTurn(conversationId, oldTurnId)
+            // Lượt bị ngắt cũng phải xuất file: trước đây chỉ lượt chạy xong
+            // mới xuất (run() gọi export ở cuối, job bị hủy thì ném lỗi trước
+            // đó) nên file thiếu lượt bị ngắt — vd regenerate rồi gửi lượt
+            // mới ngay thì file giữ bản cũ. Ghi đủ để chắc chắn đúng.
+            exportHistory(conversationId)
+        }
+    }
+
+    /** Whether this conversation has a live turn right now. Read directly from the flag — no flow lag, so the guards that decide "is a turn running" (send, regenerate, retry) never act on a stale value. */
+    fun isActive(conversationId: String): Boolean = conversationId in _active.value
+
+    /**
+     * A sub run finished (SubAgentRunner.onWake, wake, GĐ4 batch): queue
+     * its outcome and wake Main when the chat is free. If Main is
+     * answering right now, the outcome waits — the turn's finally starts
+     * the wake turn when it ends. The take and the start happen under the
+     * same lock, so a turn ending at the same moment cannot take the same
+     * outcomes twice.
+     */
+    fun requestWake(conversationId: String, outcomes: List<SubRunResult>) {
+        scope.launch {
+            withContext(NonCancellable) {
+                wakeMutex.withLock {
+                    val list = pendingWake.getOrPut(conversationId) { mutableListOf() }
+                    list += outcomes
+                    if (!isActive(conversationId)) {
+                        takeWake(conversationId)?.let { startWake(conversationId, it) }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * A sub woke Main with a message (peer mode, 19/11/2026): queue the
+     * text and wake Main when the chat is free — same queueing as
+     * [requestWake]. The two queues drain together ([takeWake]), so Main
+     * is never woken twice for the same moment.
+     */
+    fun requestWakeText(conversationId: String, text: String) {
+        scope.launch {
+            withContext(NonCancellable) {
+                wakeMutex.withLock {
+                    val list = pendingWakeTexts.getOrPut(conversationId) { mutableListOf() }
+                    list += text
+                    if (!isActive(conversationId)) {
+                        takeWake(conversationId)?.let { startWake(conversationId, it) }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Take everything waiting for a wake turn in this conversation: finished-run outcomes as wake text plus manual wake texts. Null when nothing is waiting. */
+    private fun takeWake(conversationId: String): String? {
+        val outcomes = pendingWake.remove(conversationId)?.takeIf { it.isNotEmpty() }
+        val texts = pendingWakeTexts.remove(conversationId)?.takeIf { it.isNotEmpty() }
+        if (outcomes == null && texts == null) return null
+        return listOfNotNull(
+            outcomes?.let { buildWakeText(it) },
+            texts?.joinToString("\n\n"),
+        ).joinToString("\n\n")
+    }
+
+    /**
+     * Start a Main turn that reports finished sub runs (wake, GĐ4 batch):
+     * a fresh turn, numbered after the latest one. The wake text itself
+     * is in-memory only — the durable record stays in the sub_runs table,
+     * so Main can read it back with get_completed_subagent_run.
+     */
+    private suspend fun startWake(conversationId: String, wakeText: String) {
+        val turnId = UUID.randomUUID().toString()
+        val turnNo = (db.messages().maxTurnNo(conversationId) ?: 0) + 1
+        start(conversationId, turnId, wakeText = wakeText, wakeTurnNo = turnNo)
     }
 
     fun stop(conversationId: String) {
-        jobs[conversationId]?.cancel()
+        // Courier model: stopping abandons the running turn at once. Drop
+        // it from the map and clear the active flag right now, so the
+        // button flips back to Send immediately — even while the old
+        // turn's network call is still stuck in connect. The cancelled job
+        // unwinds in the background; its late results are discarded (see
+        // the jobs[conversationId] !== myJob guard in run()).
+        //
+        // The turn is also settled right away, in the background: its
+        // pending tool calls get Interrupted markers and its streaming
+        // placeholder is removed (or kept with the partial text), so no
+        // spinner may outlive the Stop press. The settle targets the turn
+        // captured here, never "the latest turn", so a new turn started
+        // right after the stop is never touched by it.
+        val turnId = turnIds.remove(conversationId)
+        jobs.remove(conversationId)?.cancel()
+        _active.update { it - conversationId }
+        if (turnId != null) scope.launch {
+            settleTurn(conversationId, turnId)
+            // Như trên: lượt bị dừng cũng xuất file để file khớp Room.
+            exportHistory(conversationId)
+        }
     }
 
-    private suspend fun run(conversationId: String, turnId: String, repair: RepairMode = RepairMode.NONE) {
+    /** Wait for any settle launched by a Stop press (or a supersede) to finish. A send right after a stop uses this so the next request is assembled only after the old turn's Interrupted markers are in the database. */
+    suspend fun awaitSettled() {
+        settleMutex.withLock { }
+    }
+
+    private suspend fun run(conversationId: String, turnId: String, repair: RepairMode = RepairMode.NONE, wakeText: String? = null, wakeTurnNo: Int? = null) {
         val msgDao = db.messages()
+        // The job running this turn: late writes check it, so a turn that
+        // was superseded by a send never writes into the new turn.
+        val myJob = currentCoroutineContext()[Job]
         // Đợt 4: tin assistant và kết quả tool dùng chung số lượt của tin user
         // cùng lượt (đã gán khi gửi). Tạo lại (regenerate) giữ nguyên số cũ.
-        val turnNo = msgDao.getTurn(conversationId, turnId)
+        // A wake turn has no user message, so its number comes from the
+        // caller instead (wake, GĐ4 batch).
+        val turnNo = wakeTurnNo ?: msgDao.getTurn(conversationId, turnId)
             .firstOrNull { it.role == "user" }?.turnNo ?: 0
+        // Đặt tên + icon tự động (28/11/2026, làm lại 29/11/2026 theo
+        // Agora): một request PHỤ riêng, chạy song song với lượt trả lời
+        // chính, chỉ dùng tin user đầu tiên. Chỉ đủ điều kiện ở turn đầu
+        // tiên của một hội thoại mới, chỉ khi option bật, và chỉ khi tên
+        // lúc lượt bắt đầu vẫn là mặc định hoặc tên tạm từ tin đầu —
+        // tính MỘT lần ở đầu lượt chạy, như dropToolTurnId. Wake turn
+        // không có tin user nên không bao giờ đủ điều kiện. Không còn
+        // inject gì vào lượt trả lời chính nữa: lượt có tool call / giao
+        // việc cho sub cũng vẫn đặt tên được, vì request phụ không phụ
+        // thuộc vào câu trả lời chính.
+        val firstUserText = msgDao.getTurn(conversationId, turnId)
+            .firstOrNull { it.role == "user" }?.text.orEmpty()
+        val titleAtTurnStart = db.conversations().get(conversationId)?.title ?: DEFAULT_TITLE
+        val autoNameEligible = settings.autoNameConversations.value &&
+            wakeText == null && turnNo == 1 &&
+            (isDefaultTitle(titleAtTurnStart) || titleAtTurnStart == temporaryTitle(firstUserText))
+        // Fallback tin đầu không có text (29/11/2026, vd chỉ gửi ảnh):
+        // tin đó có firstUserText rỗng nên KHÔNG gửi request naming với
+        // <content></content> rỗng ở đầu lượt — model không thấy ảnh,
+        // không có chữ nào để đặt tên, mà còn tự đặt tên xấu ("Empty
+        // Conversation") rồi dính luôn. Chỉ hoãn lại: đợi lượt chính
+        // trả lời xong rồi gửi naming sau, dùng câu trả lời chính làm
+        // nội dung (xem nhánh kết thúc lượt bên dưới). Tin đầu có chữ
+        // thì không hoãn — đặt tên song song ngay như cũ.
+        val deferNaming = autoNameEligible && firstUserText.isBlank()
+        if (autoNameEligible && !deferNaming) {
+            launchNamingRequest(conversationId, turnNo, firstUserText, titleAtTurnStart, namingContent = firstUserText)
+        } else if (settings.autoNameConversations.value && wakeText == null && turnNo == 1 && !deferNaming) {
+            // Option bật, đúng lượt đầu, không phải wake turn, nhưng tên
+            // lúc lượt bắt đầu đã không còn mặc định/tạm (đã có tên thật
+            // hoặc user đổi tên tay) nên không đặt tên nữa — ghi thẻ log
+            // nói rõ lý do, thay vì im lặng như trước (29/11/2026).
+            val (namingProvider, namingModel) = settings.effectiveNamingModel()
+                ?.let { (pid, m) -> (settings.provider(pid)?.name ?: pid) to m }
+                ?: ("—" to "—")
+            logNamingNotSent(
+                conversationId, turnNo, namingProvider, namingModel,
+                "title is already \"$titleAtTurnStart\" — naming only runs while the title is still the default or the temporary title",
+            )
+        }
         // Đợt E: tạo thư mục session ở lần gửi đầu tiên (như FPilot) — nếu
         // chưa có file session thì xuất trạng thái hiện tại của Room.
         historySync?.let { runCatching { it.ensureSession(conversationId) } }
@@ -116,6 +329,16 @@ class ChatEngine(
             msgDao.getAll(conversationId).filter { it.role == "tool" }.maxByOrNull { it.seq }?.turnId
         } else null
         var rounds = 0
+        // Consecutive-error block (24/11/2026): one blocker per turn —
+        // a tool that fails 3 times in a row (default) is switched off
+        // for the rest of this turn. A new turn starts counting again.
+        val errorBlocker = ToolErrorBlocker(settings.maxConsecutiveToolErrors.value)
+        // Tool-round timeout (25/11/2026): this turn loop's own time
+        // budget, from the Manage tools setting (default 3 minutes, no
+        // upper limit). Main's turn loop is Main's own run — a sub run
+        // has its own separate budget.
+        val timeoutMinutes = settings.maxToolRoundTimeoutMinutes.value
+        val roundDeadlineMs = System.currentTimeMillis() + timeoutMinutes * 60_000L
         while (true) {
             val conv = db.conversations().get(conversationId) ?: return
             val assistantId = UUID.randomUUID().toString()
@@ -145,8 +368,8 @@ class ChatEngine(
             var reasoningProvider: String? = null
             var error: String? = null
             var cancelled: CancellationException? = null
-            // Danh sách tool đã parse từ file tools.md của lượt này (null =
-            // chưa resolve); vòng gọi tool sau khối try cũng cần nó để map tên.
+            // Danh sách tool của lượt này (null = chưa resolve); vòng gọi
+            // tool sau khối try cũng cần nó để map tên gọi về uid.
             var exposed: List<com.example.byokchat.tools.ParsedTool>? = null
             try {
                 // Nhà cung cấp và mô hình dùng cho mọi cuộc trò chuyện đều là lựa chọn toàn cục trong Settings.
@@ -180,19 +403,27 @@ class ChatEngine(
                     runCatching { fs?.readCardFile(path) ?: error("No AI playground folder has been chosen.") }
                 }
                 val (layout, fileErrors) = withContext(Dispatchers.IO) { baseLayout.resolveFiles(readFile) }
-                // Đợt E phần A: file tools.md của thẻ Tools cũng đọc + parse
-                // lại mỗi lần gửi. Parse lỗi thì CHẶN lần gửi và báo rõ lỗi
-                // (như FPilot) — không gửi với danh sách tool sai.
-                val toolsResolution = withContext(Dispatchers.IO) {
-                    layout.resolveToolFiles(readFile, tools.originDescriptions())
+                layoutStore?.setFileErrors(fileErrors)
+                // RCP (17/11/2026): thẻ Tools chỉ chọn trong app — không
+                // còn parse file tools.md. exposed là danh sách tool của
+                // lượt này (tên + mô tả hiệu dụng, theo thứ tự registry),
+                // để map tên gọi về uid và để tool không được chọn thì
+                // không chạy được (xem ToolRegistry.execute). Thẻ chưa có
+                // lựa chọn đã lưu thì mặc định chọn hết (đã lưu rỗng thì
+                // không offer tool nào, như tắt thẻ — sửa 17/11/2026).
+                val selectedUids = if (repair == RepairMode.NO_TOOLS) emptyList()
+                else layout.toolsCard()?.takeIf { it.enabled }?.effectiveSelectedToolUids(tools.allUids()).orEmpty()
+                // 19/11/2026: tools are one shared pool — who holds what
+                // is the user's choice in the picker, never hardcoded.
+                // One exception, decided by the user: wake_agent is a
+                // sub-only tool (Main never wakes itself — it talks to
+                // agents with delegate and recall), so even a saved
+                // "all tools" choice must not offer it to Main.
+                    .filter { it != SubAgentTools.WAKE_TOOL_UID }
+                val defsForUids = tools.definitionsForUids(selectedUids)
+                exposed = defsForUids.map { (uid, def) ->
+                    com.example.byokchat.tools.ParsedTool(uid, def.name, def.description)
                 }
-                layoutStore?.setFileErrors(fileErrors + toolsResolution.errors)
-                if (toolsResolution.errors.isNotEmpty()) {
-                    throw AiException(
-                        "The Tools card file could not be used:\n" + toolsResolution.errors.joinToString("\n"),
-                    )
-                }
-                exposed = toolsResolution.exposed
                 // Đợt bỏ provider: Retry NO_TOOLS thì không offer tool nào ở
                 // lượt này (model trả lời từ chữ trong lịch sử).
                 val toolDefs = if (repair == RepairMode.NO_TOOLS) emptyList()
@@ -219,7 +450,12 @@ class ChatEngine(
                 val request = AiRequest(
                     model,
                     assembled.system,
-                    assembled.sentMessages,
+                    // Wake turn (GĐ4 batch): the outcomes go inline as a
+                    // user message on the FIRST round only, so Main can
+                    // synthesize without recalling each run. Later rounds
+                    // already carry the wake turn's own reply, so the text
+                    // is not repeated.
+                    if (wakeText != null && rounds == 0) assembled.sentMessages + AiMessage(Role.USER, wakeText) else assembled.sentMessages,
                     assembled.toolDefs,
                     cfg.maxOutputTokens,
                     metadata,
@@ -266,35 +502,117 @@ class ChatEngine(
 
             calls = calls.map { it.copy(uid = tools.uidForName(it.name, exposed)) }
 
-            withContext(NonCancellable) {
-                // Show the complete text right away, then persist it and drop the in-memory copy.
-                if (text.isNotEmpty()) _live.update { it + (assistantId to text.toString()) }
-                when {
-                    error != null -> msgDao.upsert(base.copy(text = text.toString(), status = "error", error = error))
-                    text.isEmpty() && calls.isEmpty() ->
-                        if (cancelled != null) msgDao.deleteById(assistantId)
-                        else msgDao.upsert(base.copy(status = "error", error = "The AI returned no content."))
-                    else -> msgDao.upsert(
-                        base.copy(
-                            text = text.toString(),
-                            toolCallsJson = if (calls.isEmpty()) null else json.encodeToString(callsSer, calls),
-                            thoughtSignature = textSignature,
-                            // Đợt provider 12/11/2026: chỉ gắn hãng khi thật
-                            // sự có suy luận/replay (tin không có suy luận thì
-                            // để null như tin cũ).
-                            reasoningText = reasoning.toString().takeIf { it.isNotBlank() },
-                            reasoningReplay = replayJson,
-                            reasoningProvider = if (reasoning.isNotBlank() || replayJson != null) reasoningProvider else null,
-                            status = "done",
-                        )
-                    )
+            // Câu trả lời chính giờ là nguyên văn, không còn dòng đặt tên
+            // nào để tách (29/11/2026): tên + icon do request phụ riêng
+            // sinh, không dính vào chữ này nữa.
+            val replyText = text.toString()
+
+            // A DB failure while persisting the answer used to escape run()
+            // and end the turn silently (no error bubble, no notification).
+            // Show it as the turn's error instead, and try to write it as
+            // an error bubble (17/11/2026). A stopped or superseded turn
+            // is left alone: settleTurn already owns its placeholder.
+            var persistError: String? = null
+            try {
+                withContext(NonCancellable) {
+                    // A stopped or superseded turn was already settled by
+                    // settleTurn when the user pressed Stop (or sent the next
+                    // message): its answer must not be written again here, or
+                    // the deleted placeholder would come back as an error
+                    // bubble. Only the job that still owns the conversation
+                    // persists its answer.
+                    if (jobs[conversationId] === myJob) {
+                        // Show the complete text right away, then persist it and drop the in-memory copy.
+                        if (replyText.isNotEmpty()) _live.update { it + (assistantId to replyText) }
+                        when {
+                            error != null -> msgDao.upsert(base.copy(text = replyText, status = "error", error = error))
+                            replyText.isEmpty() && calls.isEmpty() ->
+                                if (cancelled != null) msgDao.deleteById(assistantId)
+                                else msgDao.upsert(base.copy(status = "error", error = "The AI returned no content."))
+                            else -> msgDao.upsert(
+                                base.copy(
+                                    text = replyText,
+                                    toolCallsJson = if (calls.isEmpty()) null else json.encodeToString(callsSer, calls),
+                                    thoughtSignature = textSignature,
+                                    // Đợt provider 12/11/2026: chỉ gắn hãng khi thật
+                                    // sự có suy luận/replay (tin không có suy luận thì
+                                    // để null như tin cũ).
+                                    reasoningText = reasoning.toString().takeIf { it.isNotBlank() },
+                                    reasoningReplay = replayJson,
+                                    reasoningProvider = if (reasoning.isNotBlank() || replayJson != null) reasoningProvider else null,
+                                    status = "done",
+                                )
+                            )
+                        }
+                        // Tên + icon do request phụ riêng ghi (xem
+                        // launchNamingRequest), không ghi ở đây nữa.
+
+                    } else if (replyText.isEmpty() && calls.isEmpty()) {
+                        // The settle was missed or is still running (Stop pressed
+                        // a moment ago): never resurrect anything here, but do
+                        // not leave a bare streaming placeholder spinning
+                        // forever either — drop it if it is still streaming.
+                        // Serialized with settleTurn so a settle that is about
+                        // to keep this message cannot be undone by this delete.
+                        settleMutex.withLock {
+                            val cur = msgDao.getAll(conversationId).firstOrNull { it.id == assistantId }
+                            if (cur?.status == "streaming" && cur.text.isBlank()) msgDao.deleteById(assistantId)
+                        }
+                    }
+                    db.conversations().touch(conversationId, System.currentTimeMillis())
+                    _live.update { it - assistantId }
                 }
-                db.conversations().touch(conversationId, System.currentTimeMillis())
+            } catch (e: Exception) {
+                val detail = e.message ?: e.javaClass.simpleName
+                diagnosticsLog?.handoff("engine.persist.failed", conversationId, turnId, detail)
                 _live.update { it - assistantId }
+                if (cancelled == null && jobs[conversationId] === myJob) {
+                    // The turn's own error (provider error / no content),
+                    // or the save failure itself when the reply was fine.
+                    val bubbleError = error ?: "Could not save the reply: $detail"
+                    runCatching {
+                        withContext(NonCancellable) {
+                            msgDao.upsert(base.copy(text = replyText, status = "error", error = bubbleError))
+                        }
+                    }.onFailure {
+                        // The error bubble could not be written either: drop
+                        // the streaming placeholder so no spinner outlives
+                        // the turn.
+                        runCatching { withContext(NonCancellable) { msgDao.deleteById(assistantId) } }
+                    }
+                    if (error == null) persistError = bubbleError
+                }
             }
+            if (persistError != null) error = persistError
             cancelled?.let { throw it }
             if (error != null || calls.isEmpty()) {
-                notifyFinished(conversationId, displayTitle(conv.title), success = error == null && text.isNotEmpty(), answer = text.toString())
+                // No "finished" notification for a turn the user stopped or
+                // superseded — only the job that still owns the conversation
+                // reports its finish.
+                if (jobs[conversationId] === myJob) notifyFinished(conversationId, displayTitle(conv.title), success = error == null && replyText.isNotEmpty(), answer = replyText)
+                // Fallback đặt tên cho tin đầu không có text (29/11/2026):
+                // lượt chính đã trả lời xong, giờ mới có chữ để đặt tên.
+                // Chỉ job còn sở hữu hội thoại mới gửi — lượt bị supersede
+                // thì thôi. Lỗi hoặc câu trả lời cũng không có chữ (chỉ
+                // tool call) thì không gửi request rỗng, giữ tên tạm
+                // "Image" và ghi thẻ log "not sent" nói rõ lý do.
+                if (deferNaming && jobs[conversationId] === myJob) {
+                    if (error == null && replyText.isNotBlank()) {
+                        launchNamingRequest(
+                            conversationId, turnNo, firstUserText, titleAtTurnStart,
+                            namingContent = namingContentFromReply(replyText),
+                        )
+                    } else {
+                        val (namingProvider, namingModel) = settings.effectiveNamingModel()
+                            ?.let { (pid, m) -> (settings.provider(pid)?.name ?: pid) to m }
+                            ?: ("—" to "—")
+                        logNamingNotSent(
+                            conversationId, turnNo, namingProvider, namingModel,
+                            if (error != null) "main turn ended with an error — no reply text to name from"
+                            else "main reply has no text — first message had no text, so there is nothing to name from",
+                        )
+                    }
+                }
                 // Ghi file ở nền (Đợt fix 12/11/2026 — nút gửi): trả quyền cho
                 // user ngay, không chờ ghi history.md xong mới tắt nút gửi.
                 exportHistoryInBackground(conversationId, turnNo)
@@ -303,7 +621,11 @@ class ChatEngine(
 
             // AI yêu cầu gọi công cụ: chạy rồi quay lại vòng lặp để AI đọc kết quả
             rounds++
-            if (rounds > MAX_TOOL_ROUNDS) {
+            // Max vòng tool của Main (16/11/2026): chỉnh được ở Manage tools
+            // (SettingsRepository.maxToolRounds, mặc định 12) — trước đây fix
+            // cứng ở MAX_TOOL_ROUNDS, user không đổi được.
+            val maxToolRounds = settings.maxToolRounds.value
+            if (rounds > maxToolRounds) {
                 msgDao.upsert(
                     base.copy(
                         id = UUID.randomUUID().toString(),
@@ -312,7 +634,7 @@ class ChatEngine(
                         status = "error",
                         text = "",
                         toolCallsJson = null,
-                        error = "Stopped because the AI called tools for more than $MAX_TOOL_ROUNDS rounds in a row.",
+                        error = "Stopped because the AI called tools for more than $maxToolRounds rounds in a row.",
                     )
                 )
                 notifyFinished(conversationId, displayTitle(conv.title), success = false, answer = "")
@@ -320,25 +642,271 @@ class ChatEngine(
                 exportHistoryInBackground(conversationId, turnNo)
                 return
             }
-            for (call in calls) {
-                val outcome = tools.execute(call, turnId, exposed)
+            // Tool-round timeout (25/11/2026): checked between rounds,
+            // like the round cap; a single very long tool call can still
+            // overrun.
+            if (System.currentTimeMillis() > roundDeadlineMs) {
                 msgDao.upsert(
-                    MessageEntity(
+                    base.copy(
                         id = UUID.randomUUID().toString(),
-                        conversationId = conversationId,
-                        turnId = turnId,
                         turnNo = turnNo,
                         seq = (msgDao.maxSeq(conversationId) ?: 0) + 1,
-                        role = "tool",
-                        text = outcome.resultText,
-                        toolCallId = call.id,
-                        toolUid = outcome.uid,
-                        toolName = call.name,
-                        toolIsError = outcome.isError,
-                        createdAt = System.currentTimeMillis(),
+                        status = "error",
+                        text = "",
+                        toolCallsJson = null,
+                        error = "Stopped because the tool round took longer than $timeoutMinutes minute(s) (Max tool-round timeout).",
                     )
                 )
+                notifyFinished(conversationId, displayTitle(conv.title), success = false, answer = "")
+                exportHistoryInBackground(conversationId, turnNo)
+                return
             }
+            for (call in calls) {
+                val toolUid = call.uid ?: tools.uidForName(call.name, exposed) ?: call.name
+                val outcome = errorBlocker.refusalFor(toolUid, call.name)?.let { refusal ->
+                    ToolOutcome(toolUid, refusal, false)
+                } ?: try {
+                    tools.execute(call, turnId, exposed, conversationId).also { errorBlocker.record(toolUid, it.isError) }
+                } catch (e: CancellationException) {
+                    // The user stopped the turn mid-tool: mark every call of
+                    // this round that has no result yet as Interrupted, so
+                    // the next request stays valid and the model knows it was
+                    // interrupted, not failed. Calls that already have a
+                    // result are left alone.
+                    writeInterruptedResults(msgDao, conversationId, turnId, turnNo, calls, calls.indexOf(call))
+                    throw e
+                }
+                // Superseded by a send while this turn was running: the new
+                // turn owns the conversation now, so this result is dropped
+                // instead of landing in the new turn's history.
+                if (jobs[conversationId] !== myJob) return
+                recordToolResult(msgDao, conversationId, turnId, turnNo, call, outcome)
+            }
+        }
+    }
+
+    /**
+     * Record one tool result (16/11/2026): the only step between a sub
+     * finishing and the next request, and a stuck write here used to hang
+     * the whole turn with no error. The write is capped at
+     * [TOOL_RESULT_UPSERT_TIMEOUT_MS]: on timeout, the failure is logged
+     * and an error result is recorded instead, so the turn continues and
+     * Main answers from history. If even that write fails, the turn still
+     * continues — sanitize drops the orphan call and Main answers from
+     * history. A genuine DB error is handled the same way (17/11/2026):
+     * it used to escape and end the turn silently, with no error bubble.
+     * A genuine user Stop is NOT caught here (only the timeout and the DB
+     * error are): its cancellation still propagates and settleTurn writes
+     * the Interrupted marker, as before.
+     */
+    private suspend fun recordToolResult(
+        msgDao: MessageDao,
+        conversationId: String,
+        turnId: String,
+        turnNo: Int,
+        call: AiToolCall,
+        outcome: ToolOutcome,
+    ) {
+        val startedAt = System.currentTimeMillis()
+        diagnosticsLog?.handoff("engine.tool-result.upsert.start", conversationId, turnId, "tool=${call.name}")
+        val recorded = try {
+            withTimeout(TOOL_RESULT_UPSERT_TIMEOUT_MS) {
+                msgDao.upsert(toolResultEntity(msgDao, conversationId, turnId, turnNo, call, outcome))
+            }
+            true
+        } catch (e: TimeoutCancellationException) {
+            diagnosticsLog?.handoff(
+                "engine.tool-result.upsert.timeout", conversationId, turnId,
+                "tool=${call.name} after=${System.currentTimeMillis() - startedAt}ms",
+            )
+            recordErrorToolResult(msgDao, conversationId, turnId, turnNo, call, outcome)
+        } catch (e: CancellationException) {
+            // A genuine user Stop: never swallowed here — it propagates so
+            // settleTurn can write the Interrupted marker.
+            throw e
+        } catch (e: Exception) {
+            // A genuine DB error (not a timeout): the turn used to end
+            // silently here. Record an error result instead, so the turn
+            // continues and Main answers from history.
+            diagnosticsLog?.handoff(
+                "engine.tool-result.upsert.failed", conversationId, turnId,
+                "tool=${call.name} after=${System.currentTimeMillis() - startedAt}ms ${e.message ?: e.javaClass.simpleName}",
+            )
+            recordErrorToolResult(msgDao, conversationId, turnId, turnNo, call, outcome)
+        }
+        if (recorded) {
+            diagnosticsLog?.handoff(
+                "engine.tool-result.upsert.end", conversationId, turnId,
+                "tool=${call.name} took=${System.currentTimeMillis() - startedAt}ms",
+            )
+        } else {
+            diagnosticsLog?.handoff(
+                "engine.tool-result.upsert.gave-up", conversationId, turnId,
+                "tool=${call.name} — continuing without the result; the orphan call will be dropped from the next request",
+            )
+        }
+    }
+
+    /**
+     * Best-effort fallback for [recordToolResult]: record the tool result
+     * as an error (the model is told the report could not be saved).
+     * Returns false when even that write fails — the caller then continues
+     * without the result and sanitize drops the orphan call, so the turn
+     * still continues instead of ending silently.
+     */
+    private suspend fun recordErrorToolResult(
+        msgDao: MessageDao,
+        conversationId: String,
+        turnId: String,
+        turnNo: Int,
+        call: AiToolCall,
+        outcome: ToolOutcome,
+    ): Boolean = runCatching {
+        withTimeout(TOOL_RESULT_UPSERT_TIMEOUT_MS) {
+            msgDao.upsert(
+                toolResultEntity(
+                    msgDao, conversationId, turnId, turnNo, call,
+                    outcome.copy(resultText = ModelFacingText.subResultNotRecorded(call.name), isError = true),
+                ),
+            )
+        }
+    }.onFailure {
+        diagnosticsLog?.handoff(
+            "engine.tool-result.error-upsert.failed", conversationId, turnId,
+            "tool=${call.name} ${it.message ?: it.javaClass.simpleName}",
+        )
+    }.isSuccess
+
+    /** One tool-result message row. Built inside the timeout so the seq read is capped too. */
+    private suspend fun toolResultEntity(
+        msgDao: MessageDao,
+        conversationId: String,
+        turnId: String,
+        turnNo: Int,
+        call: AiToolCall,
+        outcome: ToolOutcome,
+    ): MessageEntity = MessageEntity(
+        id = UUID.randomUUID().toString(),
+        conversationId = conversationId,
+        turnId = turnId,
+        turnNo = turnNo,
+        seq = (msgDao.maxSeq(conversationId) ?: 0) + 1,
+        role = "tool",
+        text = outcome.resultText,
+        toolCallId = call.id,
+        toolUid = outcome.uid,
+        toolName = call.name,
+        toolIsError = outcome.isError,
+        createdAt = System.currentTimeMillis(),
+    )
+
+    /**
+     * Write "Interrupted by the user." tool results for the calls of a round
+     * that have none yet (Stop press mid-tool, or a send that superseded the
+     * turn). Skips calls that already have a result, so the marker is never
+     * written twice for one call.
+     *
+     * The check-then-write is serialized: a Stop press, a superseding send
+     * and the unwinding old job can all write markers for the same turn at
+     * once, and without the lock two of them could read the same "existing"
+     * set and write the same marker twice. The write runs NonCancellable
+     * so a cancelled job still lands its markers instead of dropping them.
+     */
+    private suspend fun writeInterruptedResults(
+        msgDao: MessageDao,
+        conversationId: String,
+        turnId: String,
+        turnNo: Int,
+        calls: List<AiToolCall>,
+        fromIndex: Int,
+    ) = withContext(NonCancellable) {
+        interruptedWriteMutex.withLock {
+            writeInterruptedResultsLocked(msgDao, conversationId, turnId, turnNo, calls, fromIndex)
+        }
+    }
+
+    private suspend fun writeInterruptedResultsLocked(
+        msgDao: MessageDao,
+        conversationId: String,
+        turnId: String,
+        turnNo: Int,
+        calls: List<AiToolCall>,
+        fromIndex: Int,
+    ) {
+        if (calls.isEmpty()) return
+        val existing = msgDao.getAll(conversationId)
+            .filter { it.role == "tool" }
+            .mapNotNull { it.toolCallId }
+            .toSet()
+        for (call in calls.subList(fromIndex.coerceIn(0, calls.size), calls.size)) {
+            if (call.id in existing) continue
+            msgDao.upsert(
+                MessageEntity(
+                    id = UUID.randomUUID().toString(),
+                    conversationId = conversationId,
+                    turnId = turnId,
+                    turnNo = turnNo,
+                    seq = (msgDao.maxSeq(conversationId) ?: 0) + 1,
+                    role = "tool",
+                    text = ModelFacingText.INTERRUPTED,
+                    toolCallId = call.id,
+                    toolUid = call.uid,
+                    toolName = call.name,
+                    toolIsError = false,
+                    createdAt = System.currentTimeMillis(),
+                )
+            )
+        }
+    }
+
+    /**
+     * Settle a turn the user stopped (or that a send superseded), right away
+     * instead of waiting for its stuck network call to unwind: pending tool
+     * calls get Interrupted markers, and a streaming placeholder with no
+     * text disappears — or, if text already arrived, it stays as a finished
+     * answer with that partial text. Nothing is shown as an error and no
+     * spinner outlives the Stop press. Targets exactly [turnId], so a new
+     * turn started right after the stop is never touched. Idempotent: safe
+     * to run for a turn that was already settled (or deleted by a
+     * regenerate).
+     */
+    private suspend fun settleTurn(conversationId: String, turnId: String) {
+        settleMutex.withLock {
+            markTurnInterrupted(conversationId, turnId)
+            settleStreamingMessages(conversationId, turnId)
+        }
+    }
+
+    /** Interrupted markers for one turn's tool calls that have no result yet. Does nothing when the turn called no tools, or when every call already has a result. */
+    private suspend fun markTurnInterrupted(conversationId: String, turnId: String) {
+        val msgDao = db.messages()
+        val turnRows = msgDao.getAll(conversationId).filter { it.turnId == turnId }
+        val turnNo = turnRows.firstOrNull { it.role == "assistant" }?.turnNo ?: return
+        val calls = turnRows.filter { it.role == "assistant" }.flatMap { m ->
+            runCatching { json.decodeFromString(callsSer, m.toolCallsJson ?: "[]") }.getOrDefault(emptyList())
+        }
+        writeInterruptedResults(msgDao, conversationId, turnId, turnNo, calls, 0)
+    }
+
+    /**
+     * The streaming placeholder of a stopped turn: gone when nothing arrived
+     * yet, kept as a finished answer with the partial text otherwise. The
+     * in-memory live text is dropped either way — the database now holds the
+     * final state, so the message stops being a spinner and starts being
+     * its content (or nothing at all).
+     */
+    private suspend fun settleStreamingMessages(conversationId: String, turnId: String) {
+        val msgDao = db.messages()
+        val live = _live.value
+        for (m in msgDao.getAll(conversationId).filter { it.turnId == turnId && it.role == "assistant" && it.status == "streaming" }) {
+            val text = live[m.id]?.takeIf { it.isNotBlank() } ?: m.text
+            val calls = runCatching { json.decodeFromString(callsSer, m.toolCallsJson ?: "[]") }.getOrDefault(emptyList())
+            if (text.isBlank() && calls.isEmpty()) {
+                msgDao.deleteById(m.id)
+            } else {
+                msgDao.upsert(m.copy(text = text, status = "done"))
+            }
+            _live.update { it - m.id }
         }
     }
 
@@ -388,6 +956,197 @@ class ChatEngine(
         scope.launch { exportHistory(conversationId, turnNo) }
     }
 
+    /**
+     * Request phụ đặt tên + icon (29/11/2026, theo Agora): chạy song
+     * song với lượt trả lời chính, trong scope của engine nên không
+     * chặn lượt chính và không bị lượt chính chặn. Chỉ dùng tin user
+     * đầu tiên, model đặt tên đã chọn (mặc định = model chính), không
+     * tool, effort NONE, max 256 token — chỉ đủ cho một JSON object.
+     * Wording prompt JSON cuối cùng Duy chốt 29/11/2026, xem
+     * [NAMING_SYSTEM_PROMPT]/[namingUserPrompt]: tin user bọc trong cặp
+     * thẻ XML <content>...</content>.
+     * Lỗi ở đây không bao giờ làm hỏng lượt chính: mọi exception đều
+     * nuốt, tên tạm ở lại (fallback). Chữ trả về không ghi vào chat,
+     * history hay thông báo — chỉ parse JSON rồi ghi tên/icon bằng CAS.
+     * Nhưng lỗi KHÔNG nuốt lặng nữa (29/11/2026): kết quả parse / lỗi
+     * request đều ghi vào note của chính thẻ log naming
+     * ([recordNamingOutcome]) để debug được lúc được lúc không; request
+     * không gửi được thì ghi thẻ log nói rõ lý do ([logNamingNotSent]).
+     *
+     * Effort của request naming (sửa 29/11/2026 — lỗi compatibility với
+     * OpenAI-compatible): dùng đúng effort user chọn ở thẻ Metadata, như
+     * lượt chính, KHÔNG ép NONE nữa. Ép NONE gửi `reasoning_effort:
+     * "none"` sang Custom — Groq từ chối với 400 vì gpt-oss-120b chỉ
+     * nhận low/medium/high ("none" chỉ Qwen 3 mới nhận; tài liệu Groq),
+     * trong khi Gemini bỏ qua trường này nên chỉ dòng Gemini chạy được.
+     * Dùng effort của lượt chính thì naming chạy được ở đúng những chỗ
+     * lượt chính chạy được. maxOutputTokens 1024 thay cho 256: token suy
+     * luận tính vào cap này ở model reasoning, 256 có thể cắt mất JSON.
+     *
+     * [namingContent] là nội dung đưa vào prompt — thường là tin user
+     * đầu tiên, nhưng ở fallback tin đầu không có text thì là 500 ký tự
+     * đầu của câu trả lời chính. Tách riêng khỏi [firstUserText] vì
+     * [firstUserText] còn dùng để kiểm tra CAS trong [applyAutoName]
+     * (tên tạm tính từ tin đầu): thay nó bằng câu trả lời thì CAS kiểm
+     * tra temporaryTitle(câu trả lời) != "Image" nên tên không bao giờ
+     * được áp.
+     */
+    private fun launchNamingRequest(
+        conversationId: String,
+        turnNo: Int,
+        firstUserText: String,
+        titleAtTurnStart: String,
+        namingContent: String,
+    ) {
+        val naming = settings.effectiveNamingModel()
+        if (naming == null) {
+            logNamingNotSent(conversationId, turnNo, "—", "—", "no naming model selected — no main model chosen")
+            return
+        }
+        val cfg = settings.provider(naming.first)
+        if (cfg == null) {
+            logNamingNotSent(conversationId, turnNo, naming.first, naming.second, "naming provider \"${naming.first}\" not found")
+            return
+        }
+        if (cfg.apiKey.isBlank() && cfg.type != ProviderType.CUSTOM) {
+            logNamingNotSent(conversationId, turnNo, cfg.name, naming.second, "API key is blank for provider \"${cfg.name}\"")
+            return
+        }
+        if (!cfg.effectiveBaseUrl().startsWith("http")) {
+            logNamingNotSent(conversationId, turnNo, cfg.name, naming.second, "base URL \"${cfg.effectiveBaseUrl()}\" is not http(s)")
+            return
+        }
+        scope.launch {
+            // Ghi mốc thời gian TRƯỚC khi stream chạy: thẻ log được tạo
+            // trong provider (beginRequest) lúc request thực sự gửi đi,
+            // nên tìm lại thẻ theo mốc này thì đúng thẻ này, không nhầm
+            // sang request naming của lượt regenerate (nếu có).
+            val launchedAt = System.currentTimeMillis()
+            var rawText = ""
+            var parsed: AutoName? = null
+            var applied = false
+            var failure: Throwable? = null
+            runCatching {
+                val text = StringBuilder()
+                val request = AiRequest(
+                    model = naming.second,
+                    system = NAMING_SYSTEM_PROMPT,
+                    messages = listOf(AiMessage(Role.USER, namingUserPrompt(namingContent))),
+                    tools = emptyList(),
+                    maxOutputTokens = 1024,
+                    metadata = MetadataParams(
+                        effort = settings.metadata.value.effort,
+                        keepThoughtSignature = false,
+                        replayReasoning = false,
+                    ),
+                    sessionId = conversationId,
+                    turnNo = turnNo,
+                    logKind = REQUEST_LOG_KIND_NAMING,
+                )
+                ProviderFactory.create(cfg, requestLog).stream(request).collect { ev ->
+                    if (ev is AiEvent.Text) text.append(ev.delta)
+                }
+                rawText = text.toString()
+                parsed = parseAutoNameJson(rawText)
+                parsed?.let { applied = applyAutoName(conversationId, titleAtTurnStart, firstUserText, it) }
+            }.onFailure { failure = it }
+            recordNamingOutcome(conversationId, turnNo, launchedAt, cfg.name, naming.second, rawText, parsed, applied, failure)
+        }
+    }
+
+    /**
+     * Ghi một thẻ log khi request naming KHÔNG được gửi (29/11/2026):
+     * thẻ "Naming · Turn N" với body `{"naming": "not sent", "reason":
+     * ...}` và note nói rõ lý do — để debug được request có gửi hay
+     * không, và nếu không thì vì sao, thay vì im lặng. Chỉ ghi khi user
+     * đã bật auto-name và đang ở lượt đầu (là lúc naming được trông đợi);
+     * các lượt sau không ghi để khỏi spam log. Chạy nền, không chặn lượt
+     * chính; log tắt thì không ghi gì.
+     */
+    private fun logNamingNotSent(conversationId: String, turnNo: Int, provider: String, model: String, reason: String) {
+        val log = requestLog ?: return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val body = buildJsonObject {
+                        put("naming", "not sent")
+                        put("reason", reason)
+                    }
+                    val id = log.beginRequest(provider, model, body, sessionId = conversationId, turnNo = turnNo, kind = REQUEST_LOG_KIND_NAMING)
+                    if (id >= 0) log.setNote(id, conversationId, "Naming result: not sent — $reason")
+                }
+            }
+        }
+    }
+
+    /**
+     * Ghi kết quả của request phụ đặt tên vào note của chính thẻ log
+     * naming của nó (29/11/2026 — để debug lúc được lúc không):
+     * - request lỗi → message của exception (provider đã ghi HTTP /
+     *   response thô / usage vào thẻ, đây chỉ thêm dòng kết luận);
+     * - parse được → tên + icon đã lấy, và tên có được áp dụng không
+     *   (false = user đã đổi tên tay trong lúc model trả lời, CAS giữ
+     *   tên tay — không phải lỗi);
+     * - parse không được → chữ thô model trả về (cắt 500 ký tự) để thấy
+     *   nó trả sai format ở đâu; tên tạm ở lại.
+     * Tìm thẻ theo kind + turnNo + mốc thời gian gửi: mỗi hội thoại chỉ
+     * có tối đa một request naming đang chạy nên không nhầm thẻ khác.
+     * Không tìm thấy thẻ mà request đã lỗi trước khi gửi (vd provider
+     * kiểm tra effort rồi ném lỗi trước cả beginRequest) thì ghi một thẻ
+     * "not sent" nói rõ lỗi đó — trường hợp này không có request nào
+     * được gửi nên không thể có thẻ thường. Log tắt thì bỏ qua — log
+     * không bao giờ làm hỏng lượt chính.
+     */
+    private suspend fun recordNamingOutcome(
+        conversationId: String,
+        turnNo: Int,
+        launchedAt: Long,
+        provider: String,
+        model: String,
+        rawText: String,
+        parsed: AutoName?,
+        applied: Boolean,
+        failure: Throwable?,
+    ) {
+        val log = requestLog ?: return
+        val note = when {
+            failure != null -> "Naming result: request failed — ${failure.message ?: failure::class.simpleName}"
+            parsed != null -> buildString {
+                append("Naming result: title=\"${parsed.title}\" icon=${parsed.iconEmoji ?: "(none)"}")
+                append(if (applied) " — applied." else " — not applied (title changed meanwhile, kept as is).")
+            }
+            rawText.isBlank() -> "Naming result: no text received — model returned no content (see raw response in this entry)."
+            else -> "Naming result: could not parse JSON from: ${rawText.take(500)}"
+        }
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val entry = log.entries(conversationId).firstOrNull {
+                    it.kind == REQUEST_LOG_KIND_NAMING && it.turnNo == turnNo && it.timeMillis >= launchedAt
+                }
+                if (entry != null) {
+                    log.setNote(entry.id, entry.sessionId, note)
+                } else if (failure != null) {
+                    // Lỗi trước khi provider kịp ghi log (chưa gửi gì) —
+                    // vẫn phải để lại dấu vết, không nuốt lặng.
+                    logNamingNotSent(conversationId, turnNo, provider, model, "request failed before send — ${failure.message ?: failure::class.simpleName}")
+                }
+            }
+        }
+    }
+
+    /**
+     * Ghi tên + icon tự động (28/11/2026): chỉ ghi khi tên lúc lượt bắt
+     * đầu vẫn là mặc định hoặc tên tạm từ tin đầu — nếu user đổi tên tay
+     * sau đó thì không đè. Ghi bằng CAS ở tầng DAO
+     * ([ConversationDao.renameIfUnchanged]): UPDATE chỉ khớp khi title
+     * hiện tại đúng bằng [expectedTitle], nên cả đổi tên tay trong lúc
+     * model đang trả lời cũng được giữ. Trả về true khi đã ghi.
+     */
+    private suspend fun applyAutoName(conversationId: String, expectedTitle: String, firstUserText: String, name: AutoName): Boolean {
+        if (!isDefaultTitle(expectedTitle) && expectedTitle != temporaryTitle(firstUserText)) return false
+        return db.conversations().renameIfUnchanged(conversationId, expectedTitle, name.title, name.iconEmoji) > 0
+    }
+
     private fun notifyFinished(conversationId: String, title: String, success: Boolean, answer: String) {
         if (AppVisibility.inForeground) return
         val preview = if (success) answer.trim().replace("\n", " ").take(100) else "Couldn't answer. Open the app to see the error."
@@ -395,8 +1154,19 @@ class ChatEngine(
     }
 
     companion object {
+        /** Mặc định cho SettingsRepository.maxToolRounds (chỉnh được ở Manage tools). */
         const val MAX_TOOL_ROUNDS = 12
         private const val LIVE_INTERVAL_MS = 150L
         private const val DB_FLUSH_MS = 3000L
+        /**
+         * Cap on recording one tool result (16/11/2026): a stuck write
+         * here used to hang the whole turn with no error — the sub had
+         * finished, its result was never recorded, and the next request
+         * was never built. 30s is far above a normal local write and far
+         * below "forever": on timeout the turn records an error result
+         * instead and continues. Only this write is capped — never the
+         * tool run itself (a legit sub run can take minutes).
+         */
+        const val TOOL_RESULT_UPSERT_TIMEOUT_MS = 30_000L
     }
 }

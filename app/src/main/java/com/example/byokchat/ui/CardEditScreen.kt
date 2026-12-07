@@ -1,10 +1,8 @@
 package com.example.byokchat.ui
 
-import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.ManagedActivityResultLauncher
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,30 +11,43 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -48,7 +59,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.container
 import com.example.byokchat.ai.MetadataParams
@@ -58,24 +73,14 @@ import com.example.byokchat.data.RequestCard
 import com.example.byokchat.data.FreeRole
 import com.example.byokchat.data.HistoryPolicy
 import com.example.byokchat.data.ProviderType
-import com.example.byokchat.data.ToolsSource
-import com.example.byokchat.tools.ToolsMdParseException
-import com.example.byokchat.tools.ToolsMdParser
+import com.example.byokchat.tools.SubAgentTools
+import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val VARS_HELP = "You can use {date}, {time}, {model} and {provider} — they are replaced when sending. " +
     "Note: {time} changes every minute, so the AI's cache is not reused while it is in the prompt."
-
-/**
- * Đợt 8: nguồn nội dung của thẻ System/Free — gõ trực tiếp hay đọc file
- * ngoài (như SourceRadio của FPilot). Chỉ là trạng thái nháp của màn sửa:
- * lúc Save, TEXT ghi file = null (bỏ liên kết file), FILE ghi đường dẫn
- * vào trường file của thẻ (có file = External file, không file = Text input)
- * — mô hình thẻ lưu trữ không đổi, cơ chế đọc lại file mỗi lần gửi giữ nguyên.
- */
-private enum class CardSource { TEXT, FILE }
 
 /** Sửa một thẻ trong Request panel (Đợt C). */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,27 +103,21 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
     // Đợt D: file mà thẻ trỏ tới (trống = không trỏ file).
     var file by remember(cardId) { mutableStateOf(card?.file.orEmpty()) }
     var fileError by remember(cardId) { mutableStateOf<String?>(null) }
-    // Đợt 8: nguồn nội dung của thẻ System/Free — khởi đầu theo file đã trỏ
-    // (có file = External file, không file = Text input).
-    var source by remember(cardId) {
-        mutableStateOf(if (card?.file != null) CardSource.FILE else CardSource.TEXT)
+    // RCP (17/11/2026): thẻ System/Free đồng bộ hai chiều với file ngoài,
+    // như cấu hình sub-agent — ghi chú hiện khi file vừa điền vào ô text.
+    var syncNote by remember(cardId) { mutableStateOf<String?>(null) }
+    // RCP (17/11/2026): thẻ Tools chọn trong app — UID các tool đã chọn
+    // (thứ tự offer tính lúc gửi theo nhóm + registry, không phải thứ tự
+    // tích). Thẻ chưa có lựa chọn đã lưu thì mặc định chọn hết (xem
+    // RequestCard.effectiveSelectedToolUids); bỏ hết tick rồi Save thì
+    // lưu rỗng = 0 tools, khác với chưa lưu (sửa 17/11/2026).
+    val allToolUids = remember { container.registry.all.map { it.uid } }
+    val initialSelectedUids = remember(cardId) {
+        if (card?.kind == CardKind.TOOLS) card.effectiveSelectedToolUids(allToolUids).toSet()
+        else card?.selectedToolUids?.toSet().orEmpty()
     }
-    // Đợt E: thẻ Tools giữ NHIỀU file tools.md (file cũ chuyển thành danh sách 1 file).
-    var toolFiles by remember(cardId) { mutableStateOf(card?.toolFiles().orEmpty()) }
-    // Sửa luật nguồn 11/11/2026: thẻ Tools có nguồn Text (gõ trực tiếp) hoặc
-    // File (file .md đã chọn); mặc định File như thẻ cũ.
-    var toolsSource by remember(cardId) { mutableStateOf(card?.toolsSource ?: ToolsSource.FILE) }
-    var toolsPreview by remember(cardId) { mutableStateOf<String?>(null) }
-    var toolsPreviewError by remember(cardId) { mutableStateOf<String?>(null) }
-    // Đợt fix 11/11/2026 (A2): picker chọn file tools.md — như picker của
-    // thẻ System, không gõ đường dẫn tay nữa.
-    val pickToolFile = rememberCardFilePicker(
-        onPicked = { path ->
-            if (path !in toolFiles) toolFiles = toolFiles + path
-            fileError = null
-        },
-        onPickError = { fileError = it },
-    )
+    var selectedUids by remember(cardId) { mutableStateOf(initialSelectedUids) }
+    var showToolPicker by remember(cardId) { mutableStateOf(false) }
     // Đợt 6: thẻ Metadata — giá trị lưu toàn cục ở SettingsRepository (trừ
     // max tokens, theo từng provider). Chỉ hiện trường nào hãng đang dùng
     // hỗ trợ; trường hãng không có thì ẩn, không gửi bừa.
@@ -130,12 +129,61 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
     var stopText by remember(cardId) { mutableStateOf(savedMetadata.stopSequences.joinToString("\n")) }
     var keepSignature by remember(cardId) { mutableStateOf(savedMetadata.keepThoughtSignature) }
     var replayReasoning by remember(cardId) { mutableStateOf(savedMetadata.replayReasoning) }
+    // Đặt tên + icon tự động (28/11/2026): option toàn app, mặc định tắt,
+    // lưu ở SettingsRepository (không phải trong thẻ — thẻ chỉ là chỗ mở màn).
+    var autoName by remember(cardId) { mutableStateOf(container.settings.autoNameConversations.value) }
+    // Model cho request phụ đặt tên (29/11/2026, Duy): null = theo model
+    // chính đang chọn (mặc định); chọn tay thì lưu cặp (provider, model).
+    var namingModel by remember(cardId) { mutableStateOf(container.settings.namingModel.value) }
+    var showNamingModelPicker by remember(cardId) { mutableStateOf(false) }
+    var openMetadataSheet by remember(cardId) { mutableStateOf<MetadataSheet?>(null) }
+    val providers by container.settings.providers.collectAsState()
     var maxTokens by remember(cardId) { mutableStateOf((currentProvider?.maxOutputTokens ?: 8192).toString()) }
     val stopLines = stopText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
     val stopsValid = stopLines.size <= 4
     val maxTokensValid = currentProvider == null || maxTokens.toIntOrNull()?.let { it >= 256 } == true
     var confirmDiscard by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    /**
+     * RCP (17/11/2026): đồng bộ hai chiều thẻ System/Free với file ngoài,
+     * như cấu hình sub-agent — CHỈ ở 2 điểm, không watcher: (a) đây, lúc
+     * mở màn — đọc file một lần; nội dung khác văn bản đã lưu thì file
+     * thắng và điền vào ô text; lỗi đọc thì báo lỗi, giữ văn bản đã lưu.
+     * (b) lúc Save — ghi văn bản vào thẻ rồi ghi đè lại file (xem save()).
+     * Đọc lại file mỗi lần gửi (resolveFiles) vẫn là lưới an toàn.
+     */
+    LaunchedEffect(cardId) {
+        val c = card ?: return@LaunchedEffect
+        if (c.kind != CardKind.SYSTEM && c.kind != CardKind.FREE) return@LaunchedEffect
+        val path = c.file?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val content = withContext(Dispatchers.IO) {
+            runCatching { container.fs.readCardFile(path) }
+        }
+        content.onSuccess {
+            if (it != c.text) {
+                text = it
+                syncNote = "Updated from the linked file."
+            }
+        }.onFailure { e ->
+            fileError = "Could not read the linked file (${e.message ?: e.javaClass.simpleName}); showing the saved text."
+        }
+    }
+
+    /** Đọc file vừa chọn và điền nội dung vào ô text (như agent: 'Filled from the linked file.'). */
+    fun fillTextFromFile(path: String) {
+        scope.launch(Dispatchers.IO) {
+            val content = runCatching { container.fs.readCardFile(path) }
+            withContext(Dispatchers.Main) {
+                content.onSuccess {
+                    text = it
+                    syncNote = "Filled from the linked file."
+                }.onFailure { e ->
+                    fileError = "Could not read the file: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+        }
+    }
 
     val lastTurnsValid = lastTurns.toIntOrNull()?.let { it in 1..100 } == true
     // Đợt fix 11/11/2026 (I1): file thẻ trỏ tới có thể ở bất cứ đâu, đuôi
@@ -144,64 +192,19 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
         text != card.text || label != card.label || role != card.role || policy != card.policy ||
             lastTurns != card.lastTurns.toString() || compact != card.compactToolResults ||
             turnTags != card.turnTags || includeErrors != card.includeErrorTurns ||
-            file.trim() != (card.file ?: "") || toolFiles != card.toolFiles() ||
-            toolsSource != (card?.toolsSource ?: ToolsSource.FILE) ||
-            source != (if (card.file != null) CardSource.FILE else CardSource.TEXT) ||
+            file.trim() != (card.file ?: "") ||
+            selectedUids != initialSelectedUids ||
             effort != savedMetadata.effort || stopText != savedMetadata.stopSequences.joinToString("\n") ||
             keepSignature != savedMetadata.keepThoughtSignature ||
             replayReasoning != savedMetadata.replayReasoning ||
+            autoName != container.settings.autoNameConversations.value ||
+            namingModel != container.settings.namingModel.value ||
             (currentProvider != null && maxTokens != currentProvider.maxOutputTokens.toString())
         )
     val saveValid = (card?.kind != CardKind.HISTORY || policy != HistoryPolicy.LAST_N || lastTurnsValid) && stopsValid && maxTokensValid
     // Thẻ Time/Last turn không có gì để Save (sửa trực tiếp hoặc chỉ đọc).
     // Thẻ Tools CÓ Save (danh sách file) từ Đợt E.
     val hasSave = card != null && card.kind != CardKind.TIME && card.kind != CardKind.LAST_TURN
-
-    // Đợt E: xem trước danh sách tool thẻ sẽ offer (đọc + parse lại mỗi khi
-    // đổi nguồn/file/văn bản). Nguồn Text parse ngay tại chỗ (không cần I/O);
-    // nguồn File đọc + parse lại như lúc gửi.
-    LaunchedEffect(toolFiles, toolsSource, text, card?.kind) {
-        if (card?.kind != CardKind.TOOLS) return@LaunchedEffect
-        toolsPreview = null
-        toolsPreviewError = null
-        val origins = container.registry.originDescriptions()
-        if (toolsSource == ToolsSource.TEXT) {
-            if (text.isBlank()) {
-                toolsPreview = "No tools — the card text is empty."
-                return@LaunchedEffect
-            }
-            try {
-                val parsed = ToolsMdParser.parse(text, origins)
-                toolsPreview = if (parsed.isEmpty()) "No tools — the card text lists no tools."
-                else "Offers ${parsed.size} tool(s): " + parsed.joinToString(", ") { it.name }
-            } catch (e: ToolsMdParseException) {
-                toolsPreviewError = "In the Tools card text: ${e.message}"
-            }
-            return@LaunchedEffect
-        }
-        // Nguồn File mà chưa chọn file nào thì báo ngay ở đây (lúc gửi cũng
-        // chặn với cùng lỗi này — xem RequestLayout.resolveToolFiles).
-        if (toolFiles.isEmpty()) {
-            toolsPreviewError = "No file selected for the Tools card. " +
-                "Choose one or more files (in tools.md format), or switch the card to Text input."
-            return@LaunchedEffect
-        }
-        val layout = store.storedLayout.value
-        // Ép toolsSource = FILE cho bản xem trước: user đang sửa ở nguồn File
-        // nhưng chưa Save (bố cục đã lưu có thể còn là TEXT).
-        val previewCard = layout.toolsCard()?.copy(files = toolFiles, toolsSource = ToolsSource.FILE) ?: return@LaunchedEffect
-        val previewLayout = layout.copy(cards = layout.cards.map { if (it.id == previewCard.id) previewCard else it })
-        val res = withContext(Dispatchers.IO) {
-            previewLayout.resolveToolFiles({ path -> runCatching { container.fs.readCardFile(path) } }, origins)
-        }
-        if (res.errors.isNotEmpty()) {
-            toolsPreviewError = res.errors.joinToString("\n")
-        } else {
-            val names = res.exposed.orEmpty()
-            toolsPreview = if (names.isEmpty()) "No tools — the selected files list no tools."
-            else "Offers ${names.size} tool(s): " + names.joinToString(", ") { it.name }
-        }
-    }
 
     BackHandler(enabled = dirty) { confirmDiscard = true }
     val goBack: () -> Unit = { if (dirty) confirmDiscard = true else onBack() }
@@ -218,21 +221,15 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                 compactToolResults = compact,
                 turnTags = turnTags,
                 includeErrorTurns = includeErrors,
-                // Thẻ Tools dùng danh sách files (file đơn cũ gộp vào đó);
-                // thẻ khác giữ nguyên file/files của chúng. Đợt 8: nguồn
-                // Text input ghi file = null (bỏ liên kết file cũ), nguồn
-                // External file ghi URI/đường dẫn đã chọn. Quyết định 16:
-                // chọn Text nghĩa là thẻ là Text — bỏ luôn danh sách file
-                // cũ, không giữ cả hai.
+                // RCP (17/11/2026): thẻ System/Free luôn giữ liên kết file
+                // đã chọn (trống = không trỏ file). Thẻ Tools lưu danh sách
+                // uid đã chọn (nhóm + registry); file cũ (nếu thẻ cũ còn
+                // trỏ) thì bỏ — đường gửi không đọc file nữa.
                 file = if (c.kind == CardKind.TOOLS) null
-                else if (source == CardSource.FILE) file.trim().ifEmpty { null }
-                else null,
-                files = if (c.kind == CardKind.TOOLS) {
-                    if (toolsSource == ToolsSource.TEXT) emptyList() else toolFiles
-                } else it.files,
-                // Sửa luật nguồn 11/11/2026: chỉ thẻ Tools dùng toolsSource;
-                // thẻ khác giữ nguyên giá trị đã lưu (mặc định FILE).
-                toolsSource = if (c.kind == CardKind.TOOLS) toolsSource else it.toolsSource,
+                else file.trim().ifEmpty { null },
+                selectedToolUids = if (c.kind == CardKind.TOOLS) {
+                    container.registry.all.map { tool -> tool.uid }.filter { it in selectedUids }
+                } else it.selectedToolUids,
             )
         }
         if (goBack) onBack()
@@ -240,6 +237,25 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
 
     fun save() {
         val c = card ?: return
+        // RCP (17/11/2026): thẻ System/Free có file thì ghi văn bản vào thẻ
+        // trước, rồi ghi đè lại file (đồng bộ hai chiều, như lưu agent);
+        // lỗi ghi file thì thẻ vẫn lưu, màn hình ở lại và hiện lỗi.
+        if ((c.kind == CardKind.SYSTEM || c.kind == CardKind.FREE) && file.trim().isNotEmpty()) {
+            saveCard(c, goBack = false)
+            val path = file.trim()
+            val content = text
+            scope.launch(Dispatchers.IO) {
+                val write = runCatching { container.fs.writeCardFile(path, content) }
+                withContext(Dispatchers.Main) {
+                    write.onSuccess { onBack() }
+                        .onFailure {
+                            fileError = "Saved, but could not write back to the linked file: " +
+                                (it.message ?: it.javaClass.simpleName)
+                        }
+                }
+            }
+            return
+        }
         // Đợt 6: thẻ Metadata không lưu vào thẻ (thẻ chỉ là vị trí cố định):
         // giá trị lưu toàn cục ở SettingsRepository, max tokens lưu theo
         // provider đang dùng (như màn sửa provider).
@@ -252,6 +268,8 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                     replayReasoning = replayReasoning,
                 )
             )
+            container.settings.setAutoNameConversations(autoName)
+            container.settings.setNamingModel(namingModel?.first, namingModel?.second)
             val cfg = currentProvider
             val max = maxTokens.toIntOrNull()
             if (cfg != null && max != null && max >= 256 && max != cfg.maxOutputTokens) {
@@ -265,18 +283,17 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
 
     /**
      * Tạo file mẫu MỚI trong Storage/template/ rồi trỏ thẻ tới URI của file
-     * đó. Mỗi lần bấm là một file mới (quyết định 13/11/2026): tên gốc là
-     * `<loại>_template.md` (tools → tools_template.md); trùng tên thì tự
-     * thêm số, vd tools_template_(01).md, _(02)... — KHÔNG dùng lại hay ghi
-     * đè file cũ, nên dù cậu có dùng chính file mẫu đó rồi sửa hỏng thì lần
-     * bấm sau vẫn tạo ra bản chuẩn mới. Thẻ lưu URI content:// của file
-     * (đường file ngoài đã có sẵn), không lưu đường dẫn tương đối trong
-     * playground.
+     * đó (chỉ thẻ System/Free — thẻ Tools không còn file nữa, RCP
+     * 17/11/2026). Mỗi lần bấm là một file mới (quyết định 13/11/2026):
+     * tên gốc là `<loại>_template.md`; trùng tên thì tự thêm số, vd
+     * system_template_(01).md, _(02)... — KHÔNG dùng lại hay ghi đè file
+     * cũ, nên dù cậu có dùng chính file mẫu đó rồi sửa hỏng thì lần bấm
+     * sau vẫn tạo ra bản chuẩn mới. Thẻ lưu URI content:// của file (đường
+     * file ngoài đã có sẵn), không lưu đường dẫn tương đối trong playground.
      */
     fun createTemplate() {
         val c = card ?: return
         val (baseName, content) = when (c.kind) {
-            CardKind.TOOLS -> "tools_template.md" to ToolsMdParser.buildTemplate(container.registry.all)
             CardKind.SYSTEM -> "system_template.md" to templateText(c.kind)
             else -> {
                 val slug = label.trim().lowercase()
@@ -304,12 +321,11 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                 uriString
             }.onSuccess { uriString ->
                 withContext(Dispatchers.Main) {
-                    if (c.kind == CardKind.TOOLS) {
-                        if (uriString !in toolFiles) toolFiles = toolFiles + uriString
-                    } else {
-                        file = uriString
-                        source = CardSource.FILE
-                    }
+                    // RCP (17/11/2026): file mẫu mới trở thành file liên
+                    // kết và nội dung mẫu điền vào ô text (như agent).
+                    file = uriString
+                    text = content
+                    syncNote = "Filled from the new template file."
                     fileError = null
                 }
             }.onFailure { e ->
@@ -323,154 +339,123 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
         openFileAt(context, container.fs, file.trim(), onError = { fileError = it })
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(card?.displayName() ?: "Card") },
-                navigationIcon = {
-                    IconButton(onClick = goBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                },
-                actions = {
-                    if (hasSave) {
-                        TextButton(enabled = dirty && saveValid, onClick = ::save) { Text("Save") }
+    SettingsBackground { hasArtBackground ->
+        Scaffold(
+            containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    title = { Text(card?.displayName() ?: "Card") },
+                    navigationIcon = {
+                        IconButton(onClick = goBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    },
+                    actions = {
+                        if (hasSave) {
+                            TextButton(enabled = dirty && saveValid, onClick = ::save) { Text("Save", fontWeight = FontWeight.Bold) }
+                        }
+                    },
+                )
+            },
+        ) { padding ->
+            if (card == null) {
+                Text("This card was not found.", modifier = Modifier.padding(padding).padding(16.dp))
+                return@Scaffold
+            }
+            Column(
+                // Round 2 (D28, Duy 02/12/2026): 8dp at the top, like the
+                // other sub-screens — the first row used to sit flush
+                // against the top bar (0dp).
+                Modifier.fillMaxSize().padding(padding).padding(start = 16.dp, end = 16.dp, top = 8.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (card.kind) {
+                    CardKind.METADATA -> {
+                        // Metadata is a list, like the agent settings screen:
+                        // one row per setting, each opening an editor sheet.
+                        // Edits only touch the draft; the top-bar Save writes
+                        // to SettingsRepository (see save()).
+                        Column(Modifier.fillMaxWidth()) {
+                            MetadataRow(
+                                title = "Model",
+                                value = currentModel ?: "no model",
+                                sub = "Chosen in the chat input bar",
+                                onClick = null,
+                            )
+                            MetadataDivider()
+                            MetadataRow(
+                                title = "Effort",
+                                value = effort.name.lowercase(),
+                                onClick = { openMetadataSheet = MetadataSheet.EFFORT },
+                            )
+                            MetadataDivider()
+                            if (currentProvider != null) {
+                                MetadataRow(
+                                    title = "Longest answer",
+                                    value = "$maxTokens tokens",
+                                    onClick = { openMetadataSheet = MetadataSheet.MAX_TOKENS },
+                                )
+                            } else {
+                                MetadataRow(
+                                    title = "Longest answer",
+                                    value = "(no provider)",
+                                    onClick = null,
+                                )
+                            }
+                            MetadataDivider()
+                            MetadataRow(
+                                title = "Stop phrases",
+                                value = stopLines.firstOrNull() ?: "(none)",
+                                onClick = { openMetadataSheet = MetadataSheet.STOP_PHRASES },
+                            )
+                            MetadataDivider()
+                            SwitchRow(
+                                title = "Keep thought signature",
+                                desc = "Sends Gemini's thought signature back with the reply, so the model keeps its train of thought. Tool signatures are always kept.",
+                                checked = keepSignature,
+                                onChange = { keepSignature = it },
+                                bottomPadding = 10.dp,
+                            )
+                            if (providerType == ProviderType.OPENAI) {
+                                SwitchRow(
+                                    title = "Resend saved reasoning",
+                                    desc = "Sends the saved reasoning back with the next request. Off: plain turns leave it out, but turns with tool calls still send it — OpenAI requires reasoning with tool results.",
+                                    checked = replayReasoning,
+                                    onChange = { replayReasoning = it },
+                                    bottomPadding = 10.dp,
+                                )
+                            }
+                            SwitchRow(
+                                title = "Auto-name new chats",
+                                desc = null,
+                                checked = autoName,
+                                onChange = { autoName = it },
+                                bottomPadding = 10.dp,
+                            )
+                            if (autoName) {
+                                MetadataDivider()
+                                val namingLabel = namingModel?.let { (pid, m) ->
+                                    container.settings.provider(pid)?.let { "${it.name} — $m" } ?: m
+                                } ?: "Same as main model" + (currentModel?.let { " ($it)" } ?: "")
+                                MetadataRow(
+                                    title = "Naming model",
+                                    value = namingLabel,
+                                    onClick = { showNamingModelPicker = true },
+                                )
+                            }
+                        }
                     }
-                },
-            )
-        },
-    ) { padding ->
-        if (card == null) {
-            Text("This card was not found.", modifier = Modifier.padding(padding).padding(16.dp))
-            return@Scaffold
-        }
-        Column(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            when (card.kind) {
-                CardKind.METADATA -> {
-                    // Đợt 6: model chỉ đọc (chọn ở thanh nhập chat như cũ).
-                    // Đợt fix 11/11/2026 (D1–D6): viết lại bằng tiếng thường,
-                    // không thuật ngữ API; bỏ "Tools for this request",
-                    // Structured output, Service tier và dòng Stream.
-                    Text(
-                        "Model: ${currentModel ?: "no model"}",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        "The model is chosen in the chat input bar, not here — this card only shows it.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // Đợt provider 12/11/2026: mọi hãng đều có lựa chọn mức
-                    // suy luận (OpenAI dùng Responses API — suy luận với tool
-                    // dùng chung được; máy chủ tương thích gửi lại
-                    // reasoning_content; Gemini như cũ). D3 cũ (Chat
-                    // Completions ép effort "none" cho OpenAI) đã bỏ.
-                    Text("How hard the model thinks", style = MaterialTheme.typography.labelLarge)
-                    Text(
-                        "How hard the model thinks before it answers. Harder thinking " +
-                            "takes longer and costs more, but can give better answers.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    savedMetadata.effortOptionsFor(providerType).forEach { option ->
-                        PolicyOption(
-                            selected = effort == option,
-                            title = option.name.lowercase(),
-                            desc = when (option) {
-                                ReasoningEffort.NONE -> "As little thinking as the provider allows."
-                                ReasoningEffort.MINIMAL -> "The least thinking."
-                                ReasoningEffort.LOW -> "A little thinking — faster answers."
-                                ReasoningEffort.MEDIUM -> "Balanced (default)."
-                                ReasoningEffort.HIGH -> "More thinking."
-                                ReasoningEffort.XHIGH -> "Very deep thinking."
-                                ReasoningEffort.MAX -> "Maximum thinking."
-                            },
-                            onClick = { effort = option },
-                        )
-                    }
-                    if (currentProvider != null) {
+                    CardKind.SYSTEM -> {
+                        // Đợt 8: ô Name (lưu vào label đã có; tên hiện trên Panel).
                         OutlinedTextField(
-                            value = maxTokens,
-                            onValueChange = { maxTokens = it.filter { ch -> ch.isDigit() }.take(7) },
-                            label = { Text("Longest answer (tokens)") },
+                            value = label,
+                            onValueChange = { label = it },
+                            label = { Text("Card name") },
                             singleLine = true,
-                            isError = !maxTokensValid,
-                            supportingText = {
-                                if (!maxTokensValid) Text("Enter a number of 256 or more.")
-                                else Text("Saved for this provider (${currentProvider.name}). At least 256.")
-                            },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                    } else {
-                        Text(
-                            "Longest answer (tokens): choose a provider and model first (it is saved per provider).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    OutlinedTextField(
-                        value = stopText,
-                        onValueChange = { stopText = it },
-                        label = { Text("Stop phrases (one per line, up to 4)") },
-                        minLines = 2,
-                        maxLines = 5,
-                        isError = !stopsValid,
-                        supportingText = { if (!stopsValid) Text("At most 4 phrases.") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        "If the model is about to write one of these, it stops there instead. " +
-                            "For example, write \"User:\" so the model never starts a new turn by itself.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // Đợt fix 12/11/2026 (K): công tắc chữ ký suy luận — chỉ
-                    // áp cho chữ ký của phần chữ trả lời; chữ ký của lệnh gọi
-                    // tool thì luôn gửi lại (Gemini bắt buộc).
-                    SwitchRow(
-                        title = "Keep thought signature",
-                        desc = "Sends Gemini's thought signature back with the reply, so the model keeps its train of thought. Tool signatures are always kept.",
-                        checked = keepSignature,
-                        onChange = { keepSignature = it },
-                    )
-                    // 12/11/2026: công tắc gửi lại suy luận — chỉ OpenAI
-                    // (Responses API). Tắt thì lượt thường không gửi reasoning
-                    // đã lưu; lượt có tool call vẫn gửi (OpenAI bắt buộc
-                    // reasoning đi kèm kết quả tool call).
-                    if (providerType == ProviderType.OPENAI) {
-                        SwitchRow(
-                            title = "Resend saved reasoning",
-                            desc = "Sends the saved reasoning back with the next request. Off: plain turns leave it out, but turns with tool calls still send it — OpenAI requires reasoning with tool results.",
-                            checked = replayReasoning,
-                            onChange = { replayReasoning = it },
-                        )
-                    }
-                }
-                CardKind.SYSTEM -> {
-                    // Đợt 8: ô Name (lưu vào label đã có; tên hiện trên Panel).
-                    OutlinedTextField(
-                        value = label,
-                        onValueChange = { label = it },
-                        label = { Text("Card name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text("Source", style = MaterialTheme.typography.labelLarge)
-                    PolicyOption(
-                        selected = source == CardSource.TEXT,
-                        title = "Text input",
-                        desc = "Type the system prompt here.",
-                        onClick = { source = CardSource.TEXT },
-                    )
-                    PolicyOption(
-                        selected = source == CardSource.FILE,
-                        title = "External file",
-                        desc = "Read from a file anywhere on this device, again on every send.",
-                        onClick = { source = CardSource.FILE },
-                    )
-                    if (source == CardSource.TEXT) {
+                        // RCP (17/11/2026): không còn chọn 1 trong 2 nguồn nữa —
+                        // luôn có ô text VÀ mục File, đồng bộ hai chiều: mở màn
+                        // thì file điền vào ô, lúc Save thì ô ghi đè lại file.
                         OutlinedTextField(
                             value = text,
                             onValueChange = { text = it },
@@ -480,57 +465,46 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Text(VARS_HELP, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
+                        if (syncNote != null) {
+                            Text(syncNote!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
                         FileSection(
                             file = file,
                             fileError = fileError,
                             onCreateTemplate = ::createTemplate,
                             onOpenFile = ::openFile,
-                            onFilePicked = { file = it; fileError = null; source = CardSource.FILE },
+                            onFilePicked = { file = it; fileError = null; fillTextFromFile(it) },
                             onPickError = { fileError = it },
+                            onUnlink = { file = ""; fileError = null; syncNote = "File unlinked — the text above is used." },
                         )
                     }
-                }
-                CardKind.FREE -> {
-                    OutlinedTextField(
-                        value = label,
-                        onValueChange = { label = it },
-                        label = { Text("Card name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text("Role", style = MaterialTheme.typography.labelLarge)
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        FreeRole.entries.forEachIndexed { index, r ->
-                            SegmentedButton(
-                                selected = role == r,
-                                onClick = { role = r },
-                                shape = SegmentedButtonDefaults.itemShape(index = index, count = FreeRole.entries.size),
-                                label = { Text(if (r == FreeRole.SYSTEM) "System" else "User") },
-                            )
+                    CardKind.FREE -> {
+                        OutlinedTextField(
+                            value = label,
+                            onValueChange = { label = it },
+                            label = { Text("Card name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text("Role", style = MaterialTheme.typography.labelLarge)
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            FreeRole.entries.forEachIndexed { index, r ->
+                                SegmentedButton(
+                                    selected = role == r,
+                                    onClick = { role = r },
+                                    shape = SegmentedButtonDefaults.itemShape(index = index, count = FreeRole.entries.size),
+                                    label = { Text(if (r == FreeRole.SYSTEM) "System" else "User") },
+                                )
+                            }
                         }
-                    }
-                    Text(
-                        if (role == FreeRole.SYSTEM) "Sent as part of the system prompt."
-                        else "Sent as a message from you, at this card's position in the list.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    // Đợt 8: chọn nguồn rạch ròi như thẻ System (dùng chung FileSection).
-                    Text("Source", style = MaterialTheme.typography.labelLarge)
-                    PolicyOption(
-                        selected = source == CardSource.TEXT,
-                        title = "Text input",
-                        desc = "Type the text here.",
-                        onClick = { source = CardSource.TEXT },
-                    )
-                    PolicyOption(
-                        selected = source == CardSource.FILE,
-                        title = "External file",
-                        desc = "Read from a file anywhere on this device, again on every send.",
-                        onClick = { source = CardSource.FILE },
-                    )
-                    if (source == CardSource.TEXT) {
+                        Text(
+                            if (role == FreeRole.SYSTEM) "Sent as part of the system prompt."
+                            else "Sent as a message from you, at this card's position in the list.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        // RCP (17/11/2026): như thẻ System — luôn có ô text VÀ
+                        // mục File, đồng bộ hai chiều.
                         OutlinedTextField(
                             value = text,
                             onValueChange = { text = it },
@@ -540,176 +514,199 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Text(VARS_HELP, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
+                        if (syncNote != null) {
+                            Text(syncNote!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
                         FileSection(
                             file = file,
                             fileError = fileError,
                             onCreateTemplate = ::createTemplate,
                             onOpenFile = ::openFile,
-                            onFilePicked = { file = it; fileError = null; source = CardSource.FILE },
+                            onFilePicked = { file = it; fileError = null; fillTextFromFile(it) },
                             onPickError = { fileError = it },
+                            onUnlink = { file = ""; fileError = null; syncNote = "File unlinked — the text above is used." },
                         )
                     }
-                }
-                CardKind.TIME -> TimeCardEditor()
-                CardKind.HISTORY -> {
-                    Text("How much history to send", style = MaterialTheme.typography.labelLarge)
-                    PolicyOption(
-                        selected = policy == HistoryPolicy.BUDGET,
-                        title = "Fit the token budget",
-                        desc = "Cut the oldest turns so the chat fits the model's limit. The latest turn is always kept.",
-                        onClick = { policy = HistoryPolicy.BUDGET },
-                    )
-                    PolicyOption(
-                        selected = policy == HistoryPolicy.LAST_N,
-                        title = "Last N turns",
-                        desc = "Keep only the most recent turns, whatever they cost.",
-                        onClick = { policy = HistoryPolicy.LAST_N },
-                    )
-                    if (policy == HistoryPolicy.LAST_N) {
-                        OutlinedTextField(
-                            value = lastTurns,
-                            onValueChange = { lastTurns = it.filter { ch -> ch.isDigit() }.take(3) },
-                            label = { Text("Number of turns") },
-                            singleLine = true,
-                            isError = !lastTurnsValid,
-                            supportingText = { if (!lastTurnsValid) Text("Enter a number from 1 to 100.") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.fillMaxWidth(),
+                    CardKind.TIME -> TimeCardEditor()
+                    CardKind.HISTORY -> {
+                        Text("How much history to send", style = MaterialTheme.typography.labelLarge)
+                        PolicyOption(
+                            selected = policy == HistoryPolicy.BUDGET,
+                            title = "Fit the token budget",
+                            desc = "Cut the oldest turns so the chat fits the model's limit. The latest turn is always kept.",
+                            onClick = { policy = HistoryPolicy.BUDGET },
                         )
-                    }
-                    PolicyOption(
-                        selected = policy == HistoryPolicy.NO_CUT,
-                        title = "Send everything",
-                        desc = "No cutting at all. The request may exceed the model's limit on long chats.",
-                        onClick = { policy = HistoryPolicy.NO_CUT },
-                    )
-                    SwitchRow(
-                        title = "Shorten old tool results",
-                        desc = "Tool results longer than 500 characters in older turns become one line. The latest turn is never shortened.",
-                        checked = compact,
-                        onChange = { compact = it },
-                    )
-                    SwitchRow(
-                        title = "Tag turns",
-                        desc = "Add the turn number to each of your messages, so the AI can refer to a turn.",
-                        checked = turnTags,
-                        onChange = { turnTags = it },
-                    )
-                    SwitchRow(
-                        title = "Include error turns",
-                        desc = "Send turns where the AI returned an error, instead of leaving them out.",
-                        checked = includeErrors,
-                        onChange = { includeErrors = it },
-                    )
-                    // Đợt 4: đường vào màn Messages — quản lý từng lượt của cuộc này.
-                    if (onOpenMessages != null) {
-                        Text("Messages of this chat", style = MaterialTheme.typography.labelLarge)
-                        Text(
-                            "See every turn, edit or delete single messages, and delete whole turns.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        PolicyOption(
+                            selected = policy == HistoryPolicy.LAST_N,
+                            title = "Last N turns",
+                            desc = "Keep only the most recent turns, whatever they cost.",
+                            onClick = { policy = HistoryPolicy.LAST_N },
                         )
-                        OutlinedButton(onClick = onOpenMessages) { Text("Manage messages of this chat") }
-                    }
-                }
-                CardKind.TOOLS -> {
-                    // Đợt E: thẻ Tools có editor riêng — danh sách file tools.md,
-                    // KHÔNG mở màn quản lý tool nữa (hai tầng tách riêng: tầng
-                    // quyền ở Settings/Manage Tools, tầng RCP ở đây).
-                    Text(
-                        "This card is not a message: it is the tool list sent with the request, " +
-                            "so its position in the panel changes nothing. Every tool listed is " +
-                            "offered to the model, in file order, then block order. A tool not " +
-                            "listed is not offered. Delete a block to hide that tool. Turn the " +
-                            "card off to offer no tools at all.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text("Source", style = MaterialTheme.typography.labelLarge)
-                    PolicyOption(
-                        selected = toolsSource == ToolsSource.TEXT,
-                        title = "Text input",
-                        desc = "Type the tools list here, in tools.md format. Leave it empty to offer no tools.",
-                        onClick = { toolsSource = ToolsSource.TEXT },
-                    )
-                    PolicyOption(
-                        selected = toolsSource == ToolsSource.FILE,
-                        title = "External file",
-                        desc = "Read from one or more files anywhere on this device, again on every send. Each file must list tools in tools.md format.",
-                        onClick = { toolsSource = ToolsSource.FILE },
-                    )
-                    if (toolsSource == ToolsSource.TEXT) {
-                        OutlinedTextField(
-                            value = text,
-                            onValueChange = { text = it },
-                            label = { Text("Tools list (tools.md format)") },
-                            minLines = 6,
-                            maxLines = 12,
-                            modifier = Modifier.fillMaxWidth(),
+                        if (policy == HistoryPolicy.LAST_N) {
+                            OutlinedTextField(
+                                value = lastTurns,
+                                onValueChange = { lastTurns = it.filter { ch -> ch.isDigit() }.take(3) },
+                                label = { Text("Number of turns") },
+                                singleLine = true,
+                                isError = !lastTurnsValid,
+                                supportingText = { if (!lastTurnsValid) Text("Enter a number from 1 to 100.") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        PolicyOption(
+                            selected = policy == HistoryPolicy.NO_CUT,
+                            title = "Send everything",
+                            desc = "No cutting at all. The request may exceed the model's limit on long chats.",
+                            onClick = { policy = HistoryPolicy.NO_CUT },
                         )
-                        Text(
-                            "One block per tool, starting with \"## <name>\"; each block needs " +
-                                "uid, origin_description, name and description. Lines starting " +
-                                "with \">\" are notes.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        SwitchRow(
+                            title = "Shorten old tool results",
+                            desc = "Tool results longer than 500 characters in older turns become one line. The latest turn is never shortened.",
+                            checked = compact,
+                            onChange = { compact = it },
                         )
-                    } else {
-                        Text("Files", style = MaterialTheme.typography.labelLarge)
-                        if (toolFiles.isEmpty()) {
+                        SwitchRow(
+                            title = "Tag turns",
+                            desc = "Add the turn number to each of your messages, so the AI can refer to a turn.",
+                            checked = turnTags,
+                            onChange = { turnTags = it },
+                        )
+                        SwitchRow(
+                            title = "Include error turns",
+                            desc = "Send turns where the AI returned an error, instead of leaving them out.",
+                            checked = includeErrors,
+                            onChange = { includeErrors = it },
+                        )
+                        // Đợt 4: đường vào màn Messages — quản lý từng lượt của cuộc này.
+                        if (onOpenMessages != null) {
+                            Text("Messages of this chat", style = MaterialTheme.typography.labelLarge)
                             Text(
-                                "(no files chosen)",
+                                "See every turn, edit or delete single messages, and delete whole turns.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            OutlinedButton(onClick = onOpenMessages) { Text("Manage messages of this chat") }
                         }
-                        toolFiles.forEach { path ->
-                            ToolFileRow(
-                                path = path,
-                                onOpen = { openFileAt(context, container.fs, path, onError = { fileError = it }) },
-                                onRemove = { toolFiles = toolFiles - path },
+                    }
+                    CardKind.TOOLS -> {
+                        // RCP (17/11/2026): thẻ Tools chỉ chọn trong app — danh
+                        // sách uid, KHÔNG còn file tools.md. Hai tầng tách riêng:
+                        // tầng quyền ở Settings/Manage Tools, tầng chọn ở đây.
+                        // Chưa có lựa chọn đã lưu thì mặc định chọn hết; bỏ hết
+                        // tick rồi Save thì không offer tool nào (như tắt thẻ).
+                        TextButton(onClick = { showToolPicker = true }) { Text("Choose tools") }
+                        if (showToolPicker) {
+                            ToolPickerSheet(
+                                // 19/11/2026: tools are one shared pool — the
+                                // whole registry is offered here; who holds
+                                // what is the user's choice, never hardcoded.
+                                // One exception, decided by the user: wake_agent
+                                // is sub-only (Main never wakes itself — it
+                                // talks to agents with delegate and recall).
+                                tools = container.registry.all.filter { it.uid != SubAgentTools.WAKE_TOOL_UID },
+                                selected = selectedUids,
+                                onSelectionChange = { selectedUids = it },
+                                onDismiss = { showToolPicker = false },
                             )
                         }
-                        // Đợt fix 11/11/2026 (A2): không gõ đường dẫn tay nữa —
-                        // chọn bằng hộp chọn của hệ thống (như thẻ System); các
-                        // nút xếp dọc dạng TextButton như mẫu FPilot.
-                        Column {
-                            TextButton(onClick = { pickToolFile.launch(arrayOf("*/*")) }) {
-                                Text("Choose file")
-                            }
-                            TextButton(onClick = ::createTemplate) { Text("Create template") }
-                        }
-                        if (fileError != null) {
-                            Text(fileError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        }
+                        val namesByUid = container.registry.all.associate { it.uid to it.defaultName }
+                        Text(
+                            toolSelectionSummary(selectedUids, namesByUid),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
-                    Text("What the model will see", style = MaterialTheme.typography.labelLarge)
-                    if (toolsPreviewError != null) {
-                        Text(toolsPreviewError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    } else if (toolsPreview != null) {
-                        Text(toolsPreview!!, style = MaterialTheme.typography.bodySmall)
+                    CardKind.LAST_TURN -> {
+                        Text(
+                            "Your latest message and the tool round in progress.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
                 }
-                CardKind.LAST_TURN -> {
-                    Text(
-                        "The last turn is your latest message and the tool round in progress. " +
-                            "It is always sent, and always after History.",
-                        style = MaterialTheme.typography.bodyMedium,
+                Spacer(Modifier.height(24.dp))
+            }
+            // Metadata editor sheets — outside the scrolling list, so the
+            // two-level text sheet gets finite screen constraints (it sizes
+            // itself from the screen height).
+            if (card.kind == CardKind.METADATA) {
+                when (openMetadataSheet) {
+                    MetadataSheet.EFFORT -> EffortSheet(
+                        current = effort,
+                        options = savedMetadata.effortOptionsFor(providerType),
+                        onSelect = { effort = it; openMetadataSheet = null },
+                        onDismiss = { openMetadataSheet = null },
+                    )
+                    MetadataSheet.MAX_TOKENS -> MaxTokensSheet(
+                        initialMaxTokens = maxTokens,
+                        providerName = currentProvider?.name ?: "",
+                        onDone = { maxTokens = it; openMetadataSheet = null },
+                        onDismiss = { openMetadataSheet = null },
+                    )
+                    MetadataSheet.STOP_PHRASES -> TwoLevelTextSheet(
+                        title = "Stop phrases",
+                        initialText = stopText,
+                        placeholder = "Type a phrase…",
+                        subtitle = "One phrase per line, up to 4.",
+                        validate = { text ->
+                            val count = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.count()
+                            if (count > 4) "At most 4 phrases." else null
+                        },
+                        onDone = { stopText = it; openMetadataSheet = null },
+                        onDismiss = { openMetadataSheet = null },
+                    )
+                    null -> {}
+                }
+                if (showNamingModelPicker) {
+                    ModelPickerSheet(
+                        providers = providers,
+                        providerId = namingModel?.first ?: currentProvider?.id ?: "",
+                        model = namingModel?.second ?: currentModel ?: "",
+                        refreshing = false,
+                        onSelect = { pid, m -> namingModel = pid to m; showNamingModelPicker = false },
+                        onTogglePin = { pid, m ->
+                            val cfg = container.settings.provider(pid)
+                            if (cfg != null) {
+                                val pinned = if (m in cfg.pinnedModels) cfg.pinnedModels - m else cfg.pinnedModels + m
+                                container.settings.saveProvider(cfg.copy(pinnedModels = pinned))
+                            }
+                        },
+                        onConnect = { showNamingModelPicker = false },
+                        onDismiss = { showNamingModelPicker = false },
+                        onFollowMain = { namingModel = null; showNamingModelPicker = false },
+                        followMainSelected = namingModel == null,
                     )
                 }
             }
-            Spacer(Modifier.height(24.dp))
         }
-    }
 
-    if (confirmDiscard) {
-        ConfirmDialog(
-            title = "Discard changes?",
-            message = "Your edits to this card have not been saved.",
-            confirmLabel = "Discard",
-            onConfirm = { confirmDiscard = false; onBack() },
-            onDismiss = { confirmDiscard = false },
-        )
+        // Hộp hỏi khi Back mà chưa lưu (Duy, 30/11/2026): 3 lựa chọn —
+        // Save (lưu rồi thoát), Discard (thoát không lưu), Cancel (ở lại
+        // sửa tiếp). Chạm ngoài hộp / nút Back của máy = Cancel (ở lại).
+        // Nút Save khóa khi chưa hợp lệ, giống nút Save góc phải trên, nên
+        // không bao giờ lưu trạng thái sai hay thoát mà chưa lưu xong; ô
+        // nào sai đã đánh dấu đỏ trong form. Tiêu đề và câu mô tả giữ
+        // nguyên.
+        if (confirmDiscard) {
+            AlertDialog(
+                onDismissRequest = { confirmDiscard = false },
+                title = { Text("Discard changes?") },
+                text = { Text("Your edits to this card have not been saved.") },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            enabled = saveValid,
+                            onClick = { confirmDiscard = false; save() },
+                        ) { Text("Save", fontWeight = FontWeight.Bold) }
+                        TextButton(onClick = { confirmDiscard = false; onBack() }) {
+                            Text("Discard")
+                        }
+                        TextButton(onClick = { confirmDiscard = false }) {
+                            Text("Cancel")
+                        }
+                    }
+                },
+            )
+    }
     }
 }
 
@@ -728,12 +725,177 @@ private fun PolicyOption(selected: Boolean, title: String, desc: String, onClick
 }
 
 @Composable
-private fun SwitchRow(title: String, desc: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(desc) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = onChange) },
-    )
+private fun SwitchRow(title: String, desc: String?, checked: Boolean, onChange: (Boolean) -> Unit, bottomPadding: Dp = 0.dp) {
+    // Card form (Duy 02/12/2026): the row is a SettingsCard-style card, so
+    // its white ListItem background no longer covers the Ocean scene. The
+    // Switch stays the only control — the card itself is not clickable.
+    // bottomPadding: the Metadata list has no spacing of its own (dividers
+    // only), so its cards need the 10dp gap here; the History list already
+    // has spacedBy(12.dp), so its cards use the default 0dp.
+    val cardAlpha by LocalContext.current.container.settings.cardTransparency.collectAsState()
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(bottom = bottomPadding),
+        shape = TovShapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = cardAlpha),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        ListItem(
+            modifier = Modifier.fillMaxWidth(),
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            headlineContent = { Text(title) },
+            supportingContent = desc?.let { value -> { Text(value) } },
+            trailingContent = { Switch(checked = checked, onCheckedChange = onChange) },
+        )
+    }
+}
+
+/** Which editor sheet is open on the reorganized Metadata screen. */
+private enum class MetadataSheet { EFFORT, MAX_TOKENS, STOP_PHRASES }
+
+/** One row in the Metadata list: title + current value + chevron, no description line. */
+@Composable
+private fun MetadataRow(
+    title: String,
+    value: String,
+    onClick: (() -> Unit)?,
+    sub: String? = null,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (sub != null) {
+                Text(
+                    sub,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f),
+        )
+        if (onClick != null) {
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetadataDivider() {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+/** Effort sheet: pick one reasoning level. Selecting applies it to the draft at once. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EffortSheet(
+    current: ReasoningEffort,
+    options: List<ReasoningEffort>,
+    onSelect: (ReasoningEffort) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "Effort",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            LazyColumn(Modifier.height(420.dp)) {
+                items(options) { option ->
+                    PolicyOption(
+                        selected = current == option,
+                        title = option.name.lowercase(),
+                        desc = when (option) {
+                            ReasoningEffort.NONE -> "As little thinking as the provider allows."
+                            ReasoningEffort.MINIMAL -> "The least thinking."
+                            ReasoningEffort.LOW -> "A little thinking — faster answers."
+                            ReasoningEffort.MEDIUM -> "Balanced (default)."
+                            ReasoningEffort.HIGH -> "More thinking."
+                            ReasoningEffort.XHIGH -> "Very deep thinking."
+                            ReasoningEffort.MAX -> "Maximum thinking."
+                        },
+                        onClick = { onSelect(option) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Longest-answer sheet: one number field + Done. Only numbers of 256 or more are accepted. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MaxTokensSheet(
+    initialMaxTokens: String,
+    providerName: String,
+    onDone: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var maxTokens by remember(initialMaxTokens) { mutableStateOf(initialMaxTokens) }
+    val valid = maxTokens.toIntOrNull()?.let { it >= 256 } == true
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "Longest answer",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            OutlinedTextField(
+                value = maxTokens,
+                onValueChange = { maxTokens = it.filter { ch -> ch.isDigit() }.take(7) },
+                label = { Text("Longest answer (tokens)") },
+                singleLine = true,
+                isError = !valid,
+                supportingText = {
+                    if (!valid) Text("Enter a number of 256 or more.")
+                    else Text("Saved for this provider ($providerName). At least 256.")
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                enabled = valid,
+                onClick = { onDone(maxTokens) },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            ) { Text("Done") }
+        }
+    }
 }
 
 /**
@@ -745,11 +907,7 @@ private fun SwitchRow(title: String, desc: String, checked: Boolean, onChange: (
 @Composable
 private fun TimeCardEditor() {
     Text(
-        "When this card is on, the current time is added at the end of the system prompt " +
-            "as \"Current time: YYYY-MM-DD HH:MM\" (date and time only — no time zone, " +
-            "no location, no seconds). When it is off, no time is added. Either way, the " +
-            "model can still call the time tool (time.now) from the Tools list whenever " +
-            "it wants the time.",
+        "Adds the current date and time to the system prompt.",
         style = MaterialTheme.typography.bodyMedium,
     )
     Text(
@@ -788,42 +946,6 @@ internal fun uniqueTemplateName(baseName: String, exists: (String) -> Boolean): 
 }
 
 /**
- * Hộp chọn file cho thẻ (SAF OpenDocument), dùng chung cho mục "File" của
- * thẻ System/Free và trình sửa thẻ Tools (đợt fix 11/11/2026, A1+A2 — theo
- * mẫu FPilot: chọn bằng hộp chọn, không gõ đường dẫn tay).
- * Đợt fix 11/11/2026 (I1): file có thể ở BẤT CỨ ĐÂU trên máy, đuôi bất kỳ
- * — nội dung mới là thứ được parse, playground chỉ là thư mục của AI chứ
- * không phải nơi bắt buộc chứa file của thẻ. Chọn xong thì giữ quyền đọc
- * lâu dài (persistable) rồi trả về URI dạng chuỗi; giữ không được quyền
- * thì báo lỗi (không lưu URI sẽ mất quyền khi khởi động lại app). File
- * trong playground vẫn lưu bằng đường dẫn tương đối như thẻ cũ.
- */
-@Composable
-private fun rememberCardFilePicker(
-    onPicked: (String) -> Unit,
-    /** File đã chọn không dùng được (không giữ được quyền, ...). */
-    onPickError: (String) -> Unit,
-): ManagedActivityResultLauncher<Array<String>, Uri?> {
-    val fs = LocalContext.current.container.fs
-    return rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        // File trong playground thì lưu đường dẫn tương đối như thẻ cũ (dễ
-        // đọc, quyền đọc đã có sẵn từ quyền của cả cây); file ngoài thì
-        // giữ quyền đọc lâu dài rồi lưu URI dạng chuỗi.
-        val relative = fs.relativePathForDocument(uri)
-        if (relative != null) {
-            onPicked(relative)
-            return@rememberLauncherForActivityResult
-        }
-        if (!fs.takeCardFilePermission(uri)) {
-            onPickError("Could not keep access to this file. Pick it again, or copy it into one of the playground folders.")
-            return@rememberLauncherForActivityResult
-        }
-        onPicked(uri.toString())
-    }
-}
-
-/**
  * Mục "File" trong màn sửa thẻ System/Free (Đợt D, nút "Change file" thêm ở
  * Đợt 8). Đợt fix 11/11/2026 (A1): theo mẫu FPilot — không còn ô gõ đường
  * dẫn tay (khi đã chọn file thì ô đó vẫn còn là điểm Duy chê); chỉ hiện tên
@@ -840,6 +962,8 @@ private fun FileSection(
     onFilePicked: (String) -> Unit,
     /** File đã chọn không dùng được (không giữ được quyền, ...). */
     onPickError: (String) -> Unit,
+    /** Gỡ liên kết file (null = không cho gỡ); văn bản trong thẻ giữ nguyên. */
+    onUnlink: (() -> Unit)? = null,
 ) {
     val fs = LocalContext.current.container.fs
     val pickFile = rememberCardFilePicker(onPicked = onFilePicked, onPickError = onPickError)
@@ -861,10 +985,7 @@ private fun FileSection(
         Text(displayName, style = MaterialTheme.typography.bodyMedium)
     }
     Text(
-        "It can be any file on this device — it does not have to be in the AI playground. " +
-            "Its content is read again on every send. Edit the file in any editor and the next send " +
-            "uses the new text. If the file cannot be read, the card's saved text is used instead " +
-            "and an error is shown.",
+        "Re-read on every send. Saving here writes back to the file.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -874,6 +995,9 @@ private fun FileSection(
         }
         if (file.isNotBlank()) {
             TextButton(onClick = onOpenFile) { Text("Open file") }
+            if (onUnlink != null) {
+                TextButton(onClick = onUnlink) { Text("Unlink file") }
+            }
         }
         TextButton(onClick = onCreateTemplate) { Text("Create template") }
     }
@@ -882,37 +1006,3 @@ private fun FileSection(
     }
 }
 
-/**
- * Một dòng file trong trình sửa thẻ Tools (đợt fix 11/11/2026, I1): hiện
- * tên file thật thay vì URI/đường dẫn đã lưu. Tên của file ngoài (URI)
- * phải tra qua nhà cung cấp nên đọc nền; chưa tra xong thì hiện đoạn cuối
- * của giá trị đã lưu.
- */
-@Composable
-private fun ToolFileRow(
-    path: String,
-    onOpen: () -> Unit,
-    onRemove: () -> Unit,
-) {
-    val fs = LocalContext.current.container.fs
-    var displayName by remember(path) { mutableStateOf(path.substringAfterLast('/').ifEmpty { path }) }
-    LaunchedEffect(path) {
-        displayName = withContext(Dispatchers.IO) { fs.cardFileDisplayName(path) }
-    }
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            displayName,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        IconButton(onClick = onOpen) {
-            Icon(Icons.Default.OpenInNew, contentDescription = "Open file")
-        }
-        IconButton(onClick = onRemove) {
-            Icon(Icons.Default.Close, contentDescription = "Remove file")
-        }
-    }
-}
