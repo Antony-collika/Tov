@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -146,7 +147,11 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
             },
         ) { padding ->
             LazyColumn(
-                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+                // P1 (Duy 07/12/2026): imePadding so the edit field in a
+                // TurnCard can be scrolled above the keyboard — without
+                // it the field slides under the keyboard on edge-to-edge
+                // (adjustResize no longer shrinks the window).
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp).imePadding(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // Đợt fix 11/11/2026 (E1): nút mở history.md của session này, ở
