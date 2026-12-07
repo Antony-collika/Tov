@@ -253,6 +253,18 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
         app.subRunner.stopSub(conversationId, agentId)
     }
 
+    /** Stop everything in this conversation (Members screen, Stop all,
+     *  07/12/2026, Duy): every running sub plus Main's own turn — and
+     *  Main stays asleep afterwards (no wake for the stopped runs). The
+     *  subs are stopped first, so a run finishing in between cannot wake
+     *  Main before its own turn is stopped. */
+    fun stopAll() {
+        viewModelScope.launch {
+            app.subRunner.stopAllSubs(conversationId)
+            app.engine.stop(conversationId)
+        }
+    }
+
     val providers: StateFlow<List<ProviderConfig>> = app.settings.providers
 
     /** Lựa chọn mô hình toàn cục: mọi cuộc trò chuyện đều dùng mô hình này. */

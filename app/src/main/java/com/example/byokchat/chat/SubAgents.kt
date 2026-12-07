@@ -253,6 +253,33 @@ fun isWakeError(status: SubRunStatus): Boolean =
         status == SubRunStatus.BUDGET_EXCEEDED || status == SubRunStatus.TIMEOUT
 
 /**
+ * The wake queue after one run finishes, and whether Main wakes now
+ * (pure, GĐ4 batch + Stop all 07/12/2026, Duy):
+ * - a run the user stopped from the Members screen never joins the
+ *   queue — its finish must not wake Main for itself;
+ * - an error run (failed / round cap / budget / timeout) wakes at once
+ *   with everything waiting;
+ * - otherwise Main wakes only when no other run is still going, with
+ *   everything waiting;
+ * - nothing waiting means no wake.
+ * Returns the new pending queue plus the outcomes to wake with (null =
+ * no wake). The caller drains the queue when this returns a wake.
+ */
+internal fun wakeAfterRunFinished(
+    result: SubRunResult,
+    userStopped: Boolean,
+    manuallyDelivered: Boolean,
+    othersRunning: Boolean,
+    pending: List<SubRunResult>,
+): Pair<List<SubRunResult>, List<SubRunResult>?> {
+    val queue = pending.toMutableList()
+    if (!manuallyDelivered && !userStopped) queue += result
+    val wakeNow = isWakeError(result.status) || !othersRunning
+    return if (wakeNow && queue.isNotEmpty()) emptyList<SubRunResult>() to queue.toList()
+    else queue to null
+}
+
+/**
  * The text Main reads in its wake turn (wake, GĐ4 batch): a short header
  * plus one block per finished run — agent, task title, turn, status, and
  * the run's detailed report verbatim (provider error text stays as the

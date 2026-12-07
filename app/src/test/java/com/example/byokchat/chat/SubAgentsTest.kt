@@ -160,6 +160,81 @@ class SubAgentsTest {
         assertFalse(isWakeError(SubRunStatus.INTERRUPTED))
     }
 
+    // Stop all (07/12/2026, Duy): a run the user stopped must not wake
+    // Main for itself.
+    @Test fun userStoppedRunAloneWakesNobody() {
+        val (next, wake) = wakeAfterRunFinished(
+            wakeRun(status = SubRunStatus.INTERRUPTED), userStopped = true,
+            manuallyDelivered = false, othersRunning = false, pending = emptyList(),
+        )
+        assertTrue(next.isEmpty())
+        assertNull(wake)
+    }
+
+    @Test fun doneRunAloneWakesMain() {
+        val run = wakeRun()
+        val (next, wake) = wakeAfterRunFinished(
+            run, userStopped = false,
+            manuallyDelivered = false, othersRunning = false, pending = emptyList(),
+        )
+        assertTrue(next.isEmpty())
+        assertEquals(listOf(run), wake)
+    }
+
+    @Test fun doneRunWaitsWhileOthersRun() {
+        val run = wakeRun()
+        val (next, wake) = wakeAfterRunFinished(
+            run, userStopped = false,
+            manuallyDelivered = false, othersRunning = true, pending = emptyList(),
+        )
+        assertEquals(listOf(run), next)
+        assertNull(wake)
+    }
+
+    @Test fun errorRunWakesAtOnceEvenWhileOthersRun() {
+        val run = wakeRun(status = SubRunStatus.FAILED)
+        val (next, wake) = wakeAfterRunFinished(
+            run, userStopped = false,
+            manuallyDelivered = false, othersRunning = true, pending = emptyList(),
+        )
+        assertTrue(next.isEmpty())
+        assertEquals(listOf(run), wake)
+    }
+
+    @Test fun userStoppedRunLeavesEarlierOutcomesWaiting() {
+        // One sub stopped by hand while another still runs: the stopped
+        // run adds nothing, the earlier done outcome keeps waiting.
+        val done = wakeRun()
+        val (next, wake) = wakeAfterRunFinished(
+            wakeRun(agentName = "Bob", status = SubRunStatus.INTERRUPTED), userStopped = true,
+            manuallyDelivered = false, othersRunning = true, pending = listOf(done),
+        )
+        assertEquals(listOf(done), next)
+        assertNull(wake)
+    }
+
+    @Test fun userStoppedLastRunWakesForEarlierDoneWork() {
+        // The wake here is for the earlier run's completed work, not
+        // for the stop. After Stop all this never happens: stopAllSubs
+        // drops the waiting outcomes first, so the queue is empty.
+        val done = wakeRun()
+        val (next, wake) = wakeAfterRunFinished(
+            wakeRun(agentName = "Bob", status = SubRunStatus.INTERRUPTED), userStopped = true,
+            manuallyDelivered = false, othersRunning = false, pending = listOf(done),
+        )
+        assertTrue(next.isEmpty())
+        assertEquals(listOf(done), wake)
+    }
+
+    @Test fun manuallyDeliveredRunIsNotQueuedAgain() {
+        val (next, wake) = wakeAfterRunFinished(
+            wakeRun(), userStopped = false,
+            manuallyDelivered = true, othersRunning = false, pending = emptyList(),
+        )
+        assertTrue(next.isEmpty())
+        assertNull(wake)
+    }
+
     @Test fun toolRoundTimeoutClampsToAtLeastOneMinuteWithNoUpperLimit() {
         assertEquals(3, com.example.byokchat.data.clampMaxToolRoundTimeoutMinutes(3))
         assertEquals(1, com.example.byokchat.data.clampMaxToolRoundTimeoutMinutes(0))

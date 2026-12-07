@@ -105,8 +105,10 @@ data class ActiveSubRun(
  * A sub stops three ways: Main calls its stop tool ([stopAgent] with
  * [SubStopSource.MAIN]), the user taps per-sub Stop on the Members screen
  * ([stopSub], [SubStopSource.USER]), or the run hits its round/token cap
- * (forced stop). A stopped run is still recorded as INTERRUPTED, with the
- * report it completed so far.
+ * (forced stop). Stop all ([stopAllSubs], 07/12/2026, Duy) stops every
+ * running sub at once, and Main's turn with it — and no stopped run
+ * wakes Main afterwards. A stopped run is still recorded as INTERRUPTED,
+ * with the report it completed so far.
  */
 class SubAgentRunner(
     private val settings: SettingsRepository,
@@ -177,6 +179,10 @@ class SubAgentRunner(
     private val runResults = ConcurrentHashMap<SubRunKey, CompletableDeferred<SubRunResult>>()
     /** Runs a stop was asked for (set by [stopSub]/[stopAgent], read by the run's catch). */
     private val stopRequested = ConcurrentHashMap<SubRunKey, SubStopSource>()
+    /** Runs the user stopped from the Members screen — per-sub Stop or
+     *  Stop all (07/12/2026, Duy): their finish must not wake Main.
+     *  One-shot: consumed by [noteRunFinished] when the run finishes. */
+    private val userStoppedRuns = ConcurrentHashMap.newKeySet<SubRunKey>()
     /** Greeting order: tickets handed out in delegation order, per conversation. */
     private val greetingTickets = ConcurrentHashMap<String, AtomicInteger>()
     private val greetingNext = ConcurrentHashMap<String, AtomicInteger>()
@@ -294,24 +300,61 @@ class SubAgentRunner(
 
     /** Stop one sub from the Members screen. Main's turn keeps going: the
      *  run ends as INTERRUPTED and its report is stored for Main to read
-     *  back. No-op when this agent is not running here. */
+     *  back — and its finish does not wake Main (07/12/2026, Duy: a stop
+     *  the user asked for is not something to wake Main about). No-op
+     *  when this agent is not running here. */
     fun stopSub(conversationId: String, agentId: String) {
         val key = SubRunKey(conversationId, agentId)
         if (!runResults.containsKey(key)) return
+        userStoppedRuns += key
         stopRequested[key] = SubStopSource.USER
         runSubJobs[key]?.cancel()
+    }
+
+    /**
+     * Stop every running sub in this conversation (Members screen, Stop
+     * all, 07/12/2026, Duy): each run ends as INTERRUPTED with source
+     * USER, and none of them wakes Main — including outcomes that
+     * finished normally earlier and are still waiting for the all-done
+     * wake (the user just said stop everything, so Main stays asleep).
+     * Those outcomes are not lost: each run's record stays in sub_runs
+     * for Main to read back if the user asks. No-op when nothing is
+     * running here. Stopping Main's own turn is the caller's job
+     * (ChatViewModel.stopAll stops the engine after this returns).
+     */
+    suspend fun stopAllSubs(conversationId: String) {
+        val keys = runResults.keys.filter { it.conversationId == conversationId }
+        if (keys.isEmpty()) return
+        // Mark first, synchronously: any of these runs that finishes
+        // from here on is a user stop, whatever its outcome.
+        for (key in keys) {
+            userStoppedRuns += key
+            stopRequested[key] = SubStopSource.USER
+        }
+        // Then, under the same lock noteRunFinished uses, drop outcomes
+        // already waiting for the all-done wake — otherwise the last
+        // run's finish would wake Main with them.
+        wakeMutex.withLock { pendingOutcomes.remove(conversationId) }
+        // Finally cancel the jobs; each run ends as INTERRUPTED and its
+        // noteRunFinished finds it marked.
+        for (key in keys) runSubJobs[key]?.cancel()
     }
 
     /**
      * Wake bookkeeping (GĐ4 batch): after a run finishes, remember its
      * outcome for the conversation. Main wakes once when every run in the
      * conversation is done, or at once when a run errors — the [onWake]
-     * callback carries the outcomes. Called in the launcher after the run
-     * returns, wrapped in runCatching so bookkeeping can never break the
-     * run's completion.
+     * callback carries the outcomes. A run the user stopped from the
+     * Members screen never wakes Main for itself (07/12/2026, Duy).
+     * Called in the launcher after the run returns, wrapped in
+     * runCatching so bookkeeping can never break the run's completion.
      */
     private suspend fun noteRunFinished(key: SubRunKey, result: SubRunResult) {
         val wake = wakeMutex.withLock {
+            // A run the user stopped (Members screen, per-sub Stop or
+            // Stop all) never joins the wake queue — its finish must not
+            // wake Main (07/12/2026, Duy). One-shot: consumed here.
+            val userStopped = userStoppedRuns.remove(key)
             // Peer mode: a run whose result Main already saw through a
             // manual wake is not queued again — unless it failed, hit a
             // cap or was interrupted, which is new information, not the
@@ -319,16 +362,15 @@ class SubAgentRunner(
             // finishes once.
             val manuallyDelivered = manualWakeDelivered[key.conversationId]?.remove(key.agentId) == true &&
                 result.status == SubRunStatus.DONE
-            val list = pendingOutcomes.getOrPut(key.conversationId) { mutableListOf() }
-            if (!manuallyDelivered) list += result
-            val error = isWakeError(result.status)
+            val pending = pendingOutcomes.getOrPut(key.conversationId) { mutableListOf() }
             // runResults still holds this run (the launcher's finally
             // removes it after this returns), so exclude this key when
             // asking whether anything else is still running.
             val othersRunning = runResults.keys.any { it.conversationId == key.conversationId && it != key }
-            if (error || !othersRunning) {
-                pendingOutcomes.remove(key.conversationId)?.toList()?.takeIf { it.isNotEmpty() }
-            } else null
+            val (nextPending, wake) = wakeAfterRunFinished(result, userStopped, manuallyDelivered, othersRunning, pending)
+            if (nextPending.isEmpty()) pendingOutcomes.remove(key.conversationId)
+            else pendingOutcomes[key.conversationId] = nextPending.toMutableList()
+            wake
         }
         if (wake != null) onWake?.invoke(key.conversationId, wake)
     }

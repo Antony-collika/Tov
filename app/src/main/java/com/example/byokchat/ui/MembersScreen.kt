@@ -20,12 +20,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -254,6 +256,41 @@ fun MembersScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+                // Stop all (07/12/2026, Duy): one red button under the
+                // working list, above the Token budget card — Working tab
+                // only, and only while something is working. All agents
+                // asleep means no button. It stops every running sub plus
+                // Main's turn, and Main stays asleep afterwards.
+                if (selectedTab == MemberTab.Working && workingMembers.isNotEmpty()) {
+                    item { Spacer(Modifier.height(16.dp)) }
+                    item {
+                        Button(
+                            onClick = { vm.stopAll() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            shape = TovShapes.medium,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            // Stop square, drawn: no Stop icon in the
+                            // material-icons-core set — a square in the
+                            // button's content colour.
+                            Box(
+                                Modifier
+                                    .size(14.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(MaterialTheme.colorScheme.onError),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Stop all",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
                 sessionInfo?.let { info ->
