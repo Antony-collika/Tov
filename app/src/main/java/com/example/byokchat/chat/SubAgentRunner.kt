@@ -106,9 +106,9 @@ data class ActiveSubRun(
  * [SubStopSource.MAIN]), the user taps per-sub Stop on the Members screen
  * ([stopSub], [SubStopSource.USER]), or the run hits its round/token cap
  * (forced stop). Stop all ([stopAllSubs], 07/12/2026, Duy) stops every
- * running sub at once, and Main's turn with it — and no stopped run
- * wakes Main afterwards. A stopped run is still recorded as INTERRUPTED,
- * with the report it completed so far.
+ * running sub at once, and Main's turn with it — and no run stopped
+ * that way wakes Main afterwards. A stopped run is still recorded as
+ * INTERRUPTED, with the report it completed so far.
  */
 class SubAgentRunner(
     private val settings: SettingsRepository,
@@ -179,9 +179,10 @@ class SubAgentRunner(
     private val runResults = ConcurrentHashMap<SubRunKey, CompletableDeferred<SubRunResult>>()
     /** Runs a stop was asked for (set by [stopSub]/[stopAgent], read by the run's catch). */
     private val stopRequested = ConcurrentHashMap<SubRunKey, SubStopSource>()
-    /** Runs the user stopped from the Members screen — per-sub Stop or
-     *  Stop all (07/12/2026, Duy): their finish must not wake Main.
-     *  One-shot: consumed by [noteRunFinished] when the run finishes. */
+    /** Runs Stop all stopped (07/12/2026, Duy): their finish must not
+     *  wake Main. One-shot: consumed by [noteRunFinished] when the run
+     *  finishes. Per-sub Stop does not mark runs here — it wakes Main
+     *  as before. */
     private val userStoppedRuns = ConcurrentHashMap.newKeySet<SubRunKey>()
     /** Greeting order: tickets handed out in delegation order, per conversation. */
     private val greetingTickets = ConcurrentHashMap<String, AtomicInteger>()
@@ -300,13 +301,10 @@ class SubAgentRunner(
 
     /** Stop one sub from the Members screen. Main's turn keeps going: the
      *  run ends as INTERRUPTED and its report is stored for Main to read
-     *  back — and its finish does not wake Main (07/12/2026, Duy: a stop
-     *  the user asked for is not something to wake Main about). No-op
-     *  when this agent is not running here. */
+     *  back. No-op when this agent is not running here. */
     fun stopSub(conversationId: String, agentId: String) {
         val key = SubRunKey(conversationId, agentId)
         if (!runResults.containsKey(key)) return
-        userStoppedRuns += key
         stopRequested[key] = SubStopSource.USER
         runSubJobs[key]?.cancel()
     }
@@ -344,16 +342,16 @@ class SubAgentRunner(
      * Wake bookkeeping (GĐ4 batch): after a run finishes, remember its
      * outcome for the conversation. Main wakes once when every run in the
      * conversation is done, or at once when a run errors — the [onWake]
-     * callback carries the outcomes. A run the user stopped from the
-     * Members screen never wakes Main for itself (07/12/2026, Duy).
-     * Called in the launcher after the run returns, wrapped in
-     * runCatching so bookkeeping can never break the run's completion.
+     * callback carries the outcomes. A run Stop all stopped never wakes
+     * Main for itself (07/12/2026, Duy). Called in the launcher after
+     * the run returns, wrapped in runCatching so bookkeeping can never
+     * break the run's completion.
      */
     private suspend fun noteRunFinished(key: SubRunKey, result: SubRunResult) {
         val wake = wakeMutex.withLock {
-            // A run the user stopped (Members screen, per-sub Stop or
-            // Stop all) never joins the wake queue — its finish must not
-            // wake Main (07/12/2026, Duy). One-shot: consumed here.
+            // A run Stop all stopped never joins the wake queue — its
+            // finish must not wake Main (07/12/2026, Duy). One-shot:
+            // consumed here.
             val userStopped = userStoppedRuns.remove(key)
             // Peer mode: a run whose result Main already saw through a
             // manual wake is not queued again — unless it failed, hit a

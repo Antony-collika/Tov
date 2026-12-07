@@ -160,9 +160,22 @@ class SubAgentsTest {
         assertFalse(isWakeError(SubRunStatus.INTERRUPTED))
     }
 
-    // Stop all (07/12/2026, Duy): a run the user stopped must not wake
-    // Main for itself.
-    @Test fun userStoppedRunAloneWakesNobody() {
+    // Stop all (07/12/2026, Duy): only a run Stop all stopped never
+    // wakes Main for itself — `userStopped` below means stopped by
+    // Stop all. A per-sub Stop leaves the run to wake as before.
+    @Test fun perSubStoppedRunAloneWakesMain() {
+        // Per-sub Stop (07/12/2026, Duy): unchanged — Main still wakes
+        // when every sub is done, with the stopped run's report.
+        val run = wakeRun(status = SubRunStatus.INTERRUPTED)
+        val (next, wake) = wakeAfterRunFinished(
+            run, userStopped = false,
+            manuallyDelivered = false, othersRunning = false, pending = emptyList(),
+        )
+        assertTrue(next.isEmpty())
+        assertEquals(listOf(run), wake)
+    }
+
+    @Test fun stopAllStoppedRunAloneWakesNobody() {
         val (next, wake) = wakeAfterRunFinished(
             wakeRun(status = SubRunStatus.INTERRUPTED), userStopped = true,
             manuallyDelivered = false, othersRunning = false, pending = emptyList(),
@@ -201,8 +214,8 @@ class SubAgentsTest {
         assertEquals(listOf(run), wake)
     }
 
-    @Test fun userStoppedRunLeavesEarlierOutcomesWaiting() {
-        // One sub stopped by hand while another still runs: the stopped
+    @Test fun stopAllStoppedRunLeavesEarlierOutcomesWaiting() {
+        // One sub stopped by Stop all while another still runs: the stopped
         // run adds nothing, the earlier done outcome keeps waiting.
         val done = wakeRun()
         val (next, wake) = wakeAfterRunFinished(
@@ -213,7 +226,7 @@ class SubAgentsTest {
         assertNull(wake)
     }
 
-    @Test fun userStoppedLastRunWakesForEarlierDoneWork() {
+    @Test fun stopAllStoppedLastRunWakesForEarlierDoneWork() {
         // The wake here is for the earlier run's completed work, not
         // for the stop. After Stop all this never happens: stopAllSubs
         // drops the waiting outcomes first, so the queue is empty.

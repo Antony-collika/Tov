@@ -255,8 +255,9 @@ fun isWakeError(status: SubRunStatus): Boolean =
 /**
  * The wake queue after one run finishes, and whether Main wakes now
  * (pure, GĐ4 batch + Stop all 07/12/2026, Duy):
- * - a run the user stopped from the Members screen never joins the
- *   queue — its finish must not wake Main for itself;
+ * - a run Stop all stopped never joins the queue — its finish must not
+ *   wake Main for itself (per-sub Stop does not mark a run, so it
+ *   wakes as before);
  * - an error run (failed / round cap / budget / timeout) wakes at once
  *   with everything waiting;
  * - otherwise Main wakes only when no other run is still going, with
