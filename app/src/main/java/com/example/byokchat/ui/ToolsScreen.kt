@@ -269,7 +269,7 @@ fun ToolsScreen(onBack: () -> Unit) {
                             title = "Description",
                             initialText = registry.effectiveDescription(tool),
                             placeholder = "Description",
-                            onDone = { registry.setDescription(tool, it); openSheet = null },
+                            onSave = { registry.setDescription(tool, it); openSheet = null },
                             onDismiss = { openSheet = null },
                         )
                     }

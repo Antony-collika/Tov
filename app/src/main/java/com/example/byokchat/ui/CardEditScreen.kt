@@ -722,8 +722,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                 Spacer(Modifier.height(24.dp))
             }
             // Metadata editor sheets — outside the scrolling list, so the
-            // two-level text sheet gets finite screen constraints (it sizes
-            // itself from the screen height).
+            // bottom sheets are not clipped by it.
             if (card.kind == CardKind.METADATA) {
                 when (openMetadataSheet) {
                     MetadataSheet.EFFORT -> EffortSheet(
@@ -747,7 +746,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                             val count = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.count()
                             if (count > 4) "At most 4 phrases." else null
                         },
-                        onDone = { stopText = it; openMetadataSheet = null },
+                        onSave = { stopText = it; openMetadataSheet = null },
                         onDismiss = { openMetadataSheet = null },
                     )
                     null -> {}

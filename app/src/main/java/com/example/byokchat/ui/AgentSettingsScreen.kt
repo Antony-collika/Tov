@@ -597,7 +597,7 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                     title = "Description for Main",
                     initialText = description,
                     placeholder = "Describe this agent for Main",
-                    onDone = { description = it; openSheet = null },
+                    onSave = { description = it; openSheet = null },
                     onDismiss = { openSheet = null },
                 )
             }
@@ -606,7 +606,7 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                     title = "System prompt",
                     initialText = systemPrompt,
                     placeholder = "Write the system prompt",
-                    onDone = { systemPrompt = it; openSheet = null },
+                    onSave = { systemPrompt = it; openSheet = null },
                     onDismiss = { openSheet = null },
                 )
             }

@@ -202,7 +202,7 @@ fun NotesScreen(onBack: () -> Unit) {
                     title = "Note",
                     initialText = sheet.note.content,
                     placeholder = "Note",
-                    onDone = { content ->
+                    onSave = { content ->
                         scope.launch {
                             db.notes().upsert(
                                 sheet.note.copy(
