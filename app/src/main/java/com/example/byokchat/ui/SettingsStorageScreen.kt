@@ -84,10 +84,23 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
     )
     val pickSession = rememberSessionFolderPicker()
     // Reading folder names touches the document provider, so it is done off the main thread.
-    val accessDetails by produceState<List<WorkspaceFs.RootAccess>>(emptyList(), playgroundUris, accessible) {
+    // Giá trị đầu lấy từ URI đã lưu (tên suy từ URI, chưa biết trạng thái
+    // quyền) để các dòng "./tên" hiện ngay từ khung hình đầu thay vì
+    // trống rồi mới nhảy ra; tên thật + trạng thái thật về sau qua IO.
+    val accessDetails by produceState<List<WorkspaceFs.RootAccess>>(
+        playgroundUris.map { raw ->
+            WorkspaceFs.RootAccess(raw, container.fs.fallbackRootName(raw), true)
+        },
+        playgroundUris, accessible,
+    ) {
         value = withContext(Dispatchers.IO) { container.fs.accessDetails() }
     }
-    val sessionPath by produceState<String?>(null, sessionStorageUri) {
+    val sessionPath by produceState<String?>(
+        sessionStorageUri?.let { uri ->
+            container.fs.fallbackRootName(uri).takeIf { it.isNotBlank() }?.let { "./$it" }
+        },
+        sessionStorageUri,
+    ) {
         value = withContext(Dispatchers.IO) { container.fs.displaySessionPath() }
     }
     val duplicateNames = remember(accessDetails) { container.fs.duplicateRootNames() }

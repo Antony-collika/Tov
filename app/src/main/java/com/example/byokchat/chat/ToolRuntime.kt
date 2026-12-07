@@ -34,6 +34,15 @@ interface ToolRuntime {
     fun estimateToolTokens(): Int
     /** Tool definitions for the given uids, in registry order (not the order the uids were given), with the effective description. Only tools that are available are returned. */
     fun definitionsForUids(uids: List<String>): List<Pair<String, ToolDef>>
+    /**
+     * Tool definitions for one sub-agent (chroot, 12/2026): an agent with no
+     * workspace folder is not offered file tools at all, and a jailed agent
+     * sees file-tool descriptions rewritten for its workspace (paths relative
+     * to it, never starting with a folder name). Default: same as
+     * [definitionsForUids] — Main and callers that do not scope by agent.
+     */
+    fun definitionsForAgent(agent: SubAgentConfig, uids: List<String>): List<Pair<String, ToolDef>> =
+        definitionsForUids(uids)
     /** uid -> mô tả gốc của mọi tool; 17/11/2026 — bỏ hẳn file tools.md ngoài: không còn chỗ nào trong app dùng nữa, chỉ còn ToolsMdParser (chỉ test dùng). */
     fun originDescriptions(): Map<String, String>
     /**

@@ -227,7 +227,9 @@ object YouTubeTools {
     }
 
     private suspend fun downloadStreamTo(env: ToolEnv, url: String, target: String) {
-        val segs = env.fs.segments(target)
+        // Chroot (12/2026): đoạn hiệu dụng — đoạn đầu của sub là tên folder
+        // workspace của nó, không phải đoạn đầu của đường dẫn thô.
+        val segs = env.fs.effectiveSegments(target)
         val root = env.fs.rootForPath(target)
         val parent = env.fs.ensureDir(segs.drop(1).dropLast(1), root = root.requireDoc())
         val name = segs.last()

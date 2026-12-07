@@ -108,8 +108,16 @@ class ToolRegistry(
      *  dựng lại từ đội đã load (tool delegate, Phase 3). */
     fun effectiveSchema(t: Tool): JsonObject = t.schemaProvider?.invoke() ?: t.schema
 
-    fun isAvailable(t: Tool): Boolean =
-        (!t.needsWorkspace || env.fs.accessible.value) && t.isAvailable(env)
+    fun isAvailable(t: Tool): Boolean {
+        if (!t.needsWorkspace) return t.isAvailable(env)
+        // Chưa kiểm tra xong (accessible == null) thì coi như dùng được
+        // khi đã chọn folder — definitions() đã refreshIfStale() trước
+        // khi offer, và execute() kiểm tra lại lúc chạy, nên không offer
+        // rồi mới lỗi oan. Chưa chọn folder nào thì chặn ngay: biết chắc
+        // từ playgroundUris (đọc đồng bộ từ prefs), không cần chờ SAF.
+        val workspaceOk = env.fs.accessible.value ?: env.settings.playgroundUris.value.isNotEmpty()
+        return workspaceOk && t.isAvailable(env)
+    }
 
     /** Có công cụ tệp nào đang bật không (để cảnh báo khi chưa chọn playground folder). */
     fun hasEnabledWorkspaceTools(): Boolean = all.any { it.needsWorkspace && mode(it) != ToolMode.OFF }
@@ -180,9 +188,49 @@ class ToolRegistry(
             .map { it.uid to ToolDef(it.defaultName, effectiveDescription(it), effectiveSchema(it)) }
     }
 
+    /**
+     * Definitions cho một sub-agent (chroot, 12/2026): sub không có
+     * workspace folder thì không được offer tool tệp; sub có folder thì
+     * mô tả + schema của tool tệp được viết lại cho workspace của nó
+     * (đường dẫn tương đối, không bắt đầu bằng tên folder).
+     */
+    override fun definitionsForAgent(agent: com.example.byokchat.chat.SubAgentConfig, uids: List<String>): List<Pair<String, ToolDef>> {
+        val folder = agent.workspaceFolder.trim()
+        val wanted = uids.toSet()
+        return all.filter { it.uid in wanted && isAvailable(it) }
+            .filterNot { folder.isEmpty() && it.needsWorkspace }
+            .map { tool ->
+                val def = ToolDef(tool.defaultName, effectiveDescription(tool), effectiveSchema(tool))
+                if (folder.isEmpty() || !tool.needsWorkspace) tool.uid to def
+                else tool.uid to ToolDef(
+                    def.name,
+                    ModelFacingText.jailToolText(def.description),
+                    jailJson(def.schema) as JsonObject,
+                )
+            }
+    }
+
+    /** Viết lại mọi chuỗi trong schema của một tool theo từ ngữ của jail. */
+    private fun jailJson(element: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement = when (element) {
+        is JsonObject -> JsonObject(element.mapValues { (_, v) -> jailJson(v) })
+        is kotlinx.serialization.json.JsonArray -> kotlinx.serialization.json.JsonArray(element.map(::jailJson))
+        is JsonPrimitive -> if (element.isString) JsonPrimitive(ModelFacingText.jailToolText(element.content)) else element
+        else -> element
+    }
+
     override fun estimateToolTokens(): Int =
         all.filter { isAvailable(it) }
             .sumOf { TokenEstimator.text(it.defaultName + effectiveDescription(it) + effectiveSchema(it).toString()) }
+
+    /**
+     * Folder workspace của sub đang gọi tool (chroot, 12/2026): null = Main
+     * (không bị nhốt); "" = sub không có folder hoặc đã bị xóa khỏi team
+     * (tool tệp sẽ bị chặn); còn lại = tên folder làm gốc ảo của sub.
+     */
+    private suspend fun callerWorkspaceFolder(): String? {
+        val callerId = currentCallerAgentId() ?: return null
+        return teamProvider().firstOrNull { it.id == callerId }?.workspaceFolder?.trim() ?: ""
+    }
 
     /**
      * Kiểm tra giới hạn ghi của AI (Đợt E, quyết định 6 + quyết định 14). Trả về câu báo lỗi
@@ -202,10 +250,15 @@ class ToolRegistry(
      * - Chỉ áp cho tool WRITE; tool READ không giới hạn, tool DELETE luôn
      *   hỏi user trước (và xóa không phải là ghi).
      */
-    private fun aiWriteViolation(tool: Tool, args: JsonObject): String? {
+    private fun aiWriteViolation(tool: Tool, args: JsonObject, jailFolder: String? = null): String? {
         if (tool.risk != Risk.WRITE) return null
         val sub = normalizeWriteSubfolder(env.settings.allowedWriteSubfolder.value)
-        fun underSubfolder(path: String): Boolean = underWriteSubfolder(path, sub)
+        // Chroot (12/2026): đường dẫn sub đưa vào là tương đối so với
+        // workspace của nó — gắn tên folder vào trước khi kiểm tra subfolder
+        // và trước khi tìm file đích, vì underWriteSubfolder coi đoạn đầu là
+        // tên folder playground.
+        fun eff(path: String): String = if (!jailFolder.isNullOrEmpty()) "$jailFolder/$path" else path
+        fun underSubfolder(path: String): Boolean = underWriteSubfolder(eff(path), sub)
         /**
          * Đích ghi có phải file dạng text không (quyết định 14): xét theo
          * nội dung (không có byte NUL trong 2000 byte đầu — xem
@@ -216,7 +269,7 @@ class ToolRegistry(
          * - Thư mục → cho qua để tool tự báo lỗi như cũ.
          */
         fun isTextTarget(path: String): Boolean {
-            val doc = runCatching { env.fs.find(path) }.getOrNull() ?: return true
+            val doc = runCatching { env.fs.find(eff(path)) }.getOrNull() ?: return true
             if (env.fs.isDir(doc)) return true
             return env.fs.isTextFile(doc)
         }
@@ -272,6 +325,17 @@ class ToolRegistry(
         if (mode(tool) == ToolMode.OFF) {
             return ToolOutcome(tool.uid, ModelFacingText.toolTurnedOff(call.name), true)
         }
+        // Chroot cho sub-agent (12/2026): folder workspace của sub được gắn
+        // làm gốc ảo của nó trong lúc chạy tool; Main (không có CallerScope)
+        // không bị nhốt. Sub không có folder thì tool tệp bị chặn hẳn — kể
+        // cả khi tool vẫn lọt vào danh sách offer (phòng thủ chiều sâu sau
+        // definitionsForAgent). Sub đã bị xóa khỏi team giữa chừng thì cũng
+        // chặn (fail-closed), không cho chạy tool tệp không rõ chủ.
+        val jailFolder: String? = callerWorkspaceFolder()
+        val jailScope: String? = jailFolder?.takeIf { it.isNotEmpty() }
+        if (tool.needsWorkspace && jailFolder != null && jailScope == null) {
+            return ToolOutcome(tool.uid, ModelFacingText.noWorkspaceFolder(), true)
+        }
         val displayName = exposed?.firstOrNull { it.uid == tool.uid }?.name ?: tool.defaultName
         val args: JsonObject = try {
             if (call.argsJson.isBlank()) JsonObject(emptyMap()) else Json.parseToJsonElement(call.argsJson) as? JsonObject
@@ -284,14 +348,16 @@ class ToolRegistry(
         // AI chỉ ghi file dạng text (theo nội dung, không theo extension) —
         // thực thi ở tầng tool (không phải tầng SAF), chặn ngay trước khi hỏi
         // user để không hỏi về một lần ghi vốn đã bị chặn.
-        aiWriteViolation(tool, args)?.let { return ToolOutcome(tool.uid, it, true) }
+        aiWriteViolation(tool, args, jailScope)?.let { return ToolOutcome(tool.uid, it, true) }
 
         // Hỏi user trước khi chạy tool ở mode ASK (quyết định Ask): có hỏi
         // hay không chỉ phụ thuộc mode của tool.
         if (mode(tool) == ToolMode.ASK) {
             val detail = try {
                 // Luồng công việc gắn kèm Job hiện tại: khi bấm Dừng, các vòng lặp của công cụ sẽ thoát sớm.
-                withContext(Dispatchers.IO + WorkspaceFs.cancelJob.asContextElement(currentCoroutineContext()[Job])) { tool.preview(env, args) }
+                // Chroot (12/2026): preview cũng chạy trong jail của sub, để
+                // câu preview không lộ tên folder hay nội dung ngoài workspace.
+                withContext(Dispatchers.IO + WorkspaceFs.cancelJob.asContextElement(currentCoroutineContext()[Job]) + WorkspaceFs.agentWorkspaceRoot.asContextElement(jailScope)) { tool.preview(env, args) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -316,6 +382,7 @@ class ToolRegistry(
             // ghi những thứ theo từng cuộc trò chuyện (như "Recently played").
             val runContext =
                 Dispatchers.IO + WorkspaceFs.cancelJob.asContextElement(currentCoroutineContext()[Job]) +
+                    WorkspaceFs.agentWorkspaceRoot.asContextElement(jailScope) +
                     ToolProgressScope(call.id) +
                     if (conversationId != null) ConversationScope(conversationId, turnId) else EmptyCoroutineContext
             val outcome = ToolOutcome(

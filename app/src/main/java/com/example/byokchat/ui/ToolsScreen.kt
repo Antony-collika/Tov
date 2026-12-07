@@ -69,6 +69,7 @@ fun ToolsScreen(onBack: () -> Unit) {
     val registry = container.registry
     val prefs by container.toolPrefs.prefs.collectAsState()
     val workspaceOk by container.fs.accessible.collectAsState()
+    val playgroundUris by container.settings.playgroundUris.collectAsState()
     val searchKey by container.settings.searchApiKey.collectAsState()
     val maxToolRounds by container.settings.maxToolRounds.collectAsState()
     val maxConsecutiveToolErrors by container.settings.maxConsecutiveToolErrors.collectAsState()
@@ -77,7 +78,8 @@ fun ToolsScreen(onBack: () -> Unit) {
     var openSheet by remember { mutableStateOf<ToolsSheet?>(null) }
 
     // The registry reads its data from plain flows, so touch the values that can change to refresh the list.
-    @Suppress("UNUSED_VARIABLE") val touch = prefs.size + (if (workspaceOk) 1 else 0) + searchKey.length
+    // workspaceOk == null = chưa kiểm tra xong: không tính là bị chặn (xem ToolRegistry.isAvailable).
+    @Suppress("UNUSED_VARIABLE") val touch = prefs.size + (if (workspaceOk == true) 1 else 0) + searchKey.length
     val q = query.trim()
     val groups = ToolGroup.entries.map { group ->
         group to registry.all.filter { t ->
@@ -304,10 +306,12 @@ private fun ToolSheet(
     val registry = container.registry
     val prefs by container.toolPrefs.prefs.collectAsState()
     val workspaceOk by container.fs.accessible.collectAsState()
+    val playgroundUris by container.settings.playgroundUris.collectAsState()
     val mode = registry.mode(tool)
     val hasOverride = prefs[tool.uid]?.description != null
     val blocked = mode != ToolMode.OFF && !registry.isAvailable(tool)
-    val blockedReason = if (tool.needsWorkspace && !workspaceOk) "no AI playground folder"
+    val blockedReason = if (tool.needsWorkspace && workspaceOk == false) "playground folder access was lost"
+        else if (tool.needsWorkspace && playgroundUris.isEmpty()) "no AI playground folder"
         else tool.unavailableHint ?: "not ready"
     val options = if (tool.risk == Risk.DELETE) listOf(ToolMode.ASK, ToolMode.OFF)
         else ToolMode.entries.toList()

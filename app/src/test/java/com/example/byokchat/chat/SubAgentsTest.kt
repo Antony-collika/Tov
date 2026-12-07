@@ -70,8 +70,11 @@ class SubAgentsTest {
     }
 
     @Test fun configValidationFlagsBlankFieldsAndHalfAModel() {
-        val blank = testAgent().copy(name = " ", workspaceFolder = "")
+        val blank = testAgent().copy(name = " ", systemPrompt = " ", workspaceFolder = "")
         assertTrue(blank.validate().size >= 2)
+        // Workspace folder không bắt buộc (Duy 05/12/2026): chỉ trống
+        // folder thì vẫn lưu được.
+        assertTrue(testAgent().copy(workspaceFolder = "").validate().isEmpty())
         val halfModel = testAgent().copy(modelProviderId = "p1", model = null)
         assertEquals(1, halfModel.validate().size)
         assertTrue(testAgent().validate().isEmpty())

@@ -427,12 +427,15 @@ class SubAgentRunner(
                 status = SubRunStatus.FAILED
                 error = "No model is selected."
             } else if (status != SubRunStatus.FAILED && cfg != null) {
-                val defs = tools.definitionsForUids(agent.toolUids)
-                // Bình thường hóa send_message (06/12/2026, đợt
-                // wake/tools): nó là tool thường trong registry, chỉ offer
-                // khi sub có chọn nó — runner không tự thêm vào mọi lượt
-                // chạy nữa. Vẫn trả lời nó tại chỗ (handleSend) thay vì
-                // chạy qua tools.execute (xem vòng lặp bên dưới).
+                // Chroot (12/2026): definitions theo từng agent — sub không
+                // có folder thì không được offer tool tệp, sub có folder thì
+                // mô tả tool tệp viết cho workspace của nó.
+                val defs = tools.definitionsForAgent(agent, agent.toolUids)
+                // send_message đã là tool thường trong registry (06/12/2026,
+                // đợt wake/tools): chỉ offer khi sub có chọn nó — runner
+                // không tự thêm vào mọi lượt chạy nữa. Vẫn trả lời nó tại
+                // chỗ (handleSend) thay vì chạy qua tools.execute (xem vòng
+                // lặp bên dưới).
                 val exposed = defs.map { (uid, def) -> ParsedTool(uid, def.name, def.description) }
                 val toolDefs = defs.map { it.second }
                 val system = agent.systemPrompt

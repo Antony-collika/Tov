@@ -76,7 +76,9 @@ object FsTools {
             schema { str("path", "File or folder path.$PATH_NOTE", required = true) },
         ) { env, a ->
             val path = a.reqStr("path")
-            if (env.fs.segments(path).isEmpty()) {
+            // Chroot (12/2026): đường dẫn rỗng của sub là gốc workspace của
+            // nó, không phải gốc ảo chứa các folder — phải xét đoạn hiệu dụng.
+            if (env.fs.effectiveSegments(path).isEmpty()) {
                 val count = env.fs.roots().size
                 "Path: .\nType: folder\nContains: $count playground folder(s)"
             } else {
@@ -107,9 +109,14 @@ object FsTools {
             preview = { env, a -> "Create folder: ${env.fs.display(a.reqStr("path"))}" },
         ) { env, a ->
             val path = a.reqStr("path")
-            val segs = env.fs.segments(path)
+            // Chroot (12/2026): đoạn hiệu dụng — đoạn đầu của sub là tên
+            // folder workspace của nó, không phải đoạn đầu của đường dẫn thô.
+            val segs = env.fs.effectiveSegments(path)
             if (segs.isEmpty()) throw ToolException("Missing folder name.")
-            if (segs.size < 2) throw ToolException(ModelFacingText.topLevelChangeDenied(env.fs.rootNames()))
+            if (segs.size < 2) throw ToolException(
+                if (env.fs.isJailed()) ModelFacingText.topLevelChangeDeniedWorkspace()
+                else ModelFacingText.topLevelChangeDenied(env.fs.rootNames()),
+            )
             env.fs.ensureDir(segs.drop(1), root = env.fs.rootForPath(path).requireDoc())
             "Created folder '${env.fs.display(path)}'."
         },
@@ -128,7 +135,7 @@ object FsTools {
             val src = env.fs.require(source)
             val (parent, name, finalSegs) = env.fs.resolveTarget(source, a.reqStr("dest"))
             env.fs.copyDoc(src, parent, name)
-            "Copied '${env.fs.display(source)}' → '${finalSegs.joinToString("/")}'."
+            "Copied '${env.fs.display(source)}' → '${env.fs.display(finalSegs.joinToString("/"))}'."
         },
 
         fsTool(
@@ -145,8 +152,8 @@ object FsTools {
             val src = env.fs.require(source)
             val (parent, name, finalSegs) = env.fs.resolveTarget(source, a.reqStr("dest"))
             env.fs.copyDoc(src, parent, name)
-            if (!src.delete()) throw ToolException("Copied, but could not delete the original '${env.fs.display(source)}'. The copy is at '${finalSegs.joinToString("/")}'.")
-            "Moved '${env.fs.display(source)}' → '${finalSegs.joinToString("/")}'."
+            if (!src.delete()) throw ToolException("Copied, but could not delete the original '${env.fs.display(source)}'. The copy is at '${env.fs.display(finalSegs.joinToString("/"))}'.")
+            "Moved '${env.fs.display(source)}' → '${env.fs.display(finalSegs.joinToString("/"))}'."
         },
 
         fsTool(
@@ -294,11 +301,20 @@ object FsTools {
             if (sources.isEmpty()) throw ToolException("No sources to compress.")
             val dest = a.reqStr("dest")
             if (!dest.lowercase().endsWith(".zip")) throw ToolException("The destination file name must end with .zip")
-            val docs = sources.map { env.fs.require(it) to env.fs.segments(it) }
+            // Chroot (12/2026): đoạn hiệu dụng — nguồn là chính folder
+            // workspace của sub (đoạn hiệu dụng < 2) thì bị chặn, còn thư
+            // mục con bên trong workspace thì nén được.
+            val docs = sources.map { env.fs.require(it) to env.fs.effectiveSegments(it) }
             val folderSource = docs.firstOrNull { it.second.size < 2 }
-            if (folderSource != null) throw ToolException(ModelFacingText.playgroundFolderProtected(folderSource.second.firstOrNull().orEmpty()))
-            val segs = env.fs.segments(dest)
-            if (segs.size < 2) throw ToolException(ModelFacingText.topLevelChangeDenied(env.fs.rootNames()))
+            if (folderSource != null) throw ToolException(
+                if (env.fs.isJailed()) ModelFacingText.workspaceFolderProtected()
+                else ModelFacingText.playgroundFolderProtected(folderSource.second.firstOrNull().orEmpty()),
+            )
+            val segs = env.fs.effectiveSegments(dest)
+            if (segs.size < 2) throw ToolException(
+                if (env.fs.isJailed()) ModelFacingText.topLevelChangeDeniedWorkspace()
+                else ModelFacingText.topLevelChangeDenied(env.fs.rootNames()),
+            )
             val parent = env.fs.ensureDir(segs.drop(1).dropLast(1), root = env.fs.rootForPath(dest).requireDoc())
             if (env.fs.childByName(parent, segs.last()) != null) throw ToolException("File '${env.fs.display(dest)}' already exists.")
             val out = env.fs.createFileNamed(parent, segs.last())
@@ -334,10 +350,16 @@ object FsTools {
                 "Extract '${env.fs.display(a.reqStr("source"))}' into '${env.fs.display(a.str("dest_dir").orEmpty())}' (files with the same name will be overwritten)"
             },
         ) { env, a ->
-            val srcSegs = env.fs.segments(a.reqStr("source"))
-            if (srcSegs.size < 2) throw ToolException(ModelFacingText.playgroundFolderProtected(srcSegs.firstOrNull().orEmpty()))
+            // Chroot (12/2026): đoạn hiệu dụng — file zip của sub nằm trong
+            // workspace của nó nên đoạn hiệu dụng luôn ≥ 2; đích rỗng là gốc
+            // workspace (được giải nén vào đó), không phải gốc ảo.
+            val srcSegs = env.fs.effectiveSegments(a.reqStr("source"))
+            if (srcSegs.size < 2) throw ToolException(
+                if (env.fs.isJailed()) ModelFacingText.workspaceFolderProtected()
+                else ModelFacingText.playgroundFolderProtected(srcSegs.firstOrNull().orEmpty()),
+            )
             val zip = env.fs.requireFile(a.reqStr("source"))
-            val destSegs = env.fs.segments(a.str("dest_dir").orEmpty())
+            val destSegs = env.fs.effectiveSegments(a.str("dest_dir").orEmpty())
             if (destSegs.isEmpty()) throw ToolException(ModelFacingText.topLevelChangeDenied(env.fs.rootNames()))
             val destRootDoc = env.fs.rootForPath(a.str("dest_dir").orEmpty()).requireDoc()
             // Nhớ các thư mục đã tạo trong lần giải nén này (một tệp zip có thể có hàng trăm tệp cùng thư mục).

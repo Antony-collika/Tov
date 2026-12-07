@@ -66,7 +66,7 @@ object SubAgentTools {
             group = ToolGroup.AGENTS,
             risk = Risk.READ,
             defaultName = "delegate_to_subagent",
-            defaultDescription = "Delegate a task to a sub-agent (a specialist team member). The sub-agent runs in the background — you do not wait for it. This tool returns a short receipt (agent, task title, turn number) right away; the sub-agent's result arrives later as its own message in the chat, and the full result is stored for get_completed_subagent_run. Give a one-line title for the task plus a clear brief with exactly what to find and what to include. The sub-agent greets the user itself when it starts. An agent runs one task at a time — delegating to a busy agent is refused. Do not delegate tasks the agent's tools cannot do.",
+            defaultDescription = "Delegate a task to a sub-agent (a specialist team member). The sub-agent runs in the background — you do not wait for it. This tool returns a short receipt (agent, task title, turn number) right away; the sub-agent's result arrives later as its own message in the chat, and the full result is stored for get_completed_subagent_run. Give a one-line title for the task plus a clear brief with exactly what to find and what to include. The sub-agent greets the user itself when it starts. An agent runs one task at a time — delegating to a busy agent is refused. Do not delegate tasks the agent's tools cannot do. File paths in the brief are relative to the agent's own workspace — write them without any folder name in front (e.g. 'notes.md', not 'research/notes.md').",
             schema = delegateSchema(teamProvider()),
             schemaProvider = { delegateSchema(teamProvider()) },
         ) { env, args ->
@@ -160,7 +160,7 @@ object SubAgentTools {
             group = ToolGroup.AGENTS,
             risk = Risk.WRITE,
             defaultName = "recruit_teammate",
-            defaultDescription = "Create a new sub-agent in the team. Takes the agent's name, role, description, system prompt, workspace folder and tools; returns the new agent's id and name. The new agent can be edited in the agent settings.",
+            defaultDescription = "Create a new sub-agent in the team. Takes the agent's name, role, description, system prompt, tools and an optional workspace folder; returns the new agent's id and name. The new agent can be edited in the agent settings.",
             schema = recruitSchema(),
         ) { _, args ->
             val store = agentStore() ?: throw ToolException("The agent store is not available.")
@@ -169,7 +169,7 @@ object SubAgentTools {
                 role = args.reqStr("role"),
                 description = args.reqStr("description"),
                 systemPrompt = args.reqStr("system_prompt"),
-                workspaceFolder = args.reqStr("workspace_folder"),
+                workspaceFolder = args.str("workspace_folder") ?: "",
                 tools = args.strList("tools") ?: throw ToolException("Missing parameter 'tools'."),
                 // Đợt wake/tools (06/12/2026): a recruited agent is a sub,
                 // and stop_subagent stays Main-only — it is not offered
@@ -471,7 +471,7 @@ object SubAgentTools {
         str("role", "Short role label, shown on the Members screen, e.g. \"Music agent\".", required = true)
         str("description", "Short description — Main reads this when picking an agent, so say what it does and when to call it.", required = true)
         str("system_prompt", "The system prompt the new agent reads — its job, its rules and how it reports back.", required = true)
-        str("workspace_folder", "The agent's workspace folder inside the AI playground, e.g. \"Music\".", required = true)
+        str("workspace_folder", "Optional: the agent's workspace folder inside the AI playground, e.g. \"Music\". Leave it out when the agent needs no folder.", required = false)
         strArray("tools", "Tools the new agent may use: tool names (e.g. \"web_search\") or uids (e.g. \"web.search\"). At least one.", required = true)
     }
 
@@ -487,7 +487,7 @@ object SubAgentTools {
         role: String,
         description: String,
         systemPrompt: String,
-        workspaceFolder: String,
+        workspaceFolder: String = "",
         tools: List<String>,
         /** (uid, model-facing name) of every tool the recruiter may assign. */
         availableTools: List<Pair<String, String>>,
@@ -498,7 +498,8 @@ object SubAgentTools {
         if (role.isBlank()) throw ToolException("recruit_teammate: 'role' is empty.")
         if (description.isBlank()) throw ToolException("recruit_teammate: 'description' is empty.")
         if (systemPrompt.isBlank()) throw ToolException("recruit_teammate: 'system_prompt' is empty.")
-        if (workspaceFolder.isBlank()) throw ToolException("recruit_teammate: 'workspace_folder' is empty.")
+        // Workspace folder không bắt buộc (Duy 05/12/2026): Main tuyển
+        // thêm đồng đội không cần chọn folder — trống vẫn tạo được.
         if (tools.isEmpty()) throw ToolException("recruit_teammate: 'tools' is empty — pick at least one tool for the new agent.")
         val resolved = tools.map { entry ->
             availableTools.firstOrNull { (uid, toolName) -> uid == entry || toolName == entry }?.first
