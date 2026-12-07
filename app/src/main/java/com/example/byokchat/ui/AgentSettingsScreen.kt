@@ -82,8 +82,8 @@ import kotlinx.coroutines.withContext
  * files" card. Every row opens one editor (a bottom sheet, or the
  * existing Model/Tool pickers). Draft + one Save button, exactly like the
  * old screen; only the layout is new. The old screen's data flow (draft,
- * validation in the store, Save, Delete, file/folder pickers, config-file
- * sync) is kept unchanged.
+ * validation in the store, Save, Delete, file/folder pickers, one-way
+ * config-file import) is kept unchanged.
  *
  * Layout reference only: the approved interactive prototype (Space
  * agent-settings-prototype). Every value shown here comes from the real
@@ -134,8 +134,9 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     var showDelete by remember { mutableStateOf(false) }
     // One overlay at a time: opening any sheet closes the others.
     var openSheet by remember { mutableStateOf<AgentSettingsSheet?>(null) }
-    // Config file (Stage 2): an optional external file this agent's fields
-    // sync with. Blank = the fields live in agents.json only.
+    // Config file (Stage 2): an optional external file the fields are
+    // imported from, one-way only (Duy 07/12/2026). Blank = the fields
+    // live in agents.json only.
     var configFile by remember(key) { mutableStateOf(agent?.configFile ?: "") }
     var configFileError by remember { mutableStateOf<String?>(null) }
     var syncNote by remember { mutableStateOf<String?>(null) }
@@ -191,27 +192,11 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
         if (result.isFailure) {
             error = result.exceptionOrNull()?.message
         } else {
-            // Saved in agents.json. When a file is linked, write
-            // the fields back to it (sync point (b)); a write
-            // failure keeps the agent saved but stays on this
-            // screen with the error shown.
-            val path = updated.configFile
-            if (path == null) {
-                onBack()
-            } else {
-                scope.launch(Dispatchers.IO) {
-                    val write = runCatching {
-                        container.fs.writeCardFile(path, AgentConfigMd.serialize(updated))
-                    }
-                    withContext(Dispatchers.Main) {
-                        write.onSuccess { onBack() }
-                            .onFailure {
-                                error = "Saved, but could not write back to the linked file: " +
-                                    (it.message ?: it.javaClass.simpleName)
-                            }
-                    }
-                }
-            }
+            // Saved in agents.json, then back (Save = Save and back).
+            // One-way import (Duy 07/12/2026): a linked config file is
+            // only read from, never written back to — editing in the
+            // app does not touch the file.
+            onBack()
         }
     }
 
@@ -231,7 +216,8 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     }
 
     // Pick a config file: parse it at once and fill the fields with it.
-    // Write access is kept so saving can write the fields back to it.
+    // Only read permission is kept (Duy 07/12/2026): the file is
+    // imported one-way into the app, never written back to.
     val pickConfigFile = rememberCardFilePicker(
         onPicked = { path ->
             configFile = path
@@ -241,16 +227,19 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                 val result = runCatching { AgentConfigMd.parse(container.fs.readCardFile(path)) }
                 withContext(Dispatchers.Main) {
                     result.onSuccess { parsed ->
-                        applyParsed(parsed)
-                        syncNote = "Filled from the linked file."
+                        if (parsed.isEmpty()) {
+                            configFileError = "This file doesn't look like an agent config. No fields were filled — check the file and pick again."
+                        } else {
+                            applyParsed(parsed)
+                            syncNote = "Filled from the linked file."
+                        }
                     }.onFailure { e ->
-                        configFileError = "Could not read the file: ${e.message ?: e.javaClass.simpleName}"
+                        configFileError = friendlyCardFileReadError(e)
                     }
                 }
             }
         },
         onPickError = { configFileError = it },
-        writeAccess = true,
     )
 
     // Pick the workspace folder with the system folder picker (GĐ4
@@ -268,13 +257,13 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
         }
     }
 
-    // Two-way sync, change-triggered ONLY — no file watcher, no polling,
-    // no background sync (performance: the app must not slow down watching
-    // a file). Only two sync points exist: (a) here, when this screen
-    // opens for a linked agent — the file is re-read once, and when its
-    // content differs from the stored fields the file wins and the fields
-    // are filled from it; (b) on save, the fields are written back to the
-    // file. Nothing else reads or writes the file.
+    // One-way import (Duy 07/12/2026), change-triggered ONLY — no file
+    // watcher, no polling, no background sync (performance: the app must
+    // not slow down watching a file). Only one import point exists: here,
+    // when this screen opens for a linked agent — the file is re-read
+    // once, and when its content differs from the stored fields the file
+    // wins and the fields are filled from it. Saving never writes back
+    // to the file; editing in the app only changes agents.json.
     LaunchedEffect(key) {
         val stored = agent ?: return@LaunchedEffect
         val path = stored.configFile?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
@@ -288,7 +277,7 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
             }
         }.onFailure { e ->
             configFileError =
-                "Could not read the linked file (${e.message ?: e.javaClass.simpleName}); showing the saved fields."
+                "${friendlyCardFileReadError(e)} Showing the saved fields."
         }
     }
 

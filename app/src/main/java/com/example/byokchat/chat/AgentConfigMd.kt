@@ -85,6 +85,18 @@ data class ParsedAgentConfig(
         return false
     }
 
+    /**
+     * True when the file had no usable section at all — not an agent
+     * config (parse never throws, so an unusable file parses to this).
+     * A lone provider/model line without its pair does not count.
+     */
+    fun isEmpty(): Boolean =
+        name == null && role == null && description == null && systemPrompt == null &&
+            workspaceFolder == null && toolUids.isNullOrEmpty() &&
+            !(modelProviderId != null && model != null) &&
+            roundCap == null && tokenBudget == null &&
+            historyVisibility == null && enabled == null
+
     /** A copy of [config] with every parsed field applied (id never changes). */
     fun mergeInto(config: SubAgentConfig): SubAgentConfig = config.copy(
         name = name ?: config.name,

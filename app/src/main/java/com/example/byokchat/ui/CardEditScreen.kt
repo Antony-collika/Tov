@@ -143,7 +143,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
     // Đợt D: file mà thẻ trỏ tới (trống = không trỏ file).
     var file by remember(cardId) { mutableStateOf(card?.file.orEmpty()) }
     var fileError by remember(cardId) { mutableStateOf<String?>(null) }
-    // RCP (17/11/2026): thẻ System/Free đồng bộ hai chiều với file ngoài,
+    // RCP (17/11/2026): thẻ System/Free nhập một chiều từ file ngoài,
     // như cấu hình sub-agent — ghi chú hiện khi file vừa điền vào ô text.
     var syncNote by remember(cardId) { mutableStateOf<String?>(null) }
     // RCP (17/11/2026): thẻ Tools chọn trong app — UID các tool đã chọn
@@ -196,12 +196,12 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
     var templateCreatedPath by remember { mutableStateOf<String?>(null) }
 
     /**
-     * RCP (17/11/2026): đồng bộ hai chiều thẻ System/Free với file ngoài,
-     * như cấu hình sub-agent — CHỈ ở 2 điểm, không watcher: (a) đây, lúc
-     * mở màn — đọc file một lần; nội dung khác văn bản đã lưu thì file
-     * thắng và điền vào ô text; lỗi đọc thì báo lỗi, giữ văn bản đã lưu.
-     * (b) lúc Save — ghi văn bản vào thẻ rồi ghi đè lại file (xem save()).
-     * Đọc lại file mỗi lần gửi (resolveFiles) vẫn là lưới an toàn.
+     * RCP (17/11/2026): thẻ System/Free nhập một chiều từ file ngoài,
+     * như cấu hình sub-agent — CHỈ ở đây, không watcher: lúc mở màn,
+     * đọc file một lần; nội dung khác văn bản đã lưu thì file thắng và
+     * điền vào ô text; lỗi đọc thì báo lỗi, giữ văn bản đã lưu. Save
+     * không ghi lại file (Duy 07/12/2026). Đọc lại file mỗi lần gửi
+     * (resolveFiles) vẫn là lưới an toàn.
      */
     LaunchedEffect(cardId) {
         val c = card ?: return@LaunchedEffect
@@ -216,7 +216,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                 syncNote = "Updated from the linked file."
             }
         }.onFailure { e ->
-            fileError = "Could not read the linked file (${e.message ?: e.javaClass.simpleName}); showing the saved text."
+            fileError = "${friendlyCardFileReadError(e)} Showing the saved text."
         }
     }
 
@@ -229,7 +229,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                     text = it
                     syncNote = "Filled from the linked file."
                 }.onFailure { e ->
-                    fileError = "Could not read the file: ${e.message ?: e.javaClass.simpleName}"
+                    fileError = friendlyCardFileReadError(e)
                 }
             }
         }
@@ -295,25 +295,8 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
 
     fun save() {
         val c = card ?: return
-        // RCP (17/11/2026): thẻ System/Free có file thì ghi văn bản vào thẻ
-        // trước, rồi ghi đè lại file (đồng bộ hai chiều, như lưu agent);
-        // lỗi ghi file thì thẻ vẫn lưu, màn hình ở lại và hiện lỗi.
-        if ((c.kind == CardKind.SYSTEM || c.kind == CardKind.FREE) && file.trim().isNotEmpty()) {
-            saveCard(c, goBack = false)
-            val path = file.trim()
-            val content = text
-            scope.launch(Dispatchers.IO) {
-                val write = runCatching { container.fs.writeCardFile(path, content) }
-                withContext(Dispatchers.Main) {
-                    write.onSuccess { onBack() }
-                        .onFailure {
-                            fileError = "Saved, but could not write back to the linked file: " +
-                                (it.message ?: it.javaClass.simpleName)
-                        }
-                }
-            }
-            return
-        }
+        // One-way import (Duy 07/12/2026): thẻ System/Free có file thì
+        // Save chỉ lưu văn bản vào thẻ — không ghi lại file nữa.
         // Đợt 6: thẻ Metadata không lưu vào thẻ (thẻ chỉ là vị trí cố định):
         // giá trị lưu toàn cục ở SettingsRepository, max tokens lưu theo
         // provider đang dùng (như màn sửa provider).
@@ -534,8 +517,8 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                             modifier = Modifier.fillMaxWidth(),
                         )
                         // RCP (17/11/2026): không còn chọn 1 trong 2 nguồn nữa —
-                        // luôn có ô text VÀ mục File, đồng bộ hai chiều: mở màn
-                        // thì file điền vào ô, lúc Save thì ô ghi đè lại file.
+                        // luôn có ô text VÀ mục File, nhập một chiều: mở màn
+                        // thì file điền vào ô, Save chỉ lưu trong app.
                         // Ô cao 10 dòng, có nút mở rộng toàn màn hình (06/12/2026).
                         FieldHeader(
                             title = "System prompt",
@@ -600,7 +583,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                             }
                         }
                         // RCP (17/11/2026): như thẻ System — luôn có ô text VÀ
-                        // mục File, đồng bộ hai chiều.
+                        // mục File, nhập một chiều.
                         // Ô cao 10 dòng, có nút mở rộng toàn màn hình (06/12/2026).
                         FieldHeader(
                             title = "Text",
