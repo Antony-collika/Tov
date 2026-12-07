@@ -47,7 +47,48 @@ import com.example.byokchat.chat.ModelFacingText
 import com.example.byokchat.container
 
 /** Status of one work step, derived exactly like the old per-tool cards did. */
-private enum class StepStatus { RUNNING, WAITING, DONE, FAILED, INTERRUPTED }
+internal enum class StepStatus { RUNNING, WAITING, DONE, FAILED, INTERRUPTED }
+
+/**
+ * The collapsed line's status for one burst, from its per-step statuses
+ * in burst order (#6, Duy 06–07/12/2026): one failed tool round must not
+ * fail the whole line when the agent recovered — the segment is FAILED
+ * only when its LAST tool step failed. A burst that ends on a DONE step
+ * is DONE even if an earlier step failed (Linda 07/12: fs.list "svg"
+ * failed, then fs.list / fs.find / fs.tree / txt.read all succeeded);
+ * a burst that ends on the stop marker reads INTERRUPTED ("Đã dừng").
+ * Live states still outrank finished ones. Pure, so it can be
+ * unit-tested without Android.
+ */
+internal fun computeSegmentStatus(toolStatuses: List<StepStatus>, generating: Boolean): StepStatus {
+    // A reasoning-only segment has no tool steps: it is running while the
+    // chat is still generating, done once the turn is over.
+    if (toolStatuses.isEmpty()) return if (generating) StepStatus.RUNNING else StepStatus.DONE
+    return when {
+        toolStatuses.contains(StepStatus.WAITING) -> StepStatus.WAITING
+        toolStatuses.contains(StepStatus.RUNNING) -> StepStatus.RUNNING
+        // Finished: the burst's outcome is its last tool step's status.
+        else -> toolStatuses.last()
+    }
+}
+
+/**
+ * The collapsed error label for one burst: "Lỗi khi …" naming the LAST
+ * FAILED tool step — never the last step of the burst, which may have
+ * succeeded (Linda 07/12: the label said "Lỗi khi đọc file test.txt"
+ * although reading the file succeeded; the real failure was the first
+ * list step). [toolStatuses] must align with [toolSteps] by index (as
+ * computed by `toolSteps.map { statusOf(it) }`). Null when no step
+ * failed. Pure, so it can be unit-tested without Android.
+ */
+internal fun failedStepLabel(
+    toolSteps: List<WorkStep.Tool>,
+    toolStatuses: List<StepStatus>,
+    agentNameFor: (String) -> String = { it },
+): String? {
+    val failed = toolSteps.getOrNull(toolStatuses.lastIndexOf(StepStatus.FAILED)) ?: return null
+    return "Lỗi khi " + stepPhrase(failed, agentNameFor).replaceFirstChar { it.lowercaseChar() }
+}
 
 /**
  * One stretch of work by one agent as inline text lines (chat redesign
@@ -107,16 +148,10 @@ internal fun WorkStream(
     }
 
     val toolStatuses = segment.toolSteps.map { statusOf(it) }
-    // A reasoning-only segment has no tool steps: it is running while the
-    // chat is still generating, done once the turn is over.
-    val segmentStatus = when {
-        segment.toolSteps.isEmpty() -> if (generating) StepStatus.RUNNING else StepStatus.DONE
-        toolStatuses.contains(StepStatus.WAITING) -> StepStatus.WAITING
-        toolStatuses.contains(StepStatus.RUNNING) -> StepStatus.RUNNING
-        toolStatuses.contains(StepStatus.FAILED) -> StepStatus.FAILED
-        toolStatuses.contains(StepStatus.INTERRUPTED) -> StepStatus.INTERRUPTED
-        else -> StepStatus.DONE
-    }
+    // The collapsed line's status: FAILED only when the burst's last
+    // tool step failed — an early failed round the agent recovered
+    // from leaves the line DONE (#6, Duy 06–07/12/2026).
+    val segmentStatus = computeSegmentStatus(toolStatuses, generating)
     // The step the stream follows while the agent works: the latest one with
     // no result yet.
     val runningStep = segment.toolSteps.lastOrNull { statusOf(it) == StepStatus.RUNNING }
@@ -149,9 +184,7 @@ internal fun WorkStream(
     // ticking). Waiting / failed / stopped keep the old pill labels.
     val collapsedLabel = when {
         waitingForName != null -> "Đã xong · đang chờ $waitingForName nói xong"
-        segmentStatus == StepStatus.FAILED -> latestStep?.let {
-            "Lỗi khi " + stepPhrase(it, agentNameFor).replaceFirstChar { c -> c.lowercaseChar() }
-        } ?: "Lỗi"
+        segmentStatus == StepStatus.FAILED -> failedStepLabel(segment.toolSteps, toolStatuses, agentNameFor) ?: "Lỗi"
         segmentStatus == StepStatus.INTERRUPTED -> "Đã dừng"
         else -> {
             val elapsedMs = (segment.lastActivityAt - segment.startedAt).coerceAtLeast(0)
