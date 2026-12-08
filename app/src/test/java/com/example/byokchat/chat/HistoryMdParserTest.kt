@@ -208,4 +208,31 @@ class HistoryMdParserTest {
         assertEquals(null, parsed.messages[0].sender)
         assertEquals("Research", parsed.messages[1].sender)
     }
+
+    @Test
+    fun parsesGhostMarker() {
+        // Ghost turn (08/12/2026): the marker lives in the {"id":...} line.
+        // Two sections may share a turn number (the ghost re-uses its anchor's).
+        val md = """
+            ---
+            session: 591577e3
+            title: "Hi"
+            created: 2026-11-10T17:26:12Z
+            ---
+
+            ## T1 user
+            {"id":"1fae0291-5653-4fe9-97cf-5941559d3c09"}
+            Hi
+
+            ## T1 user
+            {"id":"aaaaaaaa-5653-4fe9-97cf-5941559d3c09","ghost":true}
+            We agreed on tea.
+        """.trimIndent()
+        val parsed = HistoryMdParser.parseMd(md)
+        assertEquals(2, parsed.messages.size)
+        assertEquals(false, parsed.messages[0].ghost)
+        assertEquals(true, parsed.messages[1].ghost)
+        assertEquals(1, parsed.messages[1].turnNo)
+        assertEquals("We agreed on tea.", parsed.messages[1].text)
+    }
 }

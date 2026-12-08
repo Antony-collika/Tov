@@ -2,6 +2,7 @@ package com.example.byokchat.chat
 
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -23,6 +24,8 @@ data class ParsedHistoryMessage(
     val sender: String? = null,
     /** Tiêu đề việc của một tin muộn của sub-agent (dòng "↩ <title>" ngay sau dòng id) — null = không có. */
     val taskTitle: String? = null,
+    /** Ghost turn (08/12/2026): lượt user tự chèn bằng tay, ghi trong dòng id ("ghost":true). */
+    val ghost: Boolean = false,
 )
 
 /** Toàn bộ history.md đã parse (chỉ định dạng sidecar; không dùng format legacy). */
@@ -88,6 +91,7 @@ object HistoryMdParser {
         var currentRole: String? = null
         var currentSender: String? = null
         var currentId: String? = null
+        var currentGhost = false
         var currentLine = 0
         val currentText = mutableListOf<String>()
         fun flush() {
@@ -120,10 +124,11 @@ object HistoryMdParser {
                     body = body.lines().dropLast(1).joinToString("\n").trimEnd('\n')
                 }
             }
-            messages += ParsedHistoryMessage(id, currentTurn, role, body, error, sender = currentSender, taskTitle = taskTitle)
+            messages += ParsedHistoryMessage(id, currentTurn, role, body, error, sender = currentSender, taskTitle = taskTitle, ghost = currentGhost)
             currentRole = null
             currentSender = null
             currentId = null
+            currentGhost = false
             currentText.clear()
         }
         i = fmEnd + 1
@@ -158,6 +163,7 @@ object HistoryMdParser {
                             )
                         }
                         currentId = id
+                        currentGhost = obj["ghost"]?.jsonPrimitive?.booleanOrNull ?: false
                     }
                 }
                 currentRole != null -> currentText += line

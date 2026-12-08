@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.Close
@@ -95,6 +96,8 @@ internal class Actions(
     val regen: (MessageEntity) -> Unit,
     val delete: (MessageEntity) -> Unit,
     val branch: (MessageEntity) -> Unit,
+    /** Opens the Add-ghost-turn sheet for an AI message (08/12/2026, Duy). */
+    val addGhostTurn: (MessageEntity) -> Unit = {},
 )
 
 private const val LOCKED_NOTE = "Editing, deleting and regenerating are locked while the AI is answering."
@@ -128,6 +131,20 @@ private fun highlighted(text: String, hl: Highlight?): AnnotatedString {
 @Composable
 private fun EditedLabel() {
     Text("edited", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun GhostLabel() {
+    Text("ghost turn", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** Labels under a message: "ghost turn" for a user-inserted turn, "edited" for an edited one (either, both, or none). */
+@Composable
+private fun MessageLabels(m: MessageEntity) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (m.ghost) GhostLabel()
+        if (m.edited) EditedLabel()
+    }
 }
 
 // ============ Your message ============
@@ -227,7 +244,7 @@ internal fun UserMessage(
                 // stays.
             }
         }
-        if (m.edited) EditedLabel()
+        if (m.ghost || m.edited) MessageLabels(m)
     }
     viewerIndex?.let { idx -> ImageViewerDialog(imgs.map { File(it) }, idx) { viewerIndex = null } }
     if (selectOpen) SelectTextSheet(m.text, onCopyAll = { actions.copy(m.text) }, onDismiss = { selectOpen = false })
@@ -494,13 +511,13 @@ internal fun AssistantMessage(
                         ActionIcon(Icons.Default.Refresh, "Regenerate", !generating) { actions.regen(m) }
                         ActionIcon(Icons.Default.CallSplit, "Branch in new chat", !generating) { actions.branch(m) }
                         Spacer(Modifier.weight(1f))
-                        if (m.edited) EditedLabel()
+                        if (m.ghost || m.edited) MessageLabels(m)
                     }
-                } else if (m.edited) {
-                    EditedLabel()
+                } else if (m.ghost || m.edited) {
+                    MessageLabels(m)
                 }
-            } else if (m.edited) {
-                EditedLabel()
+            } else if (m.ghost || m.edited) {
+                MessageLabels(m)
             }
         }
         // Zero-size anchor at the top-start of the message; the dropdown opens at
@@ -518,6 +535,7 @@ internal fun AssistantMessage(
                     if (m.status != "error") {
                         add(MenuAction(Icons.Default.CallSplit, "Branch in new chat", enabled = !generating) { actions.branch(m) })
                     }
+                    add(MenuAction(Icons.Default.Add, "Add ghost turn", enabled = !generating) { actions.addGhostTurn(m) })
                     add(MenuAction(Icons.Default.Refresh, "Regenerate", enabled = !generating) { actions.regen(m) })
                     add(MenuAction(Icons.Default.Delete, "Delete", enabled = !generating, destructive = true) { actions.delete(m) })
                 }
@@ -655,6 +673,64 @@ internal fun MessageEditSheet(
                         TextButton(onClick = { full = false; onSave(state) }, enabled = canSave) { Text(saveLabel, fontWeight = FontWeight.Bold) }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** State for the Add-ghost-turn sheet: the anchor turn + the two fields. */
+internal data class GhostTurnState(val turnId: String, val userText: String, val assistantText: String)
+
+/**
+ * Add a ghost turn in a bottom sheet (08/12/2026, Duy): two fields —
+ * the user message and the assistant message of the turn to insert
+ * right after the long-pressed turn. Either field may be empty, but at
+ * least one needs text (Save stays disabled otherwise). Same 75%
+ * sheet as [MessageEditSheet], rendered once at the chat screen level.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun GhostTurnSheet(
+    state: GhostTurnState,
+    onUserChange: (String) -> Unit,
+    onAssistantChange: (String) -> Unit,
+    onSave: (GhostTurnState) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val canSave = state.userText.isNotBlank() || state.assistantText.isNotBlank()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onCancel, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().fillMaxHeight(0.75f).padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Add ghost turn", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                IconButton(onClick = onCancel) {
+                    Icon(Icons.Default.Close, contentDescription = "Close")
+                }
+            }
+            Text(
+                "Inserts a turn right after this one, as if the assistant already said it. Either field may be left empty, but at least one needs text.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = state.userText,
+                onValueChange = onUserChange,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                label = { Text("User message") },
+            )
+            OutlinedTextField(
+                value = state.assistantText,
+                onValueChange = onAssistantChange,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                label = { Text("Assistant message") },
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onCancel) { Text("Cancel") }
+                TextButton(onClick = { onSave(state) }, enabled = canSave) { Text("Save", fontWeight = FontWeight.Bold) }
             }
         }
     }

@@ -24,6 +24,49 @@ class ChatOps(private val db: AppDatabase) {
         return rows
     }
 
+    /**
+     * Chèn một ghost turn (08/12/2026, Duy) ngay sau lượt [anchorTurnId]:
+     * một lượt ảo do user tự viết (không qua hỏi-đáp với model), để chèn
+     * một ý vào lịch sử dưới dạng Assistant đã đồng ý/nói ra — nhất là
+     * chèn vào quá khứ. Một trong hai ô được trống, nhưng ít nhất một ô
+     * phải có nội dung (UI kiểm tra trước khi gọi). Lượt ghost dùng chung
+     * số lượt của lượt neo để không đổi số các lượt sau; cờ ghost phân
+     * biệt nó với lượt thật. Trả về turnId mới, null khi không thấy lượt
+     * neo hoặc cả hai ô đều trống.
+     */
+    suspend fun insertGhostTurn(conversationId: String, anchorTurnId: String, userText: String, assistantText: String): String? {
+        val anchor = db.messages().getTurn(conversationId, anchorTurnId)
+        if (anchor.isEmpty()) return null
+        val parts = listOfNotNull(
+            userText.takeIf { it.isNotBlank() }?.let { "user" to it },
+            assistantText.takeIf { it.isNotBlank() }?.let { "assistant" to it },
+        )
+        if (parts.isEmpty()) return null
+        val anchorTurnNo = anchor.first().turnNo
+        val anchorMaxSeq = anchor.maxOf { it.seq }
+        val newTurnId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val rows = parts.mapIndexed { i, (role, text) ->
+            MessageEntity(
+                id = UUID.randomUUID().toString(),
+                conversationId = conversationId,
+                turnId = newTurnId,
+                turnNo = anchorTurnNo,
+                seq = anchorMaxSeq + 1 + i,
+                role = role,
+                text = text,
+                ghost = true,
+                createdAt = now,
+            )
+        }
+        db.withTransaction {
+            db.messages().shiftSeqAfter(conversationId, anchorMaxSeq, parts.size.toLong())
+            db.messages().upsertAll(rows)
+            db.conversations().touch(conversationId, now)
+        }
+        return newTurnId
+    }
+
     suspend fun restore(rows: List<MessageEntity>) {
         if (rows.isNotEmpty()) db.messages().upsertAll(rows)
     }

@@ -133,6 +133,13 @@ data class MessageEntity(
      * @mention itself is parked on feat/group-chat-ui.
      */
     val mentionAgentId: String? = null,
+    /**
+     * Ghost turn (08/12/2026, Duy): a turn the user inserted by hand
+     * (Add ghost turn) instead of a real Q&A with the model. Treated
+     * exactly like a real turn everywhere except the "ghost turn" label
+     * in the UI and the "ghost":true marker in history.md.
+     */
+    val ghost: Boolean = false,
 )
 
 @Serializable

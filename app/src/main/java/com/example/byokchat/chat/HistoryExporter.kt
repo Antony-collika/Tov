@@ -138,16 +138,23 @@ object HistoryExporter {
      * Các lượt đã xong, kèm số lượt ổn định (Đợt 4): một lượt chỉ "xong" khi
      * có ít nhất một tin assistant không còn ở trạng thái streaming (tin lỗi
      * cũng tính là xong). Lượt chỉ có tin user thì chưa xong, không xuất.
+     * Ngoại lệ (ghost turn, 08/12/2026): lượt ghost do user tự viết nên
+     * luôn xong — kể cả khi chỉ có tin user — nếu không nó sẽ không bao
+     * giờ ra được file và không đồng bộ hai chiều được.
      */
     private fun completedTurns(rows: List<MessageEntity>): List<Pair<Int, List<MessageEntity>>> {
         val turns = LinkedHashMap<String, MutableList<MessageEntity>>()
         rows.forEach { turns.getOrPut(it.turnId) { mutableListOf() }.add(it) }
         val numbers = TurnNumbers.effectiveTurnNumbers(rows)
         return turns.entries.mapNotNull { (turnId, rs) ->
-            val done = rs.any { it.role == "assistant" && it.status != "streaming" }
+            val done = rs.any { it.role == "assistant" && it.status != "streaming" } || rs.any { it.ghost }
             if (!done) null else (numbers[turnId] ?: 0) to rs
         }
     }
+
+    /** Dòng {"id":...} sau heading — ghost turn ghi thêm "ghost":true để qua đồng bộ vẫn nhận ra. */
+    private fun idLine(m: MessageEntity): String =
+        if (m.ghost) "{\"id\":\"${m.id}\",\"ghost\":true}" else "{\"id\":\"${m.id}\"}"
 
     /** Các tin được xuất ra file: tin trong lượt đã xong, trừ tin assistant đang stream
      * và tin assistant trống hoàn toàn (không chữ, không lệnh gọi, không lỗi). */
@@ -192,7 +199,7 @@ object HistoryExporter {
             when (m.role) {
                 "user" -> {
                     appendLine("## T$n user")
-                    appendLine("{\"id\":\"${m.id}\"}")
+                    appendLine(idLine(m))
                     appendLine(m.text)
                     val images = m.images()
                     if (images.isNotEmpty()) appendLine("(+ ${images.size} image(s))")
@@ -205,7 +212,7 @@ object HistoryExporter {
                     // heading, để đọc file là biết ai nói.
                     val senderSuffix = m.sender?.let { " (${SubAgentStore.snapshot.displayName(it)})" }.orEmpty()
                     appendLine("## T$n assistant$senderSuffix")
-                    appendLine("{\"id\":\"${m.id}\"}")
+                    appendLine(idLine(m))
                     // Late result of a sub-agent (Phase 4): the task title
                     // as an anchor line, so reading the file says which
                     // task this message belongs to.

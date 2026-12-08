@@ -579,6 +579,16 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
         }
     }
 
+    /** Add ghost turn: insert a user-written turn right after the given turn (08/12/2026, Duy). */
+    fun addGhostTurn(turnId: String, userText: String, assistantText: String) {
+        if (app.engine.isActive(conversationId)) return
+        if (userText.isBlank() && assistantText.isBlank()) return
+        viewModelScope.launch {
+            app.ops.insertGhostTurn(conversationId, turnId, userText.trim(), assistantText.trim())
+            app.engine.exportHistory(conversationId)
+        }
+    }
+
     /** Delete: xóa cả lượt (cặp hỏi-đáp), có thể Hoàn tác. */
     fun deleteTurn(turnId: String) {
         if (app.engine.isActive(conversationId)) return

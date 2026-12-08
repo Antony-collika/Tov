@@ -252,7 +252,11 @@ class HistorySync(
             val parsedById = parsed.messages.associateBy { it.id }
             val knownTurns = (1 until parsed.nextTurn).toSet()
             var maxSeq = rows.maxOfOrNull { it.seq } ?: 0
-            val turnIds = rows.groupBy({ it.turnNo }, { it.turnId })
+            // Lượt nhận diện theo (số lượt, ghost): lượt ghost dùng chung
+            // số lượt của lượt neo nên không được gộp chung turnId với nó
+            // khi nhập lại từ file — nếu không xóa/tạo lại một lượt sẽ
+            // kéo theo lượt còn lại.
+            val turnIds = rows.groupBy({ it.turnNo to it.ghost }, { it.turnId })
                 .mapValues { (_, ids) -> ids.first() }.toMutableMap()
 
             for (pm in parsed.messages) {
@@ -279,7 +283,8 @@ class HistorySync(
                         existing.reasoningText != newRText || existing.reasoningReplay != newRReplay ||
                         existing.reasoningProvider != newRProvider ||
                         existing.sender != senderId ||
-                        existing.taskTitle != pm.taskTitle
+                        existing.taskTitle != pm.taskTitle ||
+                        existing.ghost != pm.ghost
                     ) {
                         db.messages().upsert(
                             existing.copy(
@@ -295,13 +300,14 @@ class HistorySync(
                                 reasoningProvider = newRProvider,
                                 sender = senderId,
                                 taskTitle = pm.taskTitle,
+                                ghost = pm.ghost,
                                 edited = if (existing.text != pm.text) true else existing.edited,
                             ),
                         )
                         changed++
                     }
                 } else {
-                    val turnId = turnIds.getOrPut(pm.turnNo) { UUID.randomUUID().toString() }
+                    val turnId = turnIds.getOrPut(pm.turnNo to pm.ghost) { UUID.randomUUID().toString() }
                     maxSeq++
                     val (rText, rReplay, rProvider) = reasoningOf(entry) ?: Triple(null, null, null)
                     db.messages().upsert(
@@ -315,6 +321,7 @@ class HistorySync(
                             text = pm.text,
                             sender = senderId,
                             taskTitle = pm.taskTitle,
+                            ghost = pm.ghost,
                             imagePaths = if (pm.role == "user") encodeImages(entry.attachments) else "[]",
                             toolCallsJson = callsJson,
                             status = if (pm.error != null) "error" else "done",
@@ -336,7 +343,9 @@ class HistorySync(
                 val assistants = parsed.messages.filter { it.turnNo == turnNo && it.role == "assistant" }
                 for (pm in assistants) {
                     val entry = meta.messages.getValue(pm.id)
-                    val turnId = turnIds[turnNo] ?: continue
+                    // Vòng tool thuộc về lượt thật (tin ghost không có vòng
+                    // tool) — tra theo (số lượt, ghost=false).
+                    val turnId = turnIds[turnNo to false] ?: continue
                     for (round in entry.tool_rounds) {
                         maxSeq++
                         db.messages().upsert(

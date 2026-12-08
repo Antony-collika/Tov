@@ -141,6 +141,10 @@ interface MessageDao {
     @Query("SELECT MAX(seq) FROM messages WHERE conversationId = :cid AND turnId = :turnId")
     suspend fun maxSeqOfTurn(cid: String, turnId: String): Long?
 
+    /** Dịch seq của các dòng sau một vị trí sang phải (ghost turn, 08/12/2026): chèn lượt mới vào giữa lịch sử. */
+    @Query("UPDATE messages SET seq = seq + :by WHERE conversationId = :cid AND seq > :seq")
+    suspend fun shiftSeqAfter(cid: String, seq: Long, by: Long)
+
     @Query("SELECT COUNT(DISTINCT turnId) FROM messages WHERE conversationId = :cid AND seq > :seq")
     suspend fun countTurnsAfter(cid: String, seq: Long): Int
 

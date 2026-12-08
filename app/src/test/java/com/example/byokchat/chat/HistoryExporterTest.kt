@@ -285,4 +285,43 @@ class HistoryExporterTest {
         assertTrue(meta.messages.containsKey("m2"))
         assertTrue(!meta.messages.containsKey("m3"))
     }
+
+    @Test
+    fun ghostTurnRendersWithMarkerAndUserOnlyGhostIsExported() {
+        // Ghost turn (08/12/2026): a user-written turn inserted after T1.
+        // It shares T1's number (later turns keep theirs) and is exported
+        // even with only a user message — a ghost turn is always done.
+        val conv = ConversationEntity("conv-abcdefgh", "Test chat", 1_700_000_000_000, 1_700_000_000_000)
+        val rows = listOf(
+            msg("m1", "t1", 1, "user", "Hi", { copy(turnNo = 1) }),
+            msg("m2", "t1", 2, "assistant", "Hello!", { copy(turnNo = 1) }),
+            msg("m3", "tg1", 3, "user", "We agreed on tea.", { copy(turnNo = 1, ghost = true) }),
+            msg("m4", "tg1", 4, "assistant", "Yes, tea it is.", { copy(turnNo = 1, ghost = true) }),
+            msg("m5", "t2", 5, "user", "Thanks", { copy(turnNo = 2) }),
+            msg("m6", "t2", 6, "assistant", "You are welcome.", { copy(turnNo = 2) }),
+        )
+        val out = HistoryExporter.renderHistory(conv, rows)
+        assertTrue(out.contains("## T1 user\n{\"id\":\"m3\",\"ghost\":true}\nWe agreed on tea."))
+        assertTrue(out.contains("## T1 assistant\n{\"id\":\"m4\",\"ghost\":true}\nYes, tea it is."))
+        assertTrue(out.contains("## T2 user\n{\"id\":\"m5\"}\nThanks"))
+        // Round-trip: the marker survives a parse.
+        val parsed = HistoryMdParser.parseMd(out)
+        assertEquals(false, parsed.messages.first { it.id == "m1" }.ghost)
+        assertEquals(true, parsed.messages.first { it.id == "m3" }.ghost)
+        assertEquals(true, parsed.messages.first { it.id == "m4" }.ghost)
+        assertEquals(false, parsed.messages.first { it.id == "m5" }.ghost)
+    }
+
+    @Test
+    fun userOnlyGhostTurnIsExported() {
+        val conv = ConversationEntity("conv-abcdefgh", "Test chat", 1_700_000_000_000, 1_700_000_000_000)
+        val rows = listOf(
+            msg("m1", "t1", 1, "user", "Hi", { copy(turnNo = 1) }),
+            msg("m2", "t1", 2, "assistant", "Hello!", { copy(turnNo = 1) }),
+            msg("m3", "tg1", 3, "user", "Note to self.", { copy(turnNo = 1, ghost = true) }),
+        )
+        val out = HistoryExporter.renderHistory(conv, rows)
+        assertTrue(out.contains("{\"id\":\"m3\",\"ghost\":true}\nNote to self."))
+        assertEquals(3, HistoryMdParser.parseMd(out).messages.size)
+    }
 }

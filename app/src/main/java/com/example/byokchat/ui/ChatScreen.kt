@@ -318,6 +318,7 @@ fun ChatScreen(
         }
     }
     var editing by remember { mutableStateOf<EditState?>(null) }
+    var ghostTurn by remember { mutableStateOf<GhostTurnState?>(null) }
     var regenPrompt by remember { mutableStateOf<RegenPrompt?>(null) }
     var deleteConfirm by remember { mutableStateOf<MessageEntity?>(null) }
 
@@ -411,6 +412,7 @@ fun ChatScreen(
             regen = { m -> requestRegen(m.turnId, null) },
             delete = { m -> vm.deleteTurn(m.turnId) },
             branch = { m -> vm.branchAt(m.id) },
+            addGhostTurn = { m -> ghostTurn = GhostTurnState(m.turnId, "", "") },
         )
     }
 
@@ -928,6 +930,21 @@ fun ChatScreen(
                 if (st.regen) requestRegen(st.turnId, st.text) else vm.saveEdit(st.messageId, st.text)
             },
             onCancel = { editing = null },
+        )
+    }
+    // Thêm ghost turn trong bottom sheet (08/12/2026, Duy) — như trên:
+    // mở một lần ở cấp màn hình.
+    val ghostState = ghostTurn
+    if (ghostState != null) {
+        GhostTurnSheet(
+            state = ghostState,
+            onUserChange = { t -> ghostTurn = ghostTurn?.copy(userText = t) },
+            onAssistantChange = { t -> ghostTurn = ghostTurn?.copy(assistantText = t) },
+            onSave = { st ->
+                ghostTurn = null
+                vm.addGhostTurn(st.turnId, st.userText, st.assistantText)
+            },
+            onCancel = { ghostTurn = null },
         )
     }
     if (showMemory) memoryStats?.let { st ->
