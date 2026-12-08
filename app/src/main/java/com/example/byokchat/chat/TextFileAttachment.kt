@@ -3,6 +3,7 @@ package com.example.byokchat.chat
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 
 /**
  * Attach a text file in the chat (08/12/2026, Duy): the + menu gains
@@ -24,8 +25,11 @@ val TEXT_FILE_EXTENSIONS: Set<String> = setOf(
 )
 
 /**
- * Max text file size: 100 KB (~25k tokens worst case) — big enough for
- * notes, code and configs, small enough not to blow the context window.
+ * Max text file size, default 100 KB (~25k tokens worst case) — big
+ * enough for notes, code and configs, small enough not to blow the
+ * context window. User-selectable up to 2 MB (08/12/2026, Duy — many
+ * models have context windows in the millions): the real limit comes
+ * from the "Max text file size" setting, this is only the default.
  */
 const val MAX_TEXT_FILE_BYTES = 100 * 1024
 
@@ -37,14 +41,22 @@ fun isTextFileName(name: String): Boolean {
 /** A text file waiting to be sent: name + size for the chip, content for the message. */
 data class PendingTextFile(val name: String, val sizeBytes: Int, val content: String)
 
-/** Read + validate picked file bytes: accepted text type, within the size limit, valid UTF-8 text. */
-fun readTextFile(name: String, bytes: ByteArray): Result<PendingTextFile> {
+/**
+ * Read + validate picked file bytes: accepted text type, within the size
+ * limit, valid UTF-8 text. [maxBytes] is the user's "Max text file size"
+ * setting (default [MAX_TEXT_FILE_BYTES]); the too-large error names
+ * the limit and where to change it, so the user is never stuck guessing.
+ */
+fun readTextFile(name: String, bytes: ByteArray, maxBytes: Int = MAX_TEXT_FILE_BYTES): Result<PendingTextFile> {
     if (!isTextFileName(name)) {
         return Result.failure(IllegalArgumentException("Only text files can be attached (txt, md, json, kt, …)."))
     }
-    if (bytes.size > MAX_TEXT_FILE_BYTES) {
+    if (bytes.size > maxBytes) {
         return Result.failure(
-            IllegalArgumentException("\"$name\" is too large (${formatFileSize(bytes.size)} — max ${formatFileSize(MAX_TEXT_FILE_BYTES)})."),
+            IllegalArgumentException(
+                "\"$name\" is too large (${formatFileSize(bytes.size)} — max ${formatFileSize(maxBytes)}). " +
+                    "Raise the limit in Settings → Storage & AI workspace → Max text file size.",
+            ),
         )
     }
     val text = runCatching {
@@ -60,8 +72,10 @@ fun readTextFile(name: String, bytes: ByteArray): Result<PendingTextFile> {
 }
 
 fun formatFileSize(bytes: Int): String = when {
-    bytes >= 1024 -> "${bytes / 1024} KB"
-    else -> "$bytes B"
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+    bytes % (1024 * 1024) == 0 -> "${bytes / (1024 * 1024)} MB"
+    else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
 }
 
 /** Wrap file content in the tag the model sees: <file_name.extension>...</file_name.extension> */

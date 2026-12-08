@@ -35,7 +35,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.byokchat.chat.formatFileSize
 import com.example.byokchat.container
+import com.example.byokchat.data.MAX_TEXT_FILE_SIZE_LIMIT
 import com.example.byokchat.tools.WorkspaceFs
 import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +76,7 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
     val sessionStorageUri by settings.sessionStorageUri.collectAsState()
     val accessible by container.fs.accessible.collectAsState()
     val allowedSubfolder by settings.allowedWriteSubfolder.collectAsState()
+    val maxTextFileSizeBytes by settings.maxTextFileSizeBytes.collectAsState()
     var openSheet by remember { mutableStateOf<StorageSheet?>(null) }
     var conflictName by remember { mutableStateOf<String?>(null) }
     var pickError by remember { mutableStateOf<String?>(null) }
@@ -207,6 +210,25 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
                     }
                 }
 
+                // ---------- Text file attachments ----------
+                // Max size of a text file attached in the chat (08/12/2026,
+                // Duy): 100 KB by default, user-selectable up to 2 MB —
+                // many models have context windows in the millions.
+                SectionTitle("Text file attachments")
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = TovShapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column {
+                        SettingsRow(
+                            title = "Max text file size",
+                            value = formatFileSize(maxTextFileSizeBytes),
+                        ) { openSheet = StorageSheet.TextFileSize }
+                    }
+                }
+
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -230,6 +252,13 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
                 label = "Subfolder the AI may write in",
                 password = false,
                 onSave = { settings.setAllowedWriteSubfolder(it); openSheet = null },
+                onDismiss = { openSheet = null },
+            )
+            StorageSheet.TextFileSize -> SettingsSizeSheet(
+                title = "Max text file size",
+                valueBytes = maxTextFileSizeBytes,
+                maxBytes = MAX_TEXT_FILE_SIZE_LIMIT,
+                onSave = { settings.setMaxTextFileSizeBytes(it); openSheet = null },
                 onDismiss = { openSheet = null },
             )
             is StorageSheet.RemoveFolder -> SettingsConfirmSheet(
@@ -283,6 +312,7 @@ private sealed class StorageSheet {
     data class Folder(val entry: WorkspaceFs.RootAccess) : StorageSheet()
     data object Session : StorageSheet()
     data object Subfolder : StorageSheet()
+    data object TextFileSize : StorageSheet()
     data class RemoveFolder(val entry: WorkspaceFs.RootAccess) : StorageSheet()
     data object RemoveSession : StorageSheet()
 }

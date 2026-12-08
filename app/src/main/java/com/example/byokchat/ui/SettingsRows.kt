@@ -3,6 +3,7 @@ package com.example.byokchat.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,10 +20,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -400,6 +404,106 @@ fun SettingsStepperSheet(
         }
     }
 }
+
+/** Unit of the size sheet: KB or MB (08/12/2026, Duy — the "Max text file size" setting). */
+enum class SizeUnit(val label: String, val bytes: Long) {
+    KB("KB", 1024L),
+    MB("MB", 1024L * 1024L),
+}
+
+/** Which unit a stored byte value is shown in: MB when it is an exact number of MB, else KB. */
+fun sizeSheetUnit(bytes: Int): SizeUnit =
+    if (bytes > 0 && bytes % (1024 * 1024) == 0) SizeUnit.MB else SizeUnit.KB
+
+/** The number shown for a stored byte value in a unit (whole units only — the sheet only saves whole KB/MB). */
+fun sizeSheetNumber(bytes: Int, unit: SizeUnit): Long = bytes / unit.bytes
+
+/**
+ * Size sheet: a number field + a KB/MB unit dropdown, a hint line about
+ * the units, and Save (08/12/2026, Duy — mirrors the "root folder total
+ * size" dialog). Save is disabled until the number is a positive
+ * integer; a number above [maxBytes] is clamped to it on save.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsSizeSheet(
+    title: String,
+    valueBytes: Int,
+    maxBytes: Int,
+    onSave: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var unit by remember(valueBytes) { mutableStateOf(sizeSheetUnit(valueBytes)) }
+    // Keyed on valueBytes only: switching units converts the typed number by hand (see below),
+    // it must not reset the field to the stored value.
+    var text by remember(valueBytes) { mutableStateOf(sizeSheetNumber(valueBytes, sizeSheetUnit(valueBytes)).toString()) }
+    var unitMenuOpen by remember { mutableStateOf(false) }
+    // Long so typing a huge number never overflows; Save clamps to maxBytes.
+    val number = text.toLongOrNull()
+    val valid = number != null && number >= 1
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SettingsSheetHeader(title, onDismiss)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.filter { c -> c.isDigit() } },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                Box {
+                    OutlinedButton(onClick = { unitMenuOpen = true }) {
+                        Text(unit.label)
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Change unit")
+                    }
+                    DropdownMenu(
+                        expanded = unitMenuOpen,
+                        onDismissRequest = { unitMenuOpen = false },
+                    ) {
+                        SizeUnit.values().forEach { option -> 
+                            DropdownMenuItem(
+                                text = { Text(option.label) },
+                                onClick = {
+                                    // Keep the same byte value when switching units if it converts cleanly.
+                                    val bytes = (text.toLongOrNull() ?: 0L) * unit.bytes
+                                    unit = option
+                                    text = (bytes / option.bytes).toString()
+                                    unitMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                "Enter a positive integer. 1 KB = 1,024 bytes; 1 MB = 1,024 KB. Maximum ${formatSizeUnitMax(maxBytes)}.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+                onClick = {
+                    val bytes = ((number ?: 1L) * unit.bytes).coerceAtMost(maxBytes.toLong()).toInt()
+                    onSave(bytes)
+                },
+                enabled = valid,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            ) { Text("Save") }
+        }
+    }
+}
+
+/** "2 MB" for the size sheet hint — the max is always a whole number of MB in practice. */
+private fun formatSizeUnitMax(maxBytes: Int): String =
+    if (maxBytes % (1024 * 1024) == 0) "${maxBytes / (1024 * 1024)} MB" else "${maxBytes / 1024} KB"
 
 /** Confirm sheet: a short message with Cancel and a danger action. */
 @OptIn(ExperimentalMaterial3Api::class)

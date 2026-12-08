@@ -65,6 +65,19 @@ fun clampMaxToolRoundTimeoutMinutes(minutes: Int): Int =
     minutes.coerceAtLeast(MIN_TOOL_ROUND_TIMEOUT_MINUTES)
 
 /**
+ * Max text file size for chat attachments (08/12/2026): default 100 KB,
+ * user-selectable up to 2 MB. A positive integer — 0 or negative makes
+ * no sense as a limit. Clamped on save and on read of an old store.
+ */
+const val MAX_TEXT_FILE_SIZE_DEFAULT = 100 * 1024
+const val MIN_TEXT_FILE_SIZE_BYTES = 1
+const val MAX_TEXT_FILE_SIZE_LIMIT = 2 * 1024 * 1024
+
+/** Kẹp giới hạn file text về 1 byte–2 MB; dùng cho cả lúc lưu setting lẫn lúc đọc kho cũ. */
+fun clampMaxTextFileSizeBytes(bytes: Int): Int =
+    bytes.coerceIn(MIN_TEXT_FILE_SIZE_BYTES, MAX_TEXT_FILE_SIZE_LIMIT)
+
+/**
  * Chuẩn hóa thư mục con cho phép ghi (Đợt E, quyết định 6): trim, '\' -> '/',
  * bỏ '/' ở hai đầu, gộp '/' lặp. Rỗng = ghi anywhere bên trong các folder playground.
  */
@@ -392,6 +405,25 @@ class SettingsRepository(context: Context) {
         val clamped = clampMaxToolRoundTimeoutMinutes(minutes)
         _maxToolRoundTimeoutMinutes.value = clamped
         plain.edit().putInt("max_tool_round_timeout_minutes", clamped).apply()
+    }
+
+    /**
+     * Max size of a text file attached in the chat (08/12/2026, Duy):
+     * the "Add text file" feature used to cap files at a hardcoded 100 KB,
+     * which is too small when the model has a context window in the
+     * millions — so the limit is now user-selectable, 1 byte to 2 MB.
+     * Default 100 KB keeps the old behaviour. Stored in plain prefs
+     * (not backed up — like the tool-round caps).
+     */
+    private val _maxTextFileSizeBytes = MutableStateFlow(
+        clampMaxTextFileSizeBytes(plain.getInt("max_text_file_bytes", MAX_TEXT_FILE_SIZE_DEFAULT)),
+    )
+    val maxTextFileSizeBytes: StateFlow<Int> = _maxTextFileSizeBytes.asStateFlow()
+
+    fun setMaxTextFileSizeBytes(bytes: Int) {
+        val clamped = clampMaxTextFileSizeBytes(bytes)
+        _maxTextFileSizeBytes.value = clamped
+        plain.edit().putInt("max_text_file_bytes", clamped).apply()
     }
 
     /**

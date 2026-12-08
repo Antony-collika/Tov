@@ -470,7 +470,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
                     } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file.txt"
                     val bytes = app.context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                         ?: throw IllegalStateException("Could not read the file.")
-                    readTextFile(name, bytes).getOrThrow()
+                    readTextFile(name, bytes, app.settings.maxTextFileSizeBytes.value).getOrThrow()
                 }
             }
             result.onSuccess { pendingTextFiles.add(it) }

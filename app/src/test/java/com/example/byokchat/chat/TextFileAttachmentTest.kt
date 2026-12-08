@@ -51,6 +51,27 @@ class TextFileAttachmentTest {
     }
 
     @Test
+    fun readTextFileUsesTheConfiguredLimit() {
+        // Default 100 KB still rejects a 200 KB file…
+        val bytes200k = ByteArray(200 * 1024) { 'a'.code.toByte() }
+        assertTrue(readTextFile("big.txt", bytes200k).isFailure)
+        // …but a 2 MB limit (the max the setting allows) accepts it.
+        assertTrue(readTextFile("big.txt", bytes200k, 2 * 1024 * 1024).isSuccess)
+        // …and a small custom limit rejects even a 2 KB file.
+        assertTrue(readTextFile("small.txt", ByteArray(2048) { 'a'.code.toByte() }, 1024).isFailure)
+        assertTrue(readTextFile("small.txt", ByteArray(512) { 'a'.code.toByte() }, 1024).isSuccess)
+    }
+
+    @Test
+    fun tooLargeErrorNamesTheLimitAndWhereToChangeIt() {
+        val bytes = ByteArray(200 * 1024) { 'a'.code.toByte() }
+        val message = readTextFile("big.txt", bytes, 100 * 1024).exceptionOrNull()!!.message!!
+        assertTrue(message.contains("max 100 KB"))
+        assertTrue(message.contains("Max text file size"))
+        assertTrue(message.contains("Storage & AI workspace"))
+    }
+
+    @Test
     fun wrapTextFileContentUsesFileNameTag() {
         assertEquals("<notes.txt>\nhello\n</notes.txt>", wrapTextFileContent("notes.txt", "hello"))
     }
@@ -94,5 +115,8 @@ class TextFileAttachmentTest {
         assertEquals("500 B", formatFileSize(500))
         assertEquals("1 KB", formatFileSize(1024))
         assertEquals("100 KB", formatFileSize(MAX_TEXT_FILE_BYTES))
+        assertEquals("1 MB", formatFileSize(1024 * 1024))
+        assertEquals("2 MB", formatFileSize(2 * 1024 * 1024))
+        assertEquals("1.5 MB", formatFileSize((1.5 * 1024 * 1024).toInt()))
     }
 }
