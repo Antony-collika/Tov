@@ -244,4 +244,155 @@ class MarkdownSegmentsTest {
         assertEquals(52, capped.lines().size) // header + separator + 50 rows
         assertTrue(capped.endsWith("| 50 |"))
     }
+
+    // ---------- HTML trần dạng khối (08/12/2026) ----------
+
+    @Test
+    fun bareDivBlockBecomesHtmlSegment() {
+        val src = "truoc\n<div style=\"color: red;\">\n<p>hello</p>\n</div>\nsau"
+        assertEquals(
+            listOf(
+                MdSegment.Text("truoc"),
+                MdSegment.Html("<div style=\"color: red;\">\n<p>hello</p>\n</div>", true),
+                MdSegment.Text("sau"),
+            ),
+            parseMarkdownSegments(src),
+        )
+    }
+
+    @Test
+    fun fencedHtmlAndBareHtmlCoexist() {
+        val src = "$f" + "html\n<div>a</div>\n$f\ngiua\n<div>b</div>"
+        assertEquals(
+            listOf(
+                MdSegment.Html("<div>a</div>", true),
+                MdSegment.Text("giua"),
+                MdSegment.Html("<div>b</div>", true),
+            ),
+            parseMarkdownSegments(src),
+        )
+    }
+
+    @Test
+    fun singleLineDivBlockIsHtml() {
+        val r = parseMarkdownSegments("truoc\n<div class=\"x\">hi</div>\nsau")
+        assertEquals(
+            listOf(
+                MdSegment.Text("truoc"),
+                MdSegment.Html("<div class=\"x\">hi</div>", true),
+                MdSegment.Text("sau"),
+            ),
+            r,
+        )
+    }
+
+    @Test
+    fun unclosedBareDivIsHtmlNotClosed() {
+        val src = "truoc\n<div style=\"color: red;\">\n<p>hello"
+        assertEquals(
+            listOf(
+                MdSegment.Text("truoc"),
+                MdSegment.Html("<div style=\"color: red;\">\n<p>hello", false),
+            ),
+            parseMarkdownSegments(src),
+        )
+    }
+
+    @Test
+    fun unclosedBareDivWithTrailingNewlineDropsEmptyLine() {
+        val r = parseMarkdownSegments("truoc\n<div>\n<p>hello\n")
+        assertEquals(
+            listOf(MdSegment.Text("truoc"), MdSegment.Html("<div>\n<p>hello", false)),
+            r,
+        )
+    }
+
+    @Test
+    fun nestedSameTagDivsAreOneBlock() {
+        val src = "<div>\n<div>trong</div>\n</div>\nsau"
+        assertEquals(
+            listOf(
+                MdSegment.Html("<div>\n<div>trong</div>\n</div>", true),
+                MdSegment.Text("sau"),
+            ),
+            parseMarkdownSegments(src),
+        )
+    }
+
+    @Test
+    fun inlineHtmlInSentenceStaysText() {
+        val src = "dung the <b>dam</b> va <span>nhan</span> trong cau\nxem <br> nua"
+        assertEquals(listOf(MdSegment.Text(src)), parseMarkdownSegments(src))
+    }
+
+    @Test
+    fun inlineTagAtLineStartStaysText() {
+        val src = "<span>hello</span>\n<br>\ntext"
+        assertEquals(listOf(MdSegment.Text(src)), parseMarkdownSegments(src))
+    }
+
+    @Test
+    fun blockTagNotAtLineStartStaysText() {
+        val src = "xem <div> nay\ntiep"
+        assertEquals(listOf(MdSegment.Text(src)), parseMarkdownSegments(src))
+    }
+
+    @Test
+    fun divLikeTagNameDoesNotOpenBlock() {
+        val src = "<divx>hello</divx>"
+        assertEquals(listOf(MdSegment.Text(src)), parseMarkdownSegments(src))
+    }
+
+    @Test
+    fun selfClosingDivIsSingleLineClosedBlock() {
+        val r = parseMarkdownSegments("truoc\n<div/>\nsau")
+        assertEquals(
+            listOf(
+                MdSegment.Text("truoc"),
+                MdSegment.Html("<div/>", true),
+                MdSegment.Text("sau"),
+            ),
+            r,
+        )
+    }
+
+    @Test
+    fun sectionTagAndUppercaseTagAreHtml() {
+        val r = parseMarkdownSegments("<SECTION>\nx\n</SECTION>")
+        assertEquals(listOf(MdSegment.Html("<SECTION>\nx\n</SECTION>", true)), r)
+    }
+
+    @Test
+    fun bareHtmlTableBlockBecomesHtml() {
+        val src = "<table>\n<tr><td>1</td></tr>\n</table>\nsau"
+        assertEquals(
+            listOf(
+                MdSegment.Html("<table>\n<tr><td>1</td></tr>\n</table>", true),
+                MdSegment.Text("sau"),
+            ),
+            parseMarkdownSegments(src),
+        )
+    }
+
+    @Test
+    fun markdownTableInsideDivStaysInHtmlBlock() {
+        val src = "<div>\n| A | B |\n|---|---|\n| 1 | 2 |\n</div>"
+        assertEquals(listOf(MdSegment.Html(src, true)), parseMarkdownSegments(src))
+    }
+
+    @Test
+    fun realCaseBareDivWithParagraphsBecomesHtml() {
+        val src = "Và cuối cùng, để thử thách khả năng render HTML của app, em thả thẳng một đoạn HTML thuần vào đây xem sao nhé:\n\n<div style=\"border: 1px dashed #ff4757; padding: 12px; margin: 10px 0; border-radius: 6px; background-color: #fff5f5;\">\n    <p style=\"color: #ff4757; font-weight: bold; margin: 0;\">🔥 Khối HTML thuần túy:</p>\n    <p style=\"margin: 5px 0 0 0; color: #333;\">Đoạn này được bọc trong thẻ <code>&lt;div&gt;</code> kèm inline CSS.</p>\n</div>\n\nAnh cứ copy nguyên đống này vào app test đi nhé!"
+        val r = parseMarkdownSegments(src)
+        assertEquals(3, r.size)
+        assertTrue(r[0] is MdSegment.Text)
+        assertEquals(
+            MdSegment.Html(
+                "<div style=\"border: 1px dashed #ff4757; padding: 12px; margin: 10px 0; border-radius: 6px; background-color: #fff5f5;\">\n    <p style=\"color: #ff4757; font-weight: bold; margin: 0;\">🔥 Khối HTML thuần túy:</p>\n    <p style=\"margin: 5px 0 0 0; color: #333;\">Đoạn này được bọc trong thẻ <code>&lt;div&gt;</code> kèm inline CSS.</p>\n</div>",
+                true,
+            ),
+            r[1],
+        )
+        assertTrue(r[2] is MdSegment.Text)
+    }
 }

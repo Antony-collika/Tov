@@ -8,9 +8,10 @@ sealed interface MdSegment {
     data class Code(val language: String, val code: String, val closed: Boolean) : MdSegment
 
     /**
-     * Khối HTML (```html, 08/12/2026): lúc stream chỉ hiện placeholder,
-     * stream xong mới vẽ thẻ xem HTML — WebView chỉ tạo khi user mở xem
-     * toàn màn hình. closed = false: khối chưa có dòng đóng.
+     * Khối HTML (```html hoặc HTML trần dạng khối, 08/12/2026): lúc stream
+     * chỉ hiện placeholder, stream xong mới vẽ thẻ xem HTML — WebView chỉ
+     * tạo khi user mở xem toàn màn hình. closed = false: khối chưa có dòng
+     * đóng (thường là AI đang viết dở).
      */
     data class Html(val html: String, val closed: Boolean) : MdSegment
 
@@ -98,12 +99,95 @@ fun parseMarkdownSegments(src: String): List<MdSegment> {
         else out.add(MdSegment.Code(language, body.joinToString("\n"), closed))
     }
     flushText()
+    // HTML trần dạng khối tách trước để khối HTML là nguyên khối: chữ
+    // Markdown (bảng, link ảnh) bên trong nó không bị tách ra ngoài.
     // Ảnh trong tin nhắn AI: tách link ảnh khỏi đoạn chữ (khối code giữ nguyên).
     return out.flatMap { seg ->
-        if (seg is MdSegment.Text) splitImagesInText(seg.markdown).flatMap { s ->
+        if (seg is MdSegment.Text) splitRawHtmlInText(seg.markdown).flatMap { s ->
+            if (s is MdSegment.Text) splitImagesInText(s.markdown) else listOf(s)
+        }.flatMap { s ->
             if (s is MdSegment.Text) splitTablesInText(s.markdown) else listOf(s)
         } else listOf(seg)
     }
+}
+
+/** Thẻ chứa dạng khối được nhận làm khối HTML trần (08/12/2026). */
+private val BLOCK_HTML_TAGS = listOf(
+    "div", "section", "article", "header", "footer", "main",
+    "aside", "nav", "figure", "form", "table",
+)
+
+/** Dòng mở khối HTML trần: thẻ khối ở đầu dòng (cho phép thụt lề), kèm thuộc tính tùy ý. */
+private val BLOCK_HTML_OPEN_RX = Regex(
+    "^\\s*<(${BLOCK_HTML_TAGS.joinToString("|")})(\\s[^>]*)?/?>",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * Đếm thẻ mở (+) và thẻ đóng (−) của [tag] trong một dòng; thẻ tự đóng
+ * (`<tag .../>`) không tính. Tên thẻ có ranh giới từ nên `<div>` không
+ * khớp `<divider>`.
+ */
+private fun countBlockTagDelta(line: String, tag: String): Int {
+    val rx = Regex("<(/?)$tag\\b[^>]*>", RegexOption.IGNORE_CASE)
+    var delta = 0
+    for (m in rx.findAll(line)) {
+        val value = m.value
+        if (value.startsWith("</")) delta--
+        else if (!value.endsWith("/>")) delta++
+    }
+    return delta
+}
+
+/**
+ * Tách các khối HTML trần ra khỏi một đoạn chữ (08/12/2026): một dòng bắt
+ * đầu bằng thẻ khối (`<div ...>`, `<section ...>`, ...) thì mở khối HTML,
+ * kéo dài đến thẻ đóng cùng tên — lồng nhau cùng tên thì đếm độ sâu.
+ * Khối một dòng (`<div>...</div>`) cũng tính. Chưa có thẻ đóng (AI đang
+ * viết dở lúc stream) thì closed=false, hiện placeholder như khối
+ * ```html chưa đóng. HTML lẻ trong câu (thẻ không ở đầu dòng, thẻ inline
+ * như br/b/i/a/span/code) giữ nguyên làm chữ thường.
+ */
+private fun splitRawHtmlInText(text: String): List<MdSegment> {
+    val lines = text.split("\n")
+    val out = ArrayList<MdSegment>()
+    val buf = ArrayList<String>()
+    fun flushText() {
+        if (buf.isNotEmpty()) {
+            val t = buf.joinToString("\n")
+            if (t.isNotBlank()) out.add(MdSegment.Text(t))
+            buf.clear()
+        }
+    }
+    var i = 0
+    while (i < lines.size) {
+        val open = BLOCK_HTML_OPEN_RX.find(lines[i])
+        if (open == null) {
+            buf.add(lines[i])
+            i++
+            continue
+        }
+        val tag = open.groupValues[1].lowercase()
+        flushText()
+        val block = ArrayList<String>()
+        var depth = 0
+        var closed = false
+        while (i < lines.size) {
+            val line = lines[i]
+            block.add(line)
+            depth += countBlockTagDelta(line, tag)
+            i++
+            if (depth <= 0) {
+                closed = true
+                break
+            }
+        }
+        // Chuỗi đang stream thường kết thúc bằng xuống dòng: bỏ dòng trống cuối để khối không nhảy.
+        if (!closed && block.isNotEmpty() && block.last().isEmpty()) block.removeAt(block.size - 1)
+        out.add(MdSegment.Html(block.joinToString("\n"), closed))
+    }
+    flushText()
+    return out
 }
 
 private val TABLE_SEPARATOR_RX = Regex("^\\s*\\|(\\s*:?-+:?\\s*\\|)+\\s*$")
