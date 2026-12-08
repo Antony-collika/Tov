@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
 import com.example.byokchat.chat.SubAgentRunner
+import com.example.byokchat.tools.AskUserTools
 import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.tools.Tool
 import com.example.byokchat.tools.ToolGroup
@@ -140,6 +141,7 @@ private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
     "sub.recruit" to ToolDisplayInfo("Recruit teammates", "Tạo thêm agent con mới"),
     "sub.wake" to ToolDisplayInfo("Wake inactive agent (sub-only)", "Wake Main or agent with message"),
     "sub.send" to ToolDisplayInfo("Send message (sub-only)", "Send a message to the user or to Main."),
+    "ask.user" to ToolDisplayInfo("Ask the user (main only)", "Ask the user a question with options."),
 )
 
 /** Nhãn hiển thị của một tool: theo bảng riêng; tool mới chưa có trong bảng thì suy ra từ UID/name. Nhóm luôn lấy từ registry ([Tool.group]). */
@@ -240,13 +242,13 @@ private fun ToolPickerBody(
     val context = LocalContext.current
     val q = query.trim()
     // Tool khóa xám không tích được theo vai: Main không cầm wake_agent
-    // và send_message (sub-only); sub không cầm stop_subagent
+    // và send_message (sub-only); sub không cầm stop_subagent và ask_user
     // (main-only). Hàng khóa không tính vào n/m của nhóm và không tính
     // vào "Đã chọn" — chỉ tool chọn được mới được đếm.
     val lockedOffUids: Set<String> = if (isMain) {
         setOf(SubAgentTools.WAKE_TOOL_UID, SubAgentRunner.SEND_TOOL_UID)
     } else {
-        setOf(SubAgentTools.STOP_TOOL_UID)
+        setOf(SubAgentTools.STOP_TOOL_UID, AskUserTools.ASK_USER_TOOL_UID)
     }
     val toolUids = tools.map { it.uid }
     val toggleableUids = toolUids - lockedOffUids

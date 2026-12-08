@@ -22,6 +22,7 @@ import com.example.byokchat.data.ConversationRepository
 import com.example.byokchat.data.RoomRecentlyPlayedStorage
 import com.example.byokchat.data.RequestLayoutStore
 import com.example.byokchat.data.SettingsRepository
+import com.example.byokchat.tools.AskUserBroker
 import com.example.byokchat.tools.ConfirmationBroker
 import com.example.byokchat.tools.PermissionBroker
 import com.example.byokchat.tools.ToolEnv
@@ -110,6 +111,8 @@ class AppContainer(val context: Context) {
     val fs = WorkspaceFs(context, settings)
     val permissions = PermissionBroker(context)
     val confirmations = ConfirmationBroker()
+    /** Ask-the-user broker (human-in-the-loop, 08/12/2026): the ask_user tool suspends on it until the user answers or skips. */
+    val askUser = AskUserBroker()
     /** Live progress of running tool calls (download %, shown in the tool card). */
     val toolProgress = ToolProgressBroker()
     val toolPrefs = ToolPrefs(context)
@@ -118,7 +121,7 @@ class AppContainer(val context: Context) {
     val agentStore = SubAgentStore(java.io.File(context.filesDir, SubAgentStore.FILE_NAME))
     /** Diagnostic log (16/11/2026): the delegate handoff steps, shown on the Diagnostics screen. Declared before the registry because the delegate tool logs through it. */
     val diagnosticsLog = DiagnosticsLog(java.io.File(context.filesDir, "diagnostics-log"))
-    val registry = ToolRegistry(env, toolPrefs, confirmations, { agentStore.team.value.agents }, diagnosticsLog, agentStore = { agentStore })
+    val registry = ToolRegistry(env, toolPrefs, confirmations, { agentStore.team.value.agents }, diagnosticsLog, agentStore = { agentStore }, askUserBroker = askUser)
     /** Phát nhạc (kế hoạch media player): một controller duy nhất cho tool, service và UI. */
     val media = MediaPlayback(context)
     /** Những bài AI đã phát trong từng cuộc trò chuyện ("Recently played", menu ⋮): lưu vào DB (bảng recently_played) nên không mất khi app bị kill; store giữ một bản sao trong bộ nhớ để UI đọc ngay. */

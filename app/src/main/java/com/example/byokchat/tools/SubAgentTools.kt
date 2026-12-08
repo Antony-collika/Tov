@@ -174,7 +174,8 @@ object SubAgentTools {
                 // Đợt wake/tools (06/12/2026): a recruited agent is a sub,
                 // and stop_subagent stays Main-only — it is not offered
                 // here, so the recruiter cannot give it to a new sub.
-                availableTools = allTools().filter { it.uid != STOP_TOOL_UID }
+                // ask_user is Main-only too (08/12/2026).
+                availableTools = allTools().filter { it.uid != STOP_TOOL_UID && it.uid != AskUserTools.ASK_USER_TOOL_UID }
                     .map { it.uid to it.defaultName },
                 existingIds = store.team.value.agents.map { it.id }.toSet(),
             )

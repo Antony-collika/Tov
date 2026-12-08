@@ -41,13 +41,15 @@ class ToolRegistry(
     private val diagnosticsLog: com.example.byokchat.chat.DiagnosticsLog? = null,
     /** The agent store (recruit_teammate writes agents.json). Null = no recruiting. */
     private val agentStore: () -> com.example.byokchat.chat.SubAgentStore? = { null },
+    /** Ask-the-user broker (08/12/2026): the ask_user tool suspends on it. Null = no ask_user tool (tests). */
+    private val askUserBroker: AskUserBroker? = null,
 ) : ToolRuntime {
     /** Set by AppContainer after the sub-agent runner is built (it needs this registry for the sub's own tools). */
     var subRunner: com.example.byokchat.chat.SubAgentRunner? = null
     /** Wake Main with a message (peer mode, 19/11/2026): set by AppContainer to the engine's text-wake entry. Null = Main cannot be woken. Read lazily by the wake tool, like [subRunner]. */
     var onMainWakeText: ((String, String) -> Unit)? = null
 
-    val all: List<Tool> = FsTools.build() + TextTools.build() + DataTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, diagnosticsLog, agentStore = agentStore, allTools = { all }, requestMainWakeText = { onMainWakeText })
+    val all: List<Tool> = FsTools.build() + TextTools.build() + DataTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, diagnosticsLog, agentStore = agentStore, allTools = { all }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList())
     private val byUid = all.associateBy { it.uid }
 
     fun tool(uid: String): Tool? = byUid[uid]
@@ -199,6 +201,10 @@ class ToolRegistry(
         val wanted = uids.toSet()
         return all.filter { it.uid in wanted && isAvailable(it) }
             .filterNot { folder.isEmpty() && it.needsWorkspace }
+            // ask_user is Main-only (08/12/2026): a sub asking would have
+            // to surface on the main chat and wait — deferred, so subs
+            // are never offered it (the handler refuses them too).
+            .filterNot { it.uid == AskUserTools.ASK_USER_TOOL_UID }
             .map { tool ->
                 val def = ToolDef(tool.defaultName, effectiveDescription(tool), effectiveSchema(tool))
                 if (folder.isEmpty() || !tool.needsWorkspace) tool.uid to def
