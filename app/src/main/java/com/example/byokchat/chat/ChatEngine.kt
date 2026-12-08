@@ -1156,7 +1156,14 @@ class ChatEngine(
     companion object {
         /** Mặc định cho SettingsRepository.maxToolRounds (chỉnh được ở Manage tools). */
         const val MAX_TOOL_ROUNDS = 12
-        private const val LIVE_INTERVAL_MS = 150L
+        /**
+         * Live-text throttle (08/12/2026, Duy): the UI re-renders the
+         * streaming message on every live update, so updates come at
+         * most every ~200ms (not on every chunk) — with heavy blocks
+         * (tables, HTML) deferred to placeholders until the stream
+         * finishes, this is what keeps fast streaming from janking.
+         */
+        private const val LIVE_INTERVAL_MS = 200L
         private const val DB_FLUSH_MS = 3000L
         /**
          * Cap on recording one tool result (16/11/2026): a stuck write

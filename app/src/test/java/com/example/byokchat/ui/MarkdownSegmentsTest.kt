@@ -177,4 +177,71 @@ class MarkdownSegmentsTest {
             parseMarkdownSegments("ảnh: $url"),
         )
     }
+
+    // ---------- HTML + bảng (08/12/2026) ----------
+
+    @Test
+    fun htmlFenceBecomesHtmlSegment() {
+        val r = parseMarkdownSegments("$f" + "html\n<div>hi</div>\n$f")
+        assertEquals(listOf(MdSegment.Html("<div>hi</div>", true)), r)
+    }
+
+    @Test
+    fun unclosedHtmlFenceIsHtmlNotClosed() {
+        val r = parseMarkdownSegments("truoc\n$f" + "html\n<div>hi")
+        assertEquals(listOf(MdSegment.Text("truoc"), MdSegment.Html("<div>hi", false)), r)
+    }
+
+    @Test
+    fun nonHtmlFenceStaysCode() {
+        val r = parseMarkdownSegments("$f" + "js\nvar a = 1\n$f")
+        assertEquals(listOf(MdSegment.Code("js", "var a = 1", true)), r)
+    }
+
+    @Test
+    fun tableBecomesTableSegment() {
+        val src = "Here is the data:\n| Name | Age |\n|---|---|\n| An | 25 |\n| Binh | 30 |\nDone."
+        assertEquals(
+            listOf(
+                MdSegment.Text("Here is the data:"),
+                MdSegment.Table("| Name | Age |\n|---|---|\n| An | 25 |\n| Binh | 30 |"),
+                MdSegment.Text("Done."),
+            ),
+            parseMarkdownSegments(src),
+        )
+    }
+
+    @Test
+    fun pipeLineWithoutSeparatorStaysText() {
+        val src = "a | b\nc | d"
+        assertEquals(listOf(MdSegment.Text(src)), parseMarkdownSegments(src))
+    }
+
+    @Test
+    fun tableWithAlignmentStaysTable() {
+        val src = "| A | B |\n| :--- | ---: |\n| 1 | 2 |"
+        assertEquals(listOf(MdSegment.Table(src)), parseMarkdownSegments(src))
+    }
+
+    @Test
+    fun tableInsideCodeBlockStaysCode() {
+        val src = "$f\n| A |\n|---|\n| 1 |\n$f"
+        assertEquals(listOf(MdSegment.Code("", "| A |\n|---|\n| 1 |", true)), parseMarkdownSegments(src))
+    }
+
+    @Test
+    fun capTableRowsKeepsSmallTablesWhole() {
+        val md = "| A |\n|---|\n| 1 |\n| 2 |"
+        assertEquals(md to 2, capTableRows(md))
+    }
+
+    @Test
+    fun capTableRowsTruncatesBigTables() {
+        val rows = (1..60).joinToString("\n") { "| $it |" }
+        val md = "| A |\n|---|\n$rows"
+        val (capped, total) = capTableRows(md)
+        assertEquals(60, total)
+        assertEquals(52, capped.lines().size) // header + separator + 50 rows
+        assertTrue(capped.endsWith("| 50 |"))
+    }
 }

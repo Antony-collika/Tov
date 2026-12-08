@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -368,7 +370,7 @@ fun MarkdownBody(
         return
     }
     val segs = remember(text) { parseMarkdownSegments(text) }
-    if (segs.none { it is MdSegment.Code || it is MdSegment.Image }) {
+    if (segs.none { it is MdSegment.Code || it is MdSegment.Image || it is MdSegment.Html || it is MdSegment.Table }) {
         MarkdownText(text, color, modifier, onLongPress = onLongPress, anchorCoordinates = anchorCoordinates, streaming = streaming)
         return
     }
@@ -387,6 +389,19 @@ fun MarkdownBody(
                     streaming = streaming && i == lastText,
                 )
                 is MdSegment.Code -> CodeBlock(seg.language, seg.code)
+                is MdSegment.Html -> {
+                    // Khối nặng (08/12/2026): lúc stream chỉ placeholder —
+                    // thẻ HTML thật chỉ hiện sau khi stream xong, và
+                    // WebView chỉ tạo khi user bấm mở xem toàn màn hình.
+                    if (streaming) HeavyBlockPlaceholder("HTML loading…")
+                    else HtmlCard(seg.html)
+                }
+                is MdSegment.Table -> {
+                    // Khối nặng (08/12/2026): lúc stream chỉ placeholder —
+                    // bảng thật chỉ parse + vẽ sau khi stream xong.
+                    if (streaming) HeavyBlockPlaceholder("Table loading…")
+                    else TableBlock(seg.markdown, color)
+                }
                 is MdSegment.Image -> {
                     val idx = segs.take(i).count { it is MdSegment.Image }
                     AsyncImage(
@@ -402,4 +417,22 @@ fun MarkdownBody(
         }
     }
     viewerIndex?.let { idx -> ImageViewerDialog(imageUrls, idx) { viewerIndex = null } }
+}
+
+/**
+ * A finished table (08/12/2026): big tables draw only the first
+ * [MAX_TABLE_ROWS] rows, with a "Show all N rows" button — drawing a
+ * whole giant table at once is the same cost the streaming placeholder
+ * avoids. The markdown itself is unchanged; only the presentation is cut.
+ */
+@Composable
+private fun TableBlock(markdown: String, color: Color) {
+    var showAll by remember(markdown) { mutableStateOf(false) }
+    val (capped, total) = remember(markdown) { capTableRows(markdown) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        MarkdownText(if (showAll) markdown else capped, color)
+        if (total > MAX_TABLE_ROWS && !showAll) {
+            TextButton(onClick = { showAll = true }) { Text("Show all $total rows") }
+        }
+    }
 }

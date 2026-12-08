@@ -1,14 +1,45 @@
 package com.example.byokchat.ui
 
-/** Một đoạn của tin nhắn: chữ Markdown thường, một khối code, hoặc một ảnh. */
+/** Một đoạn của tin nhắn: chữ Markdown thường, một khối code, một khối HTML, một bảng, hoặc một ảnh. */
 sealed interface MdSegment {
     data class Text(val markdown: String) : MdSegment
 
     /** closed = false: khối chưa có dòng đóng (thường là AI đang viết dở). */
     data class Code(val language: String, val code: String, val closed: Boolean) : MdSegment
 
+    /**
+     * Khối HTML (```html, 08/12/2026): lúc stream chỉ hiện placeholder,
+     * stream xong mới vẽ thẻ xem HTML — WebView chỉ tạo khi user mở xem
+     * toàn màn hình. closed = false: khối chưa có dòng đóng.
+     */
+    data class Html(val html: String, val closed: Boolean) : MdSegment
+
+    /**
+     * Bảng Markdown (08/12/2026): lúc stream chỉ hiện placeholder, stream
+     * xong mới parse + vẽ bảng thật — bảng lớn stream nhanh mà parse lại
+     * mỗi chunk là nguyên nhân lag/crash. markdown là đúng các dòng bảng
+     * (header + dòng phân cách + các dòng dữ liệu).
+     */
+    data class Table(val markdown: String) : MdSegment
+
     /** Link ảnh trong tin nhắn AI — MarkdownBody vẽ bằng Coil, bấm để xem to. */
     data class Image(val url: String) : MdSegment
+}
+
+/** Số dòng dữ liệu của một bảng đã xong được vẽ ngay (08/12/2026): bảng lớn hơn thì hiện từng đó dòng + nút "Show all". */
+const val MAX_TABLE_ROWS = 50
+
+/**
+ * Cắt markdown của một bảng còn tối đa [maxRows] dòng dữ liệu; trả về
+ * (markdown để vẽ, tổng số dòng dữ liệu). Markdown gốc không đổi — chỉ
+ * cách hiển thị bị cắt, bấm "Show all" thì vẽ đủ.
+ */
+fun capTableRows(markdown: String, maxRows: Int = MAX_TABLE_ROWS): Pair<String, Int> {
+    val lines = markdown.lines()
+    if (lines.size <= 2) return markdown to 0
+    val rows = lines.drop(2).filter { it.isNotBlank() }
+    if (rows.size <= maxRows) return markdown to rows.size
+    return (lines.take(2) + rows.take(maxRows)).joinToString("\n") to rows.size
 }
 
 private val OPEN_FENCE = Regex("^\\s*(`{3,})([^`]*)$")
@@ -62,13 +93,64 @@ fun parseMarkdownSegments(src: String): List<MdSegment> {
         }
         // Chuỗi đang stream thường kết thúc bằng xuống dòng: bỏ dòng trống cuối để khối không nhảy.
         if (!closed && body.isNotEmpty() && body[body.size - 1].isEmpty()) body.removeAt(body.size - 1)
-        out.add(MdSegment.Code(language, body.joinToString("\n"), closed))
+        // Khối ```html vẽ bằng thẻ xem HTML, không phải khối code thường.
+        if (language == "html") out.add(MdSegment.Html(body.joinToString("\n"), closed))
+        else out.add(MdSegment.Code(language, body.joinToString("\n"), closed))
     }
     flushText()
     // Ảnh trong tin nhắn AI: tách link ảnh khỏi đoạn chữ (khối code giữ nguyên).
     return out.flatMap { seg ->
-        if (seg is MdSegment.Text) splitImagesInText(seg.markdown) else listOf(seg)
+        if (seg is MdSegment.Text) splitImagesInText(seg.markdown).flatMap { s ->
+            if (s is MdSegment.Text) splitTablesInText(s.markdown) else listOf(s)
+        } else listOf(seg)
     }
+}
+
+private val TABLE_SEPARATOR_RX = Regex("^\\s*\\|(\\s*:?-+:?\\s*\\|)+\\s*$")
+
+private fun isPipeLine(line: String): Boolean {
+    val t = line.trim()
+    return t.startsWith("|") && t.count { it == '|' } >= 2
+}
+
+/**
+ * Tách các bảng Markdown ra khỏi một đoạn chữ: một dòng ống (| a | b |)
+ * mà dòng sau là dòng phân cách (|---|---|) thì mở bảng, các dòng ống
+ * liên tiếp sau đó thuộc cùng bảng. Dòng ống đơn lẻ (không có dòng phân
+ * cách sau) vẫn là chữ thường — như Markwon vẫn xử lý.
+ */
+private fun splitTablesInText(text: String): List<MdSegment> {
+    val lines = text.split("\n")
+    val out = ArrayList<MdSegment>()
+    val buf = ArrayList<String>()
+    fun flushText() {
+        if (buf.isNotEmpty()) {
+            val t = buf.joinToString("\n")
+            if (t.isNotBlank()) out.add(MdSegment.Text(t))
+            buf.clear()
+        }
+    }
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
+        if (isPipeLine(line) && i + 1 < lines.size && TABLE_SEPARATOR_RX.matches(lines[i + 1])) {
+            flushText()
+            val table = ArrayList<String>()
+            table.add(line)
+            table.add(lines[i + 1])
+            i += 2
+            while (i < lines.size && isPipeLine(lines[i])) {
+                table.add(lines[i])
+                i++
+            }
+            out.add(MdSegment.Table(table.joinToString("\n")))
+            continue
+        }
+        buf.add(line)
+        i++
+    }
+    flushText()
+    return out
 }
 
 private val MD_IMAGE_RX = Regex("!\\[[^\\]\n]*\\]\\(\\s*([^\\s)]+)[^)]*\\)")
