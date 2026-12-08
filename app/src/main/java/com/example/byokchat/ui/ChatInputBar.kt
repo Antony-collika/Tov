@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.DropdownMenu
@@ -49,6 +50,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.byokchat.chat.PendingTextFile
+import com.example.byokchat.chat.formatFileSize
 import com.example.byokchat.ui.theme.tovExtraColors
 import java.io.File
 
@@ -67,6 +70,10 @@ internal fun InputBar(
     onStop: () -> Unit,
     onPickGallery: () -> Unit,
     onPickCamera: () -> Unit,
+    /** Text files attached in the composer (08/12/2026, Duy). */
+    textFiles: List<PendingTextFile>,
+    onRemoveTextFile: (PendingTextFile) -> Unit,
+    onPickTextFile: () -> Unit,
     modelLabel: String,
     modelMissing: Boolean,
     onPickModel: () -> Unit,
@@ -129,6 +136,31 @@ internal fun InputBar(
                     }
                 }
             }
+            // Chip cho file text đính kèm (08/12/2026, Duy): tên + dung
+            // lượng, bấm × để gỡ. Nội dung file không hiện ở đây.
+            if (textFiles.isNotEmpty()) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    textFiles.forEach { file ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = TovShapes.small,
+                        ) {
+                            Row(Modifier.padding(start = 8.dp, top = 4.dp, bottom = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                Text(
+                                    "${file.name} · ${formatFileSize(file.sizeBytes)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(start = 4.dp),
+                                    maxLines = 1,
+                                )
+                                IconButton(onClick = { onRemoveTextFile(file) }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Default.Close, contentDescription = "Remove file", modifier = Modifier.size(14.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Surface(
                 shape = TovShapes.sheet,
                 color = tovExtraColors().chatInputBackground,
@@ -159,6 +191,7 @@ internal fun InputBar(
                             DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
                                 DropdownMenuItem(text = { Text("Choose from gallery") }, onClick = { attachMenu = false; onPickGallery() })
                                 DropdownMenuItem(text = { Text("Take photo") }, onClick = { attachMenu = false; onPickCamera() })
+                                DropdownMenuItem(text = { Text("Add text file") }, onClick = { attachMenu = false; onPickTextFile() })
                             }
                         }
                         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -183,7 +216,7 @@ internal fun InputBar(
                         // draft (or images) it becomes Send, and sending
                         // while generating stops the old turn and sends the
                         // new message in the same tap.
-                        if (generating && draft.isBlank() && images.isEmpty()) {
+                        if (generating && draft.isBlank() && images.isEmpty() && textFiles.isEmpty()) {
                             FilledIconButton(onClick = onStop) {
                                 Box(Modifier.size(14.dp).background(MaterialTheme.colorScheme.onPrimary, TovShapes.extraSmall))
                             }
@@ -195,7 +228,7 @@ internal fun InputBar(
                             // arrow (onPrimary). Never greyed out — the
                             // button is always enabled and always shows one
                             // of these two states; an empty tap is a no-op.
-                            val hasContent = draft.isNotBlank() || images.isNotEmpty()
+                            val hasContent = draft.isNotBlank() || images.isNotEmpty() || textFiles.isNotEmpty()
                             FilledIconButton(
                                 onClick = { if (hasContent) onSend() },
                                 colors = IconButtonDefaults.filledIconButtonColors(

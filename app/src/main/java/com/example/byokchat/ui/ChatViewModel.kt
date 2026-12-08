@@ -16,10 +16,14 @@ import com.example.byokchat.chat.AssembledRequest
 import com.example.byokchat.chat.ContextBuilder
 import com.example.byokchat.chat.HistoryExporter
 import com.example.byokchat.chat.HistorySync
+import com.example.byokchat.chat.PendingTextFile
 import com.example.byokchat.chat.RepairMode
 import com.example.byokchat.chat.RequestAssembler
+import com.example.byokchat.chat.preserveFileBlocks
+import com.example.byokchat.chat.readTextFile
 import com.example.byokchat.chat.temporaryTitle
 import com.example.byokchat.chat.TokenEstimator
+import com.example.byokchat.chat.wrapTextFileContent
 import com.example.byokchat.chat.realUsedTokens
 import com.example.byokchat.data.ConversationEntity
 import com.example.byokchat.data.isDefaultTitle
@@ -437,6 +441,8 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
 
     var draft by mutableStateOf("")
     val pendingImages = mutableStateListOf<String>()
+    /** Text files attached in the composer, waiting to be sent (08/12/2026, Duy). */
+    val pendingTextFiles = mutableStateListOf<PendingTextFile>()
 
     // ---------- Soạn và gửi ----------
 
@@ -454,12 +460,36 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
         File(path).delete()
     }
 
+    /** Attach a text file: read + validate it, then show it as a chip in the composer (08/12/2026, Duy). */
+    fun addTextFile(uri: Uri) {
+        viewModelScope.launch {
+            val result: Result<PendingTextFile> = withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = app.context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(c.getColumnIndexOrThrow(android.provider.OpenableColumns.DISPLAY_NAME)) else null
+                    } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file.txt"
+                    val bytes = app.context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("Could not read the file.")
+                    readTextFile(name, bytes).getOrThrow()
+                }
+            }
+            result.onSuccess { pendingTextFiles.add(it) }
+                .onFailure { _events.emit(ChatEvent.Error(it.message ?: "Could not attach the file.")) }
+        }
+    }
+
+    fun removePendingTextFile(file: PendingTextFile) {
+        pendingTextFiles.remove(file)
+    }
+
     fun send() {
         val text = draft.trim()
         val images = pendingImages.toList()
-        if (text.isEmpty() && images.isEmpty()) return
+        val textFiles = pendingTextFiles.toList()
+        if (text.isEmpty() && images.isEmpty() && textFiles.isEmpty()) return
         draft = ""
         pendingImages.clear()
+        pendingTextFiles.clear()
         viewModelScope.launch {
             if (app.engine.isActive(conversationId)) {
                 // One tap while a turn is running: stop it and send the new
@@ -476,6 +506,13 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             // chỉ tăng không giảm nên số của lượt đã xóa không dùng lại.
             val turnNo = (db.messages().maxTurnNo(conversationId) ?: 0) + 1
             val seq = (db.messages().maxSeq(conversationId) ?: 0) + 1
+            // File đính kèm đi thẳng vào nội dung tin, bọc trong tag
+            // <tên file>...</tên file> — không gọi tool (08/12/2026, Duy).
+            // Tên tạm vẫn lấy từ tin gõ tay, không lấy nội dung file.
+            val sendText = if (textFiles.isEmpty()) text else {
+                val blocks = textFiles.joinToString("\n\n") { wrapTextFileContent(it.name, it.content) }
+                if (text.isEmpty()) blocks else "$text\n\n$blocks"
+            }
             db.messages().upsert(
                 MessageEntity(
                     id = UUID.randomUUID().toString(),
@@ -484,7 +521,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
                     turnNo = turnNo,
                     seq = seq,
                     role = "user",
-                    text = text,
+                    text = sendText,
                     imagePaths = encodeImages(images),
                     createdAt = System.currentTimeMillis(),
                 )
@@ -574,7 +611,11 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
     fun saveEdit(messageId: String, text: String) {
         if (app.engine.isActive(conversationId)) return
         viewModelScope.launch {
-            app.ops.editMessage(messageId, text)
+            // Tin có file đính kèm: editor chỉ hiện phần chữ, nên giữ
+            // nguyên các khối file khi lưu (08/12/2026, Duy).
+            val orig = db.messages().get(messageId)
+            val finalText = if (orig != null) preserveFileBlocks(orig.text, text) else text
+            app.ops.editMessage(messageId, finalText)
             app.engine.exportHistory(conversationId)
         }
     }

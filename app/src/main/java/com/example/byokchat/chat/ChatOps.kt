@@ -83,8 +83,13 @@ class ChatOps(private val db: AppDatabase) {
             val user = db.messages().getTurn(conversationId, turnId).firstOrNull { it.role == "user" }
                 ?: return@withTransaction
             db.messages().deleteAfter(conversationId, user.seq)
-            if (newUserText != null && newUserText != user.text) {
-                db.messages().upsert(user.copy(text = newUserText, edited = true))
+            // Sửa tin user: thay nội dung rồi ghi đè, giữ lại các khối file
+            // đính kèm (editor chỉ hiện phần chữ — 08/12/2026, Duy).
+            if (newUserText != null) {
+                val merged = preserveFileBlocks(user.text, newUserText)
+                if (merged != user.text) {
+                    db.messages().upsert(user.copy(text = merged, edited = true))
+                }
             }
             db.conversations().touch(conversationId, System.currentTimeMillis())
         }
@@ -108,8 +113,11 @@ class ChatOps(private val db: AppDatabase) {
         val turnMap = rows.map { it.turnId }.distinct().associateWith { UUID.randomUUID().toString() }
         val copied = rows.map { r ->
             var m = r.copy(id = UUID.randomUUID().toString(), conversationId = newId, turnId = turnMap.getValue(r.turnId))
-            if (overrideUser != null && r.id == overrideUser.first && overrideUser.second != r.text) {
-                m = m.copy(text = overrideUser.second, edited = true)
+            // Tin user trong bản sao: sửa nội dung mới nếu có, giữ lại các
+            // khối file đính kèm (08/12/2026, Duy).
+            if (overrideUser != null && r.id == overrideUser.first) {
+                val merged = preserveFileBlocks(r.text, overrideUser.second)
+                if (merged != r.text) m = m.copy(text = merged, edited = true)
             }
             m
         }

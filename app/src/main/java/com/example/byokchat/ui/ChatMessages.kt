@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.byokchat.chat.extractFileBlocks
 import com.example.byokchat.container
 import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.images
@@ -169,7 +170,11 @@ internal fun UserMessage(
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
     // Decoded once per change instead of on every redraw.
     val imgs = remember(m.imagePaths) { m.images() }
-    val annotated = remember(m.text, hl) { highlighted(m.text, hl) }
+    // File đính kèm (08/12/2026, Duy): nội dung file đi trong m.text
+    // bọc trong tag, nhưng bong bóng chỉ hiện phần chữ + chip tên file
+    // (bấm chip để copy nội dung file đó).
+    val (displayText, fileBlocks) = remember(m.text) { extractFileBlocks(m.text) }
+    val annotated = remember(displayText, hl) { highlighted(displayText, hl) }
     val haptic = LocalHapticFeedback.current
     // Position of the last finger-down inside this message (px, relative to the
     // outer Column). combinedClickable's onLongClick does not report where the
@@ -236,7 +241,23 @@ internal fun UserMessage(
                         }
                     }
                 }
-                if (m.text.isNotEmpty()) {
+                if (fileBlocks.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        fileBlocks.forEach { block ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                shape = TovShapes.small,
+                                modifier = Modifier.clickable { actions.copy(block.content) },
+                            ) {
+                                Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(16.dp))
+                                    Text(block.name, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (displayText.isNotEmpty()) {
                     Text(annotated, color = MaterialTheme.colorScheme.onPrimaryContainer)
                 }
                 // No timestamp on a user message (28/11/2026: it
@@ -247,7 +268,7 @@ internal fun UserMessage(
         if (m.ghost || m.edited) MessageLabels(m)
     }
     viewerIndex?.let { idx -> ImageViewerDialog(imgs.map { File(it) }, idx) { viewerIndex = null } }
-    if (selectOpen) SelectTextSheet(m.text, onCopyAll = { actions.copy(m.text) }, onDismiss = { selectOpen = false })
+    if (selectOpen) SelectTextSheet(displayText, onCopyAll = { actions.copy(m.text) }, onDismiss = { selectOpen = false })
 }
 
 // ============ AI message ============

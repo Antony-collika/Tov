@@ -62,6 +62,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.byokchat.container
 import com.example.byokchat.chat.TurnNumbers
+import com.example.byokchat.chat.attachedFileNames
+import com.example.byokchat.chat.extractFileBlocks
 import com.example.byokchat.data.displayTitle
 import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.images
@@ -333,6 +335,11 @@ fun ChatScreen(
     val pickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris ->
         if (uris.isNotEmpty()) vm.addImages(uris)
     }
+    // Text file (08/12/2026, Duy): the picker shows every file type —
+    // validation (text only, size limit) happens after picking.
+    val textFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) vm.addTextFile(uri)
+    }
     var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val u = cameraUri
@@ -407,8 +414,16 @@ fun ChatScreen(
                 // Android 13+ already shows its own "copied" confirmation, so only older versions need a toast.
                 if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
             },
-            edit = { m -> editing = EditState(m.id, m.turnId, m.text, regen = false, allowBlank = m.role == "user" && m.images().isNotEmpty()) },
-            editRegen = { m -> editing = EditState(m.id, m.turnId, m.text, regen = true, allowBlank = m.images().isNotEmpty()) },
+            edit = { m ->
+                // Tin user có file đính kèm: editor chỉ hiện phần chữ
+                // (nội dung file được giữ lại khi lưu — 08/12/2026, Duy).
+                val cleanText = if (m.role == "user") extractFileBlocks(m.text).first else m.text
+                editing = EditState(m.id, m.turnId, cleanText, regen = false, allowBlank = m.role == "user" && (m.images().isNotEmpty() || attachedFileNames(m.text).isNotEmpty()))
+            },
+            editRegen = { m ->
+                val cleanText = if (m.role == "user") extractFileBlocks(m.text).first else m.text
+                editing = EditState(m.id, m.turnId, cleanText, regen = true, allowBlank = m.images().isNotEmpty() || attachedFileNames(m.text).isNotEmpty())
+            },
             regen = { m -> requestRegen(m.turnId, null) },
             delete = { m -> vm.deleteTurn(m.turnId) },
             branch = { m -> vm.branchAt(m.id) },
@@ -579,13 +594,16 @@ fun ChatScreen(
                 onRemoveImage = vm::removePendingImage,
                 generating = generating,
                 onSend = {
-                    if (!generating && (vm.draft.isNotBlank() || vm.pendingImages.isNotEmpty())) followNewest = true
+                    if (!generating && (vm.draft.isNotBlank() || vm.pendingImages.isNotEmpty() || vm.pendingTextFiles.isNotEmpty())) followNewest = true
                     askNotificationPermissionOnce()
                     vm.send()
                 },
                 onStop = vm::stop,
                 onPickGallery = { pickLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onPickCamera = { launchCamera() },
+                textFiles = vm.pendingTextFiles,
+                onRemoveTextFile = vm::removePendingTextFile,
+                onPickTextFile = { textFileLauncher.launch("*/*") },
                 inputFocus = inputFocus,
                 modelLabel = chipLabel,
                 modelMissing = modelMissing,
