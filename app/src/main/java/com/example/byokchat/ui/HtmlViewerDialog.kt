@@ -126,7 +126,9 @@ internal fun HtmlCard(html: String) {
  * HTML do agent sinh (thường có script) chạy được; không cho đọc file.
  * Nút chuyển Preview/Code (08/12/2026, Duy): Code hiện đúng mã nguồn
  * của khối HTML, kèm nút Copy. Trạng thái nút chỉ theo lần mở này,
- * mặc định Preview.
+ * mặc định Preview. Khung nội dung cố định: WebView sống suốt vòng đời
+ * viewer, sang Code chỉ bị khung mã nền đặc che lên trên — không hủy,
+ * không tải lại, không nhảy, giữ vị trí cuộn.
  */
 private enum class HtmlViewMode { Preview, Code }
 
@@ -172,7 +174,11 @@ fun HtmlViewerDialog(html: String, onDismiss: () -> Unit) {
                         Icon(Icons.Default.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurface)
                     }
                 }
-                if (mode == HtmlViewMode.Preview) {
+                // Khung nội dung CỐ ĐỊNH (08/12/2026, Duy): Preview và Code
+                // cùng nằm trong một khung — cùng vị trí, cùng kích thước.
+                // WebView sống suốt vòng đời viewer, chỉ bị che khi sang Code,
+                // nên chuyển qua lại không tải lại, không nhảy, giữ vị trí cuộn.
+                Box(Modifier.weight(1f).fillMaxWidth()) {
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
@@ -191,19 +197,25 @@ fun HtmlViewerDialog(html: String, onDismiss: () -> Unit) {
                                 webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
                             }
                         },
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        modifier = Modifier.fillMaxSize(),
                     )
-                } else {
-                    // Mã nguồn đúng như khối HTML — cùng nội dung WebView render.
-                    Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(codeVScroll)) {
-                        Text(
-                            html,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
-                            softWrap = false,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.horizontalScroll(codeHScroll).padding(16.dp),
-                        )
+                    if (mode == HtmlViewMode.Code) {
+                        // Mã nguồn đúng như khối HTML — cùng nội dung WebView render.
+                        // Nền đặc che kín WebView bên dưới, không gì xuyên qua được.
+                        Box(
+                            Modifier.fillMaxSize()
+                                .background(MaterialTheme.colorScheme.surface)
+                                .verticalScroll(codeVScroll)
+                        ) {
+                            Text(
+                                html,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                softWrap = false,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.horizontalScroll(codeHScroll).padding(16.dp),
+                            )
+                        }
                     }
                 }
             }
