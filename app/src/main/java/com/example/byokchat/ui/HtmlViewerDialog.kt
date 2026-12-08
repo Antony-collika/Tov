@@ -1,27 +1,38 @@
 package com.example.byokchat.ui
 
+import android.widget.Toast
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +40,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -109,39 +124,88 @@ internal fun HtmlCard(html: String) {
  * Xem HTML toàn màn hình (08/12/2026): WebView chỉ được tạo ở đây, khi
  * user bấm mở — không bao giờ tạo trong lúc stream. JavaScript bật để
  * HTML do agent sinh (thường có script) chạy được; không cho đọc file.
+ * Nút chuyển Preview/Code (08/12/2026, Duy): Code hiện đúng mã nguồn
+ * của khối HTML, kèm nút Copy. Trạng thái nút chỉ theo lần mở này,
+ * mặc định Preview.
  */
+private enum class HtmlViewMode { Preview, Code }
+
 @Composable
 fun HtmlViewerDialog(html: String, onDismiss: () -> Unit) {
+    var mode by remember { mutableStateOf(HtmlViewMode.Preview) }
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val codeVScroll = rememberScrollState()
+    val codeHScroll = rememberScrollState()
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        webViewClient = WebViewClient()
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SingleChoiceSegmentedButtonRow(Modifier.weight(1f)) {
+                        HtmlViewMode.entries.forEachIndexed { index, m ->
+                            SegmentedButton(
+                                selected = mode == m,
+                                onClick = { mode = m },
+                                shape = SegmentedButtonDefaults.itemShape(index = index, count = HtmlViewMode.entries.size),
+                                label = { Text(if (m == HtmlViewMode.Preview) "Preview" else "Code") },
+                            )
+                        }
                     }
-                },
-                update = { webView ->
-                    // Nạp lại chỉ khi nội dung đổi — update chạy lại mỗi
-                    // lần recompose, nạp lại vô cớ sẽ làm mất vị trí cuộn.
-                    if (webView.tag != html) {
-                        webView.tag = html
-                        webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+                    if (mode == HtmlViewMode.Code) {
+                        TextButton(onClick = {
+                            clipboard.setText(AnnotatedString(html))
+                            Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy")
+                        }
                     }
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp),
-            ) {
-                Icon(Icons.Default.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurface)
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+                if (mode == HtmlViewMode.Preview) {
+                    AndroidView(
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                webViewClient = WebViewClient()
+                            }
+                        },
+                        update = { webView ->
+                            // Nạp lại chỉ khi nội dung đổi — update chạy lại mỗi
+                            // lần recompose, nạp lại vô cớ sẽ làm mất vị trí cuộn.
+                            if (webView.tag != html) {
+                                webView.tag = html
+                                webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+                            }
+                        },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                } else {
+                    // Mã nguồn đúng như khối HTML — cùng nội dung WebView render.
+                    Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(codeVScroll)) {
+                        Text(
+                            html,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.sp,
+                            softWrap = false,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.horizontalScroll(codeHScroll).padding(16.dp),
+                        )
+                    }
+                }
             }
         }
     }
