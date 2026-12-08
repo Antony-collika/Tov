@@ -261,6 +261,19 @@ class MarkdownSegmentsTest {
     }
 
     @Test
+    fun barePBlockBecomesHtmlSegment() {
+        val src = "truoc\n<p>hello</p>\nsau"
+        assertEquals(
+            listOf(
+                MdSegment.Text("truoc"),
+                MdSegment.Html("<p>hello</p>", true),
+                MdSegment.Text("sau"),
+            ),
+            parseMarkdownSegments(src),
+        )
+    }
+
+    @Test
     fun fencedHtmlAndBareHtmlCoexist() {
         val src = "$f" + "html\n<div>a</div>\n$f\ngiua\n<div>b</div>"
         assertEquals(

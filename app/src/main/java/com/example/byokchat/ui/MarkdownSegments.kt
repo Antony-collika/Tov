@@ -114,7 +114,7 @@ fun parseMarkdownSegments(src: String): List<MdSegment> {
 /** Thẻ chứa dạng khối được nhận làm khối HTML trần (08/12/2026). */
 private val BLOCK_HTML_TAGS = listOf(
     "div", "section", "article", "header", "footer", "main",
-    "aside", "nav", "figure", "form", "table",
+    "aside", "nav", "figure", "form", "table", "p",
 )
 
 /** Dòng mở khối HTML trần: thẻ khối ở đầu dòng (cho phép thụt lề), kèm thuộc tính tùy ý. */
