@@ -98,6 +98,10 @@ object JsTools {
             withTimeout(timeoutMs) { engine.evaluate(script) }
         } catch (e: TimeoutCancellationException) {
             throw ToolException(timeoutMessage(timeoutMs))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw mapEvaluationError(e, timeoutMs)
         }
     }
 
@@ -183,6 +187,7 @@ object JsTools {
      * mà Future bọc ngoài lỗi JS khi lấy kết quả.
      */
     internal fun mapEvaluationError(e: Throwable, timeoutMs: Long): ToolException {
+        if (e is ToolException) return e
         if (e is TimeoutException) return ToolException(timeoutMessage(timeoutMs))
         var root: Throwable = e
         while ((root is ExecutionException || root is CompletionException) && root.cause != null) root = root.cause!!
