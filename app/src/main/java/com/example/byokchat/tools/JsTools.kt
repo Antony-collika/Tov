@@ -1,7 +1,6 @@
 package com.example.byokchat.tools
 
 import android.content.Context
-import android.os.Build
 import androidx.javascriptengine.JavaScriptSandbox
 import com.example.byokchat.util.humanSize
 import com.google.common.util.concurrent.ListenableFuture
@@ -22,6 +21,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -161,8 +161,8 @@ object JsTools {
      * Promise đều trả về dạng chữ; `undefined` thành "undefined").
      */
     internal fun buildScript(code: String, input: String?): String {
-        val prefix = if (input != null) "const input = ${Json.encodeToString(input)};\n" else ""
-        val codeJson = Json.encodeToString(code)
+        val prefix = if (input != null) "const input = ${Json.encodeToString(JsonPrimitive(input))};\n" else ""
+        val codeJson = Json.encodeToString(JsonPrimitive(code))
         return "(function() {\n" +
             prefix +
             "  function __stringify(v) {\n" +
@@ -240,14 +240,12 @@ class AndroidJsEngine(private val appContext: Context) : JsEngine {
     }
 
     private fun createSandbox(context: Context): JavaScriptSandbox {
-        // API 29+ dùng sandbox riêng cho mỗi lần chạy (tiến trình riêng);
-        // máy cũ hơn chỉ có legacy (một sandbox tại một thời điểm, vẫn là
-        // tiến trình riêng; luôn đóng ở finally nên lần sau tạo lại được).
-        val future = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            JavaScriptSandbox.createDedicatedSandboxAsync(context)
-        } else {
-            JavaScriptSandbox.createConnectedInstanceAsync(context)
-        }
+        // 1.1.1 (stable) chỉ có createConnectedInstanceAsync — API tạo
+        // sandbox riêng (createDedicatedSandboxAsync) mới có từ 1.2.0-alpha01
+        // nên không dùng được ở đây. Connected instance vẫn chạy trong
+        // tiến trình riêng (isolated process); luôn đóng ở finally nên lần
+        // sau tạo lại được.
+        val future = JavaScriptSandbox.createConnectedInstanceAsync(context)
         return try {
             future.get(SANDBOX_SETUP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (e: CancellationException) {
