@@ -92,6 +92,7 @@ private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
     "txt.replace_many" to ToolDisplayInfo("find and replace many", "Tìm và thay hàng loạt trong nhiều file"),
     "txt.diff" to ToolDisplayInfo("compare two text files", "So sánh hai file văn bản"),
     "txt.count" to ToolDisplayInfo("count words in file", "Đếm chữ, dòng, ký tự trong file"),
+    // Data processing
     "csv.read" to ToolDisplayInfo("read csv file", "Đọc file CSV dạng bảng"),
     "csv.filter" to ToolDisplayInfo("filter csv rows", "Lọc dòng trong file CSV"),
     "csv.sort" to ToolDisplayInfo("sort csv rows", "Sắp xếp dòng trong file CSV"),
@@ -105,6 +106,7 @@ private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
     "convert.csv_to_json" to ToolDisplayInfo("convert csv to json", "Đổi file CSV sang JSON"),
     "convert.json_to_csv" to ToolDisplayInfo("convert json to csv", "Đổi file JSON sang CSV"),
     "convert.md_to_html" to ToolDisplayInfo("convert markdown to html", "Đổi file Markdown sang trang HTML"),
+    "js.run" to ToolDisplayInfo("run JS code", "Run JavaScript code to analyze data"),
     // Daily tools
     "web.search" to ToolDisplayInfo("search the web", "Tìm kiếm trên web"),
     "web.fetch" to ToolDisplayInfo("read a web page", "Đọc nội dung một trang web"),

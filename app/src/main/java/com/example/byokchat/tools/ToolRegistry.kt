@@ -49,7 +49,7 @@ class ToolRegistry(
     /** Wake Main with a message (peer mode, 19/11/2026): set by AppContainer to the engine's text-wake entry. Null = Main cannot be woken. Read lazily by the wake tool, like [subRunner]. */
     var onMainWakeText: ((String, String) -> Unit)? = null
 
-    val all: List<Tool> = FsTools.build() + TextTools.build() + DataTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, diagnosticsLog, agentStore = agentStore, allTools = { all }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList())
+    val all: List<Tool> = FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, diagnosticsLog, agentStore = agentStore, allTools = { all }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList())
     private val byUid = all.associateBy { it.uid }
 
     fun tool(uid: String): Tool? = byUid[uid]

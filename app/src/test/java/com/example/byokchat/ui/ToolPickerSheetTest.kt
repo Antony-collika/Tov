@@ -25,7 +25,7 @@ class ToolPickerSheetTest {
         tool("web.search", ToolGroup.DAILY),
         tool("fs.list", ToolGroup.FILES),
         tool("fs.tree", ToolGroup.FILES),
-        tool("csv.read", ToolGroup.TEXT),
+        tool("csv.read", ToolGroup.DATA),
         tool("time.now", ToolGroup.DAILY),
     )
 
@@ -33,7 +33,7 @@ class ToolPickerSheetTest {
     fun groupsFollowRegistryOrderAndRegistryOrderInside() {
         val grouped = groupTools(tools)
         assertEquals(
-            listOf(ToolGroup.FILES, ToolGroup.TEXT, ToolGroup.DAILY),
+            listOf(ToolGroup.FILES, ToolGroup.DATA, ToolGroup.DAILY),
             grouped.map { it.first },
         )
         assertEquals(listOf("fs.list", "fs.tree"), grouped[0].second.map { it.uid })
@@ -77,16 +77,17 @@ class ToolPickerSheetTest {
     @Test
     fun displayLabelComesFromTableNotUidOrName() {
         assertEquals("list file/folder", displayInfoFor(tool("fs.list", ToolGroup.FILES)).label)
-        assertEquals("read csv file", displayInfoFor(tool("csv.read", ToolGroup.TEXT)).label)
+        assertEquals("read csv file", displayInfoFor(tool("csv.read", ToolGroup.DATA)).label)
+        assertEquals("run JS code", displayInfoFor(tool("js.run", ToolGroup.DATA)).label)
         assertEquals("Liệt kê file trong thư mục", displayInfoFor(tool("fs.list", ToolGroup.FILES)).description)
     }
 
     @Test
     fun searchMatchesDisplayLabelAndDescriptionNotUid() {
-        assertTrue(toolMatchesQuery(tool("csv.read", ToolGroup.TEXT), "csv"))
-        assertTrue(toolMatchesQuery(tool("csv.read", ToolGroup.TEXT), "bảng"))
-        assertTrue(toolMatchesQuery(tool("csv.read", ToolGroup.TEXT), ""))
-        assertFalse(toolMatchesQuery(tool("csv.read", ToolGroup.TEXT), "csv_read"))
+        assertTrue(toolMatchesQuery(tool("csv.read", ToolGroup.DATA), "csv"))
+        assertTrue(toolMatchesQuery(tool("csv.read", ToolGroup.DATA), "bảng"))
+        assertTrue(toolMatchesQuery(tool("csv.read", ToolGroup.DATA), ""))
+        assertFalse(toolMatchesQuery(tool("csv.read", ToolGroup.DATA), "csv_read"))
     }
 
     @Test

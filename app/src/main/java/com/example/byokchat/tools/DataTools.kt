@@ -7,6 +7,17 @@ import org.commonmark.parser.Parser
 import org.commonmark.renderer.html.HtmlRenderer
 import java.util.Locale
 
+/** Như [textTool] nhưng cho nhóm xử lý dữ liệu (tách khỏi TEXT, 09/12/2026). */
+fun dataTool(
+    uid: String,
+    risk: Risk,
+    name: String,
+    description: String,
+    schema: JsonObject,
+    preview: (suspend (ToolEnv, JsonObject) -> String)? = null,
+    run: suspend (ToolEnv, JsonObject) -> String,
+) = Tool(uid, ToolGroup.DATA, risk, name, description, schema, needsWorkspace = true, previewFn = preview, run = run)
+
 /** Bộ đọc/ghi CSV có xử lý dấu ngoặc kép. */
 object Csv {
     fun detectDelimiter(text: String): Char {
@@ -141,7 +152,7 @@ private const val CSV_NOTE = "The first row is the column header. A column can b
 /** Nhóm 2 (phần dữ liệu): CSV, JSON, chuyển đổi định dạng. */
 object DataTools {
     fun build(): List<Tool> = listOf(
-        textTool("csv.read", Risk.READ, "csv_read", "Read a CSV file as a table. $CSV_NOTE",
+        dataTool("csv.read", Risk.READ, "csv_read", "Read a CSV file as a table. $CSV_NOTE",
             schema {
                 str("path", "CSV file path.", required = true)
                 int("offset", "Skip this many data rows from the start (default 0).")
@@ -155,7 +166,7 @@ object DataTools {
             "CSV '${env.fs.display(a.reqStr("path"))}': ${f.header.size} columns, ${f.data.size} data rows; showing ${slice.size} rows starting at row ${off + 1}\n" + table(f.header, slice)
         },
 
-        textTool("csv.filter", Risk.READ, "csv_filter", "Filter CSV rows by a condition on one column. $CSV_NOTE",
+        dataTool("csv.filter", Risk.READ, "csv_filter", "Filter CSV rows by a condition on one column. $CSV_NOTE",
             schema {
                 str("path", "CSV file path.", required = true)
                 str("column", "Column name or position.", required = true)
@@ -191,7 +202,7 @@ object DataTools {
             "${matches.size} rows match (showing ${minOf(lim, matches.size)}):\n" + table(f.header, matches.take(lim))
         },
 
-        textTool("csv.sort", Risk.READ, "csv_sort", "Sort CSV rows by one column and show the result (does NOT modify the file). Columns containing only numbers are sorted numerically. $CSV_NOTE",
+        dataTool("csv.sort", Risk.READ, "csv_sort", "Sort CSV rows by one column and show the result (does NOT modify the file). Columns containing only numbers are sorted numerically. $CSV_NOTE",
             schema {
                 str("path", "CSV file path.", required = true)
                 str("column", "Column name or position.", required = true)
@@ -209,7 +220,7 @@ object DataTools {
             "Sorted by '${f.header[ci]}' (${if (numeric) "numeric" else "text"}, ${if (a.bool("descending") == true) "descending" else "ascending"}), showing ${minOf(lim, sorted.size)}/${sorted.size} rows (column # is the original row number):\n" + table(f.header, sorted.take(lim))
         },
 
-        textTool("csv.stats", Risk.READ, "csv_stats", "CSV statistics: for numeric columns gives count/min/max/sum/average, for text columns gives the number of distinct values and the most common ones. Leave 'column' empty to cover every column. $CSV_NOTE",
+        dataTool("csv.stats", Risk.READ, "csv_stats", "CSV statistics: for numeric columns gives count/min/max/sum/average, for text columns gives the number of distinct values and the most common ones. Leave 'column' empty to cover every column. $CSV_NOTE",
             schema {
                 str("path", "CSV file path.", required = true)
                 str("column", "Column name or position (empty = all columns).")
@@ -232,7 +243,7 @@ object DataTools {
             sb.toString().trimEnd()
         },
 
-        textTool("csv.append_row", Risk.WRITE, "csv_add_row", "Append a row to the end of a CSV file. 'values' are the cell values in column order. $CSV_NOTE",
+        dataTool("csv.append_row", Risk.WRITE, "csv_add_row", "Append a row to the end of a CSV file. 'values' are the cell values in column order. $CSV_NOTE",
             schema {
                 str("path", "CSV file path.", required = true)
                 strArray("values", "Cell values in column order.", required = true)
@@ -247,7 +258,7 @@ object DataTools {
             "Added data row ${f.data.size} to '${env.fs.display(a.reqStr("path"))}'."
         },
 
-        textTool("csv.update_cell", Risk.WRITE, "csv_set_cell", "Edit one cell in a CSV file. $CSV_NOTE",
+        dataTool("csv.update_cell", Risk.WRITE, "csv_set_cell", "Edit one cell in a CSV file. $CSV_NOTE",
             schema {
                 str("path", "CSV file path.", required = true)
                 int("row", "Data row number (1-based, header not counted).", required = true)
@@ -273,14 +284,14 @@ object DataTools {
             "Edited cell [row $r, column ${f.header[ci]}]: '$old' → '${row[ci]}'."
         },
 
-        textTool("json.validate", Risk.READ, "json_validate", "Check whether a file is valid JSON.",
+        dataTool("json.validate", Risk.READ, "json_validate", "Check whether a file is valid JSON.",
             schema { str("path", "JSON file path.", required = true) }) { env, a ->
             val el = parseJson(env.fs.readText(a.reqStr("path")), env.fs.display(a.reqStr("path")))
             val kind = when (el) { is JsonObject -> "object (${el.size} keys)"; is JsonArray -> "array (${el.size} elements)"; else -> "single value" }
             "Valid JSON. The root is $kind."
         },
 
-        textTool("json.format", Risk.WRITE, "json_format", "Reformat (pretty-print with 2-space indentation) a JSON file and overwrite it in place.",
+        dataTool("json.format", Risk.WRITE, "json_format", "Reformat (pretty-print with 2-space indentation) a JSON file and overwrite it in place.",
             schema { str("path", "JSON file path.", required = true) },
             preview = { env, a -> "Reformat and overwrite '${env.fs.display(a.reqStr("path"))}'" }) { env, a ->
             val el = parseJson(env.fs.readText(a.reqStr("path")), env.fs.display(a.reqStr("path")))
@@ -288,7 +299,7 @@ object DataTools {
             "Reformatted '${env.fs.display(a.reqStr("path"))}'."
         },
 
-        textTool("json.get", Risk.READ, "json_get", "Get a value from a JSON file by key path, e.g. 'users[0].name'. Leave empty to get the whole document.",
+        dataTool("json.get", Risk.READ, "json_get", "Get a value from a JSON file by key path, e.g. 'users[0].name'. Leave empty to get the whole document.",
             schema {
                 str("path", "JSON file path.", required = true)
                 str("pointer", "Key path, e.g. 'a.b[2].c'.")
@@ -298,7 +309,7 @@ object DataTools {
             jsonPretty.encodeToString(JsonElement.serializer(), v)
         },
 
-        textTool("json.set", Risk.WRITE, "json_set", "Set/edit a value in a JSON file by key path (missing keys are created). 'value_json' is the value as JSON, e.g. \"abc\" (with quotes), 42, true, {\"a\":1}. The file is written back with 2-space indentation.",
+        dataTool("json.set", Risk.WRITE, "json_set", "Set/edit a value in a JSON file by key path (missing keys are created). 'value_json' is the value as JSON, e.g. \"abc\" (with quotes), 42, true, {\"a\":1}. The file is written back with 2-space indentation.",
             schema {
                 str("path", "JSON file path.", required = true)
                 str("pointer", "Key path, e.g. 'a.b[2].c'.", required = true)
@@ -315,7 +326,7 @@ object DataTools {
             "Set '${a.reqStr("pointer")}' in '${env.fs.display(path)}'."
         },
 
-        textTool("convert.csv_to_json", Risk.WRITE, "csv_to_json", "Convert a CSV file into a JSON file (array of objects, keys taken from the header row, all values are strings).",
+        dataTool("convert.csv_to_json", Risk.WRITE, "csv_to_json", "Convert a CSV file into a JSON file (array of objects, keys taken from the header row, all values are strings).",
             schema {
                 str("path", "Source CSV file.", required = true)
                 str("output_path", "Output JSON file (default: same name with a .json extension).")
@@ -328,7 +339,7 @@ object DataTools {
             "Converted ${f.data.size} rows to '${env.fs.display(out)}'."
         },
 
-        textTool("convert.json_to_csv", Risk.WRITE, "json_to_csv", "Convert a JSON file (array of flat objects) into a CSV file.",
+        dataTool("convert.json_to_csv", Risk.WRITE, "json_to_csv", "Convert a JSON file (array of flat objects) into a CSV file.",
             schema {
                 str("path", "Source JSON file.", required = true)
                 str("output_path", "Output CSV file (default: same name with a .csv extension).")
@@ -350,7 +361,7 @@ object DataTools {
             "Converted ${objs.size} objects (${keys.size} columns) to '${env.fs.display(out)}'."
         },
 
-        textTool("convert.md_to_html", Risk.WRITE, "markdown_to_html", "Convert a Markdown file into a complete HTML page (supports tables and strikethrough).",
+        dataTool("convert.md_to_html", Risk.WRITE, "markdown_to_html", "Convert a Markdown file into a complete HTML page (supports tables and strikethrough).",
             schema {
                 str("path", "Source Markdown file.", required = true)
                 str("output_path", "Output HTML file (default: same name with a .html extension).")

@@ -14,7 +14,7 @@ enum class ToolMode(val label: String) {
 }
 
 enum class ToolGroup(val label: String) {
-    FILES("Files & folders"), TEXT("Text files"), DAILY("Daily tools"), MEDIA("Media"), AGENTS("Agents")
+    FILES("Files & folders"), TEXT("Text files"), DATA("Data processing"), DAILY("Daily tools"), MEDIA("Media"), AGENTS("Agents")
 }
 
 class ToolException(message: String) : Exception(message)

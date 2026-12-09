@@ -11,6 +11,7 @@ coil = "2.7.0"
 markwon = "4.6.2"
 newpipeExtractor = "0.27.1"
 desugarJdkLibs = "2.0.4"
+javascriptengine = "1.1.1"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version = "1.15.0" }
@@ -20,6 +21,7 @@ androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-
 androidx-navigation-compose = { module = "androidx.navigation:navigation-compose", version = "2.8.5" }
 androidx-security-crypto = { module = "androidx.security:security-crypto", version = "1.0.0" }
 androidx-documentfile = { module = "androidx.documentfile:documentfile", version = "1.0.1" }
+androidx-javascriptengine = { module = "androidx.javascriptengine:javascriptengine", version.ref = "javascriptengine" }
 androidx-exifinterface = { module = "androidx.exifinterface:exifinterface", version = "1.3.7" }
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
 compose-ui = { module = "androidx.compose.ui:ui" }
