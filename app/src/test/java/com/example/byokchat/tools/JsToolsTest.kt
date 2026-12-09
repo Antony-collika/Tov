@@ -2,6 +2,7 @@ package com.example.byokchat.tools
 
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -18,8 +19,8 @@ import java.util.concurrent.TimeoutException
 class JsToolsTest {
 
     private fun args(code: String, file: String? = null) = buildJsonObject {
-        put("code", code)
-        if (file != null) put("file", file)
+        put("code", JsonPrimitive(code))
+        if (file != null) put("file", JsonPrimitive(file))
     }
 
     private fun paramDescription(tool: Tool, name: String): String {
