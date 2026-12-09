@@ -19,7 +19,6 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.coroutines.resume
@@ -161,8 +160,8 @@ object JsTools {
      * Promise đều trả về dạng chữ; `undefined` thành "undefined").
      */
     internal fun buildScript(code: String, input: String?): String {
-        val prefix = if (input != null) "const input = ${Json.encodeToString(JsonPrimitive(input))};\n" else ""
-        val codeJson = Json.encodeToString(JsonPrimitive(code))
+        val prefix = if (input != null) "const input = ${JsonPrimitive(input)};\n" else ""
+        val codeJson = JsonPrimitive(code).toString()
         return "(function() {\n" +
             prefix +
             "  function __stringify(v) {\n" +
