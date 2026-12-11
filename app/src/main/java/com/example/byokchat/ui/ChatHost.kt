@@ -57,6 +57,8 @@ fun ChatHost(
     /** Opens Main's inbox for a whole session (tapping Main's avatar on the chat screen). */
     onOpenMainConversation: () -> Unit,
     onOpenStorage: () -> Unit,
+    /** Opens the browser screen for this chat. */
+    onOpenBrowser: () -> Unit,
 ) {
     val context = LocalContext.current
     val container = context.container
@@ -147,6 +149,7 @@ fun ChatHost(
                 onOpenRequestLog = onRequestLog,
                 onOpenRequestPanel = onPanel,
                 onOpenStorage = onOpenStorage,
+                onOpenBrowser = onOpenBrowser,
             )
         }
     }

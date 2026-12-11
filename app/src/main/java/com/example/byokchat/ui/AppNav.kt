@@ -133,8 +133,19 @@ fun AppNav() {
                         },
                         onPanel = { nav.navigate("panel?id=$id") },
                         onOpenStorage = { nav.navigate("settings-storage") },
+                        onOpenBrowser = { nav.navigate("browser?cid=$id") },
                     )
                 }
+            }
+            composable(
+                "browser?cid={cid}",
+                arguments = listOf(navArgument("cid") { type = NavType.StringType; nullable = true; defaultValue = null }),
+            ) { entry ->
+                BrowserScreen(
+                    conversationId = entry.arguments?.getString("cid"),
+                    onBack = { nav.popBackStack() },
+                    onOpenChat = { nav.popBackStack("chat", inclusive = false) },
+                )
             }
             composable(
                 "settings?id={id}",

@@ -1,0 +1,129 @@
+package com.example.byokchat.ui
+
+import com.example.byokchat.browser.BrowserOwnership
+import com.example.byokchat.browser.HandbackState
+
+/**
+ * Pure, unit-testable text helpers for the browser screen (wave 3,
+ * web-session MVP, brief §7). Everything user-facing on the browser
+ * screen goes through here so the wording stays plain English with no
+ * technical terms — no tool names, no ref numbers, no "snapshot".
+ */
+object BrowserUiText {
+
+    /**
+     * What the script-approval dialog shows.
+     *
+     * Follow-up (tools wave, 11/12/2026): when the interpreter cannot
+     * verify a script, the explanation is EMPTY and the reason is
+     * "Could not verify this script." — so a blank explanation falls
+     * back to the reason text, and the dialog is never empty.
+     */
+    fun scriptDialogText(explanation: String, reason: String?): String {
+        val plain = explanation.trim()
+        if (plain.isNotEmpty()) return plain
+        val fallback = reason?.trim().orEmpty()
+        if (fallback.isNotEmpty()) return fallback
+        return "This step could not be checked before running."
+    }
+
+    /**
+     * Whether the dialog may offer "Run it".
+     *
+     * The harness only ever shows a flagged verdict as blocked (only
+     * Skip): a script the checker did not clear never runs from this
+     * dialog, whatever the reason says.
+     */
+    fun isScriptRunAllowed(verdictClean: Boolean): Boolean = verdictClean
+
+    /** mm:ss for the takeover countdown. */
+    fun formatCountdown(seconds: Int): String {
+        val s = seconds.coerceAtLeast(0)
+        return "%d:%02d".format(s / 60, s % 60)
+    }
+
+    /** Plain-language ownership line for the bar under the address bar. */
+    fun ownershipText(ownership: BrowserOwnership): String = when (ownership) {
+        BrowserOwnership.AgentDriving -> "Web agent is browsing — you're watching"
+        BrowserOwnership.UserDriving -> "You're driving"
+        BrowserOwnership.CheckingChanges -> "Checking what changed…"
+        BrowserOwnership.Paused -> "Paused"
+        BrowserOwnership.Stopped -> "Task stopped"
+    }
+
+    /** Scheme-less input becomes https; blank stays blank. */
+    fun normalizeAddressInput(input: String): String {
+        val raw = input.trim()
+        if (raw.isEmpty()) return ""
+        return if (raw.contains("://")) raw else "https://$raw"
+    }
+
+    /** Plain-language lines for the hand-back card, from the state's fields. */
+    fun handbackLines(state: HandbackState): List<String> {
+        val lines = mutableListOf<String>()
+        lines += if (state.samePage) "Same page as before" else "The page changed while you were driving"
+        if (state.loginDetected) lines += "A sign-in form is showing"
+        lines += "Picks up where it left off"
+        return lines
+    }
+
+    /**
+     * The message sent to Main from the brief popup: the user's brief
+     * first, then the selected content with the page it came from.
+     * Content is capped so a long selection cannot flood the chat.
+     */
+    fun briefMessage(brief: String, content: String, url: String): String {
+        val body = StringBuilder()
+        val trimmedBrief = brief.trim()
+        if (trimmedBrief.isNotEmpty()) body.append(trimmedBrief)
+        val trimmedContent = content.trim().take(4000)
+        if (trimmedContent.isNotEmpty()) {
+            if (body.isNotEmpty()) body.append("\n\n")
+            body.append("From this page")
+            if (url.isNotBlank()) body.append(" ($url)")
+            body.append(":\n").append(trimmedContent)
+        }
+        if (body.isEmpty()) body.append("From this page ($url)")
+        return body.toString()
+    }
+
+    /** A crop rectangle in bitmap pixels: top-left corner + size. */
+    data class CropRect(val left: Int, val top: Int, val width: Int, val height: Int)
+
+    /**
+     * Maps a drag rectangle in view pixels to a crop rectangle in
+     * bitmap pixels for the screenshot-region capture (brief §7): the
+     * drag is measured in the on-screen view's pixels, the screenshot
+     * bitmap may be a different size, so each edge scales separately.
+     * Returns null when the drag is too small to be a region (a tap,
+     * not a drag) — the caller stays in capture mode. The result is
+     * always clamped inside the bitmap, at least 1px wide and tall.
+     */
+    fun cropRectForBitmap(
+        viewWidth: Float,
+        viewHeight: Float,
+        bitmapWidth: Int,
+        bitmapHeight: Int,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+    ): CropRect? {
+        if (viewWidth <= 0f || viewHeight <= 0f || bitmapWidth <= 0 || bitmapHeight <= 0) return null
+        val l = minOf(left, right)
+        val r = maxOf(left, right)
+        val t = minOf(top, bottom)
+        val b = maxOf(top, bottom)
+        if (r - l < MIN_CAPTURE_DRAG_PX || b - t < MIN_CAPTURE_DRAG_PX) return null
+        val scaleX = bitmapWidth / viewWidth
+        val scaleY = bitmapHeight / viewHeight
+        val cropLeft = (l * scaleX).toInt().coerceIn(0, bitmapWidth - 1)
+        val cropTop = (t * scaleY).toInt().coerceIn(0, bitmapHeight - 1)
+        val cropRight = (r * scaleX).toInt().coerceIn(cropLeft + 1, bitmapWidth)
+        val cropBottom = (b * scaleY).toInt().coerceIn(cropTop + 1, bitmapHeight)
+        return CropRect(cropLeft, cropTop, cropRight - cropLeft, cropBottom - cropTop)
+    }
+
+    /** A drag shorter than this in either direction is a tap, not a region. */
+    private const val MIN_CAPTURE_DRAG_PX = 8f
+}

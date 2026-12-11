@@ -31,7 +31,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
@@ -61,6 +63,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.byokchat.container
+import com.example.byokchat.browser.BrowserOwnership
 import com.example.byokchat.chat.TurnNumbers
 import com.example.byokchat.chat.attachedFileNames
 import com.example.byokchat.chat.extractFileBlocks
@@ -128,6 +131,8 @@ fun ChatScreen(
     onOpenRequestPanel: () -> Unit,
     /** Opens the Storage settings (used by the "no data storage" banner). */
     onOpenStorage: () -> Unit,
+    /** Opens the browser screen for this chat. */
+    onOpenBrowser: () -> Unit,
 ) {
     val context = LocalContext.current
     val container = context.container
@@ -678,6 +683,25 @@ fun ChatScreen(
                         // (it wasted space when the mini-player shows); this
                         // group icon opens the Members screen instead.
                         IconButton(onClick = onOpenMembers) { Icon(Icons.Default.Group, contentDescription = "Members") }
+                        // Browser (web-session MVP, 11/12/2026): opens the
+                        // browser screen. A dot marks an active web-agent
+                        // task (a brief is set and the task has not ended).
+                        run {
+                            val browserOwnership by container.browserSession.ownership.collectAsState()
+                            val browserTask by container.browserSession.taskBrief.collectAsState()
+                            val browserActive = browserTask != null && browserOwnership != BrowserOwnership.Stopped
+                            IconButton(onClick = onOpenBrowser) {
+                                Box {
+                                    Icon(Icons.Default.Public, contentDescription = "Browser")
+                                    if (browserActive) {
+                                        Box(
+                                            Modifier.size(8.dp).align(Alignment.TopEnd)
+                                                .background(MaterialTheme.colorScheme.primary, CircleShape),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         // Đợt fix 11/11/2026 (H2): Request panel và New chat
                         // thành nút trên thanh trên cùng (thứ tự: panel – new
                         // chat – menu); Search chuyển vào trong menu.

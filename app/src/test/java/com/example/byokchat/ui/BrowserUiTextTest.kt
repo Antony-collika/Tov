@@ -1,0 +1,166 @@
+package com.example.byokchat.ui
+
+import com.example.byokchat.browser.BrowserOwnership
+import com.example.byokchat.browser.HandbackState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Plain-language text for the browser screen (wave 3, web-session MVP,
+ * brief §7): the script dialog is never empty, a flagged script never
+ * offers Run, and no technical wording leaks into user-facing text.
+ */
+class BrowserUiTextTest {
+
+    @Test
+    fun scriptDialogShowsExplanationWhenPresent() {
+        assertEquals(
+            "It will read the price on this page, nothing else.",
+            BrowserUiText.scriptDialogText("It will read the price on this page, nothing else.", null),
+        )
+    }
+
+    @Test
+    fun scriptDialogFallsBackToReasonWhenExplanationIsBlank() {
+        // Tools wave follow-up (11/12/2026): an unverifiable script
+        // arrives with an EMPTY explanation and this reason — the dialog
+        // must show the reason, never an empty box.
+        assertEquals(
+            "Could not verify this script.",
+            BrowserUiText.scriptDialogText("", "Could not verify this script."),
+        )
+        assertEquals(
+            "Could not verify this script.",
+            BrowserUiText.scriptDialogText("   ", "Could not verify this script."),
+        )
+    }
+
+    @Test
+    fun scriptDialogFallsBackToGenericWhenBothAreBlank() {
+        assertEquals(
+            "This step could not be checked before running.",
+            BrowserUiText.scriptDialogText("", null),
+        )
+        assertEquals(
+            "This step could not be checked before running.",
+            BrowserUiText.scriptDialogText("", "  "),
+        )
+    }
+
+    @Test
+    fun scriptRunAllowedOnlyWhenVerdictIsClean() {
+        assertTrue(BrowserUiText.isScriptRunAllowed(true))
+        assertFalse(BrowserUiText.isScriptRunAllowed(false))
+    }
+
+    @Test
+    fun countdownFormatsMinutesAndSeconds() {
+        assertEquals("10:00", BrowserUiText.formatCountdown(600))
+        assertEquals("9:05", BrowserUiText.formatCountdown(545))
+        assertEquals("0:00", BrowserUiText.formatCountdown(0))
+        assertEquals("0:00", BrowserUiText.formatCountdown(-5))
+    }
+
+    @Test
+    fun ownershipTextIsPlainLanguage() {
+        assertEquals("Web agent is browsing — you're watching", BrowserUiText.ownershipText(BrowserOwnership.AgentDriving))
+        assertEquals("You're driving", BrowserUiText.ownershipText(BrowserOwnership.UserDriving))
+        assertEquals("Checking what changed…", BrowserUiText.ownershipText(BrowserOwnership.CheckingChanges))
+        assertEquals("Paused", BrowserUiText.ownershipText(BrowserOwnership.Paused))
+        assertEquals("Task stopped", BrowserUiText.ownershipText(BrowserOwnership.Stopped))
+    }
+
+    @Test
+    fun normalizeAddressInputAddsHttps() {
+        assertEquals("https://example.com", BrowserUiText.normalizeAddressInput("example.com"))
+        assertEquals("https://example.com/x", BrowserUiText.normalizeAddressInput("  example.com/x  "))
+        assertEquals("http://example.com", BrowserUiText.normalizeAddressInput("http://example.com"))
+        assertEquals("", BrowserUiText.normalizeAddressInput("   "))
+    }
+
+    private fun handback(samePage: Boolean, loginDetected: Boolean) = HandbackState(
+        urlBefore = "https://a.example/",
+        urlAfter = if (samePage) "https://a.example/" else "https://b.example/",
+        titleBefore = "A",
+        titleAfter = "B",
+        samePage = samePage,
+        loginDetected = loginDetected,
+        resumedStepIndex = 3,
+        summary = "Same page as before.",
+    )
+
+    @Test
+    fun handbackLinesDescribeSamePageAndLogin() {
+        assertEquals(
+            listOf("Same page as before", "Picks up where it left off"),
+            BrowserUiText.handbackLines(handback(samePage = true, loginDetected = false)),
+        )
+        assertEquals(
+            listOf("The page changed while you were driving", "A sign-in form is showing", "Picks up where it left off"),
+            BrowserUiText.handbackLines(handback(samePage = false, loginDetected = true)),
+        )
+    }
+
+    @Test
+    fun briefMessagePutsBriefFirstThenContent() {
+        val msg = BrowserUiText.briefMessage("Summarise this", "Price: \$12", "https://example.com/x")
+        assertEquals("Summarise this\n\nFrom this page (https://example.com/x):\nPrice: \$12", msg)
+    }
+
+    @Test
+    fun briefMessageWithoutBriefStillNamesThePage() {
+        val msg = BrowserUiText.briefMessage("", "Price: \$12", "https://example.com/x")
+        assertEquals("From this page (https://example.com/x):\nPrice: \$12", msg)
+    }
+
+    @Test
+    fun cropRectScalesDragToBitmapSize() {
+        // View 1000x2000, bitmap 500x1000 (half scale).
+        assertEquals(
+            BrowserUiText.CropRect(50, 100, 100, 200),
+            BrowserUiText.cropRectForBitmap(1000f, 2000f, 500, 1000, 100f, 200f, 300f, 600f),
+        )
+    }
+
+    @Test
+    fun cropRectKeepsPixelsAtSameSize() {
+        assertEquals(
+            BrowserUiText.CropRect(10, 20, 30, 40),
+            BrowserUiText.cropRectForBitmap(400f, 800f, 400, 800, 10f, 20f, 40f, 60f),
+        )
+    }
+
+    @Test
+    fun cropRectNormalisesReversedDrag() {
+        // Dragged bottom-right to top-left: same rectangle as the forward drag.
+        assertEquals(
+            BrowserUiText.CropRect(50, 100, 100, 200),
+            BrowserUiText.cropRectForBitmap(1000f, 2000f, 500, 1000, 300f, 600f, 100f, 200f),
+        )
+    }
+
+    @Test
+    fun cropRectClampsToBitmapEdges() {
+        // Drag runs off the right and bottom edges of the view.
+        assertEquals(
+            BrowserUiText.CropRect(450, 900, 50, 100),
+            BrowserUiText.cropRectForBitmap(1000f, 2000f, 500, 1000, 900f, 1800f, 1400f, 2400f),
+        )
+    }
+
+    @Test
+    fun cropRectRejectsTinyDrags() {
+        // A tap, not a drag — too narrow, then too short.
+        assertNull(BrowserUiText.cropRectForBitmap(1000f, 2000f, 500, 1000, 100f, 100f, 104f, 300f))
+        assertNull(BrowserUiText.cropRectForBitmap(1000f, 2000f, 500, 1000, 100f, 100f, 300f, 103f))
+    }
+
+    @Test
+    fun cropRectRejectsEmptySizes() {
+        assertNull(BrowserUiText.cropRectForBitmap(0f, 2000f, 500, 1000, 0f, 0f, 100f, 100f))
+        assertNull(BrowserUiText.cropRectForBitmap(1000f, 2000f, 0, 1000, 0f, 0f, 100f, 100f))
+    }
+}
