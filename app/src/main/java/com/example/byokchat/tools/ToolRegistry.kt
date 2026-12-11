@@ -43,13 +43,24 @@ class ToolRegistry(
     private val agentStore: () -> com.example.byokchat.chat.SubAgentStore? = { null },
     /** Ask-the-user broker (08/12/2026): the ask_user tool suspends on it. Null = no ask_user tool (tests). */
     private val askUserBroker: AskUserBroker? = null,
+    /**
+     * Browser deps (11/12/2026, web-session MVP): the session, the
+     * script-interpreter model call, the vault and the audit log the
+     * web.* tools need. Null = no web tools (tests / before the harness
+     * wave wires them in AppContainer). The harness wave owns that
+     * wiring: AppContainer must build a BrowserSession, adapt it to
+     * BrowserSessionGateway, and pass
+     * BrowserDeps(session, WebTools.interpreterDeps(settings, requestLog),
+     * BrowserVault.create(context), BrowserAuditLog.create(context)).
+     */
+    private val browserDeps: BrowserDeps? = null,
 ) : ToolRuntime {
     /** Set by AppContainer after the sub-agent runner is built (it needs this registry for the sub's own tools). */
     var subRunner: com.example.byokchat.chat.SubAgentRunner? = null
     /** Wake Main with a message (peer mode, 19/11/2026): set by AppContainer to the engine's text-wake entry. Null = Main cannot be woken. Read lazily by the wake tool, like [subRunner]. */
     var onMainWakeText: ((String, String) -> Unit)? = null
 
-    val all: List<Tool> = FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, diagnosticsLog, agentStore = agentStore, allTools = { all }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList())
+    val all: List<Tool> = FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, diagnosticsLog, agentStore = agentStore, allTools = { all }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList()) + (browserDeps?.let { WebTools.build(it.session, it.interpreter, it.vault, it.audit) } ?: emptyList())
     private val byUid = all.associateBy { it.uid }
 
     fun tool(uid: String): Tool? = byUid[uid]

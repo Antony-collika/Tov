@@ -1,6 +1,7 @@
 package com.example.byokchat.chat
 
 import com.example.byokchat.tools.SubAgentTools
+import com.example.byokchat.tools.WebTools
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +31,9 @@ import java.io.File
  * - A stored agent with id "research" (the removed Phase 3 seed) is
  *   dropped on load, and the file is rewritten only when something was
  *   dropped — no other stored agent is ever touched.
+ * - A stored team without the web agent gains the default web agent
+ *   (id "web-agent") once, on version 3; deleting it later never
+ *   re-seeds it, and an existing agent with that id is never touched.
  * - Every load/save updates [snapshot], so code without access to the
  *   store (history export/import, chat headers) can still resolve an
  *   agent id to its display name.
@@ -62,7 +66,7 @@ class SubAgentStore(private val file: File) {
         }
         return try {
             val parsed = json.decodeFromString<SubAgentTeam>(file.readText()).sanitized()
-            val migrated = migrateAddSendMessage(migrateDropResearch(parsed))
+            val migrated = migrateSeedWebAgent(migrateAddSendMessage(migrateDropResearch(parsed)))
             if (migrated != parsed) runCatching { writeFile(migrated) }
             snapshot = migrated
             migrated
@@ -112,6 +116,37 @@ class SubAgentStore(private val file: File) {
             },
         )
     }
+
+    /**
+     * Seed the default web agent (11/12/2026, web-session MVP, brief
+     * §8): id "web-agent", browses with the web.* tools and reports to
+     * Main. Runs once: the team version moves to 3, so deleting the
+     * agent later never re-seeds it, and an existing agent with that id
+     * is never touched. The seed carries sub.send so it can report to
+     * Main, like every other sub got from migrateAddSendMessage.
+     */
+    private fun migrateSeedWebAgent(team: SubAgentTeam): SubAgentTeam {
+        if (team.version >= 3) return team
+        val seeded = if (team.byId(WebTools.WEB_AGENT_ID) == null) {
+            team.copy(agents = team.agents + defaultWebAgent())
+        } else team
+        return seeded.copy(version = 3)
+    }
+
+    /** The default web agent: editable/dismissible like any agent. */
+    private fun defaultWebAgent(): SubAgentConfig = SubAgentConfig(
+        id = WebTools.WEB_AGENT_ID,
+        name = "Web",
+        role = "Web browsing",
+        description = "Browses the web and reports back what it finds.",
+        systemPrompt = "Browse the web with the web.* tools. Work in a loop: read the page, do one action, read the page again. " +
+            "Use web.done to finish and report the result. If you are blocked — a login, a CAPTCHA, a site that will not load — " +
+            "stop and report what happened to Main, with the page you were on. Never ask the user anything directly; " +
+            "Main is the only one who talks to the user. Report results plainly, with the key facts and the page they came from.",
+        toolUids = WebTools.WEB_TOOL_UIDS + SubAgentRunner.SEND_TOOL_UID,
+        workspaceFolder = "",
+        enabled = true,
+    )
 
     private fun writeFile(team: SubAgentTeam) {
         file.parentFile?.mkdirs()

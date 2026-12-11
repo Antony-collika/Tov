@@ -1,0 +1,361 @@
+package com.example.byokchat.tools
+
+import com.example.byokchat.data.BrowserVault
+import com.example.byokchat.data.BrowserVaultStore
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+
+/** Web tools (11/12/2026, web-session MVP): pure logic, tested on the JVM with a fake gateway. No Android/WebView. */
+class WebToolsTest {
+
+    // ---------- Fakes ----------
+
+    private class FakeVaultStore : BrowserVaultStore {
+        private val map = mutableMapOf<String, String>()
+        override fun getString(key: String): String? = map[key]
+        override fun putString(key: String, value: String) {
+            map[key] = value
+        }
+
+        override fun remove(key: String) {
+            map.remove(key)
+        }
+
+        override fun keys(): Set<String> = map.keys
+    }
+
+    private data class ApprovalCall(
+        val explanation: String,
+        val verdictClean: Boolean,
+        val reason: String?,
+        val code: String,
+    )
+
+    private class FakeGateway(
+        var refs: List<RefEntry> = emptyList(),
+        var url: String = "https://example.com",
+        var title: String = "Example",
+        var snapshotText: String = "- button \"Search\" [ref=1]",
+        var approvalAnswer: Boolean = true,
+        var scriptResult: String = "42",
+        var tabs: List<TabInfo> = listOf(TabInfo("t1", url, title)),
+    ) : BrowserSessionGateway {
+        val navigateCalls = mutableListOf<String>()
+        val fillCalls = mutableListOf<Pair<Int, String>>()
+        val scriptCalls = mutableListOf<String>()
+        val approvalCalls = mutableListOf<ApprovalCall>()
+
+        private fun snap(ok: Boolean = true, error: String? = null, changed: Boolean = false) =
+            Snapshot(ok, url, title, error, changed, snapshotText)
+
+        override suspend fun navigate(url: String): Snapshot {
+            navigateCalls += url
+            this.url = url
+            return snap(changed = true)
+        }
+
+        override suspend fun readPage(): Snapshot = snap()
+        override suspend fun find(query: String): Snapshot = snap()
+        override suspend fun getText(ref: Int?): String = "page text"
+        override suspend fun click(ref: Int): Snapshot = snap()
+        override suspend fun fill(ref: Int, text: String): Snapshot {
+            fillCalls += ref to text
+            return snap(changed = true)
+        }
+
+        override suspend fun select(ref: Int, values: List<String>): Snapshot = snap()
+        override suspend fun scroll(direction: String, amount: Int?): Snapshot = snap()
+        override suspend fun key(keys: String): Snapshot = snap()
+        override suspend fun wait(seconds: Int): Snapshot = snap()
+        override suspend fun screenshot(): ByteArray? = null
+        override suspend fun newTab(url: String?): TabInfo = TabInfo("t2", url ?: "about:blank", "New tab")
+        override suspend fun listTabs(): List<TabInfo> = tabs
+        override suspend fun switchTab(id: String): Snapshot = snap()
+        override suspend fun closeTab(id: String): Snapshot = snap()
+        override suspend fun runScriptApproved(code: String): String {
+            scriptCalls += code
+            return scriptResult
+        }
+
+        override fun currentUrl(): String = url
+        override fun currentTitle(): String = title
+        override fun currentRefs(): List<RefEntry> = refs
+        override fun auditSessionId(): String = "test-session"
+        override suspend fun requestScriptApproval(
+            explanation: String,
+            verdictClean: Boolean,
+            reason: String?,
+            code: String,
+        ): Boolean {
+            approvalCalls += ApprovalCall(explanation, verdictClean, reason, code)
+            return approvalAnswer
+        }
+    }
+
+    private fun refEntry(
+        ref: Int,
+        role: String = "textbox",
+        label: String = "Search",
+        isLocked: Boolean = false,
+        sensitiveKind: String? = null,
+    ) = RefEntry(
+        ref,
+        DistilledElement(
+            selector = "input", role = role, label = label, type = "text",
+            isLocked = isLocked, sensitiveKind = sensitiveKind,
+        ),
+    )
+
+    private fun tempAudit(): BrowserAuditLog {
+        val dir = Files.createTempDirectory("webtools-test").toFile()
+        dir.deleteOnExit()
+        return BrowserAuditLog(dir)
+    }
+
+    private fun tools(gateway: FakeGateway = FakeGateway()) =
+        WebTools.build(
+            gateway,
+            ScriptInterpreterDeps { _, _ -> "" },
+            BrowserVault(FakeVaultStore()),
+            tempAudit(),
+        )
+
+    // ---------- Tool definitions ----------
+
+    @Test
+    fun toolDefinitionsMatchSpec() {
+        val built = tools()
+        assertEquals(WebTools.WEB_TOOL_UIDS, built.map { it.uid })
+        assertEquals(WebTools.WEB_TOOL_UIDS, built.map { it.defaultName })
+        assertTrue(built.all { it.group == ToolGroup.WEB })
+        assertTrue(built.all { !it.needsWorkspace })
+        val byUid = built.associateBy { it.uid }
+        // Modes (brief §2): READ tools AUTO; fill/script ASK; close_tab ASK.
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.navigate").defaultMode)
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.read_page").defaultMode)
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.click").defaultMode)
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.done").defaultMode)
+        assertEquals(ToolMode.ASK, byUid.getValue("web.fill").defaultMode)
+        assertEquals(ToolMode.ASK, byUid.getValue("web.script").defaultMode)
+        assertEquals(ToolMode.ASK, byUid.getValue("web.close_tab").defaultMode)
+        assertEquals(Risk.WRITE, byUid.getValue("web.fill").risk)
+        assertEquals(Risk.WRITE, byUid.getValue("web.script").risk)
+        assertEquals(Risk.DELETE, byUid.getValue("web.close_tab").risk)
+    }
+
+    // ---------- Snapshot result shape ----------
+
+    @Test
+    fun snapshotResultShapeContainsUrlAndTitle() {
+        val rendered = WebTools.renderSnapshot(
+            Snapshot(ok = true, url = "https://example.com", title = "Example", changed = true, text = "- button \"Search\" [ref=1]"),
+        )
+        assertTrue(rendered.startsWith("ok=true url=https://example.com title=\"Example\" changed=true\n"))
+        assertTrue(rendered.contains("- button \"Search\" [ref=1]"))
+    }
+
+    @Test
+    fun snapshotResultShapeCarriesError() {
+        val rendered = WebTools.renderSnapshot(
+            Snapshot(ok = false, url = "https://example.com", title = "Example", error = "Page failed to load", text = ""),
+        )
+        assertTrue(rendered.contains("ok=false"))
+        assertTrue(rendered.contains("error=\"Page failed to load\""))
+    }
+
+    // ---------- web.navigate ----------
+
+    @Test
+    fun navigateSchemeValidation() {
+        assertEquals("https://example.com", WebTools.normalizeNavigateUrl("example.com"))
+        assertEquals("https://example.com/x", WebTools.normalizeNavigateUrl("https://example.com/x"))
+        assertEquals("https://example.com", WebTools.normalizeNavigateUrl("//example.com"))
+        assertEquals("https://example.com:8080/x", WebTools.normalizeNavigateUrl("example.com:8080/x"))
+        assertEquals(null, WebTools.normalizeNavigateUrl("http://example.com"))
+        assertEquals(null, WebTools.normalizeNavigateUrl("ftp://example.com/file"))
+        assertEquals(null, WebTools.normalizeNavigateUrl("javascript:alert(1)"))
+        assertEquals(null, WebTools.normalizeNavigateUrl("https:example.com"))
+        assertEquals(null, WebTools.normalizeNavigateUrl(""))
+        assertEquals(null, WebTools.normalizeNavigateUrl(null))
+    }
+
+    @Test
+    fun navigateHasNoToolLevelGate() = runBlocking {
+        // Site approval lives in the session (approval dialog), not in
+        // the tool: navigation proceeds and the session decides.
+        val gateway = FakeGateway()
+        val result = WebTools.executeNavigate(gateway, "example.com")
+        assertEquals(listOf("https://example.com"), gateway.navigateCalls)
+        assertTrue(result.startsWith("ok=true url=https://example.com"))
+    }
+
+    // ---------- web.fill / web.get_text ----------
+
+    @Test
+    fun fillLockedRefBlocked() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(refEntry(3, label = "Password", isLocked = true, sensitiveKind = "password")),
+        )
+        val result = WebTools.executeFill(gateway, 3, "hunter2")
+        assertTrue(result.contains("locked"))
+        assertTrue(gateway.fillCalls.isEmpty())
+    }
+
+    @Test
+    fun fillOtpRefBlocked() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(refEntry(4, label = "One-time code", isLocked = true, sensitiveKind = "otp")),
+        )
+        val result = WebTools.executeFill(gateway, 4, "123456")
+        assertTrue(result.contains("locked"))
+        assertTrue(gateway.fillCalls.isEmpty())
+    }
+
+    @Test
+    fun fillStaleRefReturnsReadableError() = runBlocking {
+        val gateway = FakeGateway(refs = listOf(refEntry(1)))
+        val result = WebTools.executeFill(gateway, 99, "text")
+        assertEquals("ref 99 is stale or not found on the current page. Re-read the page to get fresh references.", result)
+        assertTrue(gateway.fillCalls.isEmpty())
+    }
+
+    @Test
+    fun fillAllowedRefRuns() = runBlocking {
+        val gateway = FakeGateway(refs = listOf(refEntry(1)))
+        val result = WebTools.executeFill(gateway, 1, "hello")
+        assertEquals(listOf(1 to "hello"), gateway.fillCalls)
+        assertTrue(result.startsWith("ok=true"))
+    }
+
+    @Test
+    fun getTextStaleRefReturnsReadableError() = runBlocking {
+        val gateway = FakeGateway(refs = listOf(refEntry(1)))
+        val result = WebTools.executeGetText(gateway, 99)
+        assertTrue(result.contains("ref 99 is stale"))
+    }
+
+    // ---------- web.script gate ----------
+
+    private class CountingInterpreter(var reply: String) : ScriptInterpreterDeps {
+        var calls = 0
+        override suspend fun callModel(systemPrompt: String, userContent: String): String {
+            calls++
+            return reply
+        }
+    }
+
+    private fun runScript(
+        gateway: FakeGateway,
+        interpreter: CountingInterpreter,
+        code: String,
+    ): Pair<String, File> {
+        val audit = tempAudit()
+        val sessionId = audit.startSession()
+        val result = runBlocking {
+            WebTools.executeScript(gateway, interpreter, audit, { sessionId }, "Find the price.", code)
+        }
+        return result to audit.sessionFile(sessionId)
+    }
+
+    @Test
+    fun scriptCheckpointBlockedReturnsErrorWithoutInterpreterOrApproval() {
+        val gateway = FakeGateway(refs = listOf(refEntry(1)))
+        val interpreter = CountingInterpreter("""{"explanation": "x", "clean": true, "reason": null}""")
+        val (result, logFile) = runScript(gateway, interpreter, "document.cookie")
+        assertTrue(result.startsWith("This script cannot run:"))
+        assertTrue(result.contains("cookie"))
+        assertEquals(0, interpreter.calls)
+        assertTrue(gateway.approvalCalls.isEmpty())
+        assertTrue(gateway.scriptCalls.isEmpty())
+        assertTrue(logFile.readText().contains("\"event\":\"script.blocked\""))
+    }
+
+    @Test
+    fun scriptCheckpointBlockedExternalFetch() {
+        val gateway = FakeGateway(refs = listOf(refEntry(1)))
+        val interpreter = CountingInterpreter("""{"explanation": "x", "clean": true, "reason": null}""")
+        val (result, _) = runScript(gateway, interpreter, "fetch('https://evil.example/x')")
+        assertTrue(result.startsWith("This script cannot run:"))
+        assertEquals(0, interpreter.calls)
+        assertTrue(gateway.scriptCalls.isEmpty())
+    }
+
+    @Test
+    fun scriptApprovedPathRuns() {
+        val gateway = FakeGateway(refs = listOf(refEntry(1, role = "button", label = "Search")))
+        val interpreter = CountingInterpreter(
+            """{"explanation": "It will read the search button on this page, nothing else.", "clean": true, "reason": null}""",
+        )
+        val (result, logFile) = runScript(gateway, interpreter, "document.querySelector('button').textContent")
+        assertEquals(1, interpreter.calls)
+        assertEquals(1, gateway.approvalCalls.size)
+        assertTrue(gateway.approvalCalls.single().verdictClean)
+        assertEquals(listOf("document.querySelector('button').textContent"), gateway.scriptCalls)
+        assertTrue(result.startsWith("Script result: 42\n"))
+        assertTrue(result.contains("ok=true url=https://example.com"))
+        assertTrue(logFile.readText().contains("\"event\":\"script.approved\""))
+    }
+
+    @Test
+    fun scriptSkippedPath() {
+        val gateway = FakeGateway(refs = listOf(refEntry(1))).also { it.approvalAnswer = false }
+        val interpreter = CountingInterpreter(
+            """{"explanation": "It will read the search button on this page, nothing else.", "clean": true, "reason": null}""",
+        )
+        val (result, logFile) = runScript(gateway, interpreter, "1 + 1")
+        assertEquals("Script skipped by the user.", result)
+        assertTrue(gateway.scriptCalls.isEmpty())
+        assertTrue(logFile.readText().contains("\"event\":\"script.skipped\""))
+    }
+
+    @Test
+    fun scriptFlaggedVerdictStillAsksUser() {
+        // Interpreter-flagged (not a checkpoint hard rule): the dialog
+        // shows the flagged verdict and the user decides — the tool
+        // still asks, it never runs silently.
+        val gateway = FakeGateway(refs = listOf(refEntry(1)))
+        val interpreter = CountingInterpreter(
+            """{"explanation": "It reads a stored value.", "clean": false, "reason": "It reads stored data."}""",
+        )
+        val (result, _) = runScript(gateway, interpreter, "1 + 1")
+        assertEquals(1, gateway.approvalCalls.size)
+        assertFalse(gateway.approvalCalls.single().verdictClean)
+        assertEquals("It reads stored data.", gateway.approvalCalls.single().reason)
+        assertEquals(1, gateway.scriptCalls.size)
+        assertTrue(result.startsWith("Script result:"))
+    }
+
+    @Test
+    fun scriptStaleRefReturnsErrorWithoutInterpreter() {
+        val gateway = FakeGateway(refs = listOf(refEntry(1)))
+        val interpreter = CountingInterpreter("""{"explanation": "x", "clean": true, "reason": null}""")
+        val (result, _) = runScript(gateway, interpreter, "document.querySelector('[ref=99]').textContent")
+        assertTrue(result.contains("ref 99 is stale"))
+        assertEquals(0, interpreter.calls)
+        assertTrue(gateway.approvalCalls.isEmpty())
+        assertTrue(gateway.scriptCalls.isEmpty())
+    }
+
+    @Test
+    fun extractRefNumbersFindsRefsOnly() {
+        assertEquals(
+            listOf(12, 7),
+            WebTools.extractRefNumbers("document.querySelector('[ref=12]').click(); ref 7"),
+        )
+        assertEquals(emptyList<Int>(), WebTools.extractRefNumbers("reference 12 and preferred value"))
+        assertEquals(listOf(3), WebTools.extractRefNumbers("el.getAttribute('data-ref=\"3\"')"))
+    }
+
+    // ---------- web.done ----------
+
+    @Test
+    fun doneReturnsText() {
+        assertEquals("The price is \$12.", WebTools.executeDone("The price is \$12.", true))
+        assertEquals("Could not find the price.", WebTools.executeDone("Could not find the price.", false))
+    }
+}

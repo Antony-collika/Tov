@@ -1,0 +1,628 @@
+package com.example.byokchat.tools
+
+import com.example.byokchat.ai.AiEvent
+import com.example.byokchat.ai.AiMessage
+import com.example.byokchat.ai.AiRequest
+import com.example.byokchat.ai.MetadataParams
+import com.example.byokchat.ai.ProviderFactory
+import com.example.byokchat.ai.RequestLog
+import com.example.byokchat.ai.Role
+import com.example.byokchat.chat.DEFAULT_TIMEOUT_MS
+import com.example.byokchat.chat.ResolvedRef
+import com.example.byokchat.chat.ScriptCheckInput
+import com.example.byokchat.chat.interpret
+import com.example.byokchat.data.BrowserVault
+import com.example.byokchat.data.ProviderType
+import com.example.byokchat.data.SettingsRepository
+import com.example.byokchat.util.cap
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import java.net.URI
+
+/**
+ * Web browsing tools (11/12/2026, web-session MVP, brief §2/§4/§5).
+ *
+ * The tools are the model's only way to drive a page: the app scans the
+ * page, assigns refs, the model acts on one ref at a time, and every
+ * action returns a fresh pruned snapshot. Descriptions are written from
+ * the model's perspective only — no harness internals, no tool names in
+ * user-facing text.
+ *
+ * The real WebView session lives in the harness wave (package
+ * com.example.byokchat.browser, BrowserSession — not written yet at the
+ * time this file was made). These tools therefore talk to the session
+ * through [BrowserSessionGateway], the minimal contract below; the
+ * harness wave must implement it (adapting its BrowserSession) — see
+ * the report for the exact wiring AppContainer must do.
+ *
+ * Safety (brief §5): password/OTP/payment field values NEVER reach the
+ * model — locked fields appear in snapshots only as `[locked]` entries
+ * (WebEngine), web.fill refuses them, and the script gate (§4) runs
+ * before any model-written code executes.
+ */
+
+/** One page state, as the harness produces it after each action. */
+data class Snapshot(
+    /** The action behind this snapshot succeeded. */
+    val ok: Boolean,
+    val url: String,
+    val title: String,
+    /** Short readable error when [ok] is false; null otherwise. */
+    val error: String? = null,
+    /** The page changed because of the action (navigation, DOM change). */
+    val changed: Boolean = false,
+    /** Snapshot text from SnapshotBuilder (pruned elements + page text). */
+    val text: String = "",
+    /** Full tabs inventory when tabs changed; null otherwise. */
+    val tabs: List<TabInfo>? = null,
+)
+
+/** One open tab, as the harness reports it. */
+data class TabInfo(val id: String, val url: String, val title: String)
+
+/**
+ * Minimal contract the web tools need from the browser harness session.
+ * Implemented by the harness wave's BrowserSessionGatewayAdapter
+ * (browser package): every action returns a fresh [Snapshot]; refs are
+ * the integers the session assigned in the latest snapshot (see
+ * RefMap). The state reads ([currentUrl], [currentTitle],
+ * [currentRefs]) are plain funs on purpose — the adapter serves them
+ * from the session's cached values, so they may be stale until the
+ * next scan (e.g. the user tapped a link while driving).
+ *
+ * Adapter mapping (harness wave, 11/12/2026):
+ * - BrowserSnapshot(url, title, snapshotText, changed, error, tabs)
+ *   → [Snapshot](ok = error == null, text = snapshotText); its TabInfo
+ *   has an extra isActive flag the tools drop.
+ * - getText(ref) → snapshotText on success, the error string when !ok
+ *   (its error snapshots carry an empty snapshotText).
+ * - newTab(url) → the active tab of the returned snapshot's tabs;
+ *   listTabs() → the returned snapshot's tabs.
+ * - scroll(direction, amount) → amount ?: 600.
+ * - requestScriptApproval(...) matches the session's signature exactly.
+ *
+ * Extra operation beyond the brief's list: [currentRefs] — web.fill's
+ * hard block (§2) and web.script's ref resolution (§4 step 3) both need
+ * to resolve a ref to its element before acting, and only the session
+ * holds the RefMap.
+ */
+interface BrowserSessionGateway {
+    suspend fun navigate(url: String): Snapshot
+    suspend fun readPage(): Snapshot
+    suspend fun find(query: String): Snapshot
+    suspend fun getText(ref: Int?): String
+    suspend fun click(ref: Int): Snapshot
+    suspend fun fill(ref: Int, text: String): Snapshot
+    suspend fun select(ref: Int, values: List<String>): Snapshot
+    suspend fun scroll(direction: String, amount: Int?): Snapshot
+    suspend fun key(keys: String): Snapshot
+    suspend fun wait(seconds: Int): Snapshot
+    suspend fun screenshot(): ByteArray?
+    suspend fun newTab(url: String?): TabInfo
+    suspend fun listTabs(): List<TabInfo>
+    suspend fun switchTab(id: String): Snapshot
+    suspend fun closeTab(id: String): Snapshot
+    suspend fun runScriptApproved(code: String): String
+    fun currentUrl(): String
+    fun currentTitle(): String
+    /** Ref entries of the latest snapshot (ref + element), for ref resolution. Empty before the first snapshot. */
+    fun currentRefs(): List<RefEntry>
+
+    /**
+     * The audit log's current session id (one file per browser task).
+     * Script events are logged under this id so they land in the same
+     * file as the session's own events.
+     */
+    fun auditSessionId(): String
+
+    /**
+     * User approval for a script (brief §4 step 5): the UI wave shows
+     * the dialog — plain-language [explanation] + interpreter verdict
+     * ([verdictClean], [reason]) with Run / Skip; raw [code] stays
+     * behind "See technical details". Returns true only when the user
+     * pressed Run.
+     */
+    suspend fun requestScriptApproval(
+        explanation: String,
+        verdictClean: Boolean,
+        reason: String?,
+        code: String,
+    ): Boolean
+}
+
+/**
+ * The one-shot model call the script interpreter needs (wave-1
+ * [interpret] takes it as a lambda). Build one with
+ * [WebTools.interpreterDeps] — it follows the naming-request seam
+ * (ChatEngine.launchNamingRequest): current model/provider (BYOK),
+ * no tools, maxOutputTokens 1024, 30s timeout.
+ */
+fun interface ScriptInterpreterDeps {
+    suspend fun callModel(systemPrompt: String, userContent: String): String
+}
+
+/** Everything ToolRegistry needs to offer the web.* tools; null = no web tools. */
+class BrowserDeps(
+    val session: BrowserSessionGateway,
+    val interpreter: ScriptInterpreterDeps,
+    val vault: BrowserVault,
+    val audit: BrowserAuditLog,
+)
+
+object WebTools {
+
+    /** Id of the default web agent seeded by SubAgentStore (brief §8). */
+    const val WEB_AGENT_ID = "web-agent"
+
+    /** All web.* UIDs, in the order they are offered (also the web agent's tool list). */
+    val WEB_TOOL_UIDS: List<String> = listOf(
+        "web.navigate", "web.read_page", "web.find", "web.get_text",
+        "web.click", "web.fill", "web.select", "web.scroll", "web.key",
+        "web.wait", "web.screenshot", "web.new_tab", "web.list_tabs",
+        "web.switch_tab", "web.close_tab", "web.script", "web.done",
+    )
+
+    /** Timeout for one web.script run in the page (brief §2: 30s starting default). */
+    const val SCRIPT_TIMEOUT_MS = 30_000L
+
+    /** Task text sent to the interpreter when the real brief is not wired in yet (see taskProvider in [build]). */
+    const val DEFAULT_SCRIPT_TASK = "Complete the browsing task."
+
+    /**
+     * Builds the interpreter's model call from the naming-request seam:
+     * effective naming model (falls back to the current model), AiRequest
+     * with tools=emptyList(), maxOutputTokens=1024, 30s timeout. A
+     * missing model/provider, a blank key, a bad base URL, or a timeout
+     * throws a plain exception — [interpret] turns it into an
+     * unverified verdict (fail-closed), never a silent pass.
+     */
+    fun interpreterDeps(
+        settings: SettingsRepository,
+        requestLog: RequestLog?,
+    ): ScriptInterpreterDeps = ScriptInterpreterDeps { system, user ->
+        val naming = settings.effectiveNamingModel()
+            ?: throw IllegalStateException("No model is selected for the script check.")
+        val cfg = settings.provider(naming.first)
+            ?: throw IllegalStateException("Provider \"${naming.first}\" was not found.")
+        if (cfg.apiKey.isBlank() && cfg.type != ProviderType.CUSTOM) {
+            throw IllegalStateException("API key is blank for provider \"${cfg.name}\".")
+        }
+        if (!cfg.effectiveBaseUrl().startsWith("http")) {
+            throw IllegalStateException("Base URL \"${cfg.effectiveBaseUrl()}\" is not http(s).")
+        }
+        val request = AiRequest(
+            model = naming.second,
+            system = system,
+            messages = listOf(AiMessage(Role.USER, user)),
+            tools = emptyList(),
+            maxOutputTokens = 1024,
+            metadata = MetadataParams(
+                effort = settings.metadata.value.effort,
+                keepThoughtSignature = false,
+                replayReasoning = false,
+            ),
+            logKind = "script-check",
+        )
+        val text = StringBuilder()
+        try {
+            withTimeout(DEFAULT_TIMEOUT_MS) {
+                ProviderFactory.create(cfg, requestLog).stream(request).collect { ev ->
+                    if (ev is AiEvent.Text) text.append(ev.delta)
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            throw IllegalStateException("The script check timed out after 30 seconds.")
+        }
+        text.toString()
+    }
+
+    /**
+     * All web.* tools. [vault] is not used by any tool today — vault
+     * fill happens in the harness only (brief §5: never via model
+     * code), and the login pause/auto-fill flow belongs to the harness
+     * + UI waves; the vault is passed here so the wiring stays in one
+     * place when a tool needs it. [taskProvider] supplies the task/brief
+     * text for the script interpreter; the default is generic until
+     * AppContainer wires the real brief through it (the session keeps
+     * it in its taskBrief flow).
+     *
+     * Site approval lives in the session, not here: [BrowserSession]
+     * suspends on the approval dialog when the agent navigates to an
+     * unapproved host, so there is no tool-level allowlist gate — the
+     * message-only gate could never complete the approval. Script
+     * events are logged under the session's live audit id
+     * ([BrowserSessionGateway.auditSessionId]) so they land in the same
+     * file as the session's own events.
+     */
+    fun build(
+        session: BrowserSessionGateway,
+        interpreter: ScriptInterpreterDeps,
+        vault: BrowserVault,
+        audit: BrowserAuditLog,
+        taskProvider: () -> String = { DEFAULT_SCRIPT_TASK },
+    ): List<Tool> {
+        // Live provider, not a captured id: the session starts a new
+        // audit file per task, so the id must be read at event time.
+        val auditSessionId: () -> String = { session.auditSessionId() }
+        fun webTool(
+            uid: String,
+            risk: Risk,
+            description: String,
+            schema: JsonObject,
+            run: suspend (ToolEnv, JsonObject) -> String,
+        ) = Tool(uid, ToolGroup.WEB, risk, uid, description, schema, needsWorkspace = false, run = run)
+
+        return listOf(
+            webTool(
+                "web.navigate", Risk.READ,
+                "Open a web page by URL. Use a full https:// URL; a URL without a scheme is treated as https://. Returns the page as a list of elements with reference numbers.",
+                schema { str("url", "The page to open, e.g. https://example.com", required = true) },
+            ) { _, a -> executeNavigate(session, a.reqStr("url")) },
+            webTool(
+                "web.read_page", Risk.READ,
+                "Read the current page again and return its elements with reference numbers. Use it after any action to see what changed, or when a reference is stale.",
+                schema {},
+            ) { _, _ -> renderSnapshot(session.readPage()) },
+            webTool(
+                "web.find", Risk.READ,
+                "Find elements on the current page matching a word or phrase, and return them with reference numbers.",
+                schema { str("query", "Word or phrase to look for, e.g. a button label or heading", required = true) },
+            ) { _, a -> renderSnapshot(session.find(a.reqStr("query"))) },
+            webTool(
+                "web.get_text", Risk.READ,
+                "Read the plain text of the whole page, or of one element when a reference is given.",
+                schema { int("ref", "Reference number of the element to read. Leave empty to read the whole page.") },
+            ) { _, a -> executeGetText(session, a.int("ref")) },
+            webTool(
+                "web.click", Risk.READ,
+                "Click an element by its reference number.",
+                schema { int("ref", "Reference number of the element to click", required = true) },
+            ) { _, a -> renderSnapshot(session.click(a.int("ref") ?: throw ToolException("Missing parameter 'ref'."))) },
+            webTool(
+                "web.fill", Risk.WRITE,
+                "Type text into a field by its reference number. Never use it on a password, one-time-code or payment field — those are locked.",
+                schema {
+                    int("ref", "Reference number of the field to fill", required = true)
+                    str("text", "Text to type into the field", required = true)
+                },
+            ) { _, a ->
+                executeFill(
+                    session,
+                    a.int("ref") ?: throw ToolException("Missing parameter 'ref'."),
+                    a.reqStr("text"),
+                )
+            },
+            webTool(
+                "web.select", Risk.READ,
+                "Choose one or more options in a dropdown by its reference number.",
+                schema {
+                    int("ref", "Reference number of the dropdown", required = true)
+                    strArray("values", "Option values to choose", required = true)
+                },
+            ) { _, a ->
+                renderSnapshot(
+                    session.select(
+                        a.int("ref") ?: throw ToolException("Missing parameter 'ref'."),
+                        a.strList("values") ?: throw ToolException("Missing parameter 'values'."),
+                    ),
+                )
+            },
+            webTool(
+                "web.scroll", Risk.READ,
+                "Scroll the page up, down, left or right.",
+                schema {
+                    str("direction", "Which way to scroll", required = true, enum = listOf("up", "down", "left", "right"))
+                    int("amount", "How far to scroll, in pixels. Leave empty for one screen.")
+                },
+            ) { _, a -> renderSnapshot(session.scroll(a.reqStr("direction"), a.int("amount"))) },
+            webTool(
+                "web.key", Risk.READ,
+                "Press keys, for example Enter or Tab.",
+                schema { str("keys", "Keys to press, e.g. Enter, Tab, Escape", required = true) },
+            ) { _, a -> renderSnapshot(session.key(a.reqStr("keys"))) },
+            webTool(
+                "web.wait", Risk.READ,
+                "Wait a number of seconds for the page to load or change.",
+                schema { int("seconds", "Seconds to wait", required = true) },
+            ) { _, a -> renderSnapshot(session.wait(a.int("seconds") ?: throw ToolException("Missing parameter 'seconds'."))) },
+            webTool(
+                "web.screenshot", Risk.READ,
+                "Take a screenshot of the current page.",
+                schema {},
+            ) { _, _ ->
+                val bytes = session.screenshot()
+                if (bytes == null) "Could not take a screenshot." else "Screenshot captured."
+            },
+            webTool(
+                "web.new_tab", Risk.READ,
+                "Open a new tab, optionally with a URL.",
+                schema { str("url", "Page to open in the new tab. Leave empty for a blank tab.") },
+            ) { _, a ->
+                session.newTab(a.str("url")?.trim()?.takeIf { it.isNotEmpty() })
+                renderSnapshot(session.readPage(), session.listTabs())
+            },
+            webTool(
+                "web.list_tabs", Risk.READ,
+                "List all open tabs.",
+                schema {},
+            ) { _, _ -> renderTabs(session.listTabs()) },
+            webTool(
+                "web.switch_tab", Risk.READ,
+                "Switch to another open tab by its id.",
+                schema { str("tab_id", "Id of the tab to switch to (from web.list_tabs)", required = true) },
+            ) { _, a ->
+                session.switchTab(a.reqStr("tab_id"))
+                renderSnapshot(session.readPage(), session.listTabs())
+            },
+            webTool(
+                "web.close_tab", Risk.DELETE,
+                "Close a tab by its id.",
+                schema { str("tab_id", "Id of the tab to close (from web.list_tabs)", required = true) },
+            ) { _, a ->
+                session.closeTab(a.reqStr("tab_id"))
+                renderSnapshot(session.readPage(), session.listTabs())
+            },
+            webTool(
+                "web.script", Risk.WRITE,
+                "Run a short JavaScript snippet on the current page. The script is checked first and the user is asked before it runs, so prefer the page tools when they can do the job.",
+                schema { str("code", "JavaScript code to run on the current page", required = true) },
+            ) { _, a ->
+                executeScript(session, interpreter, audit, auditSessionId, taskProvider(), a.reqStr("code"))
+            }.let { tool ->
+                // The ASK dialog must not dump raw code at the user: the
+                // code stays behind "See technical details" in the script
+                // approval dialog (brief §4).
+                Tool(
+                    tool.uid, tool.group, tool.risk, tool.defaultName, tool.defaultDescription,
+                    tool.schema, needsWorkspace = false,
+                    previewFn = { _, _ -> "Run a script on the current page. It is checked first, then you decide whether it runs." },
+                    run = tool.run,
+                )
+            },
+            webTool(
+                "web.done", Risk.READ,
+                "Finish the task and report the result. Give the result text and whether the task succeeded.",
+                schema {
+                    str("text", "The result to report", required = true)
+                    bool("success", "Whether the task succeeded", required = true)
+                },
+            ) { _, a -> executeDone(a.reqStr("text"), a.bool("success") ?: true) },
+        )
+    }
+
+    // ---------- Result shapes ----------
+
+    /** Brief §3: "{ok, url, title, error?, changed}" + snapshot text (+ tabs inventory when tabs changed). */
+    internal fun renderSnapshot(snapshot: Snapshot, tabs: List<TabInfo>? = null): String {
+        val effectiveTabs = tabs ?: snapshot.tabs
+        return buildString {
+            append("ok=${snapshot.ok}")
+            append(" url=${snapshot.url}")
+            append(" title=\"${snapshot.title}\"")
+            if (snapshot.error != null) append(" error=\"${snapshot.error}\"")
+            append(" changed=${snapshot.changed}")
+            append("\n")
+            append(snapshot.text)
+            if (effectiveTabs != null) {
+                append("\n")
+                append(renderTabs(effectiveTabs))
+            }
+        }
+    }
+
+    internal fun renderTabs(tabs: List<TabInfo>): String {
+        if (tabs.isEmpty()) return "No tabs are open."
+        return buildString {
+            append("Tabs (${tabs.size}):")
+            for (t in tabs) append("\n- ${t.title} (${t.url}) [tab_id=${t.id}]")
+        }
+    }
+
+    /** Brief §2: stale ref → readable error, never a crash. */
+    internal fun staleRefMessage(ref: Int): String =
+        "ref $ref is stale or not found on the current page. Re-read the page to get fresh references."
+
+    internal fun lockedLabel(kind: String): String = when (kind) {
+        "otp" -> "One-time code"
+        "payment" -> "Payment"
+        else -> "Password"
+    }
+
+    internal fun lockedDescription(kind: String): String = when (kind) {
+        "otp" -> "Locked one-time-code field"
+        "payment" -> "Locked payment field"
+        else -> "Locked password field"
+    }
+
+    internal fun describeElement(el: DistilledElement): String =
+        el.label.takeIf { it.isNotEmpty() } ?: el.role
+
+    // ---------- web.navigate ----------
+
+    /**
+     * https only (scheme-less → https://); other schemes refused with a
+     * readable error. Site approval is NOT checked here — the session
+     * suspends on the approval dialog for an unapproved host (brief
+     * §5.5: approve once / approve for this task / never), which a
+     * tool-level message gate could never complete.
+     */
+    internal suspend fun executeNavigate(
+        session: BrowserSessionGateway,
+        rawUrl: String?,
+    ): String {
+        val url = normalizeNavigateUrl(rawUrl)
+            ?: return "Give a valid https:// URL to open."
+        try {
+            URI(url).host?.lowercase()
+        } catch (e: Exception) {
+            null
+        } ?: return "Could not read a host from '$url'."
+        return renderSnapshot(session.navigate(url))
+    }
+
+    /**
+     * Scheme-less → https://; http:// and every other scheme refused
+     * (null). A bare "scheme:" with no "//" (javascript:, mailto:,
+     * data:) is refused too; host:port ("example.com:8080") is NOT a
+     * scheme — the part before ":" contains a dot. "localhost:8080"
+     * looks like a scheme and is refused; the model can retry with an
+     * explicit https:// URL.
+     */
+    internal fun normalizeNavigateUrl(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("//")) return "https:$trimmed"
+        val schemeWithSlashes = Regex("""^([A-Za-z][A-Za-z0-9+.-]*)://""").find(trimmed)
+        if (schemeWithSlashes != null) {
+            if (!schemeWithSlashes.groupValues[1].equals("https", ignoreCase = true)) return null
+            return trimmed
+        }
+        val bareScheme = Regex("""^([A-Za-z][A-Za-z0-9+.-]*):""").find(trimmed)
+        if (bareScheme != null && '.' !in bareScheme.groupValues[1]) return null
+        if (trimmed.contains("://")) return null
+        return "https://$trimmed"
+    }
+
+    // ---------- web.get_text / web.fill ----------
+
+    internal suspend fun executeGetText(session: BrowserSessionGateway, ref: Int?): String {
+        if (ref != null) {
+            session.currentRefs().firstOrNull { it.ref == ref } ?: return staleRefMessage(ref)
+        }
+        return session.getText(ref).cap()
+    }
+
+    /**
+     * HARD BLOCK (brief §2): resolve the ref first; a locked
+     * (password/OTP/payment) field is never filled — readable error,
+     * nothing happens. The harness's fill must enforce the same block
+     * (defense in depth); this check keeps the model from even trying.
+     */
+    internal suspend fun executeFill(
+        session: BrowserSessionGateway,
+        ref: Int,
+        text: String,
+    ): String {
+        val entry = session.currentRefs().firstOrNull { it.ref == ref }
+            ?: return staleRefMessage(ref)
+        if (entry.element.isLocked) {
+            return "That field is locked (${lockedLabel(entry.element.sensitiveKind ?: "password")}). " +
+                "Password, one-time-code and payment fields cannot be filled."
+        }
+        return renderSnapshot(session.fill(ref, text))
+    }
+
+    // ---------- web.done ----------
+
+    /**
+     * No "done" precedent exists in the engine — the runner treats a
+     * tool result as the turn's text and the model stops calling tools
+     * after this one. web.done simply returns its text.
+     */
+    internal fun executeDone(text: String, success: Boolean): String = text
+
+    // ---------- web.script: the §4 gate, in order ----------
+
+    /** Ref numbers a script mentions: [ref=12], ref="12", data-ref="12", ref 12, ref#12. */
+    internal fun extractRefNumbers(code: String): List<Int> =
+        Regex("""ref\s*(?:=\s*["']?|#?\s*)(\d+)""").findAll(code)
+            .mapNotNull { it.groupValues[1].toIntOrNull() }
+            .distinct().toList()
+
+    /**
+     * Gate pipeline (brief §4), in order:
+     * (a) ScriptCheckpoint static check → Blocked = readable error, no
+     *     dialog, audit-logged;
+     * (b) resolve touched refs from the SAME snapshot the code was
+     *     written against; a stale ref → readable error, no interpreter
+     *     call;
+     * (c) mid-level interpreter input via InterpreterContextBuilder;
+     * (d) interpret() with the current model/provider;
+     * (e) user approval through the session's channel — the dialog shows
+     *     the plain-language verdict; a verdict that is not clean AND a
+     *     checkpoint hard-rule violation has no Run path (unreachable
+     *     here: (a) already returned — kept as a defensive check);
+     * (f) on Run, execute with a 30s timeout and return the result +
+     *     a fresh snapshot; on Skip, "Script skipped by the user."
+     * Every attempt (blocked/approved/skipped) goes to the audit log.
+     * The raw code is never written to the log — it may contain data
+     * the model read off the page.
+     */
+    internal suspend fun executeScript(
+        session: BrowserSessionGateway,
+        interpreter: ScriptInterpreterDeps,
+        audit: BrowserAuditLog,
+        auditSessionId: () -> String,
+        task: String,
+        code: String,
+    ): String {
+        val url = session.currentUrl()
+        val origin = ScriptCheckpoint.normalizeOrigin(url)
+        // (a) Deterministic checkpoint on the full code.
+        val checkpointBlocked = when (val check = ScriptCheckpoint.check(code, origin)) {
+            is CheckpointResult.Blocked -> {
+                audit.log(auditSessionId(), "script.blocked", mapOf("url" to url, "reason" to check.reason))
+                return "This script cannot run: ${check.reason}"
+            }
+            CheckpointResult.Allowed -> false
+        }
+        // (b) Resolve touched refs; flag stale ones before spending a model call.
+        val refs = session.currentRefs()
+        val byRef = refs.associateBy { it.ref }
+        val touchedNumbers = extractRefNumbers(code)
+        val stale = touchedNumbers.firstOrNull { it !in byRef }
+        if (stale != null) return staleRefMessage(stale)
+        // (c) Mid-level context: code + touched refs + locked refs on the page + task + URL/title.
+        val context = InterpreterContextBuilder.build(
+            code = code,
+            touchedRefs = touchedNumbers.mapNotNull { byRef[it] }.map { (ref, el) ->
+                TouchedRef(ref, el.role, el.label, describeElement(el))
+            },
+            lockedRefs = refs.filter { it.element.isLocked }.map { (ref, el) ->
+                LockedRef(ref, el.sensitiveKind ?: "password")
+            },
+            task = task,
+            pageUrl = url,
+            pageTitle = session.currentTitle(),
+        )
+        val input = ScriptCheckInput(
+            code = context.code,
+            touchedRefs = context.touchedRefs.map { ResolvedRef(it.ref, it.role, it.label, it.description) },
+            lockedRefs = context.lockedRefs.map {
+                ResolvedRef(it.ref, "textbox", lockedLabel(it.kind), lockedDescription(it.kind), locked = true)
+            },
+            task = context.task,
+            pageUrl = context.pageUrl,
+            pageTitle = context.pageTitle,
+        )
+        // (d) Interpreter (fail-closed: an unverifiable script is not clean).
+        val verdict = interpret(input, interpreter::callModel)
+        // (e) Approval. No Run path when the verdict is not clean AND the
+        // checkpoint flagged a hard-rule violation — unreachable here
+        // ((a) already returned), kept so a future reorder cannot skip it.
+        if (!verdict.clean && checkpointBlocked) {
+            audit.log(auditSessionId(), "script.blocked", mapOf("url" to url, "reason" to (verdict.reason ?: "")))
+            return "This script cannot run: ${verdict.reason ?: "It was not verified as safe."}"
+        }
+        val approved = session.requestScriptApproval(verdict.explanation, verdict.clean, verdict.reason, code)
+        if (!approved) {
+            audit.log(
+                auditSessionId(), "script.skipped",
+                mapOf("url" to url, "clean" to verdict.clean.toString(), "reason" to (verdict.reason ?: "")),
+            )
+            return "Script skipped by the user."
+        }
+        audit.log(
+            auditSessionId(), "script.approved",
+            mapOf("url" to url, "clean" to verdict.clean.toString(), "reason" to (verdict.reason ?: "")),
+        )
+        // (f) Run only on approval, with a 30s timeout; return result + fresh snapshot.
+        val result = try {
+            withTimeout(SCRIPT_TIMEOUT_MS) { session.runScriptApproved(code) }
+        } catch (e: TimeoutCancellationException) {
+            return "The script timed out after ${SCRIPT_TIMEOUT_MS / 1000} seconds."
+        }
+        return "Script result: ${result.cap()}\n" + renderSnapshot(session.readPage())
+    }
+}
