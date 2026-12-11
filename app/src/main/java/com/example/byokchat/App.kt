@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.byokchat.browser.BrowserSession
+import com.example.byokchat.browser.BrowserSessionGatewayAdapter
 import com.example.byokchat.chat.AppVisibility
 import com.example.byokchat.ai.RequestLog
 import com.example.byokchat.chat.ChatEngine
@@ -18,11 +20,15 @@ import com.example.byokchat.chat.ChatOps
 import com.example.byokchat.media.MediaPlayback
 import com.example.byokchat.media.RecentlyPlayedStore
 import com.example.byokchat.data.AppDatabase
+import com.example.byokchat.data.BrowserVault
 import com.example.byokchat.data.ConversationRepository
 import com.example.byokchat.data.RoomRecentlyPlayedStorage
 import com.example.byokchat.data.RequestLayoutStore
 import com.example.byokchat.data.SettingsRepository
 import com.example.byokchat.tools.AskUserBroker
+import com.example.byokchat.tools.BrowserAuditLog
+import com.example.byokchat.tools.BrowserDeps
+import com.example.byokchat.tools.WebTools
 import com.example.byokchat.tools.ConfirmationBroker
 import com.example.byokchat.tools.PermissionBroker
 import com.example.byokchat.tools.ToolEnv
@@ -121,7 +127,19 @@ class AppContainer(val context: Context) {
     val agentStore = SubAgentStore(java.io.File(context.filesDir, SubAgentStore.FILE_NAME))
     /** Diagnostic log (16/11/2026): the delegate handoff steps, shown on the Diagnostics screen. Declared before the registry because the delegate tool logs through it. */
     val diagnosticsLog = DiagnosticsLog(java.io.File(context.filesDir, "diagnostics-log"))
-    val registry = ToolRegistry(env, toolPrefs, confirmations, { agentStore.team.value.agents }, diagnosticsLog, agentStore = { agentStore }, askUserBroker = askUser)
+    /** Web-session vault (brief §5 layer 1): encrypted logins, exact-host match only. */
+    val browserVault = BrowserVault.create(context)
+    /** Web-session audit log (brief §5 layer 8): append-only per-session file. */
+    val browserAuditLog = BrowserAuditLog.create(context)
+    /**
+     * Web browsing session (web-session MVP, 11/12/2026): single owner of the WebView + tab/ownership state.
+     * Declared before the registry because ToolRegistry builds the web.* tools at construction from
+     * `browserDeps` (see below) — the session must already exist then.
+     */
+    val browserSession = BrowserSession(context, settings, browserVault, browserAuditLog)
+    /** Nhật ký request/response (Đợt B): ghi ra file trong bộ nhớ riêng của app. Moved above the registry (11/12/2026): the script interpreter deps need it at registry construction time. */
+    val requestLog = RequestLog(java.io.File(context.filesDir, "request-log"), enabled = { settings.requestLogEnabled.value })
+    val registry = ToolRegistry(env, toolPrefs, confirmations, { agentStore.team.value.agents }, diagnosticsLog, agentStore = { agentStore }, askUserBroker = askUser, browserDeps = BrowserDeps(BrowserSessionGatewayAdapter(browserSession), WebTools.interpreterDeps(settings, requestLog), browserVault, browserAuditLog))
     /** Phát nhạc (kế hoạch media player): một controller duy nhất cho tool, service và UI. */
     val media = MediaPlayback(context)
     /** Những bài AI đã phát trong từng cuộc trò chuyện ("Recently played", menu ⋮): lưu vào DB (bảng recently_played) nên không mất khi app bị kill; store giữ một bản sao trong bộ nhớ để UI đọc ngay. */
@@ -129,8 +147,6 @@ class AppContainer(val context: Context) {
     val notifier = ChatNotifier(context)
     /** Bố cục Request panel (Đợt C): danh sách thẻ toàn cục, lưu SharedPreferences. */
     val layoutStore = RequestLayoutStore(context, settings)
-    /** Nhật ký request/response (Đợt B): ghi ra file trong bộ nhớ riêng của app. */
-    val requestLog = RequestLog(java.io.File(context.filesDir, "request-log"), enabled = { settings.requestLogEnabled.value })
     /** Đồng bộ hai chiều history.md (Đợt E): hash + parse khi mở chat + ghi ra ngay khi sửa trong app. */
     val historySync = HistorySync(context, db, fs)
     /** Sub-agent runner (Phase 2): runs a sub synchronously inside Main's turn; the delegate tool calls it through the registry. Declared after historySync because it takes historySync as a constructor argument (Phase 4 fix, 18/11/2026). */

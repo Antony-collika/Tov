@@ -1,0 +1,501 @@
+package com.example.byokchat.browser
+
+import com.example.byokchat.data.BrowserVault
+import com.example.byokchat.data.BrowserVaultStore
+import com.example.byokchat.tools.BrowserAuditLog
+import com.example.byokchat.tools.DistilledElement
+import com.example.byokchat.tools.DistilledPage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.file.Files
+
+/**
+ * BrowserSession harness tests (11/12/2026, web-session MVP, brief §6/§7/§9):
+ * pure session logic with a fake driver — no WebView, no Android Main
+ * dispatcher (the session never touches Dispatchers.Main itself; only
+ * the real WebViewDriver does). The real WebView is NOT unit-tested.
+ *
+ * The fake page starts as one button + one text node; tests reshape it
+ * per case. A click "does something" once: the first click on the
+ * button adds a "Done" text node, so a repeated identical click can be
+ * told apart from a click that changed the page.
+ */
+
+private class FakeVaultStore : BrowserVaultStore {
+    private val map = mutableMapOf<String, String>()
+    override fun getString(key: String): String? = map[key]
+    override fun putString(key: String, value: String) {
+        map[key] = value
+    }
+
+    override fun remove(key: String) {
+        map.remove(key)
+    }
+
+    override fun keys(): Set<String> = map.keys.toSet()
+}
+
+private class FakeHostPolicy : BrowserHostPolicy {
+    val approved = mutableSetOf<String>()
+    override fun isApproved(host: String): Boolean = host in approved
+    override fun setApproved(host: String, approved: Boolean) {
+        if (approved) this.approved.add(host) else this.approved.remove(host)
+    }
+
+    override fun approvedHosts(): Set<String> = approved.toSet()
+}
+
+private class FakeDriver : BrowserDriver {
+    var pageElements: List<DistilledElement> = listOf(
+        DistilledElement(selector = "button:nth-of-type(1)", role = "button", label = "Search", type = "button"),
+        DistilledElement(selector = "h1:nth-of-type(1)", role = "heading", label = "Welcome", type = "h1"),
+    )
+    var pageUrl = "https://example.com"
+    var pageTitle = "Example"
+    var pageText = "Welcome to the example page."
+    var loadOk = true
+    var loadError: String? = null
+    var evaluateResult = "null"
+    var screenshotBytes: ByteArray? = byteArrayOf(1, 2, 3)
+
+    val loads = mutableListOf<String>()
+    val fills = mutableListOf<Pair<String, String>>()
+    val clicks = mutableListOf<String>()
+    var destroyed = false
+    private var doneAdded = false
+
+    override suspend fun loadUrl(url: String): LoadResult {
+        loads += url
+        if (!loadOk) return LoadResult(url, "", false, loadError ?: "Could not load the page.")
+        pageUrl = url
+        return LoadResult(url, pageTitle, true, null)
+    }
+
+    override suspend fun loadBlank() {
+        pageUrl = "about:blank"
+    }
+
+    override suspend fun currentUrl(): String = pageUrl
+    override suspend fun currentTitle(): String = pageTitle
+    override suspend fun evaluateJs(script: String): String = evaluateResult
+    override suspend fun scanPage(): DistilledPage = DistilledPage(pageElements)
+    override suspend fun getPageText(): String = pageText
+
+    override suspend fun getElementText(selector: String): String =
+        pageElements.firstOrNull { it.selector == selector }?.label ?: ""
+
+    override suspend fun clickElement(selector: String) {
+        if (pageElements.none { it.selector == selector }) {
+            throw IllegalStateException("Element not found on the page.")
+        }
+        clicks += selector
+        if (!doneAdded) {
+            doneAdded = true
+            pageElements = pageElements + DistilledElement(
+                selector = "p:nth-of-type(1)", role = "text", label = "Done", type = "text",
+            )
+        }
+    }
+
+    override suspend fun fillField(selector: String, value: String) {
+        if (pageElements.none { it.selector == selector }) {
+            throw IllegalStateException("Could not fill the field on the page.")
+        }
+        fills += selector to value
+    }
+
+    override suspend fun selectOptions(selector: String, values: List<String>) = Unit
+    override suspend fun scroll(direction: String, amount: Int) = Unit
+    override suspend fun pressKeys(keys: String) = Unit
+    override suspend fun goBack(): Boolean = false
+    override suspend fun goForward(): Boolean = false
+    override suspend fun canGoBack(): Boolean = false
+    override suspend fun canGoForward(): Boolean = false
+    override suspend fun screenshot(): ByteArray? = screenshotBytes
+    override suspend fun destroy() {
+        destroyed = true
+    }
+}
+
+private fun passwordEl() = DistilledElement(
+    selector = "input#pw", role = "textbox", label = "Password", type = "password",
+    isPassword = true, isLocked = true, sensitiveKind = "password",
+)
+
+private fun usernameEl() = DistilledElement(
+    selector = "input#user", role = "textbox", label = "Email", type = "text",
+)
+
+class BrowserSessionTest {
+
+    private val fakeDriver = FakeDriver()
+    private val fakePolicy = FakeHostPolicy()
+    private val vault = BrowserVault(FakeVaultStore())
+
+    private fun newSession(approvalTimeoutMs: Long = 10_000L): BrowserSession {
+        val dir = Files.createTempDirectory("browser-session-test").toFile()
+        return BrowserSession(
+            vault = vault,
+            auditLog = BrowserAuditLog(dir),
+            hostPolicy = fakePolicy,
+            driverFactory = { fakeDriver },
+            scope = CoroutineScope(Dispatchers.Default),
+            autoTickTimer = false,
+            approvalTimeoutMs = approvalTimeoutMs,
+        )
+    }
+
+    private fun approveExample(session: BrowserSession) {
+        fakePolicy.approved += "example.com"
+    }
+
+    // ---------- State machine: AgentDriving → UserDriving → CheckingChanges → AgentDriving ----------
+
+    @Test
+    fun `takeover freezes mid-run and handback resumes from the recorded step`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.startTask("find the price")
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+        session.navigate("https://example.com")
+        assertEquals(1, session.stepIndex.value)
+
+        session.takeOver()
+        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        assertEquals(TAKEOVER_SECONDS, session.takeoverSecondsRemaining.value)
+
+        // Acting while the user drives is refused, not executed.
+        val refused = session.click(1)
+        assertFalse(refused.ok)
+        assertTrue(refused.error!!.contains("user is driving"))
+        assertTrue(fakeDriver.clicks.isEmpty())
+
+        val handback = session.handBack()
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+        assertTrue(handback.samePage)
+        assertEquals(1, handback.resumedStepIndex)
+        assertTrue(handback.summary.contains("Same page"))
+    }
+
+    @Test
+    fun `stop terminates and later actions refuse`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.startTask("browse")
+        session.navigate("https://example.com")
+        session.stop()
+        assertEquals(BrowserOwnership.Stopped, session.ownership.value)
+        assertNull(session.taskBrief.value)
+
+        val refused = session.navigate("https://example.com")
+        assertFalse(refused.ok)
+        assertTrue(refused.error!!.contains("stopped"))
+        assertFalse(session.readPage().ok)
+    }
+
+    @Test
+    fun `startTask then endTask returns to idle with tabs kept`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.startTask("browse")
+        session.navigate("https://example.com")
+        session.endTask()
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
+        assertNull(session.taskBrief.value)
+        assertEquals(1, session.tabs.value.size)
+        assertEquals("https://example.com", session.tabs.value.first().url)
+    }
+
+    // ---------- Takeover timer ----------
+
+    @Test
+    fun `takeover timer expiry pauses without auto-resume`() = runBlocking {
+        val session = newSession()
+        session.takeOver()
+        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        repeat(TAKEOVER_SECONDS) { session.tickTimerOnce() }
+        assertEquals(0, session.takeoverSecondsRemaining.value)
+        assertTrue(session.takeoverExpired.value)
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
+        // No auto-resume: the agent is still paused after expiry.
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
+    }
+
+    @Test
+    fun `handback after timeout resumes explicitly`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.startTask("browse")
+        session.navigate("https://example.com")
+        session.takeOver()
+        repeat(TAKEOVER_SECONDS) { session.tickTimerOnce() }
+        assertTrue(session.takeoverExpired.value)
+        val handback = session.handBack()
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+        assertTrue(handback.samePage)
+    }
+
+    // ---------- Same (action, ref), no change ----------
+
+    @Test
+    fun `repeating the same click with no page change reports changed false and counts`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        // First click changes the page (fake adds "Done").
+        val first = session.click(1)
+        assertTrue(first.ok)
+        assertTrue(first.changed)
+        assertEquals(0, session.noChangeRepeatCount.value)
+        // Second identical click: same ref, identical snapshot.
+        val second = session.click(1)
+        assertTrue(second.ok)
+        assertFalse(second.changed)
+        assertEquals(1, session.noChangeRepeatCount.value)
+        // A different action resets the counter.
+        val third = session.scroll("down")
+        assertTrue(third.ok)
+        assertEquals(0, session.noChangeRepeatCount.value)
+    }
+
+    // ---------- Navigation / refs / locked fields ----------
+
+    @Test
+    fun `scheme-less url becomes https and other schemes are refused`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        val ok = session.navigate("example.com")
+        assertTrue(ok.ok)
+        assertEquals("https://example.com", fakeDriver.loads.last())
+        val refused = session.navigate("ftp://example.com/file")
+        assertFalse(refused.ok)
+        assertTrue(refused.error!!.contains("https"))
+    }
+
+    @Test
+    fun `page load failure is a readable error snapshot not a crash`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        fakeDriver.loadOk = false
+        fakeDriver.loadError = "Could not load the page: net::ERR_NAME_NOT_RESOLVED"
+        val snap = session.navigate("https://example.com")
+        assertFalse(snap.ok)
+        assertTrue(snap.error!!.contains("ERR_NAME_NOT_RESOLVED"))
+    }
+
+    @Test
+    fun `stale ref is a readable error`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        val snap = session.click(99)
+        assertFalse(snap.ok)
+        assertTrue(snap.error!!.contains("stale"))
+    }
+
+    @Test
+    fun `filling a locked password field is blocked and never touches the driver`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        fakeDriver.pageElements = listOf(usernameEl(), passwordEl())
+        // No task running, so no login gate: the fill block is what is tested.
+        session.navigate("https://example.com")
+        assertNotNull(session.loginNeeded.value)
+        val snap = session.fill(2, "hunter2")
+        assertFalse(snap.ok)
+        assertTrue(snap.error!!.contains("locked"))
+        assertTrue(fakeDriver.fills.isEmpty())
+    }
+
+    // ---------- Login pause: suspend / resume ----------
+
+    @Test
+    fun `login field pauses the loop until the user resolves it`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        fakeDriver.pageElements = listOf(
+            usernameEl(),
+            passwordEl(),
+            DistilledElement(selector = "button:nth-of-type(1)", role = "button", label = "Sign in", type = "button"),
+        )
+        session.startTask("sign in and read the inbox")
+        val snap = session.navigate("https://example.com/login")
+        assertTrue(snap.ok)
+        val event = session.loginNeeded.value
+        assertNotNull(event)
+        assertEquals("example.com", event?.host)
+        assertFalse(event!!.hasVaultLogin)
+        assertNull(event.maskedUsername)
+
+        // The next acting call suspends while the login is unresolved...
+        val job = launch { session.click(3) }
+        delay(200)
+        assertFalse("click must suspend while login is unresolved", job.isCompleted)
+        // ...and resumes once the user says they typed it manually.
+        session.resolveLogin(LoginResolution.Manual)
+        withTimeoutOrNull(2000) { job.join() }
+        assertTrue("click must resume after login resolution", job.isCompleted)
+        assertEquals(listOf("button:nth-of-type(1)"), fakeDriver.clicks)
+    }
+
+    @Test
+    fun `vault auto-fills on a previously approved host and never pauses`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        vault.saveLogin("example.com", "alice@example.com", "s3cr3t!")
+        fakeDriver.pageElements = listOf(usernameEl(), passwordEl())
+        session.startTask("sign in")
+        val snap = session.navigate("https://example.com/login")
+        assertTrue(snap.ok)
+        assertNull("auto-fill must not raise a login pause", session.loginNeeded.value)
+        assertEquals(
+            listOf("input#user" to "alice@example.com", "input#pw" to "s3cr3t!"),
+            fakeDriver.fills,
+        )
+        // A following action runs straight through — no gate was created.
+        val clicked = session.click(1)
+        assertTrue(clicked.ok)
+    }
+
+    @Test
+    fun `no vault login on an approved host still pauses for the user`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        fakeDriver.pageElements = listOf(usernameEl(), passwordEl())
+        session.startTask("sign in")
+        session.navigate("https://example.com/login")
+        assertNotNull(session.loginNeeded.value)
+        assertFalse(session.loginNeeded.value!!.hasVaultLogin)
+    }
+
+    // ---------- Approvals ----------
+
+    @Test
+    fun `site approval once lets this task through and is remembered for the task`() = runBlocking {
+        val session = newSession()
+        session.startTask("browse a new site")
+        val job = launch { session.navigate("https://newsite.example") }
+        delay(200)
+        val pending = session.pendingSiteApproval.value
+        assertNotNull(pending)
+        assertEquals("newsite.example", pending?.host)
+        session.resolveSiteApproval(SiteApproval.ApprovedOnce)
+        withTimeoutOrNull(2000) { job.join() }
+        assertTrue(job.isCompleted)
+        assertTrue(fakeDriver.loads.contains("https://newsite.example"))
+        // Second navigation to the same host asks nothing.
+        val again = session.navigate("https://newsite.example/page")
+        assertTrue(again.ok)
+        assertNull(session.pendingSiteApproval.value)
+    }
+
+    @Test
+    fun `site approval denied navigates nowhere`() = runBlocking {
+        val session = newSession()
+        session.startTask("browse")
+        val job = launch { session.navigate("https://newsite.example") }
+        delay(200)
+        assertNotNull(session.pendingSiteApproval.value)
+        session.resolveSiteApproval(SiteApproval.Denied)
+        withTimeoutOrNull(2000) { job.join() }
+        assertTrue(job.isCompleted)
+        assertFalse(fakeDriver.loads.contains("https://newsite.example"))
+    }
+
+    @Test
+    fun `script approval times out as not approved`() = runBlocking {
+        val session = newSession(approvalTimeoutMs = 200L)
+        val approved = session.requestScriptApproval(
+            explanation = "It will read the quote table.",
+            verdictClean = true,
+            reason = null,
+            code = "document.title",
+        )
+        assertFalse(approved)
+        assertNull(session.pendingScriptApproval.value)
+    }
+
+    @Test
+    fun `script approval resolves through the ui answer`() = runBlocking {
+        val session = newSession()
+        var result: Boolean? = null
+        val job = launch {
+            result = session.requestScriptApproval("It will read the quote table.", true, null, "document.title")
+        }
+        delay(200)
+        assertNotNull(session.pendingScriptApproval.value)
+        session.resolveScriptApproval(true)
+        withTimeoutOrNull(2000) { job.join() }
+        assertTrue(job.isCompleted)
+        assertEquals(true, result)
+    }
+
+    @Test
+    fun `script with a password read is blocked before any approval`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        val result = session.runScriptApproved("document.querySelector('input[type=password]').value")
+        assertTrue(result.startsWith("Blocked:"))
+    }
+
+    // ---------- Tabs ----------
+
+    @Test
+    fun `new tab switch and close keep one tab alive`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        val created = session.newTab("https://example.com")
+        assertTrue(created.ok)
+        assertEquals(2, session.tabs.value.size)
+        val secondId = session.tabs.value.first { it.isActive }.id
+        val switched = session.switchTab(session.tabs.value.first { !it.isActive }.id)
+        assertTrue(switched.ok)
+        val closed = session.closeTab(secondId)
+        assertTrue(closed.ok)
+        assertEquals(1, session.tabs.value.size)
+        val unknown = session.switchTab("nope")
+        assertFalse(unknown.ok)
+    }
+
+    @Test
+    fun `screenshot returns driver bytes`() = runBlocking {
+        val session = newSession()
+        val bytes = session.screenshot()
+        assertNotNull(bytes)
+        assertEquals(3, bytes!!.size)
+    }
+
+    // ---------- Pure helpers ----------
+
+    @Test
+    fun `maskUsername shows first letter and domain only`() {
+        assertEquals("a***@gmail.com", maskUsername("alice@gmail.com"))
+        assertEquals("b***", maskUsername("bob"))
+        assertEquals("***", maskUsername(""))
+    }
+
+    @Test
+    fun `jsString escapes quotes and newlines`() {
+        assertEquals("\"a\\\"b\\nc\"", jsString("a\"b\nc"))
+        assertEquals("\"plain\"", jsString("plain"))
+    }
+
+    @Test
+    fun `unquoteJsResult decodes a quoted string and passes other results through`() {
+        assertEquals("hello", unquoteJsResult("\"hello\""))
+        assertEquals("42", unquoteJsResult("42"))
+        assertEquals("null", unquoteJsResult(null))
+        assertEquals("null", unquoteJsResult(""))
+    }
+}

@@ -1,0 +1,112 @@
+package com.example.byokchat.browser
+
+import com.example.byokchat.tools.BrowserSessionGateway
+import com.example.byokchat.tools.RefEntry
+import com.example.byokchat.tools.Snapshot
+import com.example.byokchat.tools.TabInfo as ToolsTabInfo
+
+/**
+ * Adapts [BrowserSession] to the tools wave's [BrowserSessionGateway]
+ * (web-session MVP, 11/12/2026). The session's own API stays as the
+ * harness wave specified it ([BrowserSnapshot] with `isActive` tabs,
+ * suspend `currentUrl()`/`currentTitle()`, `getText` returning a
+ * snapshot); this adapter only translates shapes:
+ * - [BrowserSnapshot] → tools [Snapshot] (tabs lose `isActive` — the
+ *   tools only need id/url/title);
+ * - `getText` → the plain text string (or the readable error text when
+ *   the snapshot failed — the tools render that as the result);
+ * - `newTab` → the new active tab as a [ToolsTabInfo];
+ * - `listTabs` → the plain tab list from the latest snapshot;
+ * - `scroll` amount null → one screen (600px, the session default);
+ * - `currentUrl()`/`currentTitle()` → the session's cached values
+ *   ([BrowserSession.currentUrlNow]/[currentTitleNow]) — the gateway
+ *   calls them synchronously, so they may be stale until the next
+ *   scan (e.g. the user tapped a link while driving).
+ *
+ * No safety logic lives here: the session already enforces the login
+ * gate, the locked-field block, the site gate and the timeouts.
+ */
+class BrowserSessionGatewayAdapter(
+    private val session: BrowserSession,
+) : BrowserSessionGateway {
+
+    private fun toSnapshot(snapshot: BrowserSnapshot): Snapshot = Snapshot(
+        ok = snapshot.ok,
+        url = snapshot.url,
+        title = snapshot.title,
+        error = snapshot.error,
+        changed = snapshot.changed,
+        text = snapshot.snapshotText,
+        tabs = snapshot.tabs.map { ToolsTabInfo(it.id, it.url, it.title) },
+    )
+
+    override suspend fun navigate(url: String): Snapshot =
+        toSnapshot(session.navigate(url))
+
+    override suspend fun readPage(): Snapshot =
+        toSnapshot(session.readPage())
+
+    override suspend fun find(query: String): Snapshot =
+        toSnapshot(session.find(query))
+
+    override suspend fun getText(ref: Int?): String {
+        val snapshot = session.getText(ref)
+        return if (snapshot.ok) snapshot.snapshotText
+        else snapshot.error ?: "Could not read the text."
+    }
+
+    override suspend fun click(ref: Int): Snapshot =
+        toSnapshot(session.click(ref))
+
+    override suspend fun fill(ref: Int, text: String): Snapshot =
+        toSnapshot(session.fill(ref, text))
+
+    override suspend fun select(ref: Int, values: List<String>): Snapshot =
+        toSnapshot(session.select(ref, values))
+
+    override suspend fun scroll(direction: String, amount: Int?): Snapshot =
+        toSnapshot(session.scroll(direction, amount ?: 600))
+
+    override suspend fun key(keys: String): Snapshot =
+        toSnapshot(session.key(keys))
+
+    override suspend fun wait(seconds: Int): Snapshot =
+        toSnapshot(session.wait(seconds))
+
+    override suspend fun screenshot(): ByteArray? =
+        session.screenshot()
+
+    override suspend fun newTab(url: String?): ToolsTabInfo {
+        val snapshot = session.newTab(url)
+        val active = snapshot.tabs.firstOrNull { it.isActive } ?: snapshot.tabs.firstOrNull()
+        return if (active != null) ToolsTabInfo(active.id, active.url, active.title)
+        else ToolsTabInfo("", "", "")
+    }
+
+    override suspend fun listTabs(): List<ToolsTabInfo> =
+        session.listTabs().tabs.map { ToolsTabInfo(it.id, it.url, it.title) }
+
+    override suspend fun switchTab(id: String): Snapshot =
+        toSnapshot(session.switchTab(id))
+
+    override suspend fun closeTab(id: String): Snapshot =
+        toSnapshot(session.closeTab(id))
+
+    override suspend fun runScriptApproved(code: String): String =
+        session.runScriptApproved(code)
+
+    override fun currentUrl(): String = session.currentUrlNow()
+
+    override fun currentTitle(): String = session.currentTitleNow()
+
+    override fun currentRefs(): List<RefEntry> = session.currentRefs()
+
+    override fun auditSessionId(): String = session.auditSessionId
+
+    override suspend fun requestScriptApproval(
+        explanation: String,
+        verdictClean: Boolean,
+        reason: String?,
+        code: String,
+    ): Boolean = session.requestScriptApproval(explanation, verdictClean, reason, code)
+}
