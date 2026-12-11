@@ -69,7 +69,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.onSizeChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -697,14 +697,18 @@ fun BrowserScreen(
                                     Offset(minOf(s.x, e.x), minOf(s.y, e.y)),
                                     Offset(maxOf(s.x, e.x), maxOf(s.y, e.y)),
                                 )
+                                // Colours are read here (composable
+                                // scope) — MaterialTheme cannot be read
+                                // inside the Canvas draw scope below.
+                                val capturePrimary = MaterialTheme.colorScheme.primary
                                 Canvas(Modifier.fillMaxSize()) {
                                     drawRect(
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                        color = capturePrimary.copy(alpha = 0.12f),
                                         topLeft = rect.topLeft,
                                         size = rect.size,
                                     )
                                     drawRect(
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = capturePrimary,
                                         topLeft = rect.topLeft,
                                         size = rect.size,
                                         style = Stroke(width = 2.dp.toPx()),

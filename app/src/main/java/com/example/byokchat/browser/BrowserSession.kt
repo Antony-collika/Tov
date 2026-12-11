@@ -700,7 +700,7 @@ class BrowserSession(
     }
 
     private fun resolveRef(tab: TabState, ref: Int): RefEntry =
-        tab.refMap.resolve(ref)
+        tab.refMap.resolve(ref)?.let { RefEntry(ref, it) }
             ?: throw BrowserActionError(
                 "ref $ref is stale or not found on the current page. Re-read the page to get fresh references.",
             )
