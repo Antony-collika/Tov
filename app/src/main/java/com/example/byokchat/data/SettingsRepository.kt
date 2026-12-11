@@ -427,6 +427,37 @@ class SettingsRepository(context: Context) {
     }
 
     /**
+     * Allowlist site AI được phép tự lái (11/12/2026, web-session MVP,
+     * brief §5 layer 5): duyệt tay từng host, không suffix matching —
+     * "evil-example.com" không bao giờ khớp "example.com". Lưu plain
+     * prefs dạng string set (host không nhạy cảm, chỉ là tên miền).
+     * Host chuẩn hóa bằng [normalizeBrowserHost] (lowercase, bỏ scheme
+     * và dấu chấm cuối).
+     */
+    private val _approvedBrowserHosts = MutableStateFlow(loadApprovedBrowserHosts())
+    val approvedBrowserHosts: StateFlow<Set<String>> = _approvedBrowserHosts.asStateFlow()
+
+    private fun loadApprovedBrowserHosts(): Set<String> =
+        (plain.getStringSet("approved_browser_hosts", null) ?: emptySet())
+            .map { normalizeBrowserHost(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
+
+    fun setBrowserHostApproved(host: String, approved: Boolean) {
+        val norm = normalizeBrowserHost(host)
+        if (norm.isBlank()) return
+        val updated = _approvedBrowserHosts.value.toMutableSet()
+        if (approved) updated.add(norm) else updated.remove(norm)
+        _approvedBrowserHosts.value = updated
+        plain.edit().putStringSet("approved_browser_hosts", updated).apply()
+    }
+
+    /** Exact-host match: chỉ true khi host đã chuẩn hóa có đúng trong allowlist. */
+    fun isBrowserHostApproved(host: String): Boolean =
+        normalizeBrowserHost(host).let { it.isNotBlank() && it in _approvedBrowserHosts.value }
+
+
+    /**
      * Giới hạn cửa sổ ngữ cảnh TOÀN CỤC (20/11/2026): một con số cho mọi chat
      * và mọi provider; chat mới nào cũng lấy đúng số này. User chỉnh bằng
      * thanh trượt ngay trong hộp «Context window»; mặc định 100k. Số này CHỈ
