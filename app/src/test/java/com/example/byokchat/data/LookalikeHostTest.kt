@@ -31,13 +31,15 @@ class LookalikeHostTest {
     }
 
     @Test
-    fun `added hyphen is flagged`() {
-        assertTrue(isLookalikeHost("example-com.com", approved))
+    fun `added hyphens are flagged`() {
+        // Hai gạch ngang chèn thêm: khoảng cách thường là 2, nhưng bỏ
+        // hết gạch ngang thì hai host giống hệt nhau.
+        assertTrue(isLookalikeHost("ex-am-ple.com", approved))
     }
 
     @Test
-    fun `removed hyphen is flagged`() {
-        assertTrue(isLookalikeHost("example.com", setOf("example-com.com")))
+    fun `removed hyphens are flagged`() {
+        assertTrue(isLookalikeHost("example.com", setOf("ex-am-ple.com")))
     }
 
     @Test

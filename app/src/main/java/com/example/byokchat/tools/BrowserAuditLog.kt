@@ -53,7 +53,7 @@ class BrowserAuditLog(private val dir: File) {
     fun startSession(): String {
         val sessionId = UUID.randomUUID().toString().take(8)
         // Tạo file ngay để phiên có log rỗng vẫn để lại dấu vết.
-        runCatching { sessionFile(sessionId) }
+        runCatching { sessionFile(sessionId).createNewFile() }
         return sessionId
     }
 

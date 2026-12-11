@@ -343,19 +343,22 @@ class SubAgentStoreTest {
         file.parentFile?.mkdirs()
         file.writeText(teamJson(researchAgentJson(), reviewAgentJson()))
         val store = SubAgentStore(file)
-        assertEquals(listOf("review"), store.team.value.agents.map { it.id })
+        // Research bị bỏ; web agent mặc định được gieo thêm (version 3).
+        assertEquals(listOf("review", "web-agent"), store.team.value.agents.map { it.id })
         assertEquals("Reviews a draft.", store.team.value.byId("review")?.description)
         // The file was rewritten without Research.
         assertFalse(file.readText().contains("research"))
         assertTrue(file.readText().contains("review"))
     }
 
-    @Test fun storedTeamOfOnlyResearchLoadsEmpty() {
+    @Test fun storedTeamOfOnlyResearchLoadsOnlySeededWebAgent() {
         val file = tempFile()
         file.parentFile?.mkdirs()
         file.writeText(teamJson(researchAgentJson()))
         val store = SubAgentStore(file)
-        assertTrue(store.team.value.agents.isEmpty())
+        // Chỉ còn Research thì bị bỏ hết, nhưng web agent mặc định
+        // được gieo thêm (version 3) nên team không rỗng.
+        assertEquals(listOf("web-agent"), store.team.value.agents.map { it.id })
         assertFalse(file.readText().contains("research"))
     }
 
