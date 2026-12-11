@@ -320,7 +320,7 @@ sealed interface CheckpointResult {
  *
  * Bảo thủ ở 2 chỗ (ghi rõ để khỏi đoán): (1) `.value` đi kèm bất kỳ truy
  * vấn DOM nào cũng bị chặn — checkpoint tĩnh không chứng minh được target
- * không phải input nhạy cảm; model có web.get_text/web.fill cho việc đó.
+ * không phải input nhạy cảm; model có web_get_text/web_fill cho việc đó.
  * (2) Lời gọi mạng mà không trích được URL tuyệt đối thì chặn vì "không
  * xác minh được đích" — code viết URL bằng biến lách được kiểm tra tĩnh
  * nên không cho qua. Đây là gate, không phải sandbox hoàn hảo.

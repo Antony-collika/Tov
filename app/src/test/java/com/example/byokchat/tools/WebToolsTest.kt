@@ -131,7 +131,10 @@ class WebToolsTest {
     fun toolDefinitionsMatchSpec() {
         val built = tools()
         assertEquals(WebTools.WEB_TOOL_UIDS, built.map { it.uid })
-        assertEquals(WebTools.WEB_TOOL_UIDS, built.map { it.defaultName })
+        // API name is the uid with dots -> underscores: providers reject
+        // dotted function names (OpenAI 400, 11/12/2026). The uid stays
+        // dotted; only the name the model sees is underscored.
+        assertEquals(WebTools.WEB_TOOL_UIDS.map { it.replace('.', '_') }, built.map { it.defaultName })
         assertTrue(built.all { it.group == ToolGroup.WEB })
         assertTrue(built.all { !it.needsWorkspace })
         val byUid = built.associateBy { it.uid }

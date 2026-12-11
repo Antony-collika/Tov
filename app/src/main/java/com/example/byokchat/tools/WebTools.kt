@@ -251,7 +251,14 @@ object WebTools {
             description: String,
             schema: JsonObject,
             run: suspend (ToolEnv, JsonObject) -> String,
-        ) = Tool(uid, ToolGroup.WEB, risk, uid, description, schema, needsWorkspace = false, run = run)
+            // API name: uid with dots -> underscores. Providers reject
+            // dotted function names (OpenAI 400: name must match
+            // ^[a-zA-Z0-9_-]+$, found 11/12/2026 when the web agent's
+            // first turn failed). The uid stays dotted — it is the
+            // internal identity; only the name the model sees changes.
+            // Dispatch maps name -> uid through the registry, so send
+            // and dispatch stay in sync.
+        ) = Tool(uid, ToolGroup.WEB, risk, uid.replace('.', '_'), description, schema, needsWorkspace = false, run = run)
 
         return listOf(
             webTool(
