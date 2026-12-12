@@ -403,8 +403,9 @@ object OverlayDetector {
     fun line(coverage: Double, hasVideo: Boolean): String? =
         if (covering(coverage, hasVideo)) {
             "overlay: a full-screen overlay is covering the page " +
-                "(take a screenshot to judge it; close only ads/notices, " +
-                "never accept consent or dismiss login/payment dialogs)"
+                "(take a screenshot and judge by its content: close only " +
+                "ads/notices; leave navigation menus and login/payment " +
+                "dialogs alone; never accept consent)"
         } else {
             null
         }

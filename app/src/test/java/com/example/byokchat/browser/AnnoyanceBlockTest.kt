@@ -108,6 +108,7 @@ class AnnoyanceBlockTest {
         assertFalse(OverlayDetector.covering(1.0, hasVideo = true))
         assertNull(OverlayDetector.line(0.2, hasVideo = false))
         assertTrue(OverlayDetector.line(1.0, hasVideo = false)!!.startsWith("overlay:"))
+        assertTrue(OverlayDetector.line(1.0, hasVideo = false)!!.contains("navigation menus"))
     }
 
     @Test

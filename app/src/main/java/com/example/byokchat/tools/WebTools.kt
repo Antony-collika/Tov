@@ -264,8 +264,8 @@ object WebTools {
             "line when more remain. A \"state:\" line reports whether the page loaded or is " +
             "still loading and how many elements were found; an empty snapshot says why. " +
             "An \"overlay:\" line means a full-screen overlay covers the page: take a " +
-            "screenshot to judge it, close only ads or notices, never accept consent or " +
-            "dismiss login or payment dialogs. When the page has a player, a \"media:\" " +
+            "screenshot and judge by its content \u2014 close only ads or notices, leave " +
+            "navigation menus and login or payment dialogs alone, never accept consent. When the page has a player, a \"media:\" " +
             "line right under the state line reports playing, paused, loading, unavailable " +
             "or error with the cause. A media task is done only when that line says " +
             "playing; unavailable or error means it is not done \u2014 choose other " +
