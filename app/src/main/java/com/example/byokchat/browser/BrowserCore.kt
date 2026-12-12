@@ -177,3 +177,72 @@ object SensitiveAction {
         return text.split(Regex("[^\\p{L}\\p{N}]+")).any { it == keyword }
     }
 }
+
+/**
+ * Whitelist as plain text (Duy, 12/12/2026): one domain/address per
+ * line, paste to import, copy out to back up or edit elsewhere.
+ * A line starting with "*." also allows that site's subdomains.
+ * Invalid lines are reported, never silently dropped.
+ */
+object HostListText {
+    data class Parsed(
+        /** Bare hosts to approve (www + bare pair applied by the caller). */
+        val hosts: List<String>,
+        /** Bare hosts whose subdomains are also allowed ("*." lines). */
+        val subdomainRoots: List<String>,
+        /** Original lines that could not be read as a site. */
+        val invalid: List<String>,
+    )
+
+    fun parse(text: String): Parsed {
+        val hosts = linkedSetOf<String>()
+        val roots = linkedSetOf<String>()
+        val invalid = mutableListOf<String>()
+        for (rawLine in text.lines()) {
+            var line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            var subdomains = false
+            if (line.startsWith("*.")) {
+                subdomains = true
+                line = line.removePrefix("*.").trim()
+            }
+            val host = normalizeLine(line)
+            if (host == null) {
+                invalid += rawLine.trim()
+            } else {
+                hosts += HostFamily.bare(host)
+                if (subdomains) roots += HostFamily.bare(host)
+            }
+        }
+        return Parsed(hosts.toList(), roots.toList(), invalid)
+    }
+
+    /** One line -> normalized host, or null when it is not a site. */
+    fun normalizeLine(line: String): String? {
+        var s = line.trim().lowercase()
+        s = s.removePrefix("https://").removePrefix("http://")
+        s = s.substringBefore('/').substringBefore('?').substringBefore('#')
+        s = s.substringBefore('@').ifBlank { return null }
+        // Strip a port, but keep the host itself.
+        val host = s.substringBefore(':').trimEnd('.')
+        if (host.isBlank() || host.any { it.isWhitespace() }) return null
+        if (host == "localhost") return host
+        if (AddressInput.isLocalHost(host)) return host
+        if (!host.contains('.')) return null
+        val labels = host.split('.')
+        if (labels.any { it.isBlank() || it.startsWith("-") || it.endsWith("-") }) return null
+        if (!host.all { it.isLetterOrDigit() || it == '.' || it == '-' }) return null
+        val tld = labels.last()
+        if (tld.length < 2 || !tld.all { it.isLetter() }) return null
+        return host
+    }
+
+    /** Current allowlist as text: bare hosts sorted, "*." for subdomain opt-ins. */
+    fun format(approvedHosts: Set<String>, subdomainOptIns: Set<String>): String {
+        val bare = approvedHosts.map { HostFamily.bare(it) }.filter { it.isNotBlank() }.toSortedSet()
+        val roots = subdomainOptIns.map { HostFamily.bare(it) }.toSet()
+        return bare.joinToString("\n") { host ->
+            if (host in roots) "*.$host" else host
+        }
+    }
+}

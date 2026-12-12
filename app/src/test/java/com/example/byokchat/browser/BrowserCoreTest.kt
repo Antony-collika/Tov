@@ -35,6 +35,21 @@ class BrowserCoreTest {
     }
 
     @Test
+    fun hostListTextParsesAndReportsInvalid() {
+        val parsed = HostListText.parse(
+            "example.com\nhttps://www.wikipedia.org/wiki/X\n*.google.com\nnot a site\n\n# comment\nbad..host\nlocalhost:8080",
+        )
+        assertEquals(listOf("example.com", "wikipedia.org", "google.com", "localhost"), parsed.hosts)
+        assertEquals(listOf("google.com"), parsed.subdomainRoots)
+        assertEquals(listOf("not a site", "bad..host"), parsed.invalid)
+        val text = HostListText.format(
+            setOf("example.com", "www.example.com", "google.com", "www.google.com"),
+            setOf("google.com"),
+        )
+        assertEquals("example.com\n*.google.com", text)
+    }
+
+    @Test
     fun sensitiveActionDetection() {
         assertTrue(SensitiveAction.isSensitive("Pay now"))
         assertTrue(SensitiveAction.isSensitive("Thanh toán"))

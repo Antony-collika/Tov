@@ -1044,6 +1044,26 @@ class BrowserSession(
     fun approvedHosts(): Set<String> = hostPolicy.approvedHosts()
     fun subdomainOptIns(): Set<String> = store?.subdomainOptIns() ?: emptySet()
 
+    data class HostImportResult(val imported: List<String>, val invalid: List<String>)
+
+    /** Paste a whitelist: one site per line; "*." also allows subdomains. Invalid lines are reported. */
+    fun importApprovedHosts(text: String): HostImportResult {
+        val parsed = HostListText.parse(text)
+        parsed.hosts.forEach { host ->
+            HostFamily.variants(host).forEach { hostPolicy.setApproved(it, true) }
+        }
+        parsed.subdomainRoots.forEach { store?.setSubdomainOptIn(it, true) }
+        auditLog.log(
+            sessionId, "allowlist_import",
+            mapOf("imported" to parsed.hosts.size.toString(), "invalid" to parsed.invalid.size.toString()),
+        )
+        return HostImportResult(parsed.hosts, parsed.invalid)
+    }
+
+    /** Current allowlist as plain text, for backup or editing elsewhere. */
+    fun exportApprovedHosts(): String =
+        HostListText.format(hostPolicy.approvedHosts(), store?.subdomainOptIns() ?: emptySet())
+
     fun revokeHostApproval(host: String) {
         HostFamily.variants(host).forEach { hostPolicy.setApproved(it, false) }
         store?.setSubdomainOptIn(host, false)

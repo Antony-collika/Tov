@@ -2799,6 +2799,50 @@ fun BrowserScreen(
                         }) { Text("Remove") }
                     }
                 }
+                // Whitelist as text: paste to import, copy out to back up.
+                var whitelistText by remember { mutableStateOf("") }
+                var whitelistResult by remember { mutableStateOf<String?>(null) }
+                Text(
+                    "Paste a list of sites, one per line. Start a line with *. to include subdomains.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = whitelistText,
+                    onValueChange = { whitelistText = it },
+                    placeholder = { Text("example.com\n*.wikipedia.org") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val result = session.importApprovedHosts(whitelistText)
+                            whitelistResult = buildString {
+                                append("Added ${result.imported.size} site(s).")
+                                if (result.invalid.isNotEmpty()) {
+                                    append("\nCould not read these lines:\n")
+                                    append(result.invalid.joinToString("\n"))
+                                }
+                            }
+                            if (result.invalid.isEmpty()) whitelistText = ""
+                            libraryTick++
+                        },
+                        enabled = whitelistText.isNotBlank(),
+                    ) { Text("Import list") }
+                    OutlinedButton(onClick = {
+                        whitelistText = session.exportApprovedHosts()
+                        whitelistResult = null
+                    }) { Text("Show current list") }
+                    OutlinedButton(onClick = {
+                        clipboard.setText(AnnotatedString(session.exportApprovedHosts()))
+                        toast(context, "Site list copied")
+                    }) { Text("Copy list") }
+                }
+                whitelistResult?.let { result ->
+                    Text(result, style = MaterialTheme.typography.bodySmall)
+                }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
