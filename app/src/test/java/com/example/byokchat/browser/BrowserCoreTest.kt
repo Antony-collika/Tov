@@ -9,6 +9,16 @@ import org.junit.Test
 class BrowserCoreTest {
 
     @Test
+    fun mediaGestureRuleOnlyRelaxedOnAiCollabTabs() {
+        // C1: the agent's click is not a real touch, so an AI-collab
+        // tab must not require one for media with sound; the user's
+        // own tabs keep the normal browser rule.
+        assertFalse(mediaPlaybackRequiresUserGesture(TabMode.AI_COLLAB))
+        assertTrue(mediaPlaybackRequiresUserGesture(TabMode.USER))
+        assertTrue(mediaPlaybackRequiresUserGesture(TabMode.INCOGNITO))
+    }
+
+    @Test
     fun addressInputResolvesAddressesAndSearches() {
         assertEquals("https://example.com", AddressInput.resolve("example.com", SearchEngine.GOOGLE))
         assertEquals("https://www.example.com/path", AddressInput.resolve("www.example.com/path", SearchEngine.GOOGLE))

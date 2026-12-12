@@ -6,6 +6,16 @@ import java.net.URLEncoder
 /** Three mutually exclusive tab modes (Duy, 12/12/2026). AI has no incognito. */
 enum class TabMode { USER, INCOGNITO, AI_COLLAB }
 
+/**
+ * Whether media with sound needs a real finger tap before it may play
+ * (C1, Duy 12/12/2026). An AI-collab tab drops the requirement: the
+ * agent's click is a command sent into the page, not a real touch, so
+ * with the requirement on a video the agent starts can never play.
+ * User-only and incognito tabs keep the normal browser rule, so a
+ * page the user opens by hand cannot start sound by itself.
+ */
+fun mediaPlaybackRequiresUserGesture(mode: TabMode): Boolean = mode != TabMode.AI_COLLAB
+
 enum class SearchEngine(val label: String) {
     GOOGLE("Google"),
     DUCKDUCKGO("DuckDuckGo");

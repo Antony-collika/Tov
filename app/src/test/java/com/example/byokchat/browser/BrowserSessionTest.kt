@@ -68,14 +68,21 @@ private class FakeDriver : BrowserDriver {
     var evaluateResult = "null"
     var screenshotBytes: ByteArray? = byteArrayOf(1, 2, 3)
 
+    var mediaAutoplayAllowed = false
+    val mediaAutoplayAtLoad = mutableListOf<Boolean>()
     val loads = mutableListOf<String>()
     val fills = mutableListOf<Pair<String, String>>()
     val clicks = mutableListOf<String>()
     var destroyed = false
     private var doneAdded = false
 
+    override fun setMediaAutoplayAllowed(allowed: Boolean) {
+        mediaAutoplayAllowed = allowed
+    }
+
     override suspend fun loadUrl(url: String): LoadResult {
         loads += url
+        mediaAutoplayAtLoad += mediaAutoplayAllowed
         if (!loadOk) return LoadResult(url, "", false, loadError ?: "Could not load the page.")
         pageUrl = url
         return LoadResult(url, pageTitle, true, null)
@@ -510,6 +517,45 @@ class BrowserSessionTest {
         val bytes = session.screenshot()
         assertNotNull(bytes)
         assertEquals(3, bytes!!.size)
+    }
+
+    // ---------- C1: media plays on AI-collab tabs ----------
+
+    @Test
+    fun `agent tab loads with media autoplay allowed so its Play click can play`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        fakeDriver.pageElements = listOf(
+            DistilledElement(selector = "button:nth-of-type(1)", role = "button", label = "Play", type = "button"),
+        )
+        val snap = session.navigate("https://example.com/watch")
+        assertTrue(snap.ok)
+        // The rule was relaxed BEFORE the page loaded, on the agent's
+        // AI-collab tab — this is what lets the video start.
+        assertEquals(listOf(true), fakeDriver.mediaAutoplayAtLoad)
+        val clicked = session.click(1)
+        assertTrue(clicked.ok)
+        assertTrue(fakeDriver.mediaAutoplayAllowed)
+        assertEquals(listOf("button:nth-of-type(1)"), fakeDriver.clicks)
+    }
+
+    @Test
+    fun `user tab keeps the normal media rule and mode switch applies at once`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        // The starting tab is the user's own: normal browser rule.
+        val snap = session.navigate("https://example.com", agentDriven = false)
+        assertTrue(snap.ok)
+        assertEquals(listOf(false), fakeDriver.mediaAutoplayAtLoad)
+        assertFalse(fakeDriver.mediaAutoplayAllowed)
+
+        // Switching the tab to AI-collab relaxes the rule immediately,
+        // before the next load; switching back restores it.
+        val tabId = session.tabs.value.first { it.isActive }.id
+        session.setTabMode(tabId, TabMode.AI_COLLAB)
+        assertTrue(fakeDriver.mediaAutoplayAllowed)
+        session.setTabMode(tabId, TabMode.USER)
+        assertFalse(fakeDriver.mediaAutoplayAllowed)
     }
 
     // ---------- Pure helpers ----------

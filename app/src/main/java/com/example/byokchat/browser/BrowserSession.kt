@@ -461,6 +461,10 @@ class BrowserSession(
             val profile = if (tab.mode == TabMode.INCOGNITO) incognitoProfile() else null
             profileDriverFactory?.invoke(profile) ?: driverFactory()
         }.also { driver ->
+            // C1: the media rule follows the tab mode and is set on
+            // every driver hand-out, which always happens before a
+            // load (navigate/reload/restore all go through here).
+            driver.setMediaAutoplayAllowed(!mediaPlaybackRequiresUserGesture(tab.mode))
             if (driver is WebViewDriver) {
                 val settings = browserSettings()
                 driver.desktopSite = tab.desktopSite || settings.desktopDefault
@@ -1717,6 +1721,10 @@ class BrowserSession(
         }
         val profileChanges = (tab.mode == TabMode.INCOGNITO) != (mode == TabMode.INCOGNITO)
         tab.mode = mode
+        // C1: a mode change applies the matching media rule at once,
+        // before the next load (the profile-change reload below and
+        // every later navigate go through driverFor, which re-applies).
+        drivers[id]?.setMediaAutoplayAllowed(!mediaPlaybackRequiresUserGesture(mode))
         if (profileChanges) {
             val url = tab.url
             runCatching { drivers.remove(id)?.destroy() }

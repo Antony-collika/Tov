@@ -133,6 +133,14 @@ interface BrowserDriver {
     suspend fun screenshot(): ByteArray?
     suspend fun destroy()
 
+    /**
+     * C1: allow media with sound to play without a real finger tap
+     * (AI-collab tabs), or restore the normal browser rule
+     * (user-only tabs). Applied before the next page load; the real
+     * driver also applies it to a live WebView at once.
+     */
+    fun setMediaAutoplayAllowed(allowed: Boolean) {}
+
     // Basic-browser additions; defaults keep test fakes compiling.
     suspend fun reloadPage(): Boolean = false
     suspend fun stopLoading() {}
@@ -225,6 +233,10 @@ class WebViewDriver(
     var onFileChooserAsk: ((FileChooserAsk) -> Unit)? = null
     var onJsDialogAsk: ((JsDialogAsk) -> Unit)? = null
 
+    /** C1: true only on AI-collab tabs; see [mediaPlaybackRequiresUserGesture]. */
+    var mediaAutoplayAllowed: Boolean = false
+        private set
+
     var desktopSite: Boolean = false
     var textZoom: Int = 100
     var thirdPartyCookies: Boolean = false
@@ -269,7 +281,9 @@ class WebViewDriver(
             javaScriptCanOpenWindowsAutomatically = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             cacheMode = WebSettings.LOAD_DEFAULT
-            mediaPlaybackRequiresUserGesture = true
+            // C1: set from the tab mode before any page loads, so an
+            // agent-started video can play; user-only tabs keep true.
+            mediaPlaybackRequiresUserGesture = !mediaAutoplayAllowed
         }
         defaultUserAgent = wv.settings.userAgentString
         applyDisplaySettings(wv)
@@ -496,6 +510,25 @@ class WebViewDriver(
         else -> "Could not load the page${description?.let { ": $it" } ?: "."}"
     }
 
+    /**
+     * C1: record the tab mode's media rule and apply it to the live
+     * WebView when one exists. Called by the session before every
+     * load and at once when a tab changes mode, so the setting in
+     * force for the next load always matches the tab's mode.
+     * WebSettings may only be touched on the main thread; when called
+     * off it, the flag still lands before the next load because
+     * [getOrCreate] and [loadUrl] run on Main and read the flag.
+     */
+    override fun setMediaAutoplayAllowed(allowed: Boolean) {
+        mediaAutoplayAllowed = allowed
+        val wv = webView ?: return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            wv.settings.mediaPlaybackRequiresUserGesture = !allowed
+        } else {
+            wv.post { wv.settings.mediaPlaybackRequiresUserGesture = !allowed }
+        }
+    }
+
     /** Apply desktop-site / text-zoom to the live WebView (Main thread). */
     fun applyDisplaySettings() {
         webView?.let { applyDisplaySettings(it) }
@@ -519,7 +552,10 @@ class WebViewDriver(
         val deferred = CompletableDeferred<LoadResult>()
         withContext(Dispatchers.Main) {
             pendingLoad.set(deferred)
-            getOrCreate().loadUrl(url)
+            val wv = getOrCreate()
+            // C1: the media rule for this load, from the tab's mode.
+            wv.settings.mediaPlaybackRequiresUserGesture = !mediaAutoplayAllowed
+            wv.loadUrl(url)
         }
         return awaitLoad(deferred, url)
     }
@@ -533,7 +569,9 @@ class WebViewDriver(
         val url = currentUrl()
         withContext(Dispatchers.Main) {
             pendingLoad.set(deferred)
-            getOrCreate().reload()
+            val wv = getOrCreate()
+            wv.settings.mediaPlaybackRequiresUserGesture = !mediaAutoplayAllowed
+            wv.reload()
         }
         return awaitLoad(deferred, url).ok
     }
