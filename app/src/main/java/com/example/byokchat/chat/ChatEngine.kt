@@ -22,6 +22,7 @@ import com.example.byokchat.data.RequestLayout
 import com.example.byokchat.data.RequestLayoutStore
 import com.example.byokchat.data.SettingsRepository
 import com.example.byokchat.tools.SubAgentTools
+import com.example.byokchat.util.ModelTimeBudget
 import com.example.byokchat.tools.WorkspaceFs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -334,12 +335,17 @@ class ChatEngine(
         // a tool that fails 3 times in a row (default) is switched off
         // for the rest of this turn. A new turn starts counting again.
         val errorBlocker = ToolErrorBlocker(settings.maxConsecutiveToolErrors.value)
-        // Tool-round timeout (25/11/2026): this turn loop's own time
-        // budget, from the Manage tools setting (default 3 minutes, no
-        // upper limit). Main's turn loop is Main's own run — a sub run
-        // has its own separate budget.
+        // Tool-round timeout (25/11/2026; redefined 12/12/2026, Duy):
+        // the setting (default 3 minutes, no upper limit) is now a
+        // MODEL-time budget — request sent to reply received,
+        // accumulated across rounds. Tool execution and waiting for
+        // the user's approval never drain it, so a slow page or a
+        // slow approval cannot stop a run that did nothing wrong.
+        // Main's turn loop is Main's own run — a sub run has its own
+        // separate budget. A wide wall-clock cap (approval waits
+        // excluded) remains only as an anti-hang net.
         val timeoutMinutes = settings.maxToolRoundTimeoutMinutes.value
-        val roundDeadlineMs = System.currentTimeMillis() + timeoutMinutes * 60_000L
+        val timeBudget = ModelTimeBudget(timeoutMinutes * 60_000L, System.currentTimeMillis())
         while (true) {
             val conv = db.conversations().get(conversationId) ?: return
             val assistantId = UUID.randomUUID().toString()
@@ -475,6 +481,11 @@ class ChatEngine(
                     ProviderType.CUSTOM -> "custom"
                     else -> null
                 }
+                // Model segment starts when the request goes out
+                // (12/12/2026): assembly above is app time, not model
+                // time. The segment is recorded even on error/cancel.
+                val modelSegmentStart = System.currentTimeMillis()
+                try {
                 ProviderFactory.create(cfg, requestLog).stream(request).collect { ev ->
                     when (ev) {
                         is AiEvent.Text -> {
@@ -494,6 +505,9 @@ class ChatEngine(
                         is AiEvent.Replay -> replayJson = ev.json
                         is AiEvent.ToolCalls -> calls = ev.calls
                     }
+                }
+                } finally {
+                    timeBudget.addModelSegment(modelSegmentStart, System.currentTimeMillis())
                 }
             } catch (e: CancellationException) {
                 cancelled = e
@@ -643,10 +657,13 @@ class ChatEngine(
                 exportHistoryInBackground(conversationId, turnNo)
                 return
             }
-            // Tool-round timeout (25/11/2026): checked between rounds,
-            // like the round cap; a single very long tool call can still
-            // overrun.
-            if (System.currentTimeMillis() > roundDeadlineMs) {
+            // Tool-round timeout (25/11/2026; model time only since
+            // 12/12/2026): checked between rounds, like the round cap.
+            // Tool time and approval waiting never count; the wide
+            // wall cap is only an anti-hang net.
+            val wallCapHit = !timeBudget.budgetExceeded() &&
+                timeBudget.wallCapExceeded(System.currentTimeMillis())
+            if (timeBudget.budgetExceeded() || wallCapHit) {
                 msgDao.upsert(
                     base.copy(
                         id = UUID.randomUUID().toString(),
@@ -655,7 +672,10 @@ class ChatEngine(
                         status = "error",
                         text = "",
                         toolCallsJson = null,
-                        error = "Stopped because the tool round took longer than $timeoutMinutes minute(s) (Max tool-round timeout).",
+                        error = if (wallCapHit)
+                            "Stopped because the run's total working time passed the safety limit. Tool time counts toward that limit; waiting for your approval does not."
+                        else
+                            "Stopped because the model used more than $timeoutMinutes minute(s) of model time (Max tool-round timeout). Tool time and waiting for your approval do not count.",
                     )
                 )
                 notifyFinished(conversationId, displayTitle(conv.title), success = false, answer = "")
@@ -681,6 +701,7 @@ class ChatEngine(
                 // turn owns the conversation now, so this result is dropped
                 // instead of landing in the new turn's history.
                 if (jobs[conversationId] !== myJob) return
+                timeBudget.addApprovalWait(outcome.approvalWaitMs)
                 recordToolResult(msgDao, conversationId, turnId, turnNo, call, outcome)
             }
         }
@@ -801,6 +822,7 @@ class ChatEngine(
         toolUid = outcome.uid,
         toolName = call.name,
         toolIsError = outcome.isError,
+        approvalWaitMs = outcome.approvalWaitMs,
         createdAt = System.currentTimeMillis(),
     )
 

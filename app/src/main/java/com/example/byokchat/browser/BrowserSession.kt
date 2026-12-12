@@ -24,6 +24,7 @@ import com.example.byokchat.tools.RefEntry
 import com.example.byokchat.tools.RefMap
 import com.example.byokchat.tools.ScriptCheckpoint
 import com.example.byokchat.tools.SnapshotBuilder
+import com.example.byokchat.util.awaitingUser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -1166,7 +1167,7 @@ class BrowserSession(
     /** Suspends the calling tool call until the login pause is resolved (see the class doc). */
     private suspend fun awaitLoginGateIfNeeded() {
         val gate = loginGate ?: return
-        if (!gate.isCompleted) gate.await()
+        if (!gate.isCompleted) awaitingUser { gate.await() }
     }
 
     private fun completeLoginGate(resolution: LoginResolution, url: String? = null) {
@@ -1227,13 +1228,13 @@ class BrowserSession(
         code: String,
     ): Boolean {
         _pendingScriptApproval.value?.let { pending ->
-            return withTimeoutOrNull(approvalTimeoutMs) { pending.result.await() } ?: false
+            return awaitingUser { withTimeoutOrNull(approvalTimeoutMs) { pending.result.await() } } ?: false
         }
         val req = ScriptApprovalRequest(explanation, verdictClean, reason, code)
         _pendingScriptApproval.value = req
         auditLog.log(sessionId, "script_approval_requested", mapOf("clean" to verdictClean.toString()))
         val approved = try {
-            withTimeoutOrNull(approvalTimeoutMs) { req.result.await() }
+            awaitingUser { withTimeoutOrNull(approvalTimeoutMs) { req.result.await() } }
         } finally {
             if (_pendingScriptApproval.value == req) _pendingScriptApproval.value = null
         }
@@ -1256,7 +1257,7 @@ class BrowserSession(
         val norm = normalizeBrowserHost(host)
         _pendingSiteApproval.value?.let { pending ->
             if (pending.host == norm) {
-                val reused = withTimeoutOrNull(approvalTimeoutMs) { pending.result.await() }
+                val reused = awaitingUser { withTimeoutOrNull(approvalTimeoutMs) { pending.result.await() } }
                     ?: SiteApproval.Denied
                 applySiteDecision(norm, reused, pending.includeSubdomains)
                 return reused
@@ -1267,7 +1268,7 @@ class BrowserSession(
         _pendingSiteApproval.value?.result?.complete(SiteApproval.Denied)
         _pendingSiteApproval.value = req
         val decision = try {
-            withTimeoutOrNull(approvalTimeoutMs) { req.result.await() }
+            awaitingUser { withTimeoutOrNull(approvalTimeoutMs) { req.result.await() } }
         } finally {
             if (_pendingSiteApproval.value == req) _pendingSiteApproval.value = null
         } ?: SiteApproval.Denied
@@ -1363,13 +1364,13 @@ class BrowserSession(
     /** Sensitive-action checkpoint: always asks the user, even in Tool Auto. */
     suspend fun requestSensitiveApproval(actionLabel: String): Boolean {
         _pendingSensitiveApproval.value?.let { pending ->
-            return withTimeoutOrNull(approvalTimeoutMs) { pending.result.await() } ?: false
+            return awaitingUser { withTimeoutOrNull(approvalTimeoutMs) { pending.result.await() } } ?: false
         }
         val req = SensitiveApprovalRequest(actionLabel)
         _pendingSensitiveApproval.value = req
         auditLog.log(sessionId, "sensitive_approval_requested", mapOf("label" to actionLabel))
         val approved = try {
-            withTimeoutOrNull(approvalTimeoutMs) { req.result.await() }
+            awaitingUser { withTimeoutOrNull(approvalTimeoutMs) { req.result.await() } }
         } finally {
             if (_pendingSensitiveApproval.value == req) _pendingSensitiveApproval.value = null
         }

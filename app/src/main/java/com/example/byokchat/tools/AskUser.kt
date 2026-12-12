@@ -1,5 +1,6 @@
 package com.example.byokchat.tools
 
+import com.example.byokchat.util.awaitingUser
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -73,7 +74,9 @@ class AskUserBroker {
     suspend fun ask(req: AskUserRequest): List<AskUserAnswer> {
         _pending.update { it + req }
         try {
-            return req.result.await()
+            // Waiting for the user's answer is the agent resting
+            // (12/12/2026): pauses timeout and worked alike.
+            return awaitingUser { req.result.await() }
         } finally {
             _pending.update { it - req }
         }

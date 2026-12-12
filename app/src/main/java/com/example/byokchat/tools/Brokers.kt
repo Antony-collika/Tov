@@ -3,6 +3,7 @@ package com.example.byokchat.tools
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import com.example.byokchat.util.awaitingUser
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,7 +61,9 @@ class ConfirmationBroker {
         _pending.update { it + req }
         onRequested?.invoke(req)
         try {
-            return req.result.await()
+            // Waiting for the user is the agent resting: it pauses both
+            // the timeout budget and the worked counter (12/12/2026).
+            return awaitingUser { req.result.await() }
         } finally {
             _pending.update { it - req }
             onFinished?.invoke(req)
@@ -115,7 +118,8 @@ class PermissionBroker(private val ctx: Context) {
     suspend fun ensure(perms: List<String>): Boolean {
         if (perms.all(::granted)) return true
         val r = requester ?: return false
-        r(perms.toTypedArray())
+        // The Android permission dialog is a user-wait gate too.
+        awaitingUser { r(perms.toTypedArray()) }
         return perms.all(::granted)
     }
 }

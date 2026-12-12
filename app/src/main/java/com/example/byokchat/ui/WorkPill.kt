@@ -49,6 +49,7 @@ import com.example.byokchat.ai.AiToolCall
 import com.example.byokchat.chat.ModelFacingText
 import com.example.byokchat.container
 import com.example.byokchat.data.images
+import com.example.byokchat.util.workedElapsedMs
 import java.io.File
 
 /** Status of one work step, derived exactly like the old per-tool cards did. */
@@ -185,14 +186,16 @@ internal fun WorkStream(
 
     // The collapsed line's sentence. Done: "Worked for …" when the
     // segment called tools, "Thought for …" for reasoning only — the
-    // seconds are lastActivityAt - startedAt, frozen once done (no
-    // ticking). Waiting / failed / stopped keep the old pill labels.
+    // seconds are the total elapsed (tool waiting included) minus
+    // approval/answer waiting (the agent resting, 12/12/2026),
+    // frozen once done (no ticking). Waiting / failed / stopped keep
+    // the old pill labels.
     val collapsedLabel = when {
         waitingForName != null -> "Đã xong · đang chờ $waitingForName nói xong"
         segmentStatus == StepStatus.FAILED -> failedStepLabel(segment.toolSteps, toolStatuses, agentNameFor) ?: "Lỗi"
         segmentStatus == StepStatus.INTERRUPTED -> "Đã dừng"
         else -> {
-            val elapsedMs = (segment.lastActivityAt - segment.startedAt).coerceAtLeast(0)
+            val elapsedMs = workedElapsedMs(segment.startedAt, segment.lastActivityAt, segment.approvalWaitMs)
             (if (segment.hasTools) "Worked for " else "Thought for ") + formatElapsedEn(elapsedMs)
         }
     }

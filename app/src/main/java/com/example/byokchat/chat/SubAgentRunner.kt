@@ -10,6 +10,7 @@ import com.example.byokchat.ai.Role
 import com.example.byokchat.data.AppDatabase
 import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.encodeImages
+import com.example.byokchat.util.ModelTimeBudget
 import com.example.byokchat.data.SubRunEntity
 import com.example.byokchat.data.ProviderConfig
 import com.example.byokchat.data.ProviderType
@@ -490,13 +491,16 @@ class SubAgentRunner(
                     ProviderType.CUSTOM -> "custom"
                     else -> null
                 }
-                // Tool-round timeout (25/11/2026): this run's own time
-                // budget, from the Manage tools setting (default 3
-                // minutes, no upper limit). One run of one agent — not
-                // the whole turn. Checked between rounds, like the round
-                // cap; a single very long tool call can still overrun.
+                // Tool-round timeout (25/11/2026; redefined 12/12/2026,
+                // Duy): the setting (default 3 minutes, no upper limit)
+                // is a MODEL-time budget — request sent to reply
+                // received, accumulated across rounds. Tool execution
+                // and approval waiting never drain it. One run of one
+                // agent — not the whole turn. Checked between rounds,
+                // like the round cap; a wide wall-clock cap (approval
+                // waits excluded) remains only as an anti-hang net.
                 val timeoutMinutes = settings.maxToolRoundTimeoutMinutes.value
-                val deadlineMs = startedAt + timeoutMinutes * 60_000L
+                val timeBudget = ModelTimeBudget(timeoutMinutes * 60_000L, startedAt)
                 // The loop runs under the sub's own job, so stopSub can
                 // cancel it without touching Main's turn. finish() below
                 // runs outside it, in Main's context.
@@ -517,9 +521,12 @@ class SubAgentRunner(
                         toolDefs.sumOf { TokenEstimator.text(it.name + it.description + it.schema.toString()) }
                     tokensUsed = maxOf(tokensUsed, estimate)
                     updateActive(key, agent, rounds, tokensUsed)
-                    if (System.currentTimeMillis() > deadlineMs) {
+                    if (timeBudget.budgetExceeded() || timeBudget.wallCapExceeded(System.currentTimeMillis())) {
                         status = SubRunStatus.TIMEOUT
-                        error = "Stopped: the run took longer than $timeoutMinutes minute(s) (Max tool-round timeout)."
+                        error = if (timeBudget.budgetExceeded())
+                            "Stopped: the model used more than $timeoutMinutes minute(s) of model time (Max tool-round timeout). Tool time and waiting for approval do not count."
+                        else
+                            "Stopped: the run's total working time passed the safety limit. Tool time counts toward that limit; waiting for approval does not."
                         break
                     }
                     if (estimate > agent.tokenBudget) {
@@ -545,6 +552,10 @@ class SubAgentRunner(
                     var textSignature: String? = null
                     val reasoning = StringBuilder()
                     var replayJson: String? = null
+                    // Model segment: request sent to reply received
+                    // (12/12/2026), recorded even on error/cancel.
+                    val modelSegmentStart = System.currentTimeMillis()
+                    try {
                     ProviderFactory.create(cfg, requestLog).stream(request).collect { ev ->
                         when (ev) {
                             is AiEvent.Text -> {
@@ -555,6 +566,9 @@ class SubAgentRunner(
                             is AiEvent.Replay -> replayJson = ev.json
                             is AiEvent.ToolCalls -> calls = ev.calls
                         }
+                    }
+                    } finally {
+                        timeBudget.addModelSegment(modelSegmentStart, System.currentTimeMillis())
                     }
                     // Keep this round's reasoning even when it ends the
                     // run: the final round answers without tool calls, so
@@ -649,6 +663,7 @@ class SubAgentRunner(
                             }
                             result
                         }
+                        timeBudget.addApprovalWait(outcome.approvalWaitMs)
                         toolCalls += call.name
                         subMessages += AiMessage(
                             Role.TOOL, text = outcome.resultText,
@@ -1141,6 +1156,7 @@ class SubAgentRunner(
                     toolUid = outcome.uid,
                     toolName = call.name,
                     toolIsError = outcome.isError,
+                    approvalWaitMs = outcome.approvalWaitMs,
                     createdAt = System.currentTimeMillis(),
                 ),
             )

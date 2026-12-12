@@ -103,6 +103,13 @@ data class MessageEntity(
     val toolUid: String? = null,
     val toolName: String? = null,
     val toolIsError: Boolean = false,
+    /**
+     * On a tool-result row: how long the call waited for the user to
+     * approve or answer (12/12/2026). The worked display subtracts
+     * it — waiting for the user is the agent resting, not working.
+     * 0 on every other row and on rows written before v18.
+     */
+    @ColumnInfo(defaultValue = "0") val approvalWaitMs: Long = 0,
     val status: String = "done",
     val error: String? = null,
     val createdAt: Long,

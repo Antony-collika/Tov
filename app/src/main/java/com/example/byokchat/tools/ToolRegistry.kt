@@ -7,6 +7,7 @@ import com.example.byokchat.chat.TokenEstimator
 import com.example.byokchat.chat.ToolOutcome
 import com.example.byokchat.chat.ToolRuntime
 import com.example.byokchat.data.normalizeWriteSubfolder
+import com.example.byokchat.util.ApprovalWaitTracker
 import com.example.byokchat.util.cap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -326,6 +327,17 @@ class ToolRegistry(
     override fun endRun(runKey: String) = confirmations.endRun(runKey)
 
     override suspend fun execute(call: AiToolCall, turnId: String, exposed: List<ParsedTool>?, conversationId: String?): ToolOutcome {
+        // Approval/answer waiting inside this call is recorded on a
+        // tracker (12/12/2026) and carried back on the outcome, so the
+        // worked display can exclude the agent's rest. A parent
+        // tracker (an outer tool call, when the context propagates)
+        // receives the same wait.
+        val tracker = ApprovalWaitTracker(currentCoroutineContext()[ApprovalWaitTracker])
+        val outcome = withContext(tracker) { executeInner(call, turnId, exposed, conversationId) }
+        return outcome.copy(approvalWaitMs = tracker.totalMs)
+    }
+
+    private suspend fun executeInner(call: AiToolCall, turnId: String, exposed: List<ParsedTool>?, conversationId: String?): ToolOutcome {
         // Mỗi lần chạy công cụ bắt đầu với bộ nhớ đệm metadata sạch (xem WorkspaceFs).
         env.fs.clearMeta()
         // Tôn trọng danh sách đã chọn (RCP): tên model gọi phải nằm trong

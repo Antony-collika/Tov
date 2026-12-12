@@ -44,6 +44,13 @@ data class WorkSegment(
     val startedAt: Long,
     /** When the stretch's last row (call or result) was written. */
     val lastActivityAt: Long,
+    /**
+     * Total time this burst spent waiting for the user to approve or
+     * answer (12/12/2026), summed from its tool-result rows. The
+     * worked display subtracts it: that waiting is the agent
+     * resting, not working. Tool waiting stays included.
+     */
+    val approvalWaitMs: Long = 0,
 ) {
     val toolSteps: List<WorkStep.Tool> get() = steps.filterIsInstance<WorkStep.Tool>()
     val hasTools: Boolean get() = toolSteps.isNotEmpty()
@@ -121,6 +128,8 @@ fun groupWorkSegments(messages: List<MessageEntity>, results: ToolResults): List
                     rows.maxOf { it.createdAt },
                     steps.filterIsInstance<WorkStep.Tool>().mapNotNull { it.result?.createdAt }.maxOrNull() ?: 0L,
                 ),
+                approvalWaitMs = steps.filterIsInstance<WorkStep.Tool>()
+                    .sumOf { it.result?.approvalWaitMs ?: 0L },
             ),
         )
     }

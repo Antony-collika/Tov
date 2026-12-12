@@ -15,6 +15,13 @@ data class ToolOutcome(
      * result — providers do not take images inside a tool result.
      */
     val imagePaths: List<String> = emptyList(),
+    /**
+     * Time this call spent waiting for the user to approve or answer
+     * (12/12/2026): the agent resting. Stored on the tool-result row
+     * so the displayed worked time can exclude it; never sent to the
+     * model.
+     */
+    val approvalWaitMs: Long = 0,
 )
 
 /** Cầu nối giữa vòng chat và các công cụ. */
