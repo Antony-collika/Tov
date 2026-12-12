@@ -28,6 +28,23 @@ class BrowserCoreTest {
     }
 
     @Test
+    fun relativePointScaleMatchesScreenshotAtAnyZoom() {
+        // C4: 0..1000 across the viewport, the screenshot scale.
+        assertTrue(isValidRelativePoint(0, 0))
+        assertTrue(isValidRelativePoint(1000, 1000))
+        assertTrue(isValidRelativePoint(500, 250))
+        assertFalse(isValidRelativePoint(-1, 500))
+        assertFalse(isValidRelativePoint(500, 1001))
+        // Centre of a 360 CSS px viewport at density 2 = 360 view px,
+        // with or without pinch zoom — the point is a fraction of
+        // what the screenshot showed.
+        assertEquals(360.0, relativePointToViewPx(500, 360.0, 2.0, 1.0), 0.001)
+        assertEquals(360.0, relativePointToViewPx(500, 360.0, 2.0, 2.0), 0.001)
+        assertEquals(0.0, relativePointToViewPx(0, 360.0, 2.0, 1.0), 0.001)
+        assertEquals(720.0, relativePointToViewPx(1000, 360.0, 2.0, 1.0), 0.001)
+    }
+
+    @Test
     fun addressInputResolvesAddressesAndSearches() {
         assertEquals("https://example.com", AddressInput.resolve("example.com", SearchEngine.GOOGLE))
         assertEquals("https://www.example.com/path", AddressInput.resolve("www.example.com/path", SearchEngine.GOOGLE))

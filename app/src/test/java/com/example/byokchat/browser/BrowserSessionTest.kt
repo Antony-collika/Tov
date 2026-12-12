@@ -73,6 +73,8 @@ private class FakeDriver : BrowserDriver {
     val loads = mutableListOf<String>()
     val fills = mutableListOf<Pair<String, String>>()
     val clicks = mutableListOf<String>()
+    val taps = mutableListOf<Pair<Int, Int>>()
+    var tapError: Exception? = null
     var destroyed = false
     private var doneAdded = false
 
@@ -113,6 +115,13 @@ private class FakeDriver : BrowserDriver {
             )
         }
     }
+
+    override suspend fun tapRelativePoint(x: Int, y: Int) {
+        tapError?.let { throw it }
+        taps += x to y
+    }
+
+    override suspend fun tapTargetAt(x: Int, y: Int): TapTarget = TapTarget("Play", locked = false)
 
     override suspend fun fillField(selector: String, value: String) {
         if (pageElements.none { it.selector == selector }) {
@@ -573,6 +582,39 @@ class BrowserSessionTest {
         assertTrue(fakeDriver.mediaAutoplayAllowed)
         session.setTabMode(tabId, TabMode.USER)
         assertFalse(fakeDriver.mediaAutoplayAllowed)
+    }
+
+    // ---------- C4: real tap at a relative point ----------
+
+    @Test
+    fun `point tap lands and never changes who drives`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com/watch")
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+        val snap = session.clickPoint(500, 250)
+        assertTrue(snap.ok)
+        assertEquals(listOf(500 to 250), fakeDriver.taps)
+        // The simulated tap is the agent acting, not the user taking over.
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+        assertEquals("Play", session.tapTargetAt(500, 250).label)
+    }
+
+    @Test
+    fun `point tap errors name the real cause`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        val outside = session.clickPoint(1001, 0)
+        assertFalse(outside.ok)
+        assertTrue(outside.error!!.contains("0-1000"))
+        fakeDriver.tapError = IllegalStateException(
+            "The browser tab is not on screen right now, so a real tap cannot land on it.",
+        )
+        val notShown = session.clickPoint(500, 500)
+        assertFalse(notShown.ok)
+        assertTrue(notShown.error!!.contains("not on screen"))
+        assertTrue(fakeDriver.taps.isEmpty())
     }
 
     // ---------- Pure helpers ----------

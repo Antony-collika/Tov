@@ -48,6 +48,10 @@ class WebToolsTest {
     ) : BrowserSessionGateway {
         val navigateCalls = mutableListOf<String>()
         val clickCalls = mutableListOf<Int>()
+        val clickPointCalls = mutableListOf<Pair<Int, Int>>()
+        var tapTarget: com.example.byokchat.browser.TapTarget =
+            com.example.byokchat.browser.TapTarget("", false)
+        var tapTargetError: Exception? = null
         val keyCalls = mutableListOf<String>()
         val sensitiveCalls = mutableListOf<String>()
         var endTaskCalls = 0
@@ -70,6 +74,16 @@ class WebToolsTest {
         override suspend fun click(ref: Int): Snapshot {
             clickCalls += ref
             return snap()
+        }
+
+        override suspend fun clickPoint(x: Int, y: Int): Snapshot {
+            clickPointCalls += x to y
+            return snap(changed = true)
+        }
+
+        override suspend fun tapTargetAt(x: Int, y: Int): com.example.byokchat.browser.TapTarget {
+            tapTargetError?.let { throw it }
+            return tapTarget
         }
 
         override suspend fun requestSensitiveApproval(actionLabel: String): Boolean {
@@ -307,6 +321,73 @@ class WebToolsTest {
         WebTools.executeClick(gateway, 1)
         assertTrue(gateway.sensitiveCalls.isEmpty())
         assertEquals(listOf(1), gateway.clickCalls)
+    }
+
+    // ---------- web.click point fallback (C4) ----------
+
+    @Test
+    fun clickPointTapsRelativeCoordinates() = runBlocking {
+        val gateway = FakeGateway()
+        val result = WebTools.executeClick(gateway, ref = null, x = 500, y = 250)
+        assertEquals(listOf(500 to 250), gateway.clickPointCalls)
+        assertTrue(gateway.clickCalls.isEmpty())
+        assertTrue(result.startsWith("ok=true"))
+    }
+
+    @Test
+    fun clickRejectsBothOrNeitherTarget() = runBlocking {
+        val gateway = FakeGateway()
+        val both = WebTools.executeClick(gateway, ref = 1, x = 500, y = 250)
+        assertTrue(both.contains("not both"))
+        val neither = WebTools.executeClick(gateway, ref = null)
+        assertTrue(neither.contains("Give ref"))
+        val halfPoint = WebTools.executeClick(gateway, ref = null, x = 500)
+        assertTrue(halfPoint.contains("both x and y"))
+        val outside = WebTools.executeClick(gateway, ref = null, x = 1001, y = 0)
+        assertTrue(outside.contains("0-1000"))
+        assertTrue(gateway.clickCalls.isEmpty())
+        assertTrue(gateway.clickPointCalls.isEmpty())
+    }
+
+    @Test
+    fun clickPointOnSensitiveTargetAsksFirst() = runBlocking {
+        val denied = FakeGateway(sensitiveAnswer = false)
+        denied.tapTarget = com.example.byokchat.browser.TapTarget("Pay now", locked = false)
+        val refused = WebTools.executeClick(denied, ref = null, x = 500, y = 900)
+        assertEquals(listOf("Pay now"), denied.sensitiveCalls)
+        assertTrue(refused.contains("did not approve"))
+        assertTrue(denied.clickPointCalls.isEmpty())
+
+        val approved = FakeGateway(sensitiveAnswer = true)
+        approved.tapTarget = com.example.byokchat.browser.TapTarget("Pay now", locked = false)
+        WebTools.executeClick(approved, ref = null, x = 500, y = 900)
+        assertEquals(listOf(500 to 900), approved.clickPointCalls)
+    }
+
+    @Test
+    fun clickPointOnLockedFieldRefusedAndPeekErrorIsSpecific() = runBlocking {
+        val locked = FakeGateway()
+        locked.tapTarget = com.example.byokchat.browser.TapTarget("Password", locked = true)
+        val refused = WebTools.executeClick(locked, ref = null, x = 500, y = 500)
+        assertTrue(refused.contains("locked field"))
+        assertTrue(locked.clickPointCalls.isEmpty())
+
+        val notShown = FakeGateway()
+        notShown.tapTargetError = IllegalStateException(
+            "The browser tab is not on screen right now, so a real tap cannot land on it.",
+        )
+        val error = WebTools.executeClick(notShown, ref = null, x = 500, y = 500)
+        assertTrue(error.contains("not on screen"))
+        assertTrue(notShown.clickPointCalls.isEmpty())
+    }
+
+    @Test
+    fun clickDescriptionExplainsRefDefaultAndPointFallback() {
+        val tool = tools().first { it.uid == "web.click" }
+        assertTrue(tool.defaultDescription.contains("Prefer ref"))
+        assertTrue(tool.defaultDescription.contains("visual fallback"))
+        assertTrue(tool.defaultDescription.contains("0-1000"))
+        assertTrue(tool.defaultDescription.contains("playing or paused"))
     }
 
     @Test

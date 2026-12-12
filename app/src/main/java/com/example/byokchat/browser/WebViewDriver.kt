@@ -9,10 +9,12 @@ import android.graphics.RectF
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Message
+import android.os.SystemClock
 import android.view.ActionMode
 import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
+import android.view.MotionEvent
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
@@ -36,6 +38,7 @@ import com.example.byokchat.tools.DistilledPage
 import com.example.byokchat.tools.WebDomDistiller
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -146,6 +149,19 @@ interface BrowserDriver {
     suspend fun canGoBack(): Boolean
     suspend fun canGoForward(): Boolean
     suspend fun screenshot(): ByteArray?
+
+    /**
+     * C4: a real tap (MotionEvent down/up) at a relative viewport
+     * point (0..1000 across width/height, the screenshot scale).
+     * Only lands when the tab is actually on screen; otherwise
+     * throws with that cause. Defaults keep test fakes compiling.
+     */
+    suspend fun tapRelativePoint(x: Int, y: Int) {
+        throw IllegalStateException("A real tap is not available in this browser session.")
+    }
+
+    /** C4: what a tap at the relative point would hit, for the sensitive-action checkpoint. */
+    suspend fun tapTargetAt(x: Int, y: Int): TapTarget = TapTarget("", false)
 
     /**
      * C2: viewport screenshot with sensitive fields masked, or a
@@ -657,6 +673,105 @@ class WebViewDriver(
         if (unquoteJsResult(result) != "ok") throw IllegalStateException("Element not found on the page.")
     }
 
+    /**
+     * C4: real tap at a relative viewport point. The viewport size
+     * is read fresh right before the tap (never from the scan or
+     * screenshot that suggested the point), the relative point is
+     * converted through CSS pixels with devicePixelRatio and the
+     * visual-viewport scale, and a MotionEvent down/up pair is
+     * dispatched straight to the WebView — bypassing the touch-lock
+     * overlay, so it never triggers take-over. Only a tab actually
+     * on screen can be tapped this way.
+     */
+    override suspend fun tapRelativePoint(x: Int, y: Int) {
+        if (!isValidRelativePoint(x, y)) {
+            throw IllegalStateException(
+                "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height.",
+            )
+        }
+        val view = shownWebViewOrThrow()
+        val metrics = try {
+            org.json.JSONObject(unquoteJsResult(evaluateJs(VIEWPORT_METRICS_JS)))
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "Could not read the page viewport size, so the tap was not sent (${e.message ?: e.javaClass.simpleName}).",
+            )
+        }
+        val innerWidth = metrics.optDouble("w", 0.0)
+        val innerHeight = metrics.optDouble("h", 0.0)
+        if (innerWidth <= 0 || innerHeight <= 0) {
+            throw IllegalStateException("The page viewport has no size yet, so the tap was not sent.")
+        }
+        val dpr = metrics.optDouble("dpr", 1.0)
+        val scale = metrics.optDouble("scale", 1.0)
+        withContext(Dispatchers.Main) {
+            // The tab may have been hidden while metrics were read.
+            if (!view.isShown || view.width <= 0 || view.height <= 0) throw notOnScreenError()
+            val px = relativePointToViewPx(x, innerWidth, dpr, scale)
+                .coerceIn(0.0, (view.width - 1).toDouble()).toFloat()
+            val py = relativePointToViewPx(y, innerHeight, dpr, scale)
+                .coerceIn(0.0, (view.height - 1).toDouble()).toFloat()
+            val downTime = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, px, py, 0)
+            try {
+                view.dispatchTouchEvent(down)
+            } finally {
+                down.recycle()
+            }
+            delay(TAP_DURATION_MS)
+            val upTime = SystemClock.uptimeMillis()
+            val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, px, py, 0)
+            try {
+                view.dispatchTouchEvent(up)
+            } finally {
+                up.recycle()
+            }
+        }
+    }
+
+    /**
+     * C4: label/locked state of what a relative-point tap would hit,
+     * read fresh from the page. Only label text leaves the page —
+     * never a field value (a submit button's own caption excepted,
+     * it is the label). Throws when the tab is not on screen or the
+     * page cannot be checked, so the checkpoint fails closed.
+     */
+    override suspend fun tapTargetAt(x: Int, y: Int): TapTarget {
+        if (!isValidRelativePoint(x, y)) {
+            throw IllegalStateException(
+                "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height.",
+            )
+        }
+        shownWebViewOrThrow()
+        val result = try {
+            org.json.JSONObject(unquoteJsResult(evaluateJs(tapTargetJs(x, y))))
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "Could not check what is at that point on the page, so the tap was not sent (${e.message ?: e.javaClass.simpleName}).",
+            )
+        }
+        return TapTarget(
+            label = result.optString("label", ""),
+            locked = result.optBoolean("locked", false),
+        )
+    }
+
+    private fun notOnScreenError() = IllegalStateException(
+        "The browser tab is not on screen right now, so a real tap cannot land on it. " +
+            "Ask the user to open the browser tab, or click by reference instead.",
+    )
+
+    /** The tab's WebView when it is actually displayed; throws the specific cause otherwise. */
+    private suspend fun shownWebViewOrThrow(): WebView = withContext(Dispatchers.Main) {
+        val wv = webView
+        if (wv == null || !wv.isShown || wv.width <= 0 || wv.height <= 0 ||
+            wv.windowVisibility != View.VISIBLE
+        ) {
+            throw notOnScreenError()
+        }
+        wv
+    }
+
     override suspend fun fillField(selector: String, value: String) {
         val result = evaluateJs(
             "(function(){var el=document.querySelector(${jsString(selector)});" +
@@ -821,6 +936,45 @@ class WebViewDriver(
         }
     }
 
+    /** JS for [tapTargetAt]: relative point -> visual-viewport CSS point -> hit element's label. */
+    private fun tapTargetJs(x: Int, y: Int): String = """
+        (function() {
+          var vv = window.visualViewport;
+          var scale = vv ? vv.scale : 1;
+          var px = $x / 1000 * (window.innerWidth / scale);
+          var py = $y / 1000 * (window.innerHeight / scale);
+          var el = document.elementFromPoint(px, py);
+          if (!el) return JSON.stringify({ label: '', locked: false });
+          var interactive = el.closest('a,button,input,select,textarea,[role="button"],[role="link"],label');
+          var hit = interactive || el;
+          function sensitive(node) {
+            if (node.tagName !== 'INPUT') return false;
+            var type = (node.getAttribute('type') || '').toLowerCase();
+            var ac = (node.getAttribute('autocomplete') || '').toLowerCase();
+            var nameId = ((node.getAttribute('name') || '') + ' ' + (node.id || '')).toLowerCase();
+            if (type === 'password' || ac === 'current-password' || ac === 'new-password' ||
+                nameId.indexOf('password') !== -1) return true;
+            if (ac === 'one-time-code') return true;
+            var im = (node.getAttribute('inputmode') || '').toLowerCase();
+            if (im === 'numeric' && /(otp|code|verify|pin)/.test(nameId)) return true;
+            if (ac === 'cc-number' || ac === 'cc-exp' || ac === 'cc-csc') return true;
+            return false;
+          }
+          var label = hit.getAttribute('aria-label') || hit.getAttribute('title') || '';
+          if (!label && hit.tagName === 'INPUT') {
+            var t = (hit.getAttribute('type') || 'text').toLowerCase();
+            if (t === 'submit' || t === 'button') label = hit.value || '';
+            else label = hit.getAttribute('placeholder') || '';
+          }
+          // Only an interactive element's own text is its label; a
+          // tap on plain page area must not inherit the whole block's
+          // text and trip the sensitive checkpoint by accident.
+          if (!label && interactive) label = (hit.innerText || hit.textContent || '');
+          label = label.replace(/\s+/g, ' ').trim().slice(0, 200);
+          return JSON.stringify({ label: label, locked: sensitive(hit) });
+        })()
+    """.trimIndent()
+
     private companion object {
         /**
          * Viewport metrics + visible sensitive fields holding a value,
@@ -861,6 +1015,20 @@ class WebViewDriver(
                 dpr: window.devicePixelRatio || 1,
                 scale: vv ? vv.scale : 1,
                 rects: rects
+              });
+            })()
+        """
+
+        const val TAP_DURATION_MS = 60L
+
+        /** Fresh viewport metrics for placing a real tap (C4). */
+        const val VIEWPORT_METRICS_JS = """
+            (function() {
+              var vv = window.visualViewport;
+              return JSON.stringify({
+                w: window.innerWidth, h: window.innerHeight,
+                dpr: window.devicePixelRatio || 1,
+                scale: vv ? vv.scale : 1
               });
             })()
         """

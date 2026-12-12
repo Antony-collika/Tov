@@ -8,6 +8,8 @@ import com.example.byokchat.ai.ProviderFactory
 import com.example.byokchat.ai.RequestLog
 import com.example.byokchat.ai.Role
 import com.example.byokchat.browser.SensitiveAction
+import com.example.byokchat.browser.TapTarget
+import com.example.byokchat.browser.isValidRelativePoint
 import com.example.byokchat.chat.DEFAULT_TIMEOUT_MS
 import com.example.byokchat.chat.ResolvedRef
 import com.example.byokchat.chat.ScriptCheckInput
@@ -145,6 +147,19 @@ interface BrowserSessionGateway {
     suspend fun find(query: String): Snapshot
     suspend fun getText(ref: Int?): String
     suspend fun click(ref: Int): Snapshot
+
+    /**
+     * C4: real tap at a relative viewport point (0..1000 across
+     * width/height, the screenshot scale). Default refuses with the
+     * cause so test fakes keep compiling.
+     */
+    suspend fun clickPoint(x: Int, y: Int): Snapshot = Snapshot(
+        ok = false, url = currentUrl(), title = currentTitle(),
+        error = "A real tap is not available in this browser session.",
+    )
+
+    /** C4: what a relative-point tap would hit (label + locked), for the sensitive checkpoint. */
+    suspend fun tapTargetAt(x: Int, y: Int): TapTarget = TapTarget("", false)
     suspend fun fill(ref: Int, text: String): Snapshot
     suspend fun select(ref: Int, values: List<String>): Snapshot
     suspend fun scroll(direction: String, amount: Int?): Snapshot
@@ -362,9 +377,19 @@ object WebTools {
             ) { _, a -> executeGetText(session, a.int("ref")) },
             webTool(
                 "web.click", Risk.READ,
-                "Click an element by its reference number.",
-                schema { int("ref", "Reference number of the element to click", required = true) },
-            ) { _, a -> executeClick(session, a.int("ref") ?: throw ToolException("Missing parameter 'ref'.")) },
+                "Click on the page. Give either ref or a point (x and y), not both. " +
+                    "Prefer ref: click an element by its reference number from the snapshot — that is the default way. " +
+                    "Use a point only as a visual fallback: when you can see the target in a screenshot but it has no " +
+                    "reference, or clicking by reference did not work. A point is a real tap at x,y on a 0-1000 scale " +
+                    "across the viewport width and height (the same scale as the screenshot image: x=0 left edge, " +
+                    "x=1000 right edge, y=0 top, y=1000 bottom), and it only lands while the browser tab is on screen. " +
+                    "The snapshot shows whether a video or audio is playing or paused, so check that before tapping Play again.",
+                schema {
+                    int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
+                    int("x", "Point to tap instead of a ref: 0-1000 across the viewport width, as seen in a screenshot. Give x and y together, without ref.")
+                    int("y", "Point to tap instead of a ref: 0-1000 across the viewport height, as seen in a screenshot. Give x and y together, without ref.")
+                },
+            ) { _, a -> executeClick(session, a.int("ref"), a.int("x"), a.int("y")) },
             webTool(
                 "web.fill", Risk.WRITE,
                 "Type text into a field by its reference number. Never use it on a password, one-time-code or payment field — those are locked.",
@@ -642,9 +667,55 @@ object WebTools {
         else sensitiveRefusalMessage(actionLabel)
     }
 
-    internal suspend fun executeClick(session: BrowserSessionGateway, ref: Int): String {
-        sensitiveCheckpoint(session, ref)?.let { return it }
-        return renderSnapshot(session.click(ref))
+    /**
+     * C4: one click tool, two ways to point. [ref] is the default
+     * (structured click on a snapshot element); [x]/[y] is the
+     * visual fallback — a real tap at a relative viewport point
+     * (0..1000, the screenshot scale). Exactly one way per call.
+     * Both go through the sensitive-action checkpoint: by ref label,
+     * or by the label of what the point would hit, read fresh from
+     * the page. A point on a locked field is refused like a locked
+     * ref.
+     */
+    internal suspend fun executeClick(
+        session: BrowserSessionGateway,
+        ref: Int?,
+        x: Int? = null,
+        y: Int? = null,
+    ): String {
+        if (ref != null && (x != null || y != null)) {
+            return "Give either ref or a point (x and y), not both. " +
+                "Use ref when the element is in the snapshot; use a point only as a visual fallback."
+        }
+        if (ref != null) {
+            sensitiveCheckpoint(session, ref)?.let { return it }
+            return renderSnapshot(session.click(ref))
+        }
+        if (x == null || y == null) {
+            return "Give ref (the element's reference number from the snapshot), " +
+                "or both x and y for a point tap on the 0-1000 viewport scale."
+        }
+        if (!isValidRelativePoint(x, y)) {
+            return "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height."
+        }
+        val target = try {
+            session.tapTargetAt(x, y)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return "Could not tap that point: ${e.message ?: e.javaClass.simpleName}"
+        }
+        if (target.locked) {
+            return "That point is on a locked field (password, one-time code or payment). " +
+                "Locked fields cannot be tapped — ask the user to type it."
+        }
+        if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
+            val actionLabel = target.label.ifBlank { "Tap at ($x, $y)" }
+            if (!session.requestSensitiveApproval(actionLabel)) {
+                return sensitiveRefusalMessage(actionLabel)
+            }
+        }
+        return renderSnapshot(session.clickPoint(x, y))
     }
 
     internal suspend fun executeSelect(

@@ -91,6 +91,12 @@ class BrowserSessionGatewayAdapter(
     override suspend fun click(ref: Int): Snapshot =
         toSnapshot(session.click(ref))
 
+    override suspend fun clickPoint(x: Int, y: Int): Snapshot =
+        toSnapshot(session.clickPoint(x, y))
+
+    override suspend fun tapTargetAt(x: Int, y: Int): TapTarget =
+        session.tapTargetAt(x, y)
+
     override suspend fun fill(ref: Int, text: String): Snapshot =
         toSnapshot(session.fill(ref, text))
 

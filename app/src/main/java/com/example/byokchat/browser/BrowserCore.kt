@@ -31,6 +31,36 @@ fun cssToViewPx(css: Double, devicePixelRatio: Double, visualScale: Double): Dou
     return css * dpr * scale
 }
 
+/**
+ * C4: a point on the viewport in relative coordinates — 0..1000
+ * across the width and height, the same scale a screenshot image
+ * uses, so a position read off the (shrunk) image points at the
+ * same place on any screen size.
+ */
+fun isValidRelativePoint(x: Int, y: Int): Boolean = x in 0..1000 && y in 0..1000
+
+/**
+ * C4: relative point (0..1000) to view pixels along one axis.
+ * The chain is relative -> visual-viewport CSS pixels -> view
+ * pixels: the visual viewport is innerCss / visualScale CSS pixels
+ * wide, and one CSS pixel is devicePixelRatio * visualScale view
+ * pixels, so pinch zoom cancels out and the point lands at the same
+ * fraction of the view the screenshot showed.
+ */
+fun relativePointToViewPx(
+    relative: Int,
+    innerCssSize: Double,
+    devicePixelRatio: Double,
+    visualScale: Double,
+): Double {
+    val scale = if (visualScale > 0) visualScale else 1.0
+    val cssVisual = relative / 1000.0 * (innerCssSize / scale)
+    return cssToViewPx(cssVisual, devicePixelRatio, scale)
+}
+
+/** What a point tap would land on (C4): its label for the sensitive-action checkpoint, and whether it is a locked field. Never a field value. */
+data class TapTarget(val label: String, val locked: Boolean)
+
 enum class SearchEngine(val label: String) {
     GOOGLE("Google"),
     DUCKDUCKGO("DuckDuckGo");

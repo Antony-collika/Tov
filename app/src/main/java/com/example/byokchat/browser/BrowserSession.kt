@@ -1494,6 +1494,43 @@ class BrowserSession(
         }
     }
 
+    /**
+     * C4: real tap at a relative viewport point (0..1000, the
+     * screenshot scale) — the visual fallback when an element has
+     * no ref or a ref click does not land. Goes through [act], so
+     * ownership, the login gate, audit and the fresh snapshot all
+     * apply exactly like a ref click; the tap itself is dispatched
+     * straight to the WebView and never triggers take-over. Only
+     * the displayed tab can be tapped; the driver refuses with the
+     * cause otherwise.
+     */
+    suspend fun clickPoint(x: Int, y: Int): BrowserSnapshot {
+        if (!isValidRelativePoint(x, y)) {
+            return errorSnapshot(
+                "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height.",
+            )
+        }
+        return act(
+            "click_point", null,
+            auditDetail = { mapOf("x" to x.toString(), "y" to y.toString()) },
+        ) { tab ->
+            driverFor(tab).tapRelativePoint(x, y)
+        }
+    }
+
+    /**
+     * C4: what a relative-point tap would hit, for the tool layer's
+     * sensitive-action checkpoint. Throws with the cause when the
+     * tab is not on screen or the page cannot be checked.
+     */
+    suspend fun tapTargetAt(x: Int, y: Int): TapTarget {
+        agentBlockedReason()?.let { throw IllegalStateException(it) }
+        ensureAgentTask()
+        val tab = activeTab()
+            ?: throw IllegalStateException("No tab is open, so there is no page to tap.")
+        return driverFor(tab).tapTargetAt(x, y)
+    }
+
     /** Fills a field by ref. NEVER a password/OTP/payment field — hard block with a readable error (brief §2/§5). */
     suspend fun fill(ref: Int, text: String): BrowserSnapshot {
         var label = ""
