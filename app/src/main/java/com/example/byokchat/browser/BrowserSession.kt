@@ -378,6 +378,9 @@ class BrowserSession(
     private val _pendingSensitiveApproval = MutableStateFlow<SensitiveApprovalRequest?>(null)
     val pendingSensitiveApproval: StateFlow<SensitiveApprovalRequest?> = _pendingSensitiveApproval.asStateFlow()
 
+    /** Popups to report once in the next tool result (Duy, 12/12/2026). */
+    private val popupEvents = PopupEventQueue()
+
     private val _notice = MutableStateFlow<BrowserNotice?>(null)
     val notice: StateFlow<BrowserNotice?> = _notice.asStateFlow()
 
@@ -718,13 +721,15 @@ class BrowserSession(
                     val mode = if (_ownership.value == BrowserOwnership.AgentDriving) {
                         TabMode.AI_COLLAB
                     } else tab.mode
-                    scope.launch {
-                        openTab(mode = mode, url = event.url, agentDriven = false, activate = false)
-                    }
+                    val newTabId = createBackgroundTab(mode, event.url)
+                    popupEvents.enqueue(
+                        PopupEvent(opened = true, url = event.url, tabId = newTabId),
+                    )
                     _notice.value = BrowserNotice("A new tab opened in the background.")
                 }
             }
             is DriverEvent.PopupBlocked -> {
+                popupEvents.enqueue(PopupEvent(opened = false, url = event.url))
                 _notice.value = BrowserNotice("A pop-up was blocked.")
             }
             is DriverEvent.Download -> startDownload(tab, event)
@@ -1024,6 +1029,9 @@ class BrowserSession(
             )
             StateLine.emptyReason(loaded, tabVisible, scanned.entries.size, scanned.belowTotal)
                 ?.let { append("\n").append(it) }
+            // Popups since the last result, reported once, right
+            // after the state line and before the elements.
+            popupEvents.drainLines().forEach { append("\n").append(it) }
         }
         val snap = BrowserSnapshot(
             scanned.url, scanned.title, text, changed, null, tabs.value,
@@ -1776,12 +1784,17 @@ class BrowserSession(
             )
         }
         val pageState = scanned.pageState
-        val stateLine = StateLine.build(
-            loaded = pageState?.loaded ?: !activeTab()!!.loading,
-            tabVisible = pageState?.tabVisible,
-            inViewCount = scanned.entries.size,
-            belowTotal = scanned.belowTotal,
-        )
+        val stateLine = buildString {
+            append(
+                StateLine.build(
+                    loaded = pageState?.loaded ?: !activeTab()!!.loading,
+                    tabVisible = pageState?.tabVisible,
+                    inViewCount = scanned.entries.size,
+                    belowTotal = scanned.belowTotal,
+                ),
+            )
+            popupEvents.drainLines().forEach { append("\n").append(it) }
+        }
         return BrowserSnapshot(
             scanned.url, scanned.title, text, false, null, tabs.value,
             stateLine = stateLine,
@@ -1976,6 +1989,23 @@ class BrowserSession(
             )
         }
         return openTab(mode = mode, url = url, agentDriven = false, activate = true)
+    }
+
+    /**
+     * A background tab for a popup, created synchronously so its
+     * tab_id can be reported in the next tool result. Loads lazily
+     * when first shown; never steals focus.
+     */
+    private fun createBackgroundTab(mode: TabMode, url: String): String {
+        val tab = TabState(newTabId(), mode)
+        tab.desktopSite = browserSettings().desktopDefault
+        tab.url = url
+        tab.pendingRestoreUrl = url
+        tabsMap[tab.id] = tab
+        updateTabsFlow()
+        persistSession()
+        auditLog.log(sessionId, "new_tab", mapOf("mode" to mode.name))
+        return tab.id
     }
 
     suspend fun openTab(
