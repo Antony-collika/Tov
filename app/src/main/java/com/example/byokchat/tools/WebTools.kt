@@ -341,22 +341,22 @@ object WebTools {
         return listOf(
             webTool(
                 "web.navigate", Risk.READ,
-                "Open a web page by URL. Use a full https:// URL; a URL without a scheme is treated as https://. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a "popup:" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Open a web page by URL. Use a full https:// URL; a URL without a scheme is treated as https://. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
                 schema { str("url", "The page to open, e.g. https://example.com", required = true) },
             ) { _, a -> executeNavigate(session, a.reqStr("url")) },
             webTool(
                 "web.back", Risk.READ,
-                "Go back to the previous page in this tab. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a "popup:" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Go back to the previous page in this tab. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
                 schema {},
             ) { _, _ -> renderSnapshot(session.back()) },
             webTool(
                 "web.forward", Risk.READ,
-                "Go forward to the next page in this tab, after going back. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a "popup:" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Go forward to the next page in this tab, after going back. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
                 schema {},
             ) { _, _ -> renderSnapshot(session.forward()) },
             webTool(
                 "web.reload", Risk.READ,
-                "Reload the current page. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a "popup:" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Reload the current page. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
                 schema {},
             ) { _, _ -> renderSnapshot(session.reload()) },
             webTool(
@@ -388,7 +388,7 @@ object WebTools {
                     "across the viewport width and height (the same scale as the screenshot image: x=0 left edge, " +
                     "x=1000 right edge, y=0 top, y=1000 bottom), and it only lands while the browser tab is on screen. " +
                     "The snapshot shows whether a video or audio is playing or paused, so check that before tapping Play again." +
-                    "If the page opens a popup, the result includes a "popup:" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                    "If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
                 schema {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
                     int("x", "Point to tap instead of a ref: 0-1000 across the viewport width, as seen in a screenshot. Give x and y together, without ref.")
@@ -397,7 +397,7 @@ object WebTools {
             ) { _, a -> executeClick(session, a.int("ref"), a.int("x"), a.int("y")) },
             webTool(
                 "web.fill", Risk.WRITE,
-                "Type text into a field by its reference number. Never use it on a password, one-time-code or payment field — those are locked. If the page opens a popup, the result includes a "popup:" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Type text into a field by its reference number. Never use it on a password, one-time-code or payment field — those are locked. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
                 schema {
                     int("ref", "Reference number of the field to fill", required = true)
                     str("text", "Text to type into the field", required = true)
@@ -411,7 +411,7 @@ object WebTools {
             },
             webTool(
                 "web.select", Risk.READ,
-                "Choose one or more options in a dropdown by its reference number. If the page opens a popup, the result includes a "popup:" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Choose one or more options in a dropdown by its reference number. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
                 schema {
                     int("ref", "Reference number of the dropdown", required = true)
                     strArray("values", "Option values to choose", required = true)
@@ -425,7 +425,7 @@ object WebTools {
             },
             webTool(
                 "web.scroll", Risk.READ,
-                "Scroll the page up, down, left or right. If the page opens a popup, the result includes a "popup:" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Scroll the page up, down, left or right. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
                 schema {
                     str("direction", "Which way to scroll", required = true, enum = listOf("up", "down", "left", "right"))
                     int("amount", "How far to scroll, in pixels. Leave empty for one screen.")
@@ -433,7 +433,7 @@ object WebTools {
             ) { _, a -> renderSnapshot(session.scroll(a.reqStr("direction"), a.int("amount"))) },
             webTool(
                 "web.key", Risk.READ,
-                "Press keys, for example Enter or Tab. If the page opens a popup, the result includes a "popup:" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Press keys, for example Enter or Tab. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
                 schema { str("keys", "Keys to press, e.g. Enter, Tab, Escape", required = true) },
             ) { _, a -> executeKey(session, a.reqStr("keys")) },
             webTool(
