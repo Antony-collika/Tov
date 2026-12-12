@@ -250,8 +250,9 @@ class WebViewDriver(
         webView?.let { return it }
         val wv = TovWebView(context.applicationContext)
         // Profile must be set before the WebView is used.
-        if (profileName != null && IncognitoProfiles.supported()) {
-            runCatching { WebViewCompat.setProfile(wv, profileName) }
+        val profile = profileName
+        if (profile != null && IncognitoProfiles.supported()) {
+            runCatching { WebViewCompat.setProfile(wv, profile) }
         }
         wv.onSendSelectedText = { text -> onSendSelectedText?.invoke(text) }
         with(wv.settings) {
