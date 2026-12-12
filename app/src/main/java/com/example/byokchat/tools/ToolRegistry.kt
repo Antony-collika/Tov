@@ -397,15 +397,17 @@ class ToolRegistry(
         return try {
             // ConversationScope: cuộc trò chuyện của lần chạy này, để tool
             // ghi những thứ theo từng cuộc trò chuyện (như "Recently played").
+            val imageScope = ToolImageScope()
             val runContext =
                 Dispatchers.IO + WorkspaceFs.cancelJob.asContextElement(currentCoroutineContext()[Job]) +
                     WorkspaceFs.agentWorkspaceRoot.asContextElement(jailScope) +
-                    ToolProgressScope(call.id) +
+                    ToolProgressScope(call.id) + imageScope +
                     if (conversationId != null) ConversationScope(conversationId, turnId) else EmptyCoroutineContext
             val outcome = ToolOutcome(
                 tool.uid,
                 withContext(runContext) { tool.run(env, args) }.cap(),
                 false,
+                imagePaths = imageScope.imagePaths,
             )
             // Handoff step (16/11/2026): the delegate tool returned — the
             // next step is the engine recording the result in the chat

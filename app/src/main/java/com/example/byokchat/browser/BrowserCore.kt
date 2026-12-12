@@ -16,6 +16,21 @@ enum class TabMode { USER, INCOGNITO, AI_COLLAB }
  */
 fun mediaPlaybackRequiresUserGesture(mode: TabMode): Boolean = mode != TabMode.AI_COLLAB
 
+/** A rectangle in CSS pixels, as getBoundingClientRect reports it. */
+data class CssRect(val x: Double, val y: Double, val width: Double, val height: Double)
+
+/**
+ * CSS pixels to view (device) pixels: one CSS pixel occupies
+ * devicePixelRatio device pixels, and pinch zoom (visualViewport
+ * scale) multiplies that again. Used to mask sensitive fields on a
+ * screenshot (C2) and to place a real tap (C4).
+ */
+fun cssToViewPx(css: Double, devicePixelRatio: Double, visualScale: Double): Double {
+    val dpr = if (devicePixelRatio > 0) devicePixelRatio else 1.0
+    val scale = if (visualScale > 0) visualScale else 1.0
+    return css * dpr * scale
+}
+
 enum class SearchEngine(val label: String) {
     GOOGLE("Google"),
     DUCKDUCKGO("DuckDuckGo");

@@ -3,6 +3,9 @@ package com.example.byokchat.browser
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Message
@@ -45,6 +48,18 @@ import kotlin.coroutines.resume
 const val LOAD_TIMEOUT_MS = 30_000L
 
 data class LoadResult(val url: String, val title: String, val ok: Boolean, val error: String?)
+
+/**
+ * One viewport screenshot (C2): PNG bytes of the visible part of the
+ * page, the viewport size in CSS pixels, and how many sensitive
+ * fields were masked out before the image left the driver.
+ */
+data class DriverScreenshot(
+    val bytes: ByteArray,
+    val viewportCssWidth: Int,
+    val viewportCssHeight: Int,
+    val maskedFieldCount: Int,
+)
 
 /** Real page events from the WebView — the session's source of truth for tab state. */
 sealed interface DriverEvent {
@@ -131,6 +146,18 @@ interface BrowserDriver {
     suspend fun canGoBack(): Boolean
     suspend fun canGoForward(): Boolean
     suspend fun screenshot(): ByteArray?
+
+    /**
+     * C2: viewport screenshot with sensitive fields masked, or a
+     * thrown [IllegalStateException] whose message names the real
+     * cause. Default wraps [screenshot] for test fakes.
+     */
+    suspend fun screenshotChecked(): DriverScreenshot {
+        val bytes = screenshot()
+            ?: throw IllegalStateException("The page view could not be captured (it may not be on screen yet).")
+        return DriverScreenshot(bytes, 0, 0, 0)
+    }
+
     suspend fun destroy()
 
     /**
@@ -717,18 +744,73 @@ class WebViewDriver(
     override suspend fun canGoBack(): Boolean = withContext(Dispatchers.Main) { getOrCreate().canGoBack() }
     override suspend fun canGoForward(): Boolean = withContext(Dispatchers.Main) { getOrCreate().canGoForward() }
 
-    override suspend fun screenshot(): ByteArray? = withContext(Dispatchers.Main) {
-        val wv = getOrCreate()
-        runCatching {
+    override suspend fun screenshot(): ByteArray? =
+        runCatching { screenshotChecked().bytes }.getOrNull()
+
+    /**
+     * C2: capture the viewport, then mask every visible sensitive
+     * field that holds a value (password — including a shown
+     * password — one-time code, payment) with an opaque box before
+     * the image goes anywhere. If the page cannot be checked for
+     * sensitive fields, no screenshot is taken at all (fail closed)
+     * and the error says so. The user's own screenshot-to-Main path
+     * goes through here too, so it gets the same masking.
+     */
+    override suspend fun screenshotChecked(): DriverScreenshot {
+        val bitmap = withContext(Dispatchers.Main) {
+            val wv = getOrCreate()
             val width = if (wv.width > 0) wv.width else context.resources.displayMetrics.widthPixels
-            val height = if (wv.height > 0) wv.height else (wv.contentHeight * wv.scale).toInt().coerceAtLeast(1)
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            wv.draw(Canvas(bitmap))
+            val height = if (wv.height > 0) wv.height else (wv.contentHeight * wv.scale).toInt()
+            if (width <= 0 || height <= 0) {
+                throw IllegalStateException(
+                    "The page view has no size yet (the tab may not be on screen), so no screenshot could be taken.",
+                )
+            }
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            wv.draw(Canvas(bmp))
+            bmp
+        }
+        try {
+            val metrics = try {
+                org.json.JSONObject(unquoteJsResult(evaluateJs(SCREENSHOT_METRICS_JS)))
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "Could not check the page for sensitive fields, so no screenshot was taken (${e.message ?: e.javaClass.simpleName}).",
+                )
+            }
+            val cssWidth = metrics.optDouble("w", 0.0)
+            val cssHeight = metrics.optDouble("h", 0.0)
+            val dpr = metrics.optDouble("dpr", 1.0)
+            val scale = metrics.optDouble("scale", 1.0)
+            val rects = metrics.optJSONArray("rects")
+            var masked = 0
+            if (rects != null && rects.length() > 0) {
+                val canvas = Canvas(bitmap)
+                // Opaque black: a redaction box, not a UI colour.
+                val paint = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
+                for (i in 0 until rects.length()) {
+                    val r = rects.optJSONObject(i) ?: continue
+                    val left = cssToViewPx(r.optDouble("x", 0.0), dpr, scale).toFloat()
+                    val top = cssToViewPx(r.optDouble("y", 0.0), dpr, scale).toFloat()
+                    val right = left + cssToViewPx(r.optDouble("w", 0.0), dpr, scale).toFloat()
+                    val bottom = top + cssToViewPx(r.optDouble("h", 0.0), dpr, scale).toFloat()
+                    canvas.drawRect(RectF(left, top, right, bottom), paint)
+                    masked++
+                }
+            }
             val out = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                throw IllegalStateException("The screenshot image could not be encoded.")
+            }
+            return DriverScreenshot(
+                bytes = out.toByteArray(),
+                viewportCssWidth = cssWidth.toInt(),
+                viewportCssHeight = cssHeight.toInt(),
+                maskedFieldCount = masked,
+            )
+        } finally {
             bitmap.recycle()
-            out.toByteArray()
-        }.getOrNull()
+        }
     }
 
     override suspend fun destroy() {
@@ -740,6 +822,49 @@ class WebViewDriver(
     }
 
     private companion object {
+        /**
+         * Viewport metrics + visible sensitive fields holding a value,
+         * for screenshot masking (C2). Same sensitive detection as the
+         * distiller; only geometry leaves the page, never a value.
+         */
+        const val SCREENSHOT_METRICS_JS = """
+            (function() {
+              function sensitive(el) {
+                if (el.tagName !== 'INPUT') return false;
+                var type = (el.getAttribute('type') || '').toLowerCase();
+                var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+                var nameId = ((el.getAttribute('name') || '') + ' ' + (el.id || '')).toLowerCase();
+                if (type === 'password' || ac === 'current-password' || ac === 'new-password' ||
+                    nameId.indexOf('password') !== -1) return true;
+                if (ac === 'one-time-code') return true;
+                var im = (el.getAttribute('inputmode') || '').toLowerCase();
+                if (im === 'numeric' && /(otp|code|verify|pin)/.test(nameId)) return true;
+                if (ac === 'cc-number' || ac === 'cc-exp' || ac === 'cc-csc') return true;
+                return false;
+              }
+              var rects = [];
+              var inputs = document.querySelectorAll('input');
+              for (var i = 0; i < inputs.length; i++) {
+                var el = inputs[i];
+                if (!sensitive(el) || !el.value) continue;
+                var r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) continue;
+                if (r.bottom <= 0 || r.top >= window.innerHeight) continue;
+                if (r.right <= 0 || r.left >= window.innerWidth) continue;
+                var cs = window.getComputedStyle(el);
+                if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+                rects.push({ x: r.x, y: r.y, w: r.width, h: r.height });
+              }
+              var vv = window.visualViewport;
+              return JSON.stringify({
+                w: window.innerWidth, h: window.innerHeight,
+                dpr: window.devicePixelRatio || 1,
+                scale: vv ? vv.scale : 1,
+                rects: rects
+              });
+            })()
+        """
+
         const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
         val REAL_KEYS = mapOf(

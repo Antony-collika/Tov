@@ -8,6 +8,13 @@ data class ToolOutcome(
     val uid: String,
     val resultText: String,
     val isError: Boolean = false,
+    /**
+     * Images the tool attached to its result (C2: a page screenshot),
+     * as saved image paths. The runner stores them on the tool-result
+     * row and the model receives them in a message right after the
+     * result — providers do not take images inside a tool result.
+     */
+    val imagePaths: List<String> = emptyList(),
 )
 
 /** Cầu nối giữa vòng chat và các công cụ. */

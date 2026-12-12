@@ -59,6 +59,18 @@ data class Snapshot(
     val tabs: List<TabInfo>? = null,
 )
 
+/**
+ * One viewport screenshot for the model (C2): PNG bytes with
+ * sensitive fields already masked by the harness, the viewport size
+ * in CSS pixels, and how many fields were masked.
+ */
+data class ScreenshotCapture(
+    val bytes: ByteArray,
+    val viewportCssWidth: Int,
+    val viewportCssHeight: Int,
+    val maskedFieldCount: Int,
+)
+
 /** One open tab, as the harness reports it. */
 data class TabInfo(val id: String, val url: String, val title: String)
 
@@ -138,7 +150,13 @@ interface BrowserSessionGateway {
     suspend fun scroll(direction: String, amount: Int?): Snapshot
     suspend fun key(keys: String): Snapshot
     suspend fun wait(seconds: Int): Snapshot
-    suspend fun screenshot(): ByteArray?
+
+    /**
+     * C2: capture the visible viewport for the model. Throws with a
+     * plain-language cause when no image could be taken — never a
+     * silent null the model cannot act on.
+     */
+    suspend fun screenshot(): ScreenshotCapture
     suspend fun newTab(url: String?): TabInfo
     suspend fun listTabs(): List<TabInfo>
     suspend fun switchTab(id: String): Snapshot
@@ -395,11 +413,17 @@ object WebTools {
             ) { _, a -> renderSnapshot(session.wait(a.int("seconds") ?: throw ToolException("Missing parameter 'seconds'."))) },
             webTool(
                 "web.screenshot", Risk.READ,
-                "Take a screenshot of the current page.",
+                "Take a screenshot of the visible part of the page (the viewport) and attach the image so you can see it. " +
+                    "Use it only when the text snapshot is ambiguous: layout, a popup covering the page, icon-only buttons, " +
+                    "or whether a video is playing. Do not screenshot every step; the snapshot is cheaper. " +
+                    "Positions in the image use a 0-1000 scale across its width and height.",
                 schema {},
-            ) { _, _ ->
-                val bytes = session.screenshot()
-                if (bytes == null) "Could not take a screenshot." else "Screenshot captured."
+            ) { env, _ ->
+                executeScreenshot(
+                    session,
+                    saveImage = { bytes -> com.example.byokchat.ai.ImageStore.importBytes(env.app, bytes) },
+                    attach = { path -> attachToolImage(path) },
+                )
             },
             webTool(
                 "web.new_tab", Risk.READ,
@@ -647,6 +671,50 @@ object WebTools {
             }
         }
         return renderSnapshot(session.key(keys))
+    }
+
+    // ---------- web.screenshot ----------
+
+    /**
+     * C2: capture the viewport, shrink it through the attached-image
+     * path (longest side 1568, JPEG 85 — [saveImage]), and attach it
+     * to this tool call so the runner sends it to the model in a
+     * message right after the result. Every failure names its real
+     * cause; there is no bare "could not" for the model to guess at.
+     */
+    internal suspend fun executeScreenshot(
+        session: BrowserSessionGateway,
+        saveImage: suspend (ByteArray) -> String?,
+        attach: suspend (String) -> Boolean,
+    ): String {
+        val capture = try {
+            session.screenshot()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return "Could not take a screenshot: ${e.message ?: e.javaClass.simpleName}"
+        }
+        if (capture.bytes.isEmpty()) {
+            return "Could not take a screenshot: the page view returned an empty image."
+        }
+        val path = saveImage(capture.bytes)
+            ?: return "Could not take a screenshot: the captured image could not be saved."
+        if (!attach(path)) {
+            return "Could not take a screenshot: the image could not be attached to the tool result."
+        }
+        return buildString {
+            append("Screenshot taken and attached as an image in the next message. ")
+            if (capture.viewportCssWidth > 0 && capture.viewportCssHeight > 0) {
+                append("The viewport is ${capture.viewportCssWidth}x${capture.viewportCssHeight} CSS pixels. ")
+            }
+            append("Positions in the image use a 0-1000 scale across its width and height.")
+            if (capture.maskedFieldCount > 0) {
+                append(
+                    " ${capture.maskedFieldCount} sensitive field(s) with a value were covered " +
+                        "with a black box before the image was taken, so their content is not in the image.",
+                )
+            }
+        }
     }
 
     // ---------- web.done ----------

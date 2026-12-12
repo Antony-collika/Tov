@@ -127,6 +127,22 @@ object ModelFacingText {
     fun subResultNotRecorded(toolName: String): String =
         "The sub-agent finished, but its report could not be recorded (the '$toolName' result was not saved), so you do not have it. Answer from the conversation history instead, or call the sub-agent again if you need the report."
 
+    /**
+     * C2: the message that carries a tool screenshot to the model,
+     * right after the tool result. The 0–1000 scale is the same one
+     * a point click uses (C4), so a position read off this image can
+     * be pointed at directly, whatever the screen or image size.
+     */
+    const val SCREENSHOT_FOLLOW_UP =
+        "Screenshot of the visible part of the page (the viewport), attached as an image. " +
+            "Positions in this image use a 0-1000 scale across its width and height: " +
+            "x=0 is the left edge, x=1000 the right edge, y=0 the top, y=1000 the bottom."
+
+    /** C2: an older screenshot whose image was dropped to save space; only the newest is kept. */
+    const val SCREENSHOT_COMPACTED =
+        "[An earlier page screenshot was removed here to save space. " +
+            "Take a new screenshot if you need to see the page again.]"
+
     /** Kết quả tool cũ trong lịch sử đã rút gọn thành một dòng (thẻ History, Đợt C). */
     fun compactedToolResult(toolName: String, chars: Int, turn: Int): String =
         "[Shortened result: $toolName, $chars characters, turn T$turn. Call the tool again for the full result.]"

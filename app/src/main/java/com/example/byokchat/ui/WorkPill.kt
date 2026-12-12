@@ -36,15 +36,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.byokchat.ai.AiToolCall
 import com.example.byokchat.chat.ModelFacingText
 import com.example.byokchat.container
+import com.example.byokchat.data.images
+import java.io.File
 
 /** Status of one work step, derived exactly like the old per-tool cards did. */
 internal enum class StepStatus { RUNNING, WAITING, DONE, FAILED, INTERRUPTED }
@@ -461,6 +466,19 @@ private fun WorkStepDetail(
                         res?.text?.take(4000) ?: "Chưa có kết quả",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    // C2: a screenshot step shows the image it sent to
+                    // the model, full width so it stays readable on a
+                    // narrow screen; the file is the shrunk JPEG.
+                    res?.images().orEmpty().forEach { path ->
+                        AsyncImage(
+                            model = File(path),
+                            contentDescription = "Screenshot of the page",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxWidth()
+                                .heightIn(max = 480.dp)
+                                .clip(MaterialTheme.shapes.medium),
+                        )
+                    }
                 }
             }
         }

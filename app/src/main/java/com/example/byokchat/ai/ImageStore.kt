@@ -42,17 +42,50 @@ object ImageStore {
                 ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
             }
             val bmp = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
-
-            val dir = File(ctx.filesDir, "images").apply { mkdirs() }
-            val file = File(dir, "${UUID.randomUUID()}.jpg")
-            file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-            // Giải phóng bitmap ngay, không đợi bộ thu gom rác (chúng có thể chiếm nhiều bộ nhớ).
-            bmp.recycle()
-            if (decoded !== bmp) decoded.recycle()
-            file.absolutePath
+            saveJpeg(ctx, bmp).also {
+                // Giải phóng bitmap ngay, không đợi bộ thu gom rác (chúng có thể chiếm nhiều bộ nhớ).
+                bmp.recycle()
+                if (decoded !== bmp) decoded.recycle()
+            }
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * Same shrinking path for an image already in memory (C2: a page
+     * screenshot): longest side at most 1568, JPEG quality 85, saved
+     * next to user-attached images so every provider sends it the
+     * same way. Null when the bytes cannot be decoded or saved.
+     */
+    fun importBytes(ctx: Context, bytes: ByteArray): String? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > MAX_SIDE * 2) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+            val scale = MAX_SIDE.toFloat() / maxOf(decoded.width, decoded.height)
+            val bmp = if (scale < 1f) {
+                val m = Matrix().apply { postScale(scale, scale) }
+                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+            } else decoded
+            saveJpeg(ctx, bmp).also {
+                bmp.recycle()
+                if (decoded !== bmp) decoded.recycle()
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun saveJpeg(ctx: Context, bmp: Bitmap): String {
+        val dir = File(ctx.filesDir, "images").apply { mkdirs() }
+        val file = File(dir, "${UUID.randomUUID()}.jpg")
+        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        return file.absolutePath
     }
 }
 

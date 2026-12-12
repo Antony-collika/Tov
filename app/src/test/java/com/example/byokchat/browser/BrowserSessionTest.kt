@@ -519,6 +519,23 @@ class BrowserSessionTest {
         assertEquals(3, bytes!!.size)
     }
 
+    @Test
+    fun `agent screenshot on a blank tab fails with the real cause`() = runBlocking {
+        val session = newSession()
+        val error = runCatching { session.screenshotForAgent() }.exceptionOrNull()
+        assertNotNull(error)
+        assertTrue(error!!.message!!.contains("blank"))
+    }
+
+    @Test
+    fun `agent screenshot after navigating returns the capture`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        val shot = session.screenshotForAgent()
+        assertEquals(3, shot.bytes.size)
+    }
+
     // ---------- C1: media plays on AI-collab tabs ----------
 
     @Test

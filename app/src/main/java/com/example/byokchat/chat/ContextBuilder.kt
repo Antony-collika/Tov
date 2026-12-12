@@ -78,9 +78,13 @@ object ContextBuilder {
         // Đợt 4: số lượt ổn định cho ghi chú rút gọn (không đếm theo vị trí).
         val turnNumbers = TurnNumbers.effectiveTurnNumbers(effectiveRows)
         val converted = turns.entries
-            .map { (turnId, rs) -> turnId to sanitize(rs.mapNotNull { r -> toAi(r, nameForUid, includeErrorTurns) }) }
+            .map { (turnId, rs) -> turnId to sanitize(rs.flatMap { r -> toAiList(r, nameForUid, includeErrorTurns) }) }
             .filter { it.second.isNotEmpty() }
-        val compacted = if (!compactToolResults) converted else converted.mapIndexed { index, (turnId, msgs) ->
+        // C2: only the newest tool screenshot keeps its image; older
+        // ones become a one-line note, so screenshots are not re-sent
+        // forever. Done before budgeting so the estimate is honest.
+        val screenshotCompacted = compactOldScreenshotsInTurns(converted)
+        val compacted = if (!compactToolResults) screenshotCompacted else screenshotCompacted.mapIndexed { index, (turnId, msgs) ->
             val turnNo = turnNumbers[turnId] ?: index + 1
             turnId to msgs.map { m ->
                 if (m.role == Role.TOOL && m.text.length > COMPACT_TOOL_RESULT_CHARS) {
@@ -114,6 +118,58 @@ object ContextBuilder {
             droppedMessages = dropped.flatMap { it.second },
             dropReason = dropReason,
         )
+    }
+
+    /**
+     * One stored row as model messages. A tool row carrying images
+     * (C2 screenshot) becomes the tool result plus a following user
+     * message with the image — providers take images in a user
+     * message, not inside a tool result. The follow-up keeps the
+     * tool call id so [sanitize] can drop it with an orphan result
+     * (a sub-agent's screenshot must not leak into Main's request).
+     */
+    private fun toAiList(m: MessageEntity, nameForUid: (String) -> String?, includeErrorTurns: Boolean = false): List<AiMessage> {
+        val base = toAi(m, nameForUid, includeErrorTurns) ?: return emptyList()
+        val images = if (m.role == "tool") m.images() else emptyList()
+        if (images.isEmpty()) return listOf(base)
+        return listOf(
+            base,
+            AiMessage(
+                Role.USER,
+                text = ModelFacingText.SCREENSHOT_FOLLOW_UP,
+                imagePaths = images,
+                toolCallId = m.toolCallId,
+                isToolScreenshot = true,
+            ),
+        )
+    }
+
+    /**
+     * C2: keep only the newest tool screenshot's image in a message
+     * list; older screenshots keep a one-line note instead of the
+     * image. The user's own attached images are never touched.
+     * Pure, so the sub-agent runner applies the same rule in memory.
+     */
+    fun compactOldScreenshots(messages: List<AiMessage>): List<AiMessage> {
+        val last = messages.indexOfLast { it.isToolScreenshot && it.imagePaths.isNotEmpty() }
+        if (last < 0) return messages
+        return messages.mapIndexed { index, m ->
+            if (index < last && m.isToolScreenshot && m.imagePaths.isNotEmpty()) {
+                m.copy(text = ModelFacingText.SCREENSHOT_COMPACTED, imagePaths = emptyList())
+            } else m
+        }
+    }
+
+    private fun compactOldScreenshotsInTurns(
+        turns: List<Pair<String, List<AiMessage>>>,
+    ): List<Pair<String, List<AiMessage>>> {
+        val flat = compactOldScreenshots(turns.flatMap { it.second })
+        var offset = 0
+        return turns.map { (turnId, msgs) ->
+            val slice = flat.subList(offset, offset + msgs.size)
+            offset += msgs.size
+            turnId to slice
+        }
     }
 
     private fun toAi(m: MessageEntity, nameForUid: (String) -> String?, includeErrorTurns: Boolean = false): AiMessage? = when (m.role) {
@@ -173,7 +229,14 @@ object ContextBuilder {
             }
         }
         val callIds = withCalls.flatMap { it.toolCalls }.map { it.id }.toSet()
-        val paired = withCalls.filter { it.role != Role.TOOL || it.toolCallId in callIds }
+        val paired = withCalls.filter { m ->
+            when {
+                m.role == Role.TOOL -> m.toolCallId in callIds
+                // A screenshot follow-up lives and dies with its tool result.
+                m.isToolScreenshot -> m.toolCallId in callIds
+                else -> true
+            }
+        }
         return orderToolResults(paired)
     }
 

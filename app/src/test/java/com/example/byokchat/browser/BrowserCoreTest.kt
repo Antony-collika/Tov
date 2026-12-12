@@ -19,6 +19,15 @@ class BrowserCoreTest {
     }
 
     @Test
+    fun cssToViewPxAppliesDensityAndPinchZoom() {
+        // C2 masking / C4 tap: CSS px -> device px is density times
+        // visual-viewport scale; degenerate values fall back to 1.
+        assertEquals(200.0, cssToViewPx(100.0, devicePixelRatio = 2.0, visualScale = 1.0), 0.001)
+        assertEquals(300.0, cssToViewPx(100.0, devicePixelRatio = 2.0, visualScale = 1.5), 0.001)
+        assertEquals(100.0, cssToViewPx(100.0, devicePixelRatio = 0.0, visualScale = 0.0), 0.001)
+    }
+
+    @Test
     fun addressInputResolvesAddressesAndSearches() {
         assertEquals("https://example.com", AddressInput.resolve("example.com", SearchEngine.GOOGLE))
         assertEquals("https://www.example.com/path", AddressInput.resolve("www.example.com/path", SearchEngine.GOOGLE))

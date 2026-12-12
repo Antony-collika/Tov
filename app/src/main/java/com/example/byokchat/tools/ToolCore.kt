@@ -76,6 +76,33 @@ class RunScope(val runKey: String) : CoroutineContext.Element {
 /** Key of the run the tool call running in this coroutine belongs to, null when Main is the caller. */
 suspend fun currentRunKey(): String? = currentCoroutineContext()[RunScope]?.runKey
 
+/**
+ * Coroutine-context element collecting images a tool attaches to its
+ * result (C2). A tool's run returns text only, so an image travels
+ * through this sink: [ToolRegistry.execute] installs one per call and
+ * moves what landed here into the outcome. Absent outside a registry
+ * call — attaching then reports false instead of dropping silently.
+ */
+class ToolImageScope : CoroutineContext.Element {
+    companion object Key : CoroutineContext.Key<ToolImageScope>
+
+    override val key: CoroutineContext.Key<*> get() = Key
+
+    private val attached = mutableListOf<String>()
+    val imagePaths: List<String> get() = synchronized(attached) { attached.toList() }
+
+    fun attach(path: String) {
+        synchronized(attached) { attached += path }
+    }
+}
+
+/** Attach a saved image to the running tool call's result. False when no sink is installed. */
+suspend fun attachToolImage(path: String): Boolean {
+    val scope = currentCoroutineContext()[ToolImageScope] ?: return false
+    scope.attach(path)
+    return true
+}
+
 class ToolEnv(
     val app: Context,
     val fs: WorkspaceFs,

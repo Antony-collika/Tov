@@ -2,6 +2,7 @@ package com.example.byokchat.browser
 
 import com.example.byokchat.tools.BrowserSessionGateway
 import com.example.byokchat.tools.RefEntry
+import com.example.byokchat.tools.ScreenshotCapture
 import com.example.byokchat.tools.Snapshot
 import com.example.byokchat.tools.TabInfo as ToolsTabInfo
 
@@ -105,8 +106,15 @@ class BrowserSessionGatewayAdapter(
     override suspend fun wait(seconds: Int): Snapshot =
         toSnapshot(session.wait(seconds))
 
-    override suspend fun screenshot(): ByteArray? =
-        session.screenshot()
+    override suspend fun screenshot(): ScreenshotCapture {
+        val shot = session.screenshotForAgent()
+        return ScreenshotCapture(
+            bytes = shot.bytes,
+            viewportCssWidth = shot.viewportCssWidth,
+            viewportCssHeight = shot.viewportCssHeight,
+            maskedFieldCount = shot.maskedFieldCount,
+        )
+    }
 
     override suspend fun newTab(url: String?): ToolsTabInfo {
         session.newTab(url)

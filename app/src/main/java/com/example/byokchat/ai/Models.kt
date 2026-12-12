@@ -55,6 +55,13 @@ data class AiMessage(
      * Null = không có suy luận cần gửi lại.
      */
     val reasoningProvider: String? = null,
+    /**
+     * This user message carries a screenshot a tool took (C2), not an
+     * image the user attached. Only these are compacted away when a
+     * newer screenshot arrives; the user's own images are never
+     * dropped by that rule.
+     */
+    val isToolScreenshot: Boolean = false,
 )
 
 data class ToolDef(

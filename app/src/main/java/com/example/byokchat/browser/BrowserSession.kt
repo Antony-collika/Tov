@@ -1553,6 +1553,23 @@ class BrowserSession(
         return runCatching { driverFor(tab).screenshot() }.getOrNull()
     }
 
+    /**
+     * C2: viewport screenshot for the agent, sensitive fields masked
+     * by the driver. Unlike [screenshot] this never fails silently:
+     * every refusal throws with the real cause, so the tool result
+     * can tell the model exactly why there is no image.
+     */
+    suspend fun screenshotForAgent(): DriverScreenshot {
+        agentBlockedReason()?.let { throw IllegalStateException(it) }
+        ensureAgentTask()
+        val tab = activeTab()
+            ?: throw IllegalStateException("No tab is open, so there is no page to screenshot.")
+        if (tab.url.isBlank() || tab.url == "about:blank") {
+            throw IllegalStateException("The tab is blank, so there is nothing to screenshot yet. Open a page first.")
+        }
+        return driverFor(tab).screenshotChecked()
+    }
+
     /** Agent opens a tab: always AI-collab. */
     suspend fun newTab(url: String? = null): BrowserSnapshot {
         agentBlockedReason()?.let { return errorSnapshot(it) }

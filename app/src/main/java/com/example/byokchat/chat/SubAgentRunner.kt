@@ -9,6 +9,7 @@ import com.example.byokchat.ai.RequestLog
 import com.example.byokchat.ai.Role
 import com.example.byokchat.data.AppDatabase
 import com.example.byokchat.data.MessageEntity
+import com.example.byokchat.data.encodeImages
 import com.example.byokchat.data.SubRunEntity
 import com.example.byokchat.data.ProviderConfig
 import com.example.byokchat.data.ProviderType
@@ -501,6 +502,14 @@ class SubAgentRunner(
                 // runs outside it, in Main's context.
                 withContext(subJob) {
                     while (true) {
+                    // C2: only the newest screenshot keeps its image in
+                    // this run's context; older ones become a note, so
+                    // each round does not re-send every screenshot.
+                    val compactedMessages = ContextBuilder.compactOldScreenshots(subMessages)
+                    if (compactedMessages != subMessages) {
+                        subMessages.clear()
+                        subMessages.addAll(compactedMessages)
+                    }
                     // Token budget (rough estimate, like the main engine's
                     // budget): stop before a round that would pass it.
                     val estimate = TokenEstimator.text(system) +
@@ -576,6 +585,10 @@ class SubAgentRunner(
                     val workCalls = calls.filter { it.name != SEND_TOOL_NAME }
                         .map { it.copy(uid = tools.uidForName(it.name, exposed)) }
                     var toolRowWritten = false
+                    // C2: screenshot images go in a user message AFTER
+                    // this round's tool results — never between them,
+                    // providers require results right after the calls.
+                    val screenshotFollowUps = mutableListOf<AiMessage>()
                     for (call in calls) {
                         // send_message là tool thường trong registry
                         // (06/12/2026) nhưng runner vẫn trả lời nó tại chỗ:
@@ -641,7 +654,17 @@ class SubAgentRunner(
                             Role.TOOL, text = outcome.resultText,
                             toolCallId = call.id, toolName = call.name, isError = outcome.isError,
                         )
+                        if (outcome.imagePaths.isNotEmpty()) {
+                            screenshotFollowUps += AiMessage(
+                                Role.USER,
+                                text = ModelFacingText.SCREENSHOT_FOLLOW_UP,
+                                imagePaths = outcome.imagePaths,
+                                toolCallId = call.id,
+                                isToolScreenshot = true,
+                            )
+                        }
                     }
+                    subMessages += screenshotFollowUps
                     }
                 }
             }
@@ -1110,6 +1133,10 @@ class SubAgentRunner(
                     seq = (msgDao.maxSeq(conversationId) ?: 0) + 1,
                     role = "tool",
                     text = outcome.resultText,
+                    // C2: screenshot image on the result row, so the
+                    // work detail can show it (ContextBuilder drops it
+                    // from Main's request with the orphan sub result).
+                    imagePaths = encodeImages(outcome.imagePaths),
                     toolCallId = call.id,
                     toolUid = outcome.uid,
                     toolName = call.name,

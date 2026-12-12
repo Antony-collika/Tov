@@ -91,8 +91,14 @@ class WebToolsTest {
             keyCalls += keys
             return snap()
         }
+        var screenshotCapture: ScreenshotCapture =
+            ScreenshotCapture(byteArrayOf(1, 2, 3), viewportCssWidth = 360, viewportCssHeight = 640, maskedFieldCount = 0)
+        var screenshotError: Exception? = null
         override suspend fun wait(seconds: Int): Snapshot = snap()
-        override suspend fun screenshot(): ByteArray? = null
+        override suspend fun screenshot(): ScreenshotCapture {
+            screenshotError?.let { throw it }
+            return screenshotCapture
+        }
         override suspend fun newTab(url: String?): TabInfo = TabInfo("t2", url ?: "about:blank", "New tab")
         override suspend fun listTabs(): List<TabInfo> = tabs
         override suspend fun switchTab(id: String): Snapshot = snap()
@@ -433,6 +439,52 @@ class WebToolsTest {
         )
         assertEquals(emptyList<Int>(), WebTools.extractRefNumbers("reference 12 and preferred value"))
         assertEquals(listOf(3), WebTools.extractRefNumbers("el.getAttribute('data-ref=\"3\"')"))
+    }
+
+    // ---------- web.screenshot (C2) ----------
+
+    @Test
+    fun screenshotAttachesImageAndReportsViewportAndMasking() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.screenshotCapture = ScreenshotCapture(
+            byteArrayOf(9, 9), viewportCssWidth = 360, viewportCssHeight = 640, maskedFieldCount = 1,
+        )
+        var savedBytes: ByteArray? = null
+        var attachedPath: String? = null
+        val result = WebTools.executeScreenshot(
+            gateway,
+            saveImage = { bytes -> savedBytes = bytes; "/tmp/shot.jpg" },
+            attach = { path -> attachedPath = path; true },
+        )
+        assertTrue(savedBytes!!.contentEquals(byteArrayOf(9, 9)))
+        assertEquals("/tmp/shot.jpg", attachedPath)
+        assertTrue(result.contains("attached as an image"))
+        assertTrue(result.contains("360x640"))
+        assertTrue(result.contains("0-1000"))
+        assertTrue(result.contains("black box"))
+    }
+
+    @Test
+    fun screenshotFailureNamesTheRealCause() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.screenshotError = IllegalStateException(
+            "Could not check the page for sensitive fields, so no screenshot was taken.",
+        )
+        val result = WebTools.executeScreenshot(gateway, saveImage = { "/tmp/x.jpg" }, attach = { true })
+        assertTrue(result.contains("sensitive fields"))
+        // Save/attach failures are specific too, never a bare "could not".
+        val saveFailed = WebTools.executeScreenshot(FakeGateway(), saveImage = { null }, attach = { true })
+        assertTrue(saveFailed.contains("could not be saved"))
+        val attachFailed = WebTools.executeScreenshot(FakeGateway(), saveImage = { "/tmp/x.jpg" }, attach = { false })
+        assertTrue(attachFailed.contains("could not be attached"))
+    }
+
+    @Test
+    fun screenshotDescriptionSaysViewportAndWhenToUse() {
+        val tool = tools().first { it.uid == "web.screenshot" }
+        assertTrue(tool.defaultDescription.contains("visible part of the page"))
+        assertTrue(tool.defaultDescription.contains("only when the text snapshot is ambiguous"))
+        assertTrue(tool.defaultDescription.contains("Do not screenshot every step"))
     }
 
     // ---------- web.done ----------

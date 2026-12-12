@@ -16,6 +16,7 @@ import com.example.byokchat.data.DEFAULT_TITLE
 import com.example.byokchat.data.displayTitle
 import com.example.byokchat.data.isDefaultTitle
 import com.example.byokchat.data.MessageEntity
+import com.example.byokchat.data.encodeImages
 import com.example.byokchat.data.ProviderType
 import com.example.byokchat.data.RequestLayout
 import com.example.byokchat.data.RequestLayoutStore
@@ -793,6 +794,9 @@ class ChatEngine(
         seq = (msgDao.maxSeq(conversationId) ?: 0) + 1,
         role = "tool",
         text = outcome.resultText,
+        // C2: a tool screenshot rides on the result row; ContextBuilder
+        // sends it as an image message right after the result.
+        imagePaths = encodeImages(outcome.imagePaths),
         toolCallId = call.id,
         toolUid = outcome.uid,
         toolName = call.name,
