@@ -389,8 +389,11 @@ class WebViewDriver(
     /** Sites where the user turned ad blocking off (bare hosts). */
     var adBlockAllowlistProvider: () -> Set<String> = { emptySet() }
 
+    /** Hide cookie / pop-up notices by rule list (Brave-style). */
+    var hideNotices: Boolean = true
+
     private var cosmeticHandler: ScriptHandler? = null
-    private var cosmeticAllowlist: Set<String>? = null
+    private var cosmeticKey: String? = null
 
     /** Host of the page currently loaded; read by the request filter. */
     @Volatile
@@ -416,22 +419,46 @@ class WebViewDriver(
         }
     }
 
+    /** The combined cosmetic script for the current toggles/allowlist. */
+    private fun cosmeticScript(): String = AdBlock.cosmeticScript(
+        allowlist = adBlockAllowlistProvider(),
+        includeAds = adBlockEnabled,
+        noticeSelectors = if (hideNotices) {
+            AnnoyanceBlock.rules(context).genericSelectors
+        } else {
+            emptyList()
+        },
+    )
+
     private fun applyAdBlock(wv: WebView) {
         if (!documentStartSupported) return
-        val allowlist = adBlockAllowlistProvider()
-        if (adBlockEnabled && (cosmeticHandler == null || cosmeticAllowlist != allowlist)) {
+        val key = "$adBlockEnabled|$hideNotices|${adBlockAllowlistProvider().sorted()}"
+        if ((adBlockEnabled || hideNotices) && (cosmeticHandler == null || cosmeticKey != key)) {
             runCatching { cosmeticHandler?.remove() }
             cosmeticHandler = runCatching {
-                WebViewCompat.addDocumentStartJavaScript(
-                    wv, AdBlock.cosmeticScript(allowlist), setOf("*"),
-                )
+                WebViewCompat.addDocumentStartJavaScript(wv, cosmeticScript(), setOf("*"))
             }.getOrNull()
-            cosmeticAllowlist = allowlist
-        } else if (!adBlockEnabled && cosmeticHandler != null) {
+            cosmeticKey = key
+        } else if (!adBlockEnabled && !hideNotices && cosmeticHandler != null) {
             runCatching { cosmeticHandler?.remove() }
             cosmeticHandler = null
-            cosmeticAllowlist = null
+            cosmeticKey = null
         }
+    }
+
+    /**
+     * Host-scoped notice rules for the page's own host, applied
+     * from the parsed asset (the document-start script carries
+     * only the generic rules). Allowlisted sites are left alone.
+     */
+    private fun applyHostNoticeRules(view: WebView, url: String) {
+        if (!hideNotices) return
+        val host = AddressInput.hostOf(url)
+        if (host.isBlank()) return
+        if (AdBlock.isAllowlisted(host, adBlockAllowlistProvider())) return
+        val selectors = AnnoyanceBlock.selectorsForHost(AnnoyanceBlock.rules(context), host)
+        val script = AnnoyanceBlock.hostScript(selectors)
+        if (script.isNotEmpty()) runCatching { view.evaluateJavascript(script, null) }
     }
 
     /**
@@ -569,13 +596,10 @@ class WebViewDriver(
                 ) {
                     runCatching { view.evaluateJavascript(YoutubeAdBlock.SCRIPT, null) }
                 }
-                if (adBlockEnabled && !documentStartSupported) {
-                    runCatching {
-                        view.evaluateJavascript(
-                            AdBlock.cosmeticScript(adBlockAllowlistProvider()), null,
-                        )
-                    }
+                if ((adBlockEnabled || hideNotices) && !documentStartSupported) {
+                    runCatching { view.evaluateJavascript(cosmeticScript(), null) }
                 }
+                applyHostNoticeRules(view, url)
                 emit(DriverEvent.Started(url))
             }
 
@@ -600,6 +624,7 @@ class WebViewDriver(
 
             override fun onPageFinished(view: WebView, url: String) {
                 currentPageHost = AddressInput.hostOf(url)
+                applyHostNoticeRules(view, url)
                 emit(DriverEvent.Finished(url, view.title ?: ""))
                 pendingLoad.getAndSet(null)?.complete(LoadResult(url, view.title ?: "", true, null))
             }
@@ -647,7 +672,7 @@ class WebViewDriver(
                     webView = null
                     adBlockHandler = null
                     cosmeticHandler = null
-                    cosmeticAllowlist = null
+                    cosmeticKey = null
                 }
                 runCatching { view.destroy() }
                 return true

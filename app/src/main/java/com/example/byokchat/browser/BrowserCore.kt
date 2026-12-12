@@ -88,6 +88,8 @@ data class BrowserSettings(
     val youtubeAdBlock: Boolean = true,
     /** Block known ad/tracker hosts on every site (network filter). */
     val adBlock: Boolean = true,
+    /** Hide cookie / pop-up notices by rule list (Brave-style, never clicks). */
+    val hideNotices: Boolean = true,
 )
 
 data class PersistedTab(

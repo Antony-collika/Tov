@@ -92,6 +92,15 @@ data class DistilledPage(
     val viewportHeight: Int = 0,
     /** document.readyState at scan time: loading / interactive / complete. */
     val readyState: String = "",
+    /**
+     * Fraction of sampled viewport points whose topmost covering
+     * element is a large fixed/absolute overlay (0..1), and
+     * whether that overlay is a video player. Reported in the
+     * state line so the agent can judge by screenshot; the app
+     * never removes an unknown overlay itself.
+     */
+    val overlayCoverage: Double = 0.0,
+    val overlayVideo: Boolean = false,
 )
 
 /**
@@ -282,6 +291,29 @@ object StateLine {
                 "snapshot empty: the page loaded but no elements were found in view.$belowNote"
         }
     }
+}
+
+/**
+ * When a covering overlay is worth reporting to the agent: it
+ * covers most of the sampled viewport and is not a video player
+ * (fullscreen video is the content, not a cover). Small dialogs
+ * never reach the coverage threshold. Report only — removing an
+ * unknown overlay is never automatic.
+ */
+object OverlayDetector {
+    const val COVERAGE_THRESHOLD = 5.0 / 9.0
+
+    fun covering(coverage: Double, hasVideo: Boolean): Boolean =
+        !hasVideo && coverage >= COVERAGE_THRESHOLD
+
+    fun line(coverage: Double, hasVideo: Boolean): String? =
+        if (covering(coverage, hasVideo)) {
+            "overlay: a full-screen overlay is covering the page " +
+                "(take a screenshot to judge it; close only ads/notices, " +
+                "never accept consent or dismiss login/payment dialogs)"
+        } else {
+            null
+        }
 }
 
 /**
@@ -502,10 +534,40 @@ object WebDomDistiller {
               isPassword: false, isLocked: false, sensitiveKind: null, valuePresent: false,
               depth: depthOf(parent), bounds: { x: 0, y: 0, width: 0, height: 0 } });
           }
+          // Overlay covering the page? Sample a 3x3 grid: at each
+          // point, climb from the topmost element to a large
+          // fixed/absolute ancestor. Report coverage only; the
+          // app never removes an unknown overlay (it may be a
+          // login or consent dialog the user must see).
+          var overlayHits = 0, overlayVideo = false;
+          try {
+            var vw = window.innerWidth, vh = window.innerHeight;
+            if (vw > 0 && vh > 0) {
+              for (var gx = 1; gx <= 3; gx++) for (var gy = 1; gy <= 3; gy++) {
+                var el = document.elementFromPoint(vw * gx / 4, vh * gy / 4);
+                if (!el || el === document.body || el === document.documentElement) continue;
+                var n = el, hops = 0, hit = false;
+                while (n && n !== document.body && n !== document.documentElement && hops < 8) {
+                  var cs = window.getComputedStyle(n);
+                  if (cs.position === 'fixed' || cs.position === 'absolute') {
+                    var r = n.getBoundingClientRect();
+                    if (r.width >= vw * 0.7 && r.height >= vh * 0.6) {
+                      hit = true;
+                      if (n.tagName === 'VIDEO' || n.querySelector('video')) overlayVideo = true;
+                      break;
+                    }
+                  }
+                  n = n.parentElement; hops++;
+                }
+                if (hit) overlayHits++;
+              }
+            }
+          } catch (e) {}
           return JSON.stringify({
             elements: out, below: below, belowTotal: belowTotal,
             viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
-            readyState: document.readyState
+            readyState: document.readyState,
+            overlayCoverage: overlayHits / 9, overlayVideo: overlayVideo
           });
         })()
     """.trimIndent()

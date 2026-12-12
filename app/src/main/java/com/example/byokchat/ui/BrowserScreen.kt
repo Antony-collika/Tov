@@ -2966,6 +2966,23 @@ fun BrowserScreen(
                         onCheckedChange = { saveSettings(draft.copy(adBlock = it)) },
                     )
                 }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Hide cookie and pop-up notices", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Hide consent banners and pop-up notices; never accepts for you",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = draft.hideNotices,
+                        onCheckedChange = { saveSettings(draft.copy(hideNotices = it)) },
+                    )
+                }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Sites the web agent may use", style = MaterialTheme.typography.titleSmall)
                 val approved = remember(libraryTick) { session.approvedHosts().sorted() }

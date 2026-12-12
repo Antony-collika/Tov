@@ -129,14 +129,36 @@ object AdBlock {
         return isListed(host, domains)
     }
 
+    /** Usual ad containers: conservative, well-known selectors only. */
+    val COSMETIC_SELECTORS: List<String> = listOf(
+        "ins.adsbygoogle", ".adsbygoogle",
+        "[id^=\"google_ads_\"]", "[id^=\"div-gpt-ad\"]",
+        "iframe[src*=\"doubleclick.net\"]",
+        "iframe[src*=\"googlesyndication.com\"]",
+        "iframe[src*=\"amazon-adsystem.com\"]",
+        "[class*=\"taboola\"]", "[id^=\"taboola-\"]",
+        ".OUTBRAIN", "[data-widget-id^=\"outbrain\"]",
+    )
+
     /**
-     * Cosmetic layer: hide the usual ad containers. Conservative,
-     * well-known selectors only — nothing that could match article
-     * content. [allowlist] is baked in so an allowlisted site is
-     * left completely alone; re-register when it changes.
+     * Cosmetic layer, one document-start script for both jobs:
+     * hide ad containers ([includeAds]) and hide cookie / pop-up
+     * notices by the generic annoyance rules ([noticeSelectors],
+     * Brave-style: hide only, never click). [allowlist] is baked
+     * in so an allowlisted site is left completely alone;
+     * re-register when it or the toggles change. Scroll restore
+     * rides along when notice rules are on.
      */
-    fun cosmeticScript(allowlist: Set<String>): String {
+    fun cosmeticScript(
+        allowlist: Set<String>,
+        includeAds: Boolean = true,
+        noticeSelectors: List<String> = emptyList(),
+    ): String {
         val allowed = allowlist.joinToString(",") { "\"${it.lowercase()}\"" }
+        val selectors = (if (includeAds) COSMETIC_SELECTORS else emptyList()) + noticeSelectors
+        if (selectors.isEmpty()) return ""
+        val css = AnnoyanceBlock.cssRules(selectors)
+        val scrollRestore = if (noticeSelectors.isNotEmpty()) ScrollRestore.JS else ""
         return """
             (function(){
               try{
@@ -147,18 +169,12 @@ object AdBlock {
                   var h=host.replace(/^www\./,'');
                   if(h===a||h.endsWith('.'+a)||a.endsWith('.'+h))return;
                 }
-                var css=[
-                  'ins.adsbygoogle','.adsbygoogle',
-                  '[id^="google_ads_"]','[id^="div-gpt-ad"]',
-                  'iframe[src*="doubleclick.net"]',
-                  'iframe[src*="googlesyndication.com"]',
-                  'iframe[src*="amazon-adsystem.com"]',
-                  '[class*="taboola"]','[id^="taboola-"]',
-                  '.OUTBRAIN','[data-widget-id^="outbrain"]'
-                ].join(',')+'{display:none!important}';
+                if(document.getElementById('tov-cosmetic'))return;
                 var s=document.createElement('style');
-                s.textContent=css;
+                s.id='tov-cosmetic';
+                s.textContent=${AnnoyanceBlock.jsString(css)};
                 (document.head||document.documentElement).appendChild(s);
+                $scrollRestore
               }catch(e){}
             })();
         """.trimIndent()

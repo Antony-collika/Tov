@@ -520,6 +520,7 @@ class BrowserStore(context: Context) {
             backgroundPlayback = o.optBoolean("backgroundPlayback", defaults.backgroundPlayback),
             youtubeAdBlock = o.optBoolean("youtubeAdBlock", defaults.youtubeAdBlock),
             adBlock = o.optBoolean("adBlock", defaults.adBlock),
+            hideNotices = o.optBoolean("hideNotices", defaults.hideNotices),
         )
     }
 
@@ -535,6 +536,7 @@ class BrowserStore(context: Context) {
             .put("backgroundPlayback", s.backgroundPlayback)
             .put("youtubeAdBlock", s.youtubeAdBlock)
             .put("adBlock", s.adBlock)
+            .put("hideNotices", s.hideNotices)
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }
 

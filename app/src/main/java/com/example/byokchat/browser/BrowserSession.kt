@@ -19,6 +19,7 @@ import com.example.byokchat.tools.BrowserAuditLog
 import com.example.byokchat.tools.CheckpointResult
 import com.example.byokchat.tools.PageStateInfo
 import com.example.byokchat.tools.PageStateProbe
+import com.example.byokchat.tools.OverlayDetector
 import com.example.byokchat.tools.StateLine
 import com.example.byokchat.tools.RefEntry
 import com.example.byokchat.tools.RefMap
@@ -538,6 +539,7 @@ class BrowserSession(
             d.blockPopups = settings.blockPopups
             d.youtubeAdBlock = settings.youtubeAdBlock
             d.adBlockEnabled = settings.adBlock
+            d.hideNotices = settings.hideNotices
             d.applyDisplaySettings()
             d.applyYouTubeAdBlock()
             d.applyAdBlock()
@@ -580,6 +582,7 @@ class BrowserSession(
                 driver.blockPopups = settings.blockPopups
                 driver.youtubeAdBlock = settings.youtubeAdBlock
                 driver.adBlockEnabled = settings.adBlock
+                driver.hideNotices = settings.hideNotices
                 driver.adBlockAllowlistProvider = { adBlockAllowlist() }
                 driver.onSendSelectedText = { text ->
                     if (text.isNotBlank()) _selectedTextForAi.value = text
@@ -919,6 +922,8 @@ class BrowserSession(
         val belowEntries: List<RefEntry>,
         val belowTotal: Int,
         val pageState: PageStateInfo?,
+        val overlayCoverage: Double = 0.0,
+        val overlayVideo: Boolean = false,
     ) {
         val allEntries: List<RefEntry> get() = entries + belowEntries
     }
@@ -966,6 +971,8 @@ class BrowserSession(
             belowEntries = all.filter { it.element.compact },
             belowTotal = belowTotal,
             pageState = pageState,
+            overlayCoverage = page.overlayCoverage,
+            overlayVideo = page.overlayVideo,
         )
     }
 
@@ -1043,6 +1050,8 @@ class BrowserSession(
                 ),
             )
             StateLine.emptyReason(loaded, tabVisible, scanned.entries.size, scanned.belowTotal)
+                ?.let { append("\n").append(it) }
+            OverlayDetector.line(scanned.overlayCoverage, scanned.overlayVideo)
                 ?.let { append("\n").append(it) }
             tab.pendingRedirectLine?.let {
                 append("\n").append(it)
@@ -1824,6 +1833,8 @@ class BrowserSession(
                     belowTotal = scanned.belowTotal,
                 ),
             )
+            OverlayDetector.line(scanned.overlayCoverage, scanned.overlayVideo)
+                ?.let { append("\n").append(it) }
             popupEvents.drainLines().forEach { append("\n").append(it) }
         }
         return BrowserSnapshot(
