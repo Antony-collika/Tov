@@ -143,8 +143,8 @@ class BrowserBackgroundMediaTest {
 
     @Test
     fun fakeVisibilityJsIsFlagControlled() {
-        assertTrue(fakeVisibilityJs(on = true).contains("__tovFakeVis.on=true"))
-        assertTrue(fakeVisibilityJs(on = false).contains("__tovFakeVis.on=false"))
+        assertTrue(fakeVisibilityJs(on = true).contains("})(true)"))
+        assertTrue(fakeVisibilityJs(on = false).contains("})(false)"))
         assertTrue(fakeVisibilityJs(on = true).contains("visibilityState"))
     }
 }
