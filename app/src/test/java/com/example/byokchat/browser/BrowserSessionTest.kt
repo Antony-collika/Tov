@@ -212,8 +212,12 @@ class BrowserSessionTest {
         session.endTask()
         assertEquals(BrowserOwnership.Paused, session.ownership.value)
         assertNull(session.taskBrief.value)
-        assertEquals(1, session.tabs.value.size)
-        assertEquals("https://example.com", session.tabs.value.first().url)
+        // The user's own tab is preserved; the agent worked in its own AI-collab tab.
+        assertEquals(2, session.tabs.value.size)
+        assertEquals(
+            "https://example.com",
+            session.tabs.value.first { it.mode == TabMode.AI_COLLAB }.url,
+        )
     }
 
     // ---------- Takeover timer ----------
@@ -309,9 +313,9 @@ class BrowserSessionTest {
         val session = newSession()
         approveExample(session)
         fakeDriver.pageElements = listOf(usernameEl(), passwordEl())
-        // No task running, so no login gate: the fill block is what is tested.
         session.navigate("https://example.com")
         assertNotNull(session.loginNeeded.value)
+        session.resolveLogin(LoginResolution.Skipped)
         val snap = session.fill(2, "hunter2")
         assertFalse(snap.ok)
         assertTrue(snap.error!!.contains("locked"))
@@ -458,10 +462,12 @@ class BrowserSessionTest {
         approveExample(session)
         val created = session.newTab("https://example.com")
         assertTrue(created.ok)
+        // User tab + agent AI-collab tab.
         assertEquals(2, session.tabs.value.size)
         val secondId = session.tabs.value.first { it.isActive }.id
-        val switched = session.switchTab(session.tabs.value.first { !it.isActive }.id)
-        assertTrue(switched.ok)
+        // The agent cannot switch into the user's tab.
+        val refused = session.switchTab(session.tabs.value.first { !it.isActive }.id)
+        assertFalse(refused.ok)
         val closed = session.closeTab(secondId)
         assertTrue(closed.ok)
         assertEquals(1, session.tabs.value.size)

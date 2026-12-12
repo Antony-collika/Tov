@@ -1128,7 +1128,7 @@ class BrowserSession(
      * connected: task brief set, ownership AgentDriving, and the agent
      * works in an AI-collab tab — never hijacking a user/incognito tab.
      */
-    private fun ensureAgentTask() {
+    private fun ensureAgentTask(createTabIfMissing: Boolean = true) {
         if (_taskBrief.value == null) {
             _taskBrief.value = "Browsing task"
             sessionId = auditLog.startSession()
@@ -1138,7 +1138,7 @@ class BrowserSession(
             _ownership.value = BrowserOwnership.AgentDriving
         }
         val active = activeTab()
-        if (active == null || active.mode != TabMode.AI_COLLAB) {
+        if (createTabIfMissing && (active == null || active.mode != TabMode.AI_COLLAB)) {
             val existing = tabsMap.values.firstOrNull { it.mode == TabMode.AI_COLLAB }
             if (existing != null) {
                 activeTabIdInternal = existing.id
@@ -1552,7 +1552,7 @@ class BrowserSession(
     /** Agent opens a tab: always AI-collab. */
     suspend fun newTab(url: String? = null): BrowserSnapshot {
         agentBlockedReason()?.let { return errorSnapshot(it) }
-        ensureAgentTask()
+        ensureAgentTask(createTabIfMissing = false)
         return openTab(mode = TabMode.AI_COLLAB, url = url, agentDriven = true, activate = true)
     }
 
