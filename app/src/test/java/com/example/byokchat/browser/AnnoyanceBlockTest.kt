@@ -114,4 +114,30 @@ class AnnoyanceBlockTest {
     fun defaultOnLikeBrave() {
         assertTrue(BrowserSettings().hideNotices)
     }
+
+    @Test
+    fun structuralSelectorsNeverHideSiteNavigation() {
+        // Bare structure: dropped from generic rules.
+        assertTrue(AnnoyanceBlock.isStructuralSelector(".drawer__header-container"))
+        assertTrue(AnnoyanceBlock.isStructuralSelector("#main-menu"))
+        assertTrue(AnnoyanceBlock.isStructuralSelector("nav"))
+        assertTrue(AnnoyanceBlock.isStructuralSelector(".overlay-backdrop"))
+        // Notice rules naming structure are kept.
+        assertFalse(AnnoyanceBlock.isStructuralSelector(".cookie-banner"))
+        assertFalse(AnnoyanceBlock.isStructuralSelector("#gdpr-modal"))
+        assertFalse(AnnoyanceBlock.isStructuralSelector(".newsletter-popup"))
+        val parsed = AnnoyanceBlock.parseRules(
+            sequenceOf("##.drawer__header", "##.cookie-banner", "example.com##.drawer__header"),
+        )
+        assertFalse(".drawer__header" in parsed.genericSelectors)
+        assertTrue(".cookie-banner" in parsed.genericSelectors)
+        // Host-scoped rules were written for that site: kept.
+        assertTrue(".drawer__header" in AnnoyanceBlock.selectorsForHost(parsed, "example.com"))
+    }
+
+    @Test
+    fun scrollRestoreRunsOnceAndOnlyForHiddenNotices() {
+        assertTrue(ScrollRestore.JS.contains("__tovScrollRestoreDone"))
+        assertTrue(ScrollRestore.JS.contains("hiddenNotice"))
+    }
 }

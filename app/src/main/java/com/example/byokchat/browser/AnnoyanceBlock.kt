@@ -65,7 +65,11 @@ object AnnoyanceBlock {
             if (selector.isEmpty()) continue
             val domains = line.substring(0, sep)
             if (domains.isEmpty()) {
-                generic += selector
+                // Generic rules must never hide the site's own
+                // navigation structure (12/12/2026, nguonc.com
+                // flicker): a bare nav/menu/header/drawer/overlay
+                // selector with no notice keyword is dropped.
+                if (!isStructuralSelector(selector)) generic += selector
             } else {
                 for (d in domains.split(',')) {
                     val host = d.trim().lowercase()
@@ -74,6 +78,31 @@ object AnnoyanceBlock {
             }
         }
         return Rules(generic.toList(), hosts.mapValues { it.value.toList() })
+    }
+
+    private val NOTICE_KEYWORDS = listOf(
+        "cookie", "consent", "gdpr", "newsletter", "signup", "sign-up",
+        "promo", "subscribe", "social", "share", "app-install", "lgpd",
+        "privacy", "ccpa", "cnil", "rodo", "policy",
+    )
+    private val STRUCTURAL = Regex(
+        "^([a-z]+)?[.#](nav|navigation|navbar|menu|header|drawer|sidebar|" +
+            "overlay|modal|popup|banner|backdrop|offcanvas)([-_].*)?$",
+    )
+
+    /**
+     * True for a generic selector naming page structure (nav, menu,
+     * header, drawer, sidebar, overlay...) without any notice
+     * keyword. Such rules can hide a site's own navigation and
+     * fight its menu script; notice rules (cookie banner, GDPR
+     * modal...) are kept. Host-scoped rules are not filtered: they
+     * were written for that site.
+     */
+    fun isStructuralSelector(selector: String): Boolean {
+        val low = selector.lowercase().trim()
+        if (NOTICE_KEYWORDS.any { it in low }) return false
+        if (low in setOf("nav", "header", "aside", "footer")) return true
+        return STRUCTURAL.matches(low)
     }
 
     /**
@@ -180,9 +209,23 @@ object ScrollRestore {
             }
             return hits>=5;
           }
+          function hiddenNotice(){
+            // Only unlock when a notice we hid plausibly caused the
+            // lock. A site drawer/menu locks scroll itself; fighting
+            // that lock makes its overlay flicker (nguonc.com).
+            var els=document.querySelectorAll(
+              '[id*="cookie" i],[class*="cookie" i],[id*="consent" i],' +
+              '[class*="consent" i],[class*="gdpr" i],[class*="newsletter" i]');
+            for(var i=0;i<els.length;i++){
+              if(getComputedStyle(els[i]).display==='none')return true;
+            }
+            return false;
+          }
           function restore(){
             try{
+              if(window.__tovScrollRestoreDone)return;
               if(!locked(document.documentElement)&&!locked(document.body))return;
+              if(!hiddenNotice())return;
               if(visibleOverlay())return;
               if(document.querySelector('dialog[open]'))return;
               if(document.getElementById('tov-scroll-restore'))return;
@@ -190,6 +233,7 @@ object ScrollRestore {
               s.id='tov-scroll-restore';
               s.textContent='html,body{overflow:visible!important}';
               (document.head||document.documentElement).appendChild(s);
+              window.__tovScrollRestoreDone=true;
             }catch(e){}
           }
           if(document.readyState==='loading'){
