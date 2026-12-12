@@ -137,6 +137,10 @@ const val SETTLE_POLL_MS = 150L
  */
 const val SETTLE_LOADED_ACCEPT_MS = 3_000L
 
+/** How long a popup background tab is watched for an ad redirect chain. */
+const val POPUP_WATCH_MS = 60_000L
+const val POPUP_WATCH_POLL_MS = 2_000L
+
 /** Who is driving the browser right now. Single-driver exclusivity (brief §7). */
 enum class BrowserOwnership {
     /** The agent loop is driving. */
@@ -289,6 +293,12 @@ private class TabState(val id: String, var mode: TabMode = TabMode.USER) {
     var lastSnapshotText: String? = null
     var lastActionKey: Pair<String, Int?>? = null
     var noChangeCount: Int = 0
+    /** When a popup opened this tab by itself; null for user/agent-opened tabs. */
+    var popupOpenedAtMs: Long? = null
+    /** Redirect chain of the current action / this tab's lifetime (popup tabs). */
+    val redirects = RedirectTracker()
+    /** Suspected ad-chain line waiting for the next snapshot's state line. */
+    var pendingRedirectLine: String? = null
 }
 
 private class BrowserActionError(message: String) : Exception(message)
@@ -679,7 +689,10 @@ class BrowserSession(
         when (event) {
             is DriverEvent.Started -> {
                 tab.loading = true; tab.progress = 0; tab.error = null
-                if (event.url.isNotBlank()) tab.url = event.url
+                if (event.url.isNotBlank()) {
+                    tab.redirects.record(event.url)
+                    tab.url = event.url
+                }
             }
             is DriverEvent.Finished -> {
                 tab.loading = false; tab.progress = 100
@@ -690,6 +703,7 @@ class BrowserSession(
             }
             is DriverEvent.HistoryChanged -> {
                 if (event.url.isNotBlank() && event.url != tab.url) {
+                    tab.redirects.record(event.url)
                     tab.url = event.url
                     recordHistory(tab)
                     refreshNavState(tab)
@@ -1029,6 +1043,10 @@ class BrowserSession(
             )
             StateLine.emptyReason(loaded, tabVisible, scanned.entries.size, scanned.belowTotal)
                 ?.let { append("\n").append(it) }
+            tab.pendingRedirectLine?.let {
+                append("\n").append(it)
+                tab.pendingRedirectLine = null
+            }
             // Popups since the last result, reported once, right
             // after the state line and before the elements.
             popupEvents.drainLines().forEach { append("\n").append(it) }
@@ -1426,6 +1444,8 @@ class BrowserSession(
         ensureAgentTask()
         awaitLoginGateIfNeeded()
         val tab = activeTab() ?: return errorSnapshot("No tab is open.")
+        tab.redirects.reset()
+        tab.redirects.record(tab.url)
         val hostBefore = hostOf(tab.url)
         val urlBefore = runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url)
         try {
@@ -1456,6 +1476,7 @@ class BrowserSession(
         val settleOutcome = if (settle || (settleIfUrlChanged && urlChanged)) {
             awaitSettled(tab)
         } else null
+        if (settleOutcome != null) handleUnsettled(tab, settleOutcome)
         val note = if (reportNavigation) {
             val urlNow = runCatching { driverFor(tab).currentUrl() }.getOrDefault(urlAfterAction)
             if (urlNow.isNotBlank() && urlNow != urlBefore) {
@@ -1520,6 +1541,8 @@ class BrowserSession(
             }
         }
         val previousUrl = tab.url
+        tab.redirects.reset()
+        tab.redirects.record(previousUrl)
         tab.refMap.reset()
         tab.lastSnapshotText = null
         tab.lastActionKey = null
@@ -1593,6 +1616,7 @@ class BrowserSession(
         } else {
             awaitSettled(tab, deadlineMs = settleDeadline)
         }
+        handleUnsettled(tab, settle)
         tab.loading = !settle.settled && settle.pageState?.loaded != true
         updateTabsFlow()
         return scanCurrentTab("navigate" to null, settle = settle)
@@ -1628,6 +1652,8 @@ class BrowserSession(
         val tab = activeTab() ?: return errorSnapshot("No tab is open.")
         val driver = driverFor(tab)
         val pending = tab.pendingRestoreUrl
+        tab.redirects.reset()
+        tab.redirects.record(tab.url)
         tab.loading = true
         tab.error = null
         updateTabsFlow()
@@ -1670,6 +1696,7 @@ class BrowserSession(
         } else {
             awaitSettled(tab, deadlineMs = settleDeadline)
         }
+        handleUnsettled(tab, settle)
         tab.loading = !settle.settled && settle.pageState?.loaded != true
         updateTabsFlow()
         return scanCurrentTab("navigate" to null, settle = settle)
@@ -1711,6 +1738,8 @@ class BrowserSession(
         runCatching { driver.canGoForward() }.getOrDefault(false)
 
     private suspend fun afterHistoryMove(tab: TabState, driver: BrowserDriver, action: String, agentDriven: Boolean = true): BrowserSnapshot {
+        tab.redirects.reset()
+        tab.redirects.record(tab.url)
         tab.refMap.reset()
         tab.lastSnapshotText = null
         tab.lastActionKey = null
@@ -1751,6 +1780,7 @@ class BrowserSession(
         } else {
             awaitSettled(tab, deadlineMs = settleDeadline)
         }
+        handleUnsettled(tab, settle)
         tab.loading = !settle.settled && settle.pageState?.loaded != true
         updateTabsFlow()
         return scanCurrentTab("navigate" to null, settle = settle)
@@ -2001,11 +2031,65 @@ class BrowserSession(
         tab.desktopSite = browserSettings().desktopDefault
         tab.url = url
         tab.pendingRestoreUrl = url
+        tab.popupOpenedAtMs = System.currentTimeMillis()
+        tab.redirects.record(url)
         tabsMap[tab.id] = tab
         updateTabsFlow()
         persistSession()
         auditLog.log(sessionId, "new_tab", mapOf("mode" to mode.name))
+        watchPopupTab(tab.id)
         return tab.id
+    }
+
+    /**
+     * Case 1 (Duy, 12/12/2026): a popup background tab that keeps
+     * redirecting across domains without settling is closed and
+     * reported in the next tool result. Watching stops when the
+     * tab is gone, settled, or opened by the user/agent — a tab
+     * being looked at is never closed by this rule.
+     */
+    private fun watchPopupTab(tabId: String) {
+        scope.launch {
+            val deadline = System.currentTimeMillis() + POPUP_WATCH_MS
+            while (System.currentTimeMillis() < deadline) {
+                delay(POPUP_WATCH_POLL_MS)
+                val tab = tabsMap[tabId] ?: return@launch
+                val openedAt = tab.popupOpenedAtMs ?: return@launch
+                if (tabId == activeTabIdInternal) return@launch
+                val close = RedirectVerdict.shouldClosePopupTab(
+                    isPopupTab = true,
+                    isActiveTab = false,
+                    openedAtMs = openedAt,
+                    nowMs = System.currentTimeMillis(),
+                    loading = tab.loading,
+                    tracker = tab.redirects,
+                )
+                if (close) {
+                    val lastUrl = tab.url
+                    closeTabInternal(tabId, agentDriven = false)
+                    popupEvents.enqueue(
+                        PopupEvent(opened = false, url = lastUrl, closedRedirecting = true),
+                    )
+                    _notice.value =
+                        BrowserNotice("Closed a background tab that kept redirecting.")
+                    return@launch
+                }
+            }
+        }
+    }
+
+    /**
+     * Case 2 (Duy, 12/12/2026): the driven tab is never auto-closed.
+     * Unsettled at the cap after jumping several unfamiliar domains
+     * means stop loading so the page stands still, and leave a
+     * report line for the snapshot's state line.
+     */
+    private suspend fun handleUnsettled(tab: TabState, settle: SettleOutcome) {
+        val report = RedirectVerdict.mainTabReport(tab.redirects, settle.settled)
+            ?: return
+        runCatching { drivers[tab.id]?.stopLoading() }
+        tab.loading = false
+        tab.pendingRedirectLine = report
     }
 
     suspend fun openTab(
@@ -2065,6 +2149,10 @@ class BrowserSession(
     }
 
     private suspend fun activateTab(tab: TabState, agentDriven: Boolean): BrowserSnapshot {
+        // Chosen by the user/agent now: the popup auto-close rule
+        // no longer applies to this tab, ever.
+        tab.popupOpenedAtMs = null
+        tab.redirects.reset()
         activeTabIdInternal = tab.id
         tab.lastUsedAt = System.currentTimeMillis()
         updateTabsFlow()
@@ -2101,6 +2189,7 @@ class BrowserSession(
         } else {
             awaitSettled(tab, deadlineMs = settleDeadline)
         }
+        handleUnsettled(tab, settle)
         tab.loading = !settle.settled && settle.pageState?.loaded != true
         updateTabsFlow()
         return scanCurrentTab(null, settle = settle)

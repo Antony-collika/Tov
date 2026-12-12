@@ -16,6 +16,12 @@ data class PopupEvent(
     val url: String,
     /** The new background tab's id, when one was opened. */
     val tabId: String? = null,
+    /**
+     * True when a self-opened popup background tab was auto-closed
+     * for redirecting across domains without settling; [url] is
+     * the last URL it reached.
+     */
+    val closedRedirecting: Boolean = false,
 )
 
 class PopupEventQueue {
@@ -50,6 +56,8 @@ class PopupEventQueue {
         fun format(events: List<PopupEvent>): List<String> {
             val lines = events.take(MAX_REPORTED).map { event ->
                 when {
+                    event.closedRedirecting ->
+                        "popup: closed background tab that kept redirecting ${event.url}"
                     event.opened && event.tabId != null ->
                         "popup: opened in background tab [tab_id=${event.tabId}] ${event.url}"
                     event.opened ->
