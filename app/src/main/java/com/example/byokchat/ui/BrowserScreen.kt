@@ -371,6 +371,7 @@ fun BrowserScreen(
 
     var browserSettings by remember { mutableStateOf(session.browserSettings()) }
     var bookmarkTick by remember { mutableStateOf(0) }
+    var adBlockTick by remember { mutableStateOf(0) }
     val isBookmarked = remember(currentUrl, bookmarkTick) {
         currentUrl.isNotBlank() && session.store?.isBookmarked(currentUrl) == true
     }
@@ -1874,6 +1875,50 @@ fun BrowserScreen(
                         },
                     )
                 }
+                // Per-site escape hatch when ad blocking breaks a page,
+                // with the blocked count for the current page.
+                val adBlockHost = AddressInput.hostOf(currentUrl)
+                if (adBlockHost.isNotBlank()) {
+                    val siteAllowlisted = remember(adBlockHost, adBlockTick) {
+                        session.isAdBlockAllowlisted(adBlockHost)
+                    }
+                    val blockedCount = remember(adBlockHost, adBlockTick) {
+                        session.blockedCountOnActivePage()
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Default.VisibilityOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Block ads on this site")
+                            Text(
+                                when {
+                                    siteAllowlisted -> "Off for $adBlockHost"
+                                    blockedCount > 0 ->
+                                        "$blockedCount blocked on this page"
+                                    else -> "On for $adBlockHost"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = !siteAllowlisted,
+                            onCheckedChange = { enabled ->
+                                session.setAdBlockAllowlisted(adBlockHost, !enabled)
+                                adBlockTick++
+                                showFabSheet = false
+                                reloadOrStop()
+                            },
+                        )
+                    }
+                }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 TextButton(
                     onClick = {
@@ -2902,6 +2947,23 @@ fun BrowserScreen(
                     Switch(
                         checked = draft.youtubeAdBlock,
                         onCheckedChange = { saveSettings(draft.copy(youtubeAdBlock = it)) },
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Block ads and trackers", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Block known ad and tracker hosts on every site",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = draft.adBlock,
+                        onCheckedChange = { saveSettings(draft.copy(adBlock = it)) },
                     )
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))

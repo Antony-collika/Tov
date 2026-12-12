@@ -523,8 +523,10 @@ class BrowserSession(
             d.thirdPartyCookies = settings.thirdPartyCookies
             d.blockPopups = settings.blockPopups
             d.youtubeAdBlock = settings.youtubeAdBlock
+            d.adBlockEnabled = settings.adBlock
             d.applyDisplaySettings()
             d.applyYouTubeAdBlock()
+            d.applyAdBlock()
         }
     }
 
@@ -563,6 +565,8 @@ class BrowserSession(
                 driver.thirdPartyCookies = settings.thirdPartyCookies
                 driver.blockPopups = settings.blockPopups
                 driver.youtubeAdBlock = settings.youtubeAdBlock
+                driver.adBlockEnabled = settings.adBlock
+                driver.adBlockAllowlistProvider = { adBlockAllowlist() }
                 driver.onSendSelectedText = { text ->
                     if (text.isNotBlank()) _selectedTextForAi.value = text
                 }
@@ -1255,6 +1259,34 @@ class BrowserSession(
 
     fun approvedHosts(): Set<String> = hostPolicy.approvedHosts()
     fun subdomainOptIns(): Set<String> = store?.subdomainOptIns() ?: emptySet()
+
+    /**
+     * Sites where the user turned ad blocking off. Cached because
+     * the request filter reads it on a background thread per
+     * request; the store is only touched when it changes.
+     */
+    @Volatile
+    private var adBlockAllowlistCache: Set<String>? = null
+
+    fun adBlockAllowlist(): Set<String> =
+        adBlockAllowlistCache ?: (store?.adBlockAllowlist() ?: emptySet())
+            .also { adBlockAllowlistCache = it }
+
+    fun isAdBlockAllowlisted(host: String): Boolean =
+        AdBlock.isAllowlisted(host, adBlockAllowlist())
+
+    /** Escape hatch for a page ad blocking breaks. Applies at once. */
+    fun setAdBlockAllowlisted(host: String, allowlisted: Boolean) {
+        store?.setAdBlockAllowlisted(host, allowlisted)
+        adBlockAllowlistCache = store?.adBlockAllowlist() ?: emptySet()
+        drivers.values.filterIsInstance<WebViewDriver>().forEach { it.applyAdBlock() }
+    }
+
+    /** Ad/tracker requests blocked on the active tab's current page. */
+    fun blockedCountOnActivePage(): Int {
+        val tab = activeTab() ?: return 0
+        return (drivers[tab.id] as? WebViewDriver)?.blockedCountOnPage() ?: 0
+    }
 
     data class HostImportResult(val imported: List<String>, val invalid: List<String>)
 

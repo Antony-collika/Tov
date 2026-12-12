@@ -184,6 +184,23 @@ class BrowserStore(context: Context) {
         }
     }
 
+    // --------------------------------------------------- ad-block allowlist
+
+    /** Sites where the user turned ad blocking off (bare hosts). */
+    fun adBlockAllowlist(): Set<String> = synchronized(lock) {
+        readStringList(KEY_ADBLOCK_ALLOWLIST).toSet()
+    }
+
+    fun setAdBlockAllowlisted(host: String, allowlisted: Boolean) {
+        val root = HostFamily.bare(host.trim())
+        if (root.isBlank()) return
+        synchronized(lock) {
+            val current = readStringList(KEY_ADBLOCK_ALLOWLIST).toMutableSet()
+            if (allowlisted) current.add(root) else current.remove(root)
+            writeStringList(KEY_ADBLOCK_ALLOWLIST, current.toList())
+        }
+    }
+
     // ------------------------------------------------------- login skip keys
 
     /** Opaque keys for logins the user chose not to save / not to be asked about. */
@@ -502,6 +519,7 @@ class BrowserStore(context: Context) {
             blockPopups = o.optBoolean("blockPopups", defaults.blockPopups),
             backgroundPlayback = o.optBoolean("backgroundPlayback", defaults.backgroundPlayback),
             youtubeAdBlock = o.optBoolean("youtubeAdBlock", defaults.youtubeAdBlock),
+            adBlock = o.optBoolean("adBlock", defaults.adBlock),
         )
     }
 
@@ -516,6 +534,7 @@ class BrowserStore(context: Context) {
             .put("blockPopups", s.blockPopups)
             .put("backgroundPlayback", s.backgroundPlayback)
             .put("youtubeAdBlock", s.youtubeAdBlock)
+            .put("adBlock", s.adBlock)
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }
 
@@ -532,6 +551,7 @@ class BrowserStore(context: Context) {
         private const val KEY_SUBDOMAIN_OPT_INS = "v1_subdomain_opt_ins"
         private const val KEY_LOGIN_SKIP_KEYS = "v1_login_skip_keys"
         private const val KEY_ORPHAN_INCOGNITO_PROFILES = "v1_orphan_incognito_profiles"
+        private const val KEY_ADBLOCK_ALLOWLIST = "v1_adblock_allowlist"
 
         const val HISTORY_CAP = 2000
         const val PROFILE_NORMAL = "normal"

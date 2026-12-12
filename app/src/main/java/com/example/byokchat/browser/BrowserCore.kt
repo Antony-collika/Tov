@@ -86,6 +86,8 @@ data class BrowserSettings(
     val backgroundPlayback: Boolean = true,
     /** Remove ads from YouTube videos so playback is not interrupted. */
     val youtubeAdBlock: Boolean = true,
+    /** Block known ad/tracker hosts on every site (network filter). */
+    val adBlock: Boolean = true,
 )
 
 data class PersistedTab(

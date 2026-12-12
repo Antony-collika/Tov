@@ -45,7 +45,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
@@ -381,6 +383,87 @@ class WebViewDriver(
 
     private var adBlockHandler: ScriptHandler? = null
 
+    /** Block known ad/tracker hosts on every site (network filter). */
+    var adBlockEnabled: Boolean = true
+
+    /** Sites where the user turned ad blocking off (bare hosts). */
+    var adBlockAllowlistProvider: () -> Set<String> = { emptySet() }
+
+    private var cosmeticHandler: ScriptHandler? = null
+    private var cosmeticAllowlist: Set<String>? = null
+
+    /** Host of the page currently loaded; read by the request filter. */
+    @Volatile
+    private var currentPageHost: String = ""
+
+    /** Requests blocked on the current page (reset on navigation). */
+    private val blockedOnPage = AtomicInteger(0)
+
+    fun blockedCountOnPage(): Int = blockedOnPage.get()
+
+    /**
+     * Register/remove the cosmetic ad-hiding script to match the
+     * setting and the per-site allowlist (baked into the script).
+     * Network filtering reads the setting live per request; the
+     * cosmetic layer takes effect from the next page load.
+     */
+    fun applyAdBlock() {
+        val wv = webView ?: return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            applyAdBlock(wv)
+        } else {
+            wv.post { applyAdBlock(wv) }
+        }
+    }
+
+    private fun applyAdBlock(wv: WebView) {
+        if (!documentStartSupported) return
+        val allowlist = adBlockAllowlistProvider()
+        if (adBlockEnabled && (cosmeticHandler == null || cosmeticAllowlist != allowlist)) {
+            runCatching { cosmeticHandler?.remove() }
+            cosmeticHandler = runCatching {
+                WebViewCompat.addDocumentStartJavaScript(
+                    wv, AdBlock.cosmeticScript(allowlist), setOf("*"),
+                )
+            }.getOrNull()
+            cosmeticAllowlist = allowlist
+        } else if (!adBlockEnabled && cosmeticHandler != null) {
+            runCatching { cosmeticHandler?.remove() }
+            cosmeticHandler = null
+            cosmeticAllowlist = null
+        }
+    }
+
+    /**
+     * Empty response shaped by resource type, so a blocked script,
+     * image or iframe does not break the page layout.
+     */
+    private fun blockedResponse(request: WebResourceRequest): WebResourceResponse {
+        val path = request.url.path?.lowercase() ?: ""
+        val accept = request.requestHeaders.entries
+            .firstOrNull { it.key.equals("Accept", ignoreCase = true) }?.value ?: ""
+        val (mime, body) = when {
+            path.endsWith(".js") || path.endsWith(".mjs") ->
+                "application/javascript" to ByteArray(0)
+            path.endsWith(".css") -> "text/css" to ByteArray(0)
+            path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg") ||
+                path.endsWith(".gif") || path.endsWith(".webp") || path.endsWith(".svg") ||
+                accept.startsWith("image/") ->
+                // 1x1 transparent GIF: an image slot stays an image.
+                "image/gif" to TRANSPARENT_GIF
+            path.endsWith(".html") || path.endsWith(".htm") || accept.contains("text/html") ->
+                "text/html" to ByteArray(0)
+            path.endsWith(".json") || accept.contains("application/json") ->
+                "application/json" to "{}".toByteArray()
+            else -> "text/plain" to ByteArray(0)
+        }
+        return WebResourceResponse(
+            mime, "utf-8", 200, "OK",
+            mapOf("Cache-Control" to "no-store"),
+            ByteArrayInputStream(body),
+        )
+    }
+
     private val documentStartSupported: Boolean by lazy {
         runCatching {
             WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
@@ -465,6 +548,7 @@ class WebViewDriver(
         defaultUserAgent = wv.settings.userAgentString
         applyDisplaySettings(wv)
         applyYouTubeAdBlock(wv)
+        applyAdBlock(wv)
         runCatching {
             CookieManager.getInstance().setAcceptThirdPartyCookies(wv, thirdPartyCookies)
         }
@@ -476,6 +560,8 @@ class WebViewDriver(
         }
         wv.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                currentPageHost = AddressInput.hostOf(url)
+                blockedOnPage.set(0)
                 // Fallback only: no document-start support on this
                 // WebView, so inject at the earliest callback we get.
                 if (youtubeAdBlock && !documentStartSupported &&
@@ -483,15 +569,43 @@ class WebViewDriver(
                 ) {
                     runCatching { view.evaluateJavascript(YoutubeAdBlock.SCRIPT, null) }
                 }
+                if (adBlockEnabled && !documentStartSupported) {
+                    runCatching {
+                        view.evaluateJavascript(
+                            AdBlock.cosmeticScript(adBlockAllowlistProvider()), null,
+                        )
+                    }
+                }
                 emit(DriverEvent.Started(url))
             }
 
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest,
+            ): WebResourceResponse? {
+                if (!adBlockEnabled) return null
+                val host = request.url.host ?: return null
+                val block = AdBlock.shouldBlock(
+                    requestHost = host,
+                    pageHost = currentPageHost,
+                    isMainFrame = request.isForMainFrame,
+                    enabled = true,
+                    domains = AdBlock.domains(context),
+                    allowlist = adBlockAllowlistProvider(),
+                )
+                if (!block) return null
+                blockedOnPage.incrementAndGet()
+                return blockedResponse(request)
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
+                currentPageHost = AddressInput.hostOf(url)
                 emit(DriverEvent.Finished(url, view.title ?: ""))
                 pendingLoad.getAndSet(null)?.complete(LoadResult(url, view.title ?: "", true, null))
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                currentPageHost = AddressInput.hostOf(url)
                 emit(DriverEvent.HistoryChanged(url))
             }
 
@@ -532,6 +646,8 @@ class WebViewDriver(
                 if (webView === view) {
                     webView = null
                     adBlockHandler = null
+                    cosmeticHandler = null
+                    cosmeticAllowlist = null
                 }
                 runCatching { view.destroy() }
                 return true
@@ -1221,6 +1337,12 @@ class WebViewDriver(
               });
             })()
         """
+
+        /** 1x1 transparent GIF returned for blocked images. */
+        val TRANSPARENT_GIF: ByteArray = android.util.Base64.decode(
+            "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+            android.util.Base64.DEFAULT,
+        )
 
         const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
