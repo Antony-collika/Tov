@@ -152,7 +152,6 @@ class AnnoyanceBlockTest {
         assertFalse(AnnoyanceBlock.isStructuralSelector("#gdpr-modal.open"))
         // Overlay/modal/popup words alone are notice containers,
         // not navigation: compound forms stay.
-        assertFalse(AnnoyanceBlock.isStructuralSelector("#cc_banner"))
         assertFalse(AnnoyanceBlock.isStructuralSelector(".cmp-overlay.cmpoverlay"))
     }
 

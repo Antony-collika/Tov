@@ -148,11 +148,20 @@ object AnnoyanceBlock {
         )
         val openStates = listOf(
             ".active", ".open", ".show", ".visible", ".is-open", ".menu-open",
+            "[aria-hidden=\"false\"]",
         )
         val excluded = listOf("cookie", "consent", "newsletter", "social", "share")
             .joinToString("") { ":not([class*=\"$it\" i])" }
+        // The panel is often a child of the backdrop element that
+        // carries the open state (nguonc.com: nav.nc-mobile-drawer
+        // > ul.nc-mobile-drawer__panel, backdrop dims but panel
+        // never shows), so direct panel children are covered too.
+        val panelChildren = listOf(">ul", ">div", ">aside", ">nav")
         bases.flatMap { base ->
-            openStates.map { state -> "$base$state[class][class]$excluded" }
+            openStates.flatMap { state ->
+                listOf("$base$state[class][class]$excluded") +
+                    panelChildren.map { child -> "$base$state$child[class][class]$excluded" }
+            }
         }.joinToString(",") + "{display:revert!important}"
     }
 
