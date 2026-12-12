@@ -84,6 +84,8 @@ data class BrowserSettings(
     val blockPopups: Boolean = true,
     /** Keep web media playing with the screen off / while multitasking. */
     val backgroundPlayback: Boolean = true,
+    /** Remove ads from YouTube videos so playback is not interrupted. */
+    val youtubeAdBlock: Boolean = true,
 )
 
 data class PersistedTab(

@@ -522,7 +522,9 @@ class BrowserSession(
             d.textZoom = settings.textZoom
             d.thirdPartyCookies = settings.thirdPartyCookies
             d.blockPopups = settings.blockPopups
+            d.youtubeAdBlock = settings.youtubeAdBlock
             d.applyDisplaySettings()
+            d.applyYouTubeAdBlock()
         }
     }
 
@@ -560,6 +562,7 @@ class BrowserSession(
                 driver.textZoom = settings.textZoom
                 driver.thirdPartyCookies = settings.thirdPartyCookies
                 driver.blockPopups = settings.blockPopups
+                driver.youtubeAdBlock = settings.youtubeAdBlock
                 driver.onSendSelectedText = { text ->
                     if (text.isNotBlank()) _selectedTextForAi.value = text
                 }

@@ -2887,6 +2887,23 @@ fun BrowserScreen(
                         onCheckedChange = { saveSettings(draft.copy(backgroundPlayback = it)) },
                     )
                 }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Block YouTube ads", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Skip ads in YouTube videos so playback is not interrupted",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = draft.youtubeAdBlock,
+                        onCheckedChange = { saveSettings(draft.copy(youtubeAdBlock = it)) },
+                    )
+                }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Sites the web agent may use", style = MaterialTheme.typography.titleSmall)
                 val approved = remember(libraryTick) { session.approvedHosts().sorted() }

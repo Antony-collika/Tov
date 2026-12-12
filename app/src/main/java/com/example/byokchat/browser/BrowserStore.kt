@@ -501,6 +501,7 @@ class BrowserStore(context: Context) {
             thirdPartyCookies = o.optBoolean("thirdPartyCookies", defaults.thirdPartyCookies),
             blockPopups = o.optBoolean("blockPopups", defaults.blockPopups),
             backgroundPlayback = o.optBoolean("backgroundPlayback", defaults.backgroundPlayback),
+            youtubeAdBlock = o.optBoolean("youtubeAdBlock", defaults.youtubeAdBlock),
         )
     }
 
@@ -514,6 +515,7 @@ class BrowserStore(context: Context) {
             .put("thirdPartyCookies", s.thirdPartyCookies)
             .put("blockPopups", s.blockPopups)
             .put("backgroundPlayback", s.backgroundPlayback)
+            .put("youtubeAdBlock", s.youtubeAdBlock)
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }
 

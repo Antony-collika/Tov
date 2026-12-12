@@ -32,6 +32,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.ProfileStore
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.example.byokchat.tools.DistilledPage
@@ -375,6 +376,48 @@ class WebViewDriver(
     var thirdPartyCookies: Boolean = false
     var blockPopups: Boolean = true
 
+    /** Block YouTube ads (document-start script, YouTube origins only). */
+    var youtubeAdBlock: Boolean = true
+
+    private var adBlockHandler: ScriptHandler? = null
+
+    private val documentStartSupported: Boolean by lazy {
+        runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Register/remove the YouTube ad-block script to match the
+     * setting. Takes effect from the next page load; a page already
+     * open keeps whatever it started with. When the platform has
+     * no document-start support, [onPageStarted] injects as early
+     * as it can instead (later than ideal: the player data may
+     * already be read, so only the skip/fast-forward part is sure).
+     */
+    fun applyYouTubeAdBlock() {
+        val wv = webView ?: return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            applyYouTubeAdBlock(wv)
+        } else {
+            wv.post { applyYouTubeAdBlock(wv) }
+        }
+    }
+
+    private fun applyYouTubeAdBlock(wv: WebView) {
+        if (!documentStartSupported) return
+        if (youtubeAdBlock && adBlockHandler == null) {
+            adBlockHandler = runCatching {
+                WebViewCompat.addDocumentStartJavaScript(
+                    wv, YoutubeAdBlock.SCRIPT, YoutubeAdBlock.ORIGIN_RULES,
+                )
+            }.getOrNull()
+        } else if (!youtubeAdBlock && adBlockHandler != null) {
+            runCatching { adBlockHandler?.remove() }
+            adBlockHandler = null
+        }
+    }
+
     @Volatile
     var favicon: Bitmap? = null
         private set
@@ -421,6 +464,7 @@ class WebViewDriver(
         }
         defaultUserAgent = wv.settings.userAgentString
         applyDisplaySettings(wv)
+        applyYouTubeAdBlock(wv)
         runCatching {
             CookieManager.getInstance().setAcceptThirdPartyCookies(wv, thirdPartyCookies)
         }
@@ -432,6 +476,13 @@ class WebViewDriver(
         }
         wv.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                // Fallback only: no document-start support on this
+                // WebView, so inject at the earliest callback we get.
+                if (youtubeAdBlock && !documentStartSupported &&
+                    YoutubeAdBlock.isYouTubeUrl(url)
+                ) {
+                    runCatching { view.evaluateJavascript(YoutubeAdBlock.SCRIPT, null) }
+                }
                 emit(DriverEvent.Started(url))
             }
 
@@ -478,7 +529,10 @@ class WebViewDriver(
                 pendingLoad.getAndSet(null)?.complete(
                     LoadResult(view.url ?: "", "", false, "The page stopped unexpectedly. Reload to try again."),
                 )
-                if (webView === view) webView = null
+                if (webView === view) {
+                    webView = null
+                    adBlockHandler = null
+                }
                 runCatching { view.destroy() }
                 return true
             }
