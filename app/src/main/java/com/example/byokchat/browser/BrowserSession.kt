@@ -252,7 +252,7 @@ private class TabState(val id: String, var mode: TabMode = TabMode.USER) {
     var desktopSite: Boolean = false
     var lastUsedAt: Long = System.currentTimeMillis()
     /** Restored tab not loaded yet (lazy restore); load on first activation. */
-    var pendingRestoreUrl: String? = null""
+    var pendingRestoreUrl: String? = null
     val refMap = RefMap()
     var lastEntries: List<RefEntry> = emptyList()
     var lastSnapshotText: String? = null
