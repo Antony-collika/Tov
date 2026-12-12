@@ -38,7 +38,31 @@ data class DistilledElement(
     /** Độ sâu lồng nhau trong DOM, để snapshot thụt dòng theo. */
     val depth: Int = 0,
     val bounds: DistilledBounds = DistilledBounds(),
+    /**
+     * C3: media playback state for video/audio — "playing", "paused"
+     * or "ended"; null for everything else. Asked straight from the
+     * element, so the agent never has to guess from a Play button's
+     * label. Deliberately NOT part of the ref key: the same element
+     * keeps its ref as its state changes.
+     */
+    val mediaState: String? = null,
+    /** C3: playback position, coarsely rounded (see [mediaBucketSeconds]); null when unknown. */
+    val mediaTimeSec: Int? = null,
+    /** C3: media duration, coarsely rounded; null when unknown, NaN or Infinity (live streams). */
+    val mediaDurationSec: Int? = null,
 )
+
+/**
+ * C3: round a media time down to a coarse 10-second bucket. Exact
+ * seconds would make every scan of a playing video look like a page
+ * change and break no-change detection; a bucket stays stable
+ * between scans seconds apart. Non-finite (NaN/Infinity duration on
+ * live streams) and negative values become null.
+ */
+fun mediaBucketSeconds(seconds: Double?): Int? {
+    if (seconds == null || !seconds.isFinite() || seconds < 0) return null
+    return (seconds.toInt() / 10) * 10
+}
 
 @Serializable
 data class DistilledBounds(
@@ -116,6 +140,8 @@ object WebDomDistiller {
             if (el.getAttribute('role')) return el.getAttribute('role').toLowerCase();
             if (tag === 'a') return 'link';
             if (tag === 'button') return 'button';
+            if (tag === 'video') return 'video';
+            if (tag === 'audio') return 'audio';
             if (tag === 'select') return 'combobox';
             if (tag === 'textarea') return 'textbox';
             if (tag === 'img') return 'img';
@@ -148,15 +174,30 @@ object WebDomDistiller {
             while (n && n !== document.body) { d++; n = n.parentElement; }
             return d;
           }
-          var nodes = document.querySelectorAll(INTERACTIVE + ',h1,h2,h3,h4,h5,h6,img[alt]');
+          function mediaStateOf(el) {
+            if (el.tagName !== 'VIDEO' && el.tagName !== 'AUDIO') return null;
+            function bucket(v) {
+              if (typeof v !== 'number' || !isFinite(v) || v < 0) return null;
+              return Math.floor(v / 10) * 10;
+            }
+            return {
+              state: el.ended ? 'ended' : (el.paused ? 'paused' : 'playing'),
+              time: bucket(el.currentTime),
+              duration: bucket(el.duration)
+            };
+          }
+          var nodes = document.querySelectorAll(INTERACTIVE + ',h1,h2,h3,h4,h5,h6,img[alt],video,audio');
           for (var i = 0; i < nodes.length && out.length < MAX_ELEMENTS; i++) {
             var el = nodes[i];
             if (el.closest('script,style,svg,noscript,template')) continue;
-            if (!isVisible(el)) continue;
+            var media = mediaStateOf(el);
+            // A playing media element is reported even when it has no
+            // visible box (hidden audio); a paused hidden one is not.
+            if (!isVisible(el) && !(media && media.state === 'playing')) continue;
             var sens = sensitive(el);
             var role = roleOf(el);
             var label = labelOf(el, role);
-            if (!label && role !== 'textbox' && role !== 'checkbox' && role !== 'radio') continue;
+            if (!label && role !== 'textbox' && role !== 'checkbox' && role !== 'radio' && !media) continue;
             var r = el.getBoundingClientRect();
             out.push({
               selector: selPath(el), role: role, label: label,
@@ -164,7 +205,10 @@ object WebDomDistiller {
               isPassword: sens === 'password', isLocked: sens !== null, sensitiveKind: sens,
               valuePresent: (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') ? !!el.value : false,
               depth: depthOf(el),
-              bounds: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) }
+              bounds: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
+              mediaState: media ? media.state : null,
+              mediaTimeSec: media ? media.time : null,
+              mediaDurationSec: media ? media.duration : null
             });
           }
           var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
@@ -289,6 +333,19 @@ object SnapshotBuilder {
      * Một dòng snapshot. Entry khóa chỉ hiện nhãn chung, KHÔNG giá trị:
      * mật khẩu → "Password", OTP → "One-time code", thanh toán → "Payment".
      */
+    /** Bucketed seconds as m:ss (or h:mm:ss past an hour). */
+    internal fun formatMediaTime(totalSeconds: Int): String {
+        val s = totalSeconds.coerceAtLeast(0)
+        val hours = s / 3600
+        val minutes = (s % 3600) / 60
+        val seconds = s % 60
+        return if (hours > 0) {
+            "%d:%02d:%02d".format(hours, minutes, seconds)
+        } else {
+            "%d:%02d".format(minutes, seconds)
+        }
+    }
+
     internal fun renderLine(ref: Int, el: DistilledElement): String {
         if (el.isLocked) {
             val generic = when (el.sensitiveKind) {
@@ -299,6 +356,21 @@ object SnapshotBuilder {
             return """- textbox "$generic" [ref=$ref] [locked]"""
         }
         if (el.role == "text") return "- text: ${el.label}"
+        if (el.mediaState != null || el.role == "video" || el.role == "audio") {
+            // C3: state asked straight from the element, times in
+            // coarse buckets — e.g. - video [ref=4] [playing 1:20 / 3:40]
+            val label = el.label.replace("\"", "'")
+            val name = if (label.isEmpty()) "- ${el.role} [ref=$ref]" else "- ${el.role} \"$label\" [ref=$ref]"
+            val state = el.mediaState ?: return name
+            val time = mediaBucketSeconds(el.mediaTimeSec?.toDouble())
+            val duration = mediaBucketSeconds(el.mediaDurationSec?.toDouble())
+            val times = when {
+                time != null && duration != null -> " ${formatMediaTime(time)} / ${formatMediaTime(duration)}"
+                time != null -> " ${formatMediaTime(time)}"
+                else -> ""
+            }
+            return "$name [$state$times]"
+        }
         val label = el.label.replace("\"", "'")
         return if (label.isEmpty()) {
             "- ${el.role} [ref=$ref]"

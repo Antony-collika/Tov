@@ -83,6 +83,68 @@ class WebEngineTest {
         assertTrue(WebDomDistiller.parse("not json at all").elements.isEmpty())
     }
 
+    // ---------- C3: media state in the snapshot ----------
+
+    @Test
+    fun mediaBucketSecondsRoundsCoarselyAndDropsNonFinite() {
+        assertEquals(80, mediaBucketSeconds(83.7))
+        assertEquals(80, mediaBucketSeconds(89.9))
+        assertEquals(0, mediaBucketSeconds(0.0))
+        // Live streams: duration is Infinity, unknown is NaN — both null.
+        assertNull(mediaBucketSeconds(Double.POSITIVE_INFINITY))
+        assertNull(mediaBucketSeconds(Double.NaN))
+        assertNull(mediaBucketSeconds(null))
+        assertNull(mediaBucketSeconds(-5.0))
+    }
+
+    @Test
+    fun snapshotShowsMediaStateWithBucketedTimes() {
+        val playing = DistilledElement(
+            selector = "video", role = "video", label = "", type = "video",
+            mediaState = "playing", mediaTimeSec = 83, mediaDurationSec = 221,
+        )
+        assertEquals("- video [ref=4] [playing 1:20 / 3:40]", SnapshotBuilder.renderLine(4, playing))
+        val paused = playing.copy(mediaState = "paused", label = "lofi radio")
+        assertEquals(
+            "- video \"lofi radio\" [ref=4] [paused 1:20 / 3:40]",
+            SnapshotBuilder.renderLine(4, paused),
+        )
+        // Live stream: no duration, state still answers playing/paused.
+        val live = DistilledElement(
+            selector = "audio", role = "audio", label = "", type = "audio",
+            mediaState = "playing", mediaTimeSec = 600, mediaDurationSec = null,
+        )
+        assertEquals("- audio [ref=2] [playing 10:00]", SnapshotBuilder.renderLine(2, live))
+    }
+
+    @Test
+    fun mediaStateChangeKeepsTheSameRef() {
+        val refs = RefMap()
+        val paused = DistilledElement(
+            selector = "video", role = "video", label = "", type = "video",
+            mediaState = "paused", mediaTimeSec = 0, mediaDurationSec = 220,
+        )
+        assertEquals(1, refs.snapshot(listOf(paused))[0].ref)
+        // State and time are not part of the ref key.
+        val playing = paused.copy(mediaState = "playing", mediaTimeSec = 30)
+        assertEquals(1, refs.snapshot(listOf(playing))[0].ref)
+        assertEquals("playing", refs.resolve(1)?.mediaState)
+    }
+
+    @Test
+    fun distillerScansMediaAndParsesState() {
+        val js = WebDomDistiller.DISTILLER_JS
+        assertTrue(js.contains("video,audio"))
+        assertTrue(js.contains("el.paused"))
+        assertTrue(js.contains("isFinite"))
+        val parsed = WebDomDistiller.parse(
+            """{"elements":[{"selector":"video","role":"video","label":"","type":"video","mediaState":"playing","mediaTimeSec":80,"mediaDurationSec":null}]}""",
+        )
+        assertEquals("playing", parsed.elements[0].mediaState)
+        assertEquals(80, parsed.elements[0].mediaTimeSec)
+        assertNull(parsed.elements[0].mediaDurationSec)
+    }
+
     // ---------- RefMap: ổn định, stale, reset ----------
 
     @Test
