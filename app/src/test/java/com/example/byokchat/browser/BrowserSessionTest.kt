@@ -681,15 +681,20 @@ class BrowserSessionTest {
 
     @Test
     fun `empty snapshot carries its reason`() = runBlocking {
-        val session = newSession()
+        // Loaded page, zero-size viewport, nothing seen: not ready,
+        // never ok/loaded as if the page were truly empty.
+        val session = newSession(settleTimeoutMs = 300L)
         approveExample(session)
         fakeDriver.pageElements = emptyList()
         fakeDriver.evaluateResult =
             "\"{\\\"ready\\\":\\\"complete\\\",\\\"quietMs\\\":5000,\\\"w\\\":0,\\\"h\\\":0}\""
         session.startTask("look")
         val snap = session.navigate("https://example.com")
+        assertFalse(snap.ok)
+        assertTrue(snap.error!!.contains("not an empty page"))
+        assertTrue(snap.stateLine.contains("state: not ready"))
         assertTrue(snap.stateLine.contains("0 elements in view"))
-        assertTrue(snap.stateLine.contains("snapshot empty: the tab is not on screen"))
+        assertFalse(snap.stateLine.contains("state: loaded"))
     }
 
     // ---------- Stopped lifecycle (12/12/2026) ----------

@@ -188,6 +188,15 @@ interface BrowserDriver {
     fun setMediaAutoplayAllowed(allowed: Boolean) {}
 
     /**
+     * Give the page a real viewport size before scanning (12/12/2026):
+     * an agent tab driven from chat is not attached to any window, so
+     * its WebView measures 0x0 and the scanner sees nothing. The real
+     * driver measures/layouts offscreen at display size; an attached
+     * WebView keeps its real size. Default no-op for test fakes.
+     */
+    suspend fun ensureViewport() {}
+
+    /**
      * Background playback: send a media key (next/previous) to the
      * page. Chromium routes it to the page's own media session, which
      * is how next/previous track works without site-specific code.
@@ -539,6 +548,21 @@ class WebViewDriver(
     fun webViewOrNull(): WebView? = webView
 
     suspend fun ensureCreated(): WebView = withContext(Dispatchers.Main) { getOrCreate() }
+
+    override suspend fun ensureViewport() {
+        withContext(Dispatchers.Main) {
+            val wv = getOrCreate()
+            if (wv.width > 0 && wv.height > 0) return@withContext
+            val metrics = context.resources.displayMetrics
+            val width = metrics.widthPixels.coerceAtLeast(1)
+            val height = metrics.heightPixels.coerceAtLeast(1)
+            wv.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY),
+            )
+            wv.layout(0, 0, width, height)
+        }
+    }
 
     private fun emit(event: DriverEvent) {
         runCatching { onEvent?.invoke(event) }

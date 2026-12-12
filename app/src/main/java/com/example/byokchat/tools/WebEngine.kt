@@ -360,6 +360,32 @@ object StateLine {
 }
 
 /**
+ * Snapshot readiness (Duy, 12/12/2026): loaded + DOM quiet is not
+ * enough when the tab is not on screen and the viewport has no
+ * size — the scanner sees nothing and the model got an empty
+ * snapshot marked ok/loaded. Settled requires a real viewport;
+ * a zero viewport with no elements is "not ready", never an
+ * empty page.
+ */
+object SnapshotReadiness {
+    fun settled(loaded: Boolean, quietMs: Long, quietNeededMs: Long, viewportWidth: Int, viewportHeight: Int): Boolean =
+        loaded && quietMs >= quietNeededMs && viewportWidth > 0 && viewportHeight > 0
+
+    fun loadedAcceptable(loaded: Boolean, waitedMs: Long, acceptMs: Long, viewportWidth: Int, viewportHeight: Int): Boolean =
+        loaded && waitedMs >= acceptMs && viewportWidth > 0 && viewportHeight > 0
+
+    /** True when the scan cannot be trusted as "the page is empty". */
+    fun notReady(viewportWidth: Int, viewportHeight: Int, inViewCount: Int): Boolean =
+        (viewportWidth <= 0 || viewportHeight <= 0) && inViewCount == 0
+
+    const val NOT_READY_ERROR: String =
+        "The page loaded but the browser tab is not on screen yet, so its viewport " +
+            "has no size and no elements could be seen. This is not an empty page. " +
+            "Ask the user to open the browser screen, then read the page again; " +
+            "do not report the task done from this snapshot."
+}
+
+/**
  * When a covering overlay is worth reporting to the agent: it
  * covers most of the sampled viewport and is not a video player
  * (fullscreen video is the content, not a cover). Small dialogs

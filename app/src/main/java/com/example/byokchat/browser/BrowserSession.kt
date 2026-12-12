@@ -18,6 +18,7 @@ import com.example.byokchat.tools.BelowFoldMerger
 import com.example.byokchat.tools.BrowserAuditLog
 import com.example.byokchat.tools.CheckpointResult
 import com.example.byokchat.tools.MediaStatusLine
+import com.example.byokchat.tools.SnapshotReadiness
 import com.example.byokchat.tools.PageStateInfo
 import com.example.byokchat.tools.PageStateProbe
 import com.example.byokchat.tools.OverlayDetector
@@ -988,6 +989,9 @@ class BrowserSession(
     private suspend fun scanEntries(): ScanResult? {
         val tab = activeTab() ?: return null
         val driver = driverFor(tab)
+        // Agent tab driven from chat has no window: give it a real
+        // viewport before scanning, or the scan sees nothing.
+        runCatching { driver.ensureViewport() }
         val page = try {
             driver.scanPage()
         } catch (e: CancellationException) {
@@ -1023,6 +1027,7 @@ class BrowserSession(
 
     /** Probes the page state; null when it cannot be read (unknown — never blocks). */
     private suspend fun probePageState(tab: TabState): PageStateInfo? = try {
+        runCatching { driverFor(tab).ensureViewport() }
         PageStateProbe.parse(driverFor(tab).evaluateJs(PageStateProbe.PROBE_JS))
     } catch (e: CancellationException) {
         throw e
@@ -1050,10 +1055,18 @@ class BrowserSession(
             }
             lastState = state
             val waited = System.currentTimeMillis() - start
-            if (state.loaded && state.quietMs >= settleQuietMs) {
+            if (SnapshotReadiness.settled(
+                    state.loaded, state.quietMs, settleQuietMs,
+                    state.viewportWidth, state.viewportHeight,
+                )
+            ) {
                 return SettleOutcome(true, waited, state)
             }
-            if (state.loaded && waited >= SETTLE_LOADED_ACCEPT_MS) {
+            if (SnapshotReadiness.loadedAcceptable(
+                    state.loaded, waited, SETTLE_LOADED_ACCEPT_MS,
+                    state.viewportWidth, state.viewportHeight,
+                )
+            ) {
                 return SettleOutcome(true, waited, state)
             }
             if (System.currentTimeMillis() >= deadline) {
@@ -1082,6 +1095,25 @@ class BrowserSession(
             else -> !tab.loading
         }
         val tabVisible = pageState?.tabVisible
+        if (pageState != null && SnapshotReadiness.notReady(
+                pageState.viewportWidth, pageState.viewportHeight, scanned.entries.size,
+            )
+        ) {
+            // Loaded but sizeless: not an empty page, not ok.
+            return BrowserSnapshot(
+                scanned.url, scanned.title, text, changed,
+                SnapshotReadiness.NOT_READY_ERROR, tabs.value,
+                stateLine = buildString {
+                    append(
+                        "state: not ready · tab not on screen (viewport has no size) · " +
+                            "0 elements in view · ${scanned.belowTotal} more below",
+                    )
+                    scanned.mediaLine?.let { append("\n").append(it) }
+                    popupEvents.drainLines().forEach { append("\n").append(it) }
+                },
+                note = note,
+            )
+        }
         val stateLine = buildString {
             append(
                 StateLine.build(

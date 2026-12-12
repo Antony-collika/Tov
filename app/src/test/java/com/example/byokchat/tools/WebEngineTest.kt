@@ -578,4 +578,18 @@ class WebEngineTest {
         assertTrue(WebDomDistiller.DISTILLER_JS.contains("mediaUnavailableText"))
         assertTrue(WebDomDistiller.DISTILLER_JS.contains("networkState"))
     }
+
+    @Test
+    fun snapshotReadinessRequiresViewport() {
+        assertTrue(SnapshotReadiness.settled(true, 1000, 600, 412, 915))
+        assertFalse(SnapshotReadiness.settled(true, 1000, 600, 0, 0))
+        assertFalse(SnapshotReadiness.settled(true, 100, 600, 412, 915))
+        assertFalse(SnapshotReadiness.settled(false, 1000, 600, 412, 915))
+        assertTrue(SnapshotReadiness.loadedAcceptable(true, 3000, 3000, 412, 915))
+        assertFalse(SnapshotReadiness.loadedAcceptable(true, 3000, 3000, 0, 915))
+        assertTrue(SnapshotReadiness.notReady(0, 0, 0))
+        assertFalse(SnapshotReadiness.notReady(0, 0, 3))
+        assertFalse(SnapshotReadiness.notReady(412, 915, 0))
+        assertTrue(SnapshotReadiness.NOT_READY_ERROR.contains("not an empty page"))
+    }
 }
