@@ -473,4 +473,109 @@ class WebEngineTest {
         assertFalse(hidden!!.loaded)
         assertFalse(hidden.tabVisible)
     }
+
+    // ---------- Media status line (12/12/2026) ----------
+
+    private fun mediaPage(
+        paused: Boolean = true,
+        ended: Boolean = false,
+        errorCode: Int? = null,
+        networkState: Int = 1,
+        readyState: Int = 4,
+        hasSource: Boolean = true,
+        time: Int? = 40,
+        duration: Int? = 210,
+        unavailableText: Boolean = false,
+        present: Boolean = true,
+    ) = DistilledPage(
+        mediaPresent = present,
+        mediaPaused = paused,
+        mediaEnded = ended,
+        mediaErrorCode = errorCode,
+        mediaNetworkState = networkState,
+        mediaReadyState = readyState,
+        mediaHasSource = hasSource,
+        mediaTimeSec = time,
+        mediaDurationSec = duration,
+        mediaUnavailableText = unavailableText,
+    )
+
+    @Test
+    fun mediaLineFormatsPlayingAndPaused() {
+        assertEquals(
+            "media: playing 0:40 / 3:30",
+            MediaStatusLine.line(mediaPage(paused = false)),
+        )
+        assertEquals(
+            "media: paused 0:00 / 3:30",
+            MediaStatusLine.line(mediaPage(paused = true, time = 0)),
+        )
+    }
+
+    @Test
+    fun mediaLineReportsUnavailableInsteadOfSilence() {
+        // The real-device case: copyright-blocked live recording,
+        // correct URL and title, no audio, agent reported success.
+        assertEquals(
+            "media: unavailable, the page reports this video cannot be played",
+            MediaStatusLine.line(
+                mediaPage(unavailableText = true, readyState = 0, duration = null, time = 0),
+            ),
+        )
+        // Unavailable text with no media element at all still reports.
+        assertEquals(
+            "media: unavailable, the page reports this video cannot be played",
+            MediaStatusLine.line(mediaPage(present = false, unavailableText = true)),
+        )
+    }
+
+    @Test
+    fun mediaLineReportsErrorAndNoSource() {
+        assertEquals(
+            "media: error, no playable source",
+            MediaStatusLine.line(mediaPage(errorCode = 4)),
+        )
+        assertEquals(
+            "media: error, no playable source",
+            MediaStatusLine.line(mediaPage(networkState = 3)),
+        )
+        assertEquals(
+            "media: error, no playable source",
+            mediaLineNoSource(),
+        )
+        assertTrue(
+            MediaStatusLine.line(mediaPage(errorCode = 2))!!
+                .startsWith("media: error, a network error"),
+        )
+    }
+
+    private fun mediaLineNoSource(): String? =
+        MediaStatusLine.line(mediaPage(hasSource = false, readyState = 0))
+
+    @Test
+    fun mediaLineLoadingAndAbsent() {
+        assertEquals(
+            "media: loading, not ready yet",
+            MediaStatusLine.line(mediaPage(readyState = 1)),
+        )
+        assertEquals(
+            "media: loading, not ready yet",
+            MediaStatusLine.line(mediaPage(paused = false, readyState = 1)),
+        )
+        assertNull(MediaStatusLine.line(DistilledPage()))
+    }
+
+    @Test
+    fun distillerParsesMediaFields() {
+        val page = WebDomDistiller.parse(
+            "{\"elements\":[],\"mediaPresent\":true,\"mediaPaused\":true," +
+                "\"mediaErrorCode\":4,\"mediaNetworkState\":3,\"mediaReadyState\":0," +
+                "\"mediaHasSource\":false,\"mediaUnavailableText\":true}",
+        )
+        assertTrue(page.mediaPresent)
+        assertEquals(4, page.mediaErrorCode)
+        assertTrue(page.mediaUnavailableText)
+        assertTrue(WebDomDistiller.DISTILLER_JS.contains("mediaUnavailableText"))
+        assertTrue(WebDomDistiller.DISTILLER_JS.contains("networkState"))
+    }
 }

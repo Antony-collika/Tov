@@ -17,6 +17,7 @@ import com.example.byokchat.data.normalizeBrowserHost
 import com.example.byokchat.tools.BelowFoldMerger
 import com.example.byokchat.tools.BrowserAuditLog
 import com.example.byokchat.tools.CheckpointResult
+import com.example.byokchat.tools.MediaStatusLine
 import com.example.byokchat.tools.PageStateInfo
 import com.example.byokchat.tools.PageStateProbe
 import com.example.byokchat.tools.OverlayDetector
@@ -910,7 +911,11 @@ class BrowserSession(
                 tabVisible = null,
                 inViewCount = tab.lastEntries.count { it.element.inView },
                 belowTotal = tab.lastEntries.count { it.element.compact },
-            )
+            ) + if (_ownership.value == BrowserOwnership.Stopped) {
+                " \u00b7 browsing task stopped"
+            } else {
+                ""
+            }
         } else {
             val aiTabs = tabsMap.values.count { it.mode == TabMode.AI_COLLAB }
             buildString {
@@ -962,6 +967,7 @@ class BrowserSession(
         val pageState: PageStateInfo?,
         val overlayCoverage: Double = 0.0,
         val overlayVideo: Boolean = false,
+        val mediaLine: String? = null,
     ) {
         val allEntries: List<RefEntry> get() = entries + belowEntries
     }
@@ -1011,6 +1017,7 @@ class BrowserSession(
             pageState = pageState,
             overlayCoverage = page.overlayCoverage,
             overlayVideo = page.overlayVideo,
+            mediaLine = MediaStatusLine.line(page),
         )
     }
 
@@ -1087,6 +1094,7 @@ class BrowserSession(
                     belowTotal = scanned.belowTotal,
                 ),
             )
+            scanned.mediaLine?.let { append("\n").append(it) }
             StateLine.emptyReason(loaded, tabVisible, scanned.entries.size, scanned.belowTotal)
                 ?.let { append("\n").append(it) }
             OverlayDetector.line(scanned.overlayCoverage, scanned.overlayVideo)
@@ -1442,7 +1450,7 @@ class BrowserSession(
             "The user just handed the browser back and the app is checking what changed " +
                 "on the page. Wait a moment, then read the page once."
         _ownership.value == BrowserOwnership.UserDriving && _taskBrief.value != null ->
-            "The user took over and is driving the browser right now, so page actions " +
+            "The user is driving the browser right now (they took over), so page actions " +
                 "are paused. Do not retry in a loop; wait for the user to hand back, " +
                 "or report that you are waiting and finish."
         else -> null
@@ -1904,6 +1912,7 @@ class BrowserSession(
                     belowTotal = scanned.belowTotal,
                 ),
             )
+            scanned.mediaLine?.let { append("\n").append(it) }
             OverlayDetector.line(scanned.overlayCoverage, scanned.overlayVideo)
                 ?.let { append("\n").append(it) }
             popupEvents.drainLines().forEach { append("\n").append(it) }

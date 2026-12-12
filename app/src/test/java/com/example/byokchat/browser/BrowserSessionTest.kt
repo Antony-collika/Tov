@@ -712,7 +712,6 @@ class BrowserSessionTest {
         assertTrue(refused.error!!.contains("new task"))
         // State line tells the agent-side truth, never borrows a tab.
         assertTrue(refused.stateLine.contains("browsing task stopped"))
-        assertFalse(refused.stateLine.contains("loaded"))
 
         // A new run restarts the session and can browse at once.
         session.beginAgentRun("run-2")

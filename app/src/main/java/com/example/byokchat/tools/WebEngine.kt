@@ -101,7 +101,73 @@ data class DistilledPage(
      */
     val overlayCoverage: Double = 0.0,
     val overlayVideo: Boolean = false,
+    /**
+     * Primary media element on the page (12/12/2026): raw player
+     * facts for the media: line. Present even when the element is
+     * not visible or has no playable source — silence about a
+     * broken player let the model report success on an unavailable
+     * video. [mediaUnavailableText] is a generic page-text signal
+     * ("video unavailable" and kin), not site-specific wording.
+     */
+    val mediaPresent: Boolean = false,
+    val mediaPaused: Boolean = true,
+    val mediaEnded: Boolean = false,
+    val mediaErrorCode: Int? = null,
+    val mediaNetworkState: Int = 0,
+    val mediaReadyState: Int = 0,
+    val mediaHasSource: Boolean = false,
+    val mediaTimeSec: Int? = null,
+    val mediaDurationSec: Int? = null,
+    val mediaUnavailableText: Boolean = false,
 )
+
+/**
+ * The media: line right under the state line (Duy, 12/12/2026):
+ * always present when the page has a player, status word first,
+ * cause attached. Never silent about media that cannot play, and
+ * uncertainty is said out loud instead of guessed.
+ */
+object MediaStatusLine {
+    fun line(page: DistilledPage): String? {
+        if (!page.mediaPresent && !page.mediaUnavailableText) return null
+        if (page.mediaUnavailableText && page.mediaPaused) {
+            return "media: unavailable, the page reports this video cannot be played"
+        }
+        page.mediaErrorCode?.let { code ->
+            val cause = when (code) {
+                1 -> "playback was aborted"
+                2 -> "a network error stopped the download"
+                3 -> "the media could not be decoded"
+                4 -> "no playable source"
+                else -> "player error code $code"
+            }
+            return "media: error, $cause"
+        }
+        if (page.mediaNetworkState == 3) return "media: error, no playable source"
+        if (!page.mediaHasSource && page.mediaReadyState == 0) {
+            return "media: error, no playable source"
+        }
+        val times = times(page)
+        return when {
+            page.mediaEnded -> "media: ended$times"
+            !page.mediaPaused && page.mediaReadyState >= 2 -> "media: playing$times"
+            !page.mediaPaused -> "media: loading, not ready yet"
+            page.mediaReadyState < 2 -> "media: loading, not ready yet"
+            else -> "media: paused$times"
+        }
+    }
+
+    private fun times(page: DistilledPage): String {
+        val time = mediaBucketSeconds(page.mediaTimeSec?.toDouble())
+        val duration = mediaBucketSeconds(page.mediaDurationSec?.toDouble())
+        return when {
+            time != null && duration != null ->
+                " ${SnapshotBuilder.formatMediaTime(time)} / ${SnapshotBuilder.formatMediaTime(duration)}"
+            time != null -> " ${SnapshotBuilder.formatMediaTime(time)}"
+            else -> ""
+        }
+    }
+}
 
 /**
  * One raw actionable element below the viewport, with the semantic
@@ -466,7 +532,8 @@ object WebDomDistiller {
               return Math.floor(v / 10) * 10;
             }
             return {
-              state: el.ended ? 'ended' : (el.paused ? 'paused' : 'playing'),
+              state: el.error || el.networkState === 3 ? 'error'
+                : (el.ended ? 'ended' : (el.paused ? 'paused' : 'playing')),
               time: bucket(el.currentTime),
               duration: bucket(el.duration)
             };
@@ -563,12 +630,61 @@ object WebDomDistiller {
               }
             }
           } catch (e) {}
-          return JSON.stringify({
+          // Primary media element, visible or not: a broken player
+          // must still be reported (12/12/2026). Playing wins, then
+          // the largest element, then the first.
+          var mediaInfo = { mediaPresent: false };
+          try {
+            var mediaEls = document.querySelectorAll('video,audio');
+            var primary = null, primaryArea = -1;
+            for (var mi = 0; mi < mediaEls.length; mi++) {
+              var mel = mediaEls[mi];
+              var mr = mel.getBoundingClientRect();
+              var area = Math.max(0, mr.width) * Math.max(0, mr.height);
+              if (!mel.paused && !mel.ended) { primary = mel; break; }
+              if (area > primaryArea) { primaryArea = area; primary = mel; }
+            }
+            var bodyText = '';
+            try { bodyText = (document.body.innerText || '').slice(0, 20000).toLowerCase(); } catch (e) {}
+            var unavailablePhrases = [
+              'video unavailable', 'this video is unavailable',
+              'this live stream recording is not available',
+              'playback error', 'cannot be played', 'can\'t be played',
+              'media unavailable', 'content unavailable'
+            ];
+            var unavailableText = false;
+            for (var pi = 0; pi < unavailablePhrases.length; pi++) {
+              if (bodyText.indexOf(unavailablePhrases[pi]) !== -1) { unavailableText = true; break; }
+            }
+            if (primary) {
+              function mbucket(v) {
+                if (typeof v !== 'number' || !isFinite(v) || v < 0) return null;
+                return Math.floor(v / 10) * 10;
+              }
+              mediaInfo = {
+                mediaPresent: true,
+                mediaPaused: !!primary.paused,
+                mediaEnded: !!primary.ended,
+                mediaErrorCode: primary.error ? primary.error.code : null,
+                mediaNetworkState: primary.networkState || 0,
+                mediaReadyState: primary.readyState || 0,
+                mediaHasSource: !!(primary.currentSrc || primary.src),
+                mediaTimeSec: mbucket(primary.currentTime),
+                mediaDurationSec: mbucket(primary.duration),
+                mediaUnavailableText: unavailableText
+              };
+            } else if (unavailableText) {
+              mediaInfo = { mediaPresent: false, mediaUnavailableText: true };
+            }
+          } catch (e) {}
+          var result = {
             elements: out, below: below, belowTotal: belowTotal,
             viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
             readyState: document.readyState,
             overlayCoverage: overlayHits / 9, overlayVideo: overlayVideo
-          });
+          };
+          for (var mk in mediaInfo) result[mk] = mediaInfo[mk];
+          return JSON.stringify(result);
         })()
     """.trimIndent()
 
