@@ -90,6 +90,18 @@ object AnnoyanceBlock {
             "overlay|modal|popup|banner|backdrop|offcanvas)([-_].*)?$",
     )
 
+    // Navigation words: a generic selector naming one of these
+    // anywhere (compound selectors included, e.g. .drawer.active,
+    // body .mobile-menu) can hide the site's own drawer/menu.
+    // Overlay/modal/popup/banner stay out of this wider net: they
+    // are the notice containers themselves, and the bare-selector
+    // rule above already covers their structural forms.
+    private val NAV_WORDS = setOf(
+        "nav", "navigation", "navbar", "menu", "header", "drawer",
+        "sidebar", "offcanvas", "sidenav",
+    )
+    private val CLASS_OR_ID = Regex("[.#]([a-zA-Z0-9_-]+)")
+
     /**
      * True for a generic selector naming page structure (nav, menu,
      * header, drawer, sidebar, overlay...) without any notice
@@ -97,12 +109,51 @@ object AnnoyanceBlock {
      * fight its menu script; notice rules (cookie banner, GDPR
      * modal...) are kept. Host-scoped rules are not filtered: they
      * were written for that site.
+     *
+     * The nguonc.com drawer stayed broken after the bare-selector
+     * filter (12/12/2026): compound selectors naming navigation
+     * (.drawer.active and friends) slipped through, so any
+     * class/id token carrying a navigation word now drops the
+     * generic rule. The cost is ~134 generic rules, mostly
+     * social widgets in sidebars; navigation safety wins.
      */
     fun isStructuralSelector(selector: String): Boolean {
         val low = selector.lowercase().trim()
         if (NOTICE_KEYWORDS.any { it in low }) return false
         if (low in setOf("nav", "header", "aside", "footer")) return true
-        return STRUCTURAL.matches(low)
+        if (STRUCTURAL.matches(low)) return true
+        return CLASS_OR_ID.findAll(selector).any { m ->
+            m.groupValues[1].lowercase().split('-', '_').any { it in NAV_WORDS }
+        }
+    }
+
+    /**
+     * Safeguard CSS appended after the hide rules: a navigation
+     * panel in its open state is never display:none, whatever a
+     * generic rule matched. Scoped to open-state classes so a
+     * desktop nav the site itself hides on mobile stays hidden,
+     * and notice/social/share containers stay hidden. Specificity
+     * is boosted with repeated attribute selectors so it beats a
+     * plain class hide rule.
+     */
+    val NAV_SAFEGUARD_CSS: String = run {
+        val bases = listOf(
+            "nav", "aside", "[role=\"navigation\"]",
+            "[class*=\"drawer\" i]", "[id*=\"drawer\" i]",
+            "[class*=\"offcanvas\" i]", "[class*=\"sidenav\" i]",
+            "[class*=\"side-nav\" i]", "[class*=\"mobile-menu\" i]",
+            "[class*=\"nav-menu\" i]", "[class*=\"menu-panel\" i]",
+            "[class*=\"sidebar\" i]", "[class*=\"menu\" i]",
+            "[id*=\"menu\" i]", "[class*=\"nav\" i]", "[id*=\"nav\" i]",
+        )
+        val openStates = listOf(
+            ".active", ".open", ".show", ".visible", ".is-open", ".menu-open",
+        )
+        val excluded = listOf("cookie", "consent", "newsletter", "social", "share")
+            .joinToString("") { ":not([class*=\"$it\" i])" }
+        bases.flatMap { base ->
+            openStates.map { state -> "$base$state[class][class]$excluded" }
+        }.joinToString(",") + "{display:revert!important}"
     }
 
     /**
@@ -151,7 +202,7 @@ object AnnoyanceBlock {
     fun cssRules(selectors: List<String>): String =
         selectors.chunked(250).joinToString("") {
             it.joinToString(",") + "{display:none!important}"
-        }
+        } + if (selectors.isEmpty()) "" else NAV_SAFEGUARD_CSS
 
     /** A JS double-quoted string literal for [value]. */
     fun jsString(value: String): String = buildString {

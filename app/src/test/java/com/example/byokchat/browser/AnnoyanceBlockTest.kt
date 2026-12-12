@@ -137,6 +137,41 @@ class AnnoyanceBlockTest {
     }
 
     @Test
+    fun compoundNavigationSelectorsAreDroppedToo() {
+        // The nguonc.com drawer stayed broken after the bare
+        // filter: compound selectors naming navigation slipped
+        // through. Any class/id token carrying a navigation word
+        // drops the generic rule now.
+        assertTrue(AnnoyanceBlock.isStructuralSelector(".drawer.active"))
+        assertTrue(AnnoyanceBlock.isStructuralSelector("body .mobile-menu"))
+        assertTrue(AnnoyanceBlock.isStructuralSelector("#sidebar.open"))
+        assertTrue(AnnoyanceBlock.isStructuralSelector(".nav-drawer .inner"))
+        assertTrue(AnnoyanceBlock.isStructuralSelector(".facebook-sidebar"))
+        // Notice containers keep their rules even when compound.
+        assertFalse(AnnoyanceBlock.isStructuralSelector(".cookie-banner.active"))
+        assertFalse(AnnoyanceBlock.isStructuralSelector("#gdpr-modal.open"))
+        // Overlay/modal/popup words alone are notice containers,
+        // not navigation: compound forms stay.
+        assertFalse(AnnoyanceBlock.isStructuralSelector("#cc_banner"))
+        assertFalse(AnnoyanceBlock.isStructuralSelector(".cmp-overlay.cmpoverlay"))
+    }
+
+    @Test
+    fun openNavigationPanelIsNeverHidden() {
+        // Safeguard CSS rides after the hide rules: an open
+        // drawer/menu panel displays even if a generic rule
+        // matched it; closed desktop nav is untouched because
+        // the safeguard only applies in open states.
+        val css = AnnoyanceBlock.cssRules(listOf(".cookie-banner"))
+        assertTrue(css.contains(".cookie-banner{display:none!important}"))
+        assertTrue(css.contains("[class*=\"drawer\" i].active"))
+        assertTrue(css.contains("nav.open"))
+        assertTrue(css.contains("{display:revert!important}"))
+        assertTrue(css.contains(":not([class*=\"cookie\" i])"))
+        assertEquals("", AnnoyanceBlock.cssRules(emptyList()))
+    }
+
+    @Test
     fun scrollRestoreRunsOnceAndOnlyForHiddenNotices() {
         assertTrue(ScrollRestore.JS.contains("__tovScrollRestoreDone"))
         assertTrue(ScrollRestore.JS.contains("hiddenNotice"))
