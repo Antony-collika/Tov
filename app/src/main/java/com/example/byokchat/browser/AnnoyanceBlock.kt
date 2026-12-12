@@ -86,7 +86,7 @@ object AnnoyanceBlock {
         "privacy", "ccpa", "cnil", "rodo", "policy",
     )
     private val STRUCTURAL = Regex(
-        "^([a-z]+)?[.#](nav|navigation|navbar|menu|header|drawer|sidebar|" +
+        "^([a-z]+)?[.#]([a-z0-9]+[-_])?(nav|navigation|navbar|menu|header|drawer|sidebar|" +
             "overlay|modal|popup|banner|backdrop|offcanvas)([-_].*)?$",
     )
 
