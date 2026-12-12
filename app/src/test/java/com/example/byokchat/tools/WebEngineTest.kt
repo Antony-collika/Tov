@@ -368,4 +368,109 @@ class WebEngineTest {
         assertTrue(InterpreterContextBuilder.SYSTEM_PROMPT.contains("plain language"))
         assertTrue(InterpreterContextBuilder.SYSTEM_PROMPT.contains("flagged"))
     }
+
+    // ---------- Settle/snapshot wave (12/12/2026): state line, two tiers, merge ----------
+
+    @Test
+    fun stateLineSaysLoadedVisibleAndCounts() {
+        assertEquals(
+            "state: loaded · tab visible · 5 elements in view · 20 more below",
+            StateLine.build(loaded = true, tabVisible = true, inViewCount = 5, belowTotal = 20),
+        )
+        assertEquals(
+            "state: still loading after waiting 10s · tab not on screen · 0 elements in view · 0 more below",
+            StateLine.build(
+                loaded = false, stillLoadingWaitedSec = 10,
+                tabVisible = false, inViewCount = 0, belowTotal = 0,
+            ),
+        )
+    }
+
+    @Test
+    fun emptySnapshotAlwaysCarriesItsReason() {
+        assertTrue(
+            StateLine.emptyReason(loaded = true, tabVisible = false, inViewCount = 0, belowTotal = 0)!!
+                .contains("not on screen"),
+        )
+        assertTrue(
+            StateLine.emptyReason(loaded = false, tabVisible = true, inViewCount = 0, belowTotal = 3)!!
+                .contains("still loading"),
+        )
+        assertTrue(
+            StateLine.emptyReason(loaded = true, tabVisible = true, inViewCount = 0, belowTotal = 0)!!
+                .contains("no elements were found"),
+        )
+        assertNull(StateLine.emptyReason(loaded = true, tabVisible = true, inViewCount = 2, belowTotal = 0))
+    }
+
+    @Test
+    fun belowFoldMergeOneRefPerCardWithSemanticLabel() {
+        // One YouTube-style card: duration link, channel link, title
+        // link, action menu — four raw refs must become one choice.
+        val heading = "Nhạc Chill Quán Cafe"
+        val candidates = listOf(
+            BelowCandidate("a:nth-of-type(1)", "link", "1:30:48", "div.card1", heading, listOf("1:30:48", "Phố Chill", "2.4M views")),
+            BelowCandidate("a:nth-of-type(2)", "link", "Go to channel Phố Chill", "div.card1", heading, listOf("1:30:48", "Phố Chill", "2.4M views")),
+            BelowCandidate("a:nth-of-type(3)", "link", heading, "div.card1", heading, listOf("1:30:48", "Phố Chill", "2.4M views")),
+            BelowCandidate("button:nth-of-type(1)", "button", "Action menu", "div.card1", heading, listOf("1:30:48", "Phố Chill", "2.4M views")),
+            BelowCandidate("a:nth-of-type(4)", "link", "5:00:09", "div.card2", "5 Hour Timer", listOf("5:00:09", "Alarm Kur")),
+        )
+        val (items, total) = BelowFoldMerger.mergeWithTotal(candidates)
+        assertEquals(2, total)
+        assertEquals(2, items.size)
+        // Main ref points at the title link, label carries the meaning.
+        assertEquals("a:nth-of-type(3)", items[0].selector)
+        assertEquals("Nhạc Chill Quán Cafe · 1:30:48 · Phố Chill · 2.4M views", items[0].label)
+        assertTrue(items[0].compact)
+        assertFalse(items[0].inView)
+    }
+
+    @Test
+    fun belowFoldMergeCapsItemsButReportsTotal() {
+        val candidates = (1..40).map {
+            BelowCandidate("a$it", "link", "Video $it", "card$it", "Video $it", emptyList())
+        }
+        val (items, total) = BelowFoldMerger.mergeWithTotal(candidates, cap = 30)
+        assertEquals(30, items.size)
+        assertEquals(40, total)
+    }
+
+    @Test
+    fun snapshotTwoTiersWithRemainingCount() {
+        val inView = listOf(RefEntry(1, el("a1", role = "link", label = "YouTube Home", type = "a")))
+        val below = listOf(
+            RefEntry(5, DistilledElement(selector = "a5", role = "link", label = "Video A · 1:00", type = "link", inView = false, compact = true)),
+            RefEntry(6, DistilledElement(selector = "a6", role = "link", label = "Video B · 2:00", type = "link", inView = false, compact = true)),
+        )
+        val snap = SnapshotBuilder.build(
+            "https://m.youtube.com/results", "Results", inView,
+            belowEntries = below, belowTotal = 20,
+        )
+        assertTrue(snap.contains("In view:"))
+        assertTrue(snap.contains("Below (compact, click ref to open):"))
+        assertTrue(snap.contains("- [ref=5] Video A · 1:00"))
+        assertTrue(snap.contains("+18 more below"))
+        // No below items: old single-tier format, no headers.
+        val plain = SnapshotBuilder.build("https://example.com", "Example", inView)
+        assertFalse(plain.contains("In view:"))
+        assertFalse(plain.contains("Below"))
+    }
+
+    @Test
+    fun pageStateProbeParsesAndRejectsUnknown() {
+        val state = PageStateProbe.parse(
+            "\"{\\"ready\\":\\"complete\\",\\"quietMs\\":1200,\\"w\\":412,\\"h\\":915}\"",
+        )
+        assertNotNull(state)
+        assertTrue(state!!.loaded)
+        assertTrue(state.tabVisible)
+        assertEquals(1200L, state.quietMs)
+        assertNull(PageStateProbe.parse("null"))
+        assertNull(PageStateProbe.parse(""))
+        assertNull(PageStateProbe.parse("not json"))
+        val hidden = PageStateProbe.parse("{\"ready\":\"loading\",\"quietMs\":0,\"w\":0,\"h\":0}")
+        assertNotNull(hidden)
+        assertFalse(hidden!!.loaded)
+        assertFalse(hidden.tabVisible)
+    }
 }

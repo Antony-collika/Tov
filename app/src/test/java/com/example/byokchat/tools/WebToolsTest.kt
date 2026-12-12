@@ -577,4 +577,33 @@ class WebToolsTest {
         assertEquals("Could not find the price.", WebTools.executeDone(gateway, "Could not find the price.", false))
         assertEquals(2, gateway.endTaskCalls)
     }
+
+    // ---------- State line, click note, active tab (Duy, 12/12/2026) ----------
+
+    @Test
+    fun renderSnapshotIncludesNoteAndStateLine() {
+        val rendered = WebTools.renderSnapshot(
+            Snapshot(
+                ok = true, url = "https://example.com", title = "Example",
+                error = null, changed = false, text = "- button \"Search\" [ref=1]",
+                stateLine = "state: loaded · tab visible · 5 elements in view · 20 more below",
+                note = "no navigation, page unchanged",
+            ),
+        )
+        assertTrue(rendered.startsWith("ok=true url=https://example.com"))
+        assertTrue(rendered.contains("\nno navigation, page unchanged\n"))
+        assertTrue(rendered.contains("state: loaded · tab visible · 5 elements in view · 20 more below"))
+    }
+
+    @Test
+    fun renderTabsMarksActiveTab() {
+        val rendered = WebTools.renderTabs(
+            listOf(
+                TabInfo("t1", "https://example.com", "Example", isActive = true),
+                TabInfo("t2", "https://example.org", "Other"),
+            ),
+        )
+        assertTrue(rendered.contains("[tab_id=t1] [active]"))
+        assertFalse(rendered.contains("[tab_id=t2] [active]"))
+    }
 }

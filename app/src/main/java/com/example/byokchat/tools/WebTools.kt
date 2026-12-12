@@ -59,6 +59,10 @@ data class Snapshot(
     val text: String = "",
     /** Full tabs inventory when tabs changed; null otherwise. */
     val tabs: List<TabInfo>? = null,
+    /** Real state line (loaded/still loading, tab visible, counts, empty reason). */
+    val stateLine: String = "",
+    /** What the action actually did (e.g. click navigation), when worth saying. */
+    val note: String? = null,
 )
 
 /**
@@ -74,7 +78,7 @@ data class ScreenshotCapture(
 )
 
 /** One open tab, as the harness reports it. */
-data class TabInfo(val id: String, val url: String, val title: String)
+data class TabInfo(val id: String, val url: String, val title: String, val isActive: Boolean = false)
 
 /**
  * Minimal contract the web tools need from the browser harness session.
@@ -515,7 +519,13 @@ object WebTools {
 
     // ---------- Result shapes ----------
 
-    /** Brief §3: "{ok, url, title, error?, changed}" + snapshot text (+ tabs inventory when tabs changed). */
+    /**
+     * Brief §3 header + the real state line + snapshot text.
+     * ok/changed alone are just an acknowledgement; the note (what
+     * the action did) and state line (loaded/still loading, tab on
+     * screen, element counts, empty-snapshot reason) say what the
+     * situation actually is (Duy, 12/12/2026).
+     */
     internal fun renderSnapshot(snapshot: Snapshot, tabs: List<TabInfo>? = null): String {
         val effectiveTabs = tabs ?: snapshot.tabs
         return buildString {
@@ -524,6 +534,8 @@ object WebTools {
             append(" title=\"${snapshot.title}\"")
             if (snapshot.error != null) append(" error=\"${snapshot.error}\"")
             append(" changed=${snapshot.changed}")
+            if (!snapshot.note.isNullOrBlank()) append("\n").append(snapshot.note)
+            if (snapshot.stateLine.isNotBlank()) append("\n").append(snapshot.stateLine)
             append("\n")
             append(snapshot.text)
             if (effectiveTabs != null) {
@@ -537,7 +549,7 @@ object WebTools {
         if (tabs.isEmpty()) return "No tabs are open."
         return buildString {
             append("Tabs (${tabs.size}):")
-            for (t in tabs) append("\n- ${t.title} (${t.url}) [tab_id=${t.id}]")
+            for (t in tabs) append("\n- ${t.title} (${t.url}) [tab_id=${t.id}]" + if (t.isActive) " [active]" else "")
         }
     }
 

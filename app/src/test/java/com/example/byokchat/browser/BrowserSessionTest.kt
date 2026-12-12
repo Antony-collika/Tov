@@ -158,7 +158,10 @@ class BrowserSessionTest {
     private val fakePolicy = FakeHostPolicy()
     private val vault = BrowserVault(FakeVaultStore())
 
-    private fun newSession(approvalTimeoutMs: Long = 10_000L): BrowserSession {
+    private fun newSession(
+        approvalTimeoutMs: Long = 10_000L,
+        settleTimeoutMs: Long = 10_000L,
+    ): BrowserSession {
         val dir = Files.createTempDirectory("browser-session-test").toFile()
         return BrowserSession(
             vault = vault,
@@ -168,6 +171,8 @@ class BrowserSessionTest {
             scope = CoroutineScope(Dispatchers.Default),
             autoTickTimer = false,
             approvalTimeoutMs = approvalTimeoutMs,
+            settleTimeoutMs = settleTimeoutMs,
+            settlePollMs = 20L,
         )
     }
 
@@ -638,5 +643,52 @@ class BrowserSessionTest {
         assertEquals("42", unquoteJsResult("42"))
         assertEquals("null", unquoteJsResult(null))
         assertEquals("null", unquoteJsResult(""))
+    }
+
+    // ---------- Settle wait + state line (Duy, 12/12/2026) ----------
+
+    @Test
+    fun `click waits for settle and reports loaded state and no navigation`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        // Probe: page loaded, DOM quiet, tab on screen.
+        fakeDriver.evaluateResult =
+            "\"{\\"ready\\":\\"complete\\",\\"quietMs\\":5000,\\"w\\":412,\\"h\\":915}\""
+        session.startTask("search")
+        session.navigate("https://example.com")
+        val snap = session.click(1)
+        assertTrue(snap.ok)
+        assertEquals("no navigation, page unchanged", snap.note)
+        assertTrue(snap.stateLine.startsWith("state: loaded · tab visible · 3 elements in view"))
+    }
+
+    @Test
+    fun `settle timeout returns still-loading state instead of blocking`() = runBlocking {
+        val session = newSession(settleTimeoutMs = 300L)
+        approveExample(session)
+        // Probe: page never finishes loading, tab not on screen.
+        fakeDriver.evaluateResult =
+            "\"{\\"ready\\":\\"loading\\",\\"quietMs\\":0,\\"w\\":0,\\"h\\":0}\""
+        session.startTask("search")
+        val started = System.currentTimeMillis()
+        val snap = session.navigate("https://example.com")
+        val elapsed = System.currentTimeMillis() - started
+        assertTrue("settle must respect its cap, took ${elapsed}ms", elapsed < 5_000)
+        assertTrue(snap.ok)
+        assertTrue(snap.stateLine.contains("still loading"))
+        assertTrue(snap.stateLine.contains("tab not on screen"))
+    }
+
+    @Test
+    fun `empty snapshot carries its reason`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        fakeDriver.pageElements = emptyList()
+        fakeDriver.evaluateResult =
+            "\"{\\"ready\\":\\"complete\\",\\"quietMs\\":5000,\\"w\\":0,\\"h\\":0}\""
+        session.startTask("look")
+        val snap = session.navigate("https://example.com")
+        assertTrue(snap.stateLine.contains("0 elements in view"))
+        assertTrue(snap.stateLine.contains("snapshot empty: the tab is not on screen"))
     }
 }

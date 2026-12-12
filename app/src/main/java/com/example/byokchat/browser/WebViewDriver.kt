@@ -891,15 +891,30 @@ class WebViewDriver(
     override suspend fun screenshotChecked(): DriverScreenshot {
         val bitmap = withContext(Dispatchers.Main) {
             val wv = getOrCreate()
-            val width = if (wv.width > 0) wv.width else context.resources.displayMetrics.widthPixels
-            val height = if (wv.height > 0) wv.height else (wv.contentHeight * wv.scale).toInt()
-            if (width <= 0 || height <= 0) {
+            // A tab that is not actually displayed draws as a blank
+            // white image (found 12/12/2026: white screenshot while
+            // the snapshot had 24 elements). Refuse with the cause
+            // instead of handing the model a blank image to misread.
+            if (!wv.isShown || wv.width <= 0 || wv.height <= 0 ||
+                wv.windowVisibility != View.VISIBLE
+            ) {
                 throw IllegalStateException(
-                    "The page view has no size yet (the tab may not be on screen), so no screenshot could be taken.",
+                    "The page view has no size yet (the tab may not be on screen), so no screenshot could be taken. " +
+                        "Ask the user to open the browser tab, or read the page snapshot instead.",
                 )
             }
-            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val bmp = Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888)
             wv.draw(Canvas(bmp))
+            // Backstop: an (almost) entirely white capture means the
+            // page did not render into the image, whatever the view
+            // state claimed. Say so instead of sending a blank.
+            if (isBlankWhite(bmp)) {
+                bmp.recycle()
+                throw IllegalStateException(
+                    "The screenshot came out blank (white), so the page is probably not rendered on screen yet. " +
+                        "No image was taken — ask the user to open the browser tab, or read the page snapshot instead.",
+                )
+            }
             bmp
         }
         try {
@@ -943,6 +958,25 @@ class WebViewDriver(
         } finally {
             bitmap.recycle()
         }
+    }
+
+    /** True when >=99.5% of sampled pixels are pure white (blank capture). */
+    private fun isBlankWhite(bitmap: Bitmap): Boolean {
+        val stepX = (bitmap.width / 40).coerceAtLeast(1)
+        val stepY = (bitmap.height / 40).coerceAtLeast(1)
+        var total = 0
+        var white = 0
+        var y = 0
+        while (y < bitmap.height) {
+            var x = 0
+            while (x < bitmap.width) {
+                total++
+                if (bitmap.getPixel(x, y) == Color.WHITE) white++
+                x += stepX
+            }
+            y += stepY
+        }
+        return total > 0 && white.toDouble() / total >= 0.995
     }
 
     override suspend fun destroy() {

@@ -50,6 +50,14 @@ data class DistilledElement(
     val mediaTimeSec: Int? = null,
     /** C3: media duration, coarsely rounded; null when unknown, NaN or Infinity (live streams). */
     val mediaDurationSec: Int? = null,
+    /** False for compact below-the-viewport items (settle/snapshot wave, 12/12/2026). */
+    val inView: Boolean = true,
+    /**
+     * True for a merged below-the-viewport item: one ref for a whole
+     * card, label = the semantic text near the main link (title +
+     * channel/meta + duration), never a bare link like "36:50".
+     */
+    val compact: Boolean = false,
 )
 
 /**
@@ -76,7 +84,205 @@ data class DistilledBounds(
 @Serializable
 data class DistilledPage(
     val elements: List<DistilledElement> = emptyList(),
+    /** Raw actionable items below the viewport, merged by [BelowFoldMerger]. */
+    val below: List<BelowCandidate> = emptyList(),
+    /** Total below-viewport items found, before any cap. */
+    val belowTotal: Int = 0,
+    val viewportWidth: Int = 0,
+    val viewportHeight: Int = 0,
+    /** document.readyState at scan time: loading / interactive / complete. */
+    val readyState: String = "",
 )
+
+/**
+ * One raw actionable element below the viewport, with the semantic
+ * context of its card. The text near a link decides what the link
+ * means (Duy, 12/12/2026): a bare "36:50" link is useless, the
+ * title/channel/duration beside it in the same card make it a
+ * choice. [BelowFoldMerger] groups candidates by [cardKey] into one
+ * compact item per card.
+ */
+@Serializable
+data class BelowCandidate(
+    val selector: String = "",
+    val role: String = "",
+    val label: String = "",
+    /** Selector path of the card ancestor; candidates sharing it merge. */
+    val cardKey: String = "",
+    /** Heading text inside the card, or the longest link label there. */
+    val cardHeading: String = "",
+    /** Short text fragments near the link (channel, views, duration...). */
+    val cardMeta: List<String> = emptyList(),
+)
+
+/**
+ * Merges raw below-viewport candidates into compact snapshot items:
+ * one ref per card, pointing at the card's main link, labelled with
+ * the semantic text near it. Pure Kotlin so it is unit-testable;
+ * the distiller JS only collects candidates + card context.
+ */
+object BelowFoldMerger {
+    const val MAX_BELOW_ITEMS = 30
+    const val MAX_COMPACT_LABEL = 180
+
+    fun merge(candidates: List<BelowCandidate>, cap: Int = MAX_BELOW_ITEMS): List<DistilledElement> =
+        mergeWithTotal(candidates, cap).first
+
+    /** Merged items (capped) plus the total number of merged items before the cap. */
+    fun mergeWithTotal(
+        candidates: List<BelowCandidate>,
+        cap: Int = MAX_BELOW_ITEMS,
+    ): Pair<List<DistilledElement>, Int> {
+        val groups = linkedMapOf<String, MutableList<BelowCandidate>>()
+        for (c in candidates) {
+            val key = c.cardKey.ifBlank { c.selector }
+            groups.getOrPut(key) { mutableListOf() } += c
+        }
+        val items = ArrayList<DistilledElement>()
+        var total = 0
+        for ((_, group) in groups) {
+            val heading = group.firstNotNullOfOrNull { it.cardHeading.takeIf { h -> h.isNotBlank() } } ?: ""
+            val main = group.firstOrNull { it.role == "link" && heading.isNotBlank() && it.label == heading }
+                ?: group.filter { it.role == "link" }.maxByOrNull { it.label.length }
+                ?: group.maxByOrNull { it.label.length }
+                ?: continue
+            val title = heading.ifBlank { main.label }
+            if (title.isBlank()) continue
+            total++
+            if (items.size >= cap) continue
+            val meta = group.flatMap { it.cardMeta }
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != title && !title.contains(it) }
+                .distinct()
+                .take(3)
+            val label = (listOf(title) + meta).joinToString(" · ").take(MAX_COMPACT_LABEL)
+            items += DistilledElement(
+                selector = main.selector,
+                role = main.role,
+                label = label,
+                type = main.role,
+                inView = false,
+                compact = true,
+            )
+        }
+        return items to total
+    }
+}
+
+/** Page state probed from the page itself: load state, DOM quiet time, viewport size. */
+data class PageStateInfo(
+    val readyState: String,
+    val quietMs: Long,
+    val viewportWidth: Int,
+    val viewportHeight: Int,
+) {
+    val loaded: Boolean get() = readyState == "complete"
+    val tabVisible: Boolean get() = viewportWidth > 0 && viewportHeight > 0
+}
+
+/**
+ * Settle probe (12/12/2026): installs a MutationObserver once per
+ * page and reports document.readyState, how long the DOM has been
+ * quiet, and the viewport size. The session polls this after an
+ * action instead of returning an acknowledgement and leaving the
+ * model to probe with wait/read/screenshot.
+ */
+object PageStateProbe {
+    val PROBE_JS: String = """
+        (function() {
+          if (!window.__tovSettle) {
+            window.__tovSettle = { last: Date.now() };
+            try {
+              new MutationObserver(function() { window.__tovSettle.last = Date.now(); })
+                .observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+            } catch (e) {}
+          }
+          return JSON.stringify({
+            ready: document.readyState,
+            quietMs: Date.now() - window.__tovSettle.last,
+            w: window.innerWidth, h: window.innerHeight
+          });
+        })()
+    """.trimIndent()
+
+    @Serializable
+    private data class ProbeJson(
+        val ready: String = "",
+        val quietMs: Long = 0,
+        val w: Int = 0,
+        val h: Int = 0,
+    )
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    /** Null when the probe could not be read (unknown state — never blocks). */
+    fun parse(resultJson: String?): PageStateInfo? {
+        if (resultJson.isNullOrBlank()) return null
+        val trimmed = resultJson.trim()
+        val inner = try {
+            Json.decodeFromString<JsonPrimitive>(trimmed).content
+        } catch (e: Exception) {
+            trimmed
+        }
+        if (inner.isBlank() || inner == "null") return null
+        return try {
+            val p = json.decodeFromString<ProbeJson>(inner)
+            PageStateInfo(p.ready, p.quietMs, p.w, p.h)
+        } catch (e: Exception) {
+            null
+        }
+    }
+}
+
+/**
+ * The real state line in every web tool result (Duy, 12/12/2026):
+ * ok/changed alone are just an acknowledgement — "received", then
+ * silence. This line says what the situation actually is: loaded or
+ * still loading, tab on screen or not, how many elements are in
+ * view and how many choices sit below it. An empty snapshot always
+ * carries its reason, never silent emptiness.
+ */
+object StateLine {
+    fun build(
+        loaded: Boolean,
+        stillLoadingWaitedSec: Int? = null,
+        tabVisible: Boolean?,
+        inViewCount: Int,
+        belowTotal: Int,
+    ): String {
+        val loadPart = when {
+            loaded -> "loaded"
+            stillLoadingWaitedSec != null -> "still loading after waiting ${stillLoadingWaitedSec}s"
+            else -> "still loading"
+        }
+        val visiblePart = when (tabVisible) {
+            true -> "tab visible"
+            false -> "tab not on screen"
+            null -> "tab visibility unknown"
+        }
+        return "state: $loadPart · $visiblePart · $inViewCount elements in view · $belowTotal more below"
+    }
+
+    /** Why the in-view snapshot is empty; null when it is not empty. */
+    fun emptyReason(
+        loaded: Boolean,
+        tabVisible: Boolean?,
+        inViewCount: Int,
+        belowTotal: Int,
+    ): String? {
+        if (inViewCount > 0) return null
+        val belowNote = if (belowTotal > 0) " $belowTotal item(s) below the viewport are listed." else ""
+        return when {
+            tabVisible == false ->
+                "snapshot empty: the tab is not on screen yet (the viewport has no size), " +
+                    "so no elements could be seen.$belowNote"
+            !loaded ->
+                "snapshot empty: the page is still loading, so its elements are not ready yet.$belowNote"
+            else ->
+                "snapshot empty: the page loaded but no elements were found in view.$belowNote"
+        }
+    }
+}
 
 /**
  * Distiller JS chạy trong trang (11/12/2026, theo research browser-use §3):
@@ -100,14 +306,61 @@ object WebDomDistiller {
             if (!s) return '';
             return s.replace(/\s+/g, ' ').trim().slice(0, MAX_LABEL);
           }
-          function isVisible(el) {
+          function isRendered(el) {
             var r = el.getBoundingClientRect();
             if (r.width <= 0 || r.height <= 0) return false;
-            if (r.bottom <= 0 || r.top >= window.innerHeight) return false;
-            if (r.right <= 0 || r.left >= window.innerWidth) return false;
             var cs = window.getComputedStyle(el);
             if (cs.display === 'none' || cs.visibility === 'hidden') return false;
             return true;
+          }
+          function isVisible(el) {
+            if (!isRendered(el)) return false;
+            var r = el.getBoundingClientRect();
+            if (r.bottom <= 0 || r.top >= window.innerHeight) return false;
+            if (r.right <= 0 || r.left >= window.innerWidth) return false;
+            return true;
+          }
+          function isBelow(el) {
+            if (!isRendered(el)) return false;
+            var r = el.getBoundingClientRect();
+            return r.top >= window.innerHeight && r.left < window.innerWidth && r.right > 0;
+          }
+          // The card around a below-viewport link: climb ancestors
+          // while the text stays card-sized; keep the highest one
+          // holding a heading or several interactive elements. The
+          // text in that card is what gives the link its meaning.
+          function cardOf(el) {
+            var best = null, n = el.parentElement, hops = 0;
+            while (n && n !== document.body && n !== document.documentElement && hops < 6) {
+              var txt = (n.innerText || '');
+              if (txt.length > 400) break;
+              var hasHeading = !!n.querySelector('h1,h2,h3,h4,h5,h6');
+              var interactiveCount = n.querySelectorAll('a[href],button,[role="button"],[role="link"]').length;
+              if (hasHeading || interactiveCount >= 2) best = n;
+              n = n.parentElement; hops++;
+            }
+            return best || el.parentElement || el;
+          }
+          function cardContext(card) {
+            var headingEl = card.querySelector('h1,h2,h3,h4,h5,h6');
+            var heading = headingEl ? clean(headingEl.innerText || headingEl.textContent || '') : '';
+            if (!heading) {
+              var links = card.querySelectorAll('a[href]');
+              for (var i = 0; i < links.length; i++) {
+                var l = clean(links[i].getAttribute('aria-label') || links[i].innerText || '');
+                if (l.length > heading.length) heading = l;
+              }
+            }
+            var meta = [];
+            var lines = (card.innerText || '').split('\n');
+            for (var j = 0; j < lines.length && meta.length < 4; j++) {
+              var line = clean(lines[j]);
+              if (line.length < 2 || line.length > 60) continue;
+              if (line === heading) continue;
+              if (meta.indexOf(line) !== -1) continue;
+              meta.push(line);
+            }
+            return { heading: heading, meta: meta };
           }
           function selPath(el) {
             var parts = [];
@@ -186,14 +439,37 @@ object WebDomDistiller {
               duration: bucket(el.duration)
             };
           }
+          var below = [];
+          var belowTotal = 0;
+          var MAX_BELOW_RAW = 300;
           var nodes = document.querySelectorAll(INTERACTIVE + ',h1,h2,h3,h4,h5,h6,img[alt],video,audio');
           for (var i = 0; i < nodes.length && out.length < MAX_ELEMENTS; i++) {
             var el = nodes[i];
             if (el.closest('script,style,svg,noscript,template')) continue;
             var media = mediaStateOf(el);
-            // A playing media element is reported even when it has no
-            // visible box (hidden audio); a paused hidden one is not.
-            if (!isVisible(el) && !(media && media.state === 'playing')) continue;
+            // Below the viewport: only actionable link/button items,
+            // collected raw with their card context and merged into
+            // one compact item per card on the Kotlin side. Headings
+            // below are not choices by themselves; they travel as
+            // card context instead.
+            if (!isVisible(el) && !(media && media.state === 'playing')) {
+              var tagB = el.tagName.toLowerCase();
+              var roleB = roleOf(el);
+              var actionable = (tagB === 'a' && el.getAttribute('href')) || tagB === 'button' ||
+                roleB === 'button' || roleB === 'link';
+              if (actionable && isBelow(el)) {
+                belowTotal++;
+                if (below.length < MAX_BELOW_RAW) {
+                  var card = cardOf(el);
+                  var ctx = cardContext(card);
+                  below.push({
+                    selector: selPath(el), role: roleB, label: labelOf(el, roleB),
+                    cardKey: selPath(card), cardHeading: ctx.heading, cardMeta: ctx.meta
+                  });
+                }
+              }
+              continue;
+            }
             var sens = sensitive(el);
             var role = roleOf(el);
             var label = labelOf(el, role);
@@ -226,7 +502,11 @@ object WebDomDistiller {
               isPassword: false, isLocked: false, sensitiveKind: null, valuePresent: false,
               depth: depthOf(parent), bounds: { x: 0, y: 0, width: 0, height: 0 } });
           }
-          return JSON.stringify({ elements: out });
+          return JSON.stringify({
+            elements: out, below: below, belowTotal: belowTotal,
+            viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
+            readyState: document.readyState
+          });
         })()
     """.trimIndent()
 
@@ -315,12 +595,21 @@ object SnapshotBuilder {
         pageTitle: String,
         entries: List<RefEntry>,
         maxChars: Int = SNAPSHOT_MAX_CHARS,
+        belowEntries: List<RefEntry> = emptyList(),
+        belowTotal: Int = belowEntries.size,
     ): String {
-        val lines = ArrayList<String>(entries.size + 2)
+        val lines = ArrayList<String>(entries.size + belowEntries.size + 4)
         lines += "Page: $pageTitle ($pageUrl)"
+        if (belowEntries.isNotEmpty()) lines += "In view:"
         for ((ref, el) in entries) {
             val indent = "  ".repeat(el.depth.coerceIn(0, 10))
             lines += indent + renderLine(ref, el)
+        }
+        if (belowEntries.isNotEmpty()) {
+            lines += "Below (compact, click ref to open):"
+            for ((ref, el) in belowEntries) lines += renderCompactLine(ref, el)
+            val remaining = belowTotal - belowEntries.size
+            if (remaining > 0) lines += "+$remaining more below"
         }
         val full = lines.joinToString("\n")
         if (full.length <= maxChars) return full
@@ -345,6 +634,10 @@ object SnapshotBuilder {
             "%d:%02d".format(minutes, seconds)
         }
     }
+
+    /** One compact below-viewport item: ref first, semantic label after. */
+    internal fun renderCompactLine(ref: Int, el: DistilledElement): String =
+        "- [ref=$ref] ${el.label.replace("\n", " ")}"
 
     internal fun renderLine(ref: Int, el: DistilledElement): String {
         if (el.isLocked) {

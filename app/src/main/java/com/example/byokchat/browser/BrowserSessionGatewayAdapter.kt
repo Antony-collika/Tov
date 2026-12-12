@@ -50,7 +50,9 @@ class BrowserSessionGatewayAdapter(
             text = snapshot.snapshotText,
             tabs = snapshot.tabs
                 .filter { it.id in agentTabIds }
-                .map { ToolsTabInfo(it.id, it.url, it.title) },
+                .map { ToolsTabInfo(it.id, it.url, it.title, it.isActive) },
+            stateLine = snapshot.stateLine,
+            note = snapshot.note,
         )
     }
 
@@ -128,12 +130,12 @@ class BrowserSessionGatewayAdapter(
         // snapshot's tabs, which may include the user's own tabs.
         val active = session.agentTabs().firstOrNull { it.isActive }
             ?: session.agentTabs().firstOrNull()
-        return if (active != null) ToolsTabInfo(active.id, active.url, active.title)
+        return if (active != null) ToolsTabInfo(active.id, active.url, active.title, active.isActive)
         else ToolsTabInfo("", "", "")
     }
 
     override suspend fun listTabs(): List<ToolsTabInfo> =
-        session.agentTabs().map { ToolsTabInfo(it.id, it.url, it.title) }
+        session.agentTabs().map { ToolsTabInfo(it.id, it.url, it.title, it.isActive) }
 
     override suspend fun switchTab(id: String): Snapshot =
         toSnapshot(session.switchTab(id))

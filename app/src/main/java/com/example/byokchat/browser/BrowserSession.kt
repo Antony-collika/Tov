@@ -14,8 +14,12 @@ import com.example.byokchat.data.BrowserVault
 import com.example.byokchat.data.SettingsRepository
 import com.example.byokchat.data.isLookalikeHost
 import com.example.byokchat.data.normalizeBrowserHost
+import com.example.byokchat.tools.BelowFoldMerger
 import com.example.byokchat.tools.BrowserAuditLog
 import com.example.byokchat.tools.CheckpointResult
+import com.example.byokchat.tools.PageStateInfo
+import com.example.byokchat.tools.PageStateProbe
+import com.example.byokchat.tools.StateLine
 import com.example.byokchat.tools.RefEntry
 import com.example.byokchat.tools.RefMap
 import com.example.byokchat.tools.ScriptCheckpoint
@@ -114,6 +118,25 @@ const val APPROVAL_TIMEOUT_MS = 10 * 60 * 1000L
 /** Per-action timeout for page actions and script runs (brief §2/§6: script 30s, load 30s). */
 const val ACTION_TIMEOUT_MS = 30_000L
 
+/**
+ * Settle wait (Duy, 12/12/2026): after a navigating action the app
+ * waits until the page has loaded and the DOM has been quiet for
+ * [SETTLE_QUIET_MS], up to this cap, before returning the result.
+ * Past the cap the result still returns, with the state line saying
+ * the page is still loading — never an acknowledgement then silence.
+ */
+const val SETTLE_TIMEOUT_MS = 10_000L
+const val SETTLE_QUIET_MS = 600L
+const val SETTLE_POLL_MS = 150L
+
+/**
+ * A loaded page whose DOM never goes quiet (ads, timers, live
+ * counters) is accepted as settled after this long: the load is
+ * done, the remaining mutations are background noise, and making
+ * every click wait the full cap would be worse than returning.
+ */
+const val SETTLE_LOADED_ACCEPT_MS = 3_000L
+
 /** Who is driving the browser right now. Single-driver exclusivity (brief §7). */
 enum class BrowserOwnership {
     /** The agent loop is driving. */
@@ -172,6 +195,14 @@ data class BrowserSnapshot(
     val changed: Boolean,
     val error: String?,
     val tabs: List<TabInfo>,
+    /**
+     * Real state line for the model (loaded/still loading, tab on
+     * screen, element counts, empty-snapshot reason). Empty only
+     * for UI-only snapshots that never reach the model.
+     */
+    val stateLine: String = "",
+    /** What the action actually did (e.g. click navigation), when worth saying. */
+    val note: String? = null,
 ) {
     val ok: Boolean get() = error == null
 }
@@ -279,6 +310,10 @@ class BrowserSession(
     private val autoTickTimer: Boolean = true,
     /** Approval-dialog timeout (10 minutes on the device; tests pass a short value). */
     private val approvalTimeoutMs: Long = APPROVAL_TIMEOUT_MS,
+    /** Settle-wait cap after navigating actions (tests pass a short value). */
+    private val settleTimeoutMs: Long = SETTLE_TIMEOUT_MS,
+    private val settleQuietMs: Long = SETTLE_QUIET_MS,
+    private val settlePollMs: Long = SETTLE_POLL_MS,
 ) {
     /**
      * App-facing constructor used by [AppContainer]:
@@ -811,7 +846,16 @@ class BrowserSession(
 
     private fun errorSnapshot(error: String, changed: Boolean = false): BrowserSnapshot {
         val tab = activeTab()
-        return BrowserSnapshot(tab?.url ?: "", tab?.title ?: "", "", changed, error, tabs.value)
+        val stateLine = if (tab == null) "" else StateLine.build(
+            loaded = !tab.loading,
+            tabVisible = null,
+            inViewCount = tab.lastEntries.count { it.element.inView },
+            belowTotal = tab.lastEntries.count { it.element.compact },
+        )
+        return BrowserSnapshot(
+            tab?.url ?: "", tab?.title ?: "", "", changed, error, tabs.value,
+            stateLine = stateLine,
+        )
     }
 
     private fun hostOf(url: String): String = try {
@@ -835,12 +879,32 @@ class BrowserSession(
     private fun sameUrl(a: String, b: String): Boolean =
         a.trimEnd('/') == b.trimEnd('/')
 
+    /** One scan: in-view entries, compact below entries, and the page's own state. */
+    private class ScanResult(
+        val url: String,
+        val title: String,
+        val entries: List<RefEntry>,
+        val belowEntries: List<RefEntry>,
+        val belowTotal: Int,
+        val pageState: PageStateInfo?,
+    ) {
+        val allEntries: List<RefEntry> get() = entries + belowEntries
+    }
+
+    /** Outcome of a settle wait: settled, or gave up after [waitedMs] still loading. */
+    private class SettleOutcome(
+        val settled: Boolean,
+        val waitedMs: Long,
+        val pageState: PageStateInfo?,
+    )
+
     /**
-     * Scans the active tab and returns the fresh snapshot. Updates the
-     * per-tab ref map, `changed`, and the login detector. Returns null
-     * when the page could not be read at all.
+     * Scans the active tab: in-view elements in detail plus compact
+     * merged items below the viewport (one ref per card, semantic
+     * label). Updates the per-tab ref map. Returns null when the
+     * page could not be read at all.
      */
-    private suspend fun scanEntries(): Triple<String, String, List<RefEntry>>? {
+    private suspend fun scanEntries(): ScanResult? {
         val tab = activeTab() ?: return null
         val driver = driverFor(tab)
         val page = try {
@@ -854,21 +918,108 @@ class BrowserSession(
         val title = runCatching { driver.currentTitle() }.getOrDefault(tab.title)
         tab.url = url
         tab.title = title
-        val entries = tab.refMap.snapshot(page.elements)
-        tab.lastEntries = entries
-        return Triple(url, title, entries)
+        val (belowItems, belowTotal) = BelowFoldMerger.mergeWithTotal(page.below)
+        val all = tab.refMap.snapshot(page.elements + belowItems)
+        tab.lastEntries = all
+        val pageState = PageStateInfo(
+            readyState = page.readyState,
+            quietMs = 0,
+            viewportWidth = page.viewportWidth,
+            viewportHeight = page.viewportHeight,
+        ).takeIf { page.readyState.isNotBlank() || page.viewportWidth > 0 || page.viewportHeight > 0 }
+        return ScanResult(
+            url = url,
+            title = title,
+            entries = all.filter { !it.element.compact },
+            belowEntries = all.filter { it.element.compact },
+            belowTotal = belowTotal,
+            pageState = pageState,
+        )
     }
 
-    private suspend fun scanCurrentTab(actionKey: Pair<String, Int?>?): BrowserSnapshot {
+    /** Probes the page state; null when it cannot be read (unknown — never blocks). */
+    private suspend fun probePageState(tab: TabState): PageStateInfo? = try {
+        PageStateProbe.parse(driverFor(tab).evaluateJs(PageStateProbe.PROBE_JS))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * Waits until the page has loaded and the DOM has been quiet for
+     * [settleQuietMs], up to [settleTimeoutMs] (or the remaining
+     * budget when [deadlineMs] is given). Never blocks the UI thread
+     * (polling with delay) and never waits forever: past the cap the
+     * outcome says still-loading and the caller returns the result
+     * with that state. An unreadable probe counts as settled —
+     * unknown state must not stall every action.
+     */
+    private suspend fun awaitSettled(tab: TabState, deadlineMs: Long? = null): SettleOutcome {
+        val start = System.currentTimeMillis()
+        val deadline = deadlineMs ?: (start + settleTimeoutMs)
+        var lastState: PageStateInfo? = null
+        while (true) {
+            val state = probePageState(tab)
+            if (state == null) {
+                return SettleOutcome(true, System.currentTimeMillis() - start, lastState)
+            }
+            lastState = state
+            val waited = System.currentTimeMillis() - start
+            if (state.loaded && state.quietMs >= settleQuietMs) {
+                return SettleOutcome(true, waited, state)
+            }
+            if (state.loaded && waited >= SETTLE_LOADED_ACCEPT_MS) {
+                return SettleOutcome(true, waited, state)
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                return SettleOutcome(false, waited, state)
+            }
+            delay(settlePollMs)
+        }
+    }
+
+    private suspend fun scanCurrentTab(
+        actionKey: Pair<String, Int?>?,
+        settle: SettleOutcome? = null,
+        note: String? = null,
+    ): BrowserSnapshot {
         val scanned = scanEntries() ?: return errorSnapshot("Could not read the page.")
-        val (url, title, entries) = scanned
         val tab = activeTab() ?: return errorSnapshot("No tab is open.")
-        val text = SnapshotBuilder.build(url, title, entries)
+        val text = SnapshotBuilder.build(
+            scanned.url, scanned.title, scanned.entries,
+            belowEntries = scanned.belowEntries, belowTotal = scanned.belowTotal,
+        )
         val changed = computeChanged(tab, actionKey, text)
-        val snap = BrowserSnapshot(url, title, text, changed, null, tabs.value)
+        val pageState = settle?.pageState ?: scanned.pageState
+        val loaded = when {
+            settle != null -> settle.settled || (pageState?.loaded == true)
+            pageState != null -> pageState.loaded
+            else -> !tab.loading
+        }
+        val tabVisible = pageState?.tabVisible
+        val stateLine = buildString {
+            append(
+                StateLine.build(
+                    loaded = loaded,
+                    stillLoadingWaitedSec = if (!loaded && settle != null && !settle.settled) {
+                        (settle.waitedMs / 1000).toInt().coerceAtLeast(1)
+                    } else null,
+                    tabVisible = tabVisible,
+                    inViewCount = scanned.entries.size,
+                    belowTotal = scanned.belowTotal,
+                ),
+            )
+            StateLine.emptyReason(loaded, tabVisible, scanned.entries.size, scanned.belowTotal)
+                ?.let { append("\n").append(it) }
+        }
+        val snap = BrowserSnapshot(
+            scanned.url, scanned.title, text, changed, null, tabs.value,
+            stateLine = stateLine, note = note,
+        )
         _currentSnapshot.value = snap
         updateTabsFlow()
-        detectLogin(entries, url)
+        detectLogin(scanned.allEntries, scanned.url)
         return snap
     }
 
@@ -1215,6 +1366,12 @@ class BrowserSession(
         action: String,
         ref: Int?,
         auditDetail: () -> Map<String, String> = { emptyMap() },
+        /** Wait for load + DOM quiet before returning (click and other navigating actions). */
+        settle: Boolean = false,
+        /** Settle only when the action changed the URL (fill/key/select form actions). */
+        settleIfUrlChanged: Boolean = false,
+        /** Report whether the action navigated (click: URL before/after, or no navigation). */
+        reportNavigation: Boolean = false,
         block: suspend (TabState) -> Unit,
     ): BrowserSnapshot {
         agentBlockedReason()?.let { return errorSnapshot(it) }
@@ -1222,6 +1379,7 @@ class BrowserSession(
         awaitLoginGateIfNeeded()
         val tab = activeTab() ?: return errorSnapshot("No tab is open.")
         val hostBefore = hostOf(tab.url)
+        val urlBefore = runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url)
         try {
             withTimeout(ACTION_TIMEOUT_MS) { block(tab) }
         } catch (e: TimeoutCancellationException) {
@@ -1235,7 +1393,8 @@ class BrowserSession(
         _stepIndex.value = stepCounter
         auditLog.log(sessionId, action, auditDetail())
         // Click/key may redirect to a new host: that host needs approval too.
-        val hostAfter = hostOf(runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url))
+        val urlAfterAction = runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url)
+        val hostAfter = hostOf(urlAfterAction)
         if (hostAfter.isNotBlank() && hostAfter != hostBefore && !isHostApproved(hostAfter)) {
             when (requestSiteApproval(hostAfter)) {
                 SiteApproval.Denied -> {
@@ -1245,7 +1404,19 @@ class BrowserSession(
                 else -> Unit
             }
         }
-        return scanCurrentTab(action to ref)
+        val urlChanged = urlAfterAction.isNotBlank() && urlAfterAction != urlBefore
+        val settleOutcome = if (settle || (settleIfUrlChanged && urlChanged)) {
+            awaitSettled(tab)
+        } else null
+        val note = if (reportNavigation) {
+            val urlNow = runCatching { driverFor(tab).currentUrl() }.getOrDefault(urlAfterAction)
+            if (urlNow.isNotBlank() && urlNow != urlBefore) {
+                "navigated: $urlBefore -> $urlNow"
+            } else {
+                "no navigation, page unchanged"
+            }
+        } else null
+        return scanCurrentTab(action to ref, settle = settleOutcome, note = note)
     }
 
     private fun resolveRef(tab: TabState, ref: Int): RefEntry =
@@ -1310,8 +1481,25 @@ class BrowserSession(
         tab.loading = true
         tab.error = null
         updateTabsFlow()
+        // Agent path: load + settle share one cap. Past the cap the
+        // result returns with a still-loading state line instead of
+        // blocking for the full load timeout (Duy, 12/12/2026).
+        val settleDeadline = System.currentTimeMillis() + settleTimeoutMs
+        var stillLoading = false
         val result = try {
-            withTimeout(ACTION_TIMEOUT_MS) { driver.loadUrl(full) }
+            if (agentDriven) {
+                withTimeoutOrNull(settleTimeoutMs) { driver.loadUrl(full) }
+                    ?: run {
+                        stillLoading = true
+                        LoadResult(
+                            runCatching { driver.currentUrl() }.getOrDefault(full),
+                            runCatching { driver.currentTitle() }.getOrDefault(""),
+                            true, null,
+                        )
+                    }
+            } else {
+                withTimeout(ACTION_TIMEOUT_MS) { driver.loadUrl(full) }
+            }
         } catch (e: TimeoutCancellationException) {
             LoadResult(full, "", false, "Timed out after 30 seconds while loading $full.")
         } catch (e: CancellationException) {
@@ -1319,8 +1507,9 @@ class BrowserSession(
         } catch (e: Exception) {
             LoadResult(full, "", false, "Could not load the page: ${e.message ?: e.javaClass.simpleName}")
         }
-        tab.loading = false
+        tab.loading = stillLoading
         if (!result.ok) {
+            tab.loading = false
             tab.error = result.error
             if (result.url.isNotBlank()) tab.url = result.url
             updateTabsFlow()
@@ -1348,8 +1537,17 @@ class BrowserSession(
         auditLog.log(sessionId, "navigate", mapOf("url" to urlWithoutQuery(full), "host" to host))
         updateTabsFlow()
         persistSession()
-        return if (agentDriven) scanCurrentTab("navigate" to null)
-        else BrowserSnapshot(tab.url, tab.title, "", false, null, tabs.value)
+        if (!agentDriven) {
+            return BrowserSnapshot(tab.url, tab.title, "", false, null, tabs.value)
+        }
+        val settle = if (stillLoading) {
+            SettleOutcome(false, settleTimeoutMs, probePageState(tab))
+        } else {
+            awaitSettled(tab, deadlineMs = settleDeadline)
+        }
+        tab.loading = !settle.settled && settle.pageState?.loaded != true
+        updateTabsFlow()
+        return scanCurrentTab("navigate" to null, settle = settle)
     }
 
     suspend fun back(agentDriven: Boolean = true): BrowserSnapshot {
@@ -1385,12 +1583,23 @@ class BrowserSession(
         tab.loading = true
         tab.error = null
         updateTabsFlow()
+        val settleDeadline = System.currentTimeMillis() + settleTimeoutMs
+        var stillLoading = false
         val ok = try {
-            withTimeout(ACTION_TIMEOUT_MS) {
-                if (pending != null) {
-                    tab.pendingRestoreUrl = null
-                    driver.loadUrl(pending).ok
-                } else driver.reloadPage()
+            if (agentDriven) {
+                withTimeoutOrNull(settleTimeoutMs) {
+                    if (pending != null) {
+                        tab.pendingRestoreUrl = null
+                        driver.loadUrl(pending).ok
+                    } else driver.reloadPage()
+                } ?: run { stillLoading = true; true }
+            } else {
+                withTimeout(ACTION_TIMEOUT_MS) {
+                    if (pending != null) {
+                        tab.pendingRestoreUrl = null
+                        driver.loadUrl(pending).ok
+                    } else driver.reloadPage()
+                }
             }
         } catch (e: TimeoutCancellationException) {
             false
@@ -1399,14 +1608,23 @@ class BrowserSession(
         } catch (e: Exception) {
             false
         }
-        tab.loading = false
+        tab.loading = stillLoading
         tab.url = runCatching { driver.currentUrl() }.getOrDefault(tab.url)
         tab.title = runCatching { driver.currentTitle() }.getOrDefault(tab.title)
         updateTabsFlow()
         persistSession()
         if (!ok && tab.url.isBlank()) return errorSnapshot("Could not reload the page.")
-        return if (agentDriven) scanCurrentTab("navigate" to null)
-        else BrowserSnapshot(tab.url, tab.title, "", false, tab.error, tabs.value)
+        if (!agentDriven) {
+            return BrowserSnapshot(tab.url, tab.title, "", false, tab.error, tabs.value)
+        }
+        val settle = if (stillLoading) {
+            SettleOutcome(false, settleTimeoutMs, probePageState(tab))
+        } else {
+            awaitSettled(tab, deadlineMs = settleDeadline)
+        }
+        tab.loading = !settle.settled && settle.pageState?.loaded != true
+        updateTabsFlow()
+        return scanCurrentTab("navigate" to null, settle = settle)
     }
 
     suspend fun stopLoading(agentDriven: Boolean = true): BrowserSnapshot {
@@ -1450,9 +1668,17 @@ class BrowserSession(
         tab.lastActionKey = null
         tab.noChangeCount = 0
         _noChangeRepeatCount.value = 0
+        val settleDeadline = System.currentTimeMillis() + settleTimeoutMs
+        var stillLoading = false
         try {
-            withTimeout(ACTION_TIMEOUT_MS) {
-                if (action == "back") driver.goBack() else driver.goForward()
+            if (agentDriven) {
+                withTimeoutOrNull(settleTimeoutMs) {
+                    if (action == "back") driver.goBack() else driver.goForward()
+                } ?: run { stillLoading = true }
+            } else {
+                withTimeout(ACTION_TIMEOUT_MS) {
+                    if (action == "back") driver.goBack() else driver.goForward()
+                }
             }
         } catch (e: TimeoutCancellationException) {
             return errorSnapshot("Timed out after 30 seconds while going $action.")
@@ -1463,14 +1689,23 @@ class BrowserSession(
         }
         tab.url = runCatching { driver.currentUrl() }.getOrDefault(tab.url)
         tab.title = runCatching { driver.currentTitle() }.getOrDefault(tab.title)
-        tab.loading = false
+        tab.loading = stillLoading
         stepCounter++
         _stepIndex.value = stepCounter
         auditLog.log(sessionId, action, emptyMap())
         updateTabsFlow()
         persistSession()
-        return if (agentDriven) scanCurrentTab("navigate" to null)
-        else BrowserSnapshot(tab.url, tab.title, "", false, null, tabs.value)
+        if (!agentDriven) {
+            return BrowserSnapshot(tab.url, tab.title, "", false, null, tabs.value)
+        }
+        val settle = if (stillLoading) {
+            SettleOutcome(false, settleTimeoutMs, probePageState(tab))
+        } else {
+            awaitSettled(tab, deadlineMs = settleDeadline)
+        }
+        tab.loading = !settle.settled && settle.pageState?.loaded != true
+        updateTabsFlow()
+        return scanCurrentTab("navigate" to null, settle = settle)
     }
 
     /** Fresh full snapshot of the current page (read-only: never gated by the login pause). */
@@ -1489,14 +1724,28 @@ class BrowserSession(
         }
         ensureAgentTask()
         val scanned = scanEntries() ?: return errorSnapshot("Could not read the page.")
-        val (url, title, entries) = scanned
-        val matches = entries.filter { it.element.label.contains(query, ignoreCase = true) }
+        val matches = scanned.allEntries.filter { it.element.label.contains(query, ignoreCase = true) }
+        val matchInView = matches.filter { !it.element.compact }
+        val matchBelow = matches.filter { it.element.compact }
         val text = if (matches.isEmpty()) {
             "No matches for \"$query\" on this page."
         } else {
-            SnapshotBuilder.build(url, title, matches)
+            SnapshotBuilder.build(
+                scanned.url, scanned.title, matchInView,
+                belowEntries = matchBelow, belowTotal = matchBelow.size,
+            )
         }
-        return BrowserSnapshot(url, title, text, false, null, tabs.value)
+        val pageState = scanned.pageState
+        val stateLine = StateLine.build(
+            loaded = pageState?.loaded ?: !activeTab()!!.loading,
+            tabVisible = pageState?.tabVisible,
+            inViewCount = scanned.entries.size,
+            belowTotal = scanned.belowTotal,
+        )
+        return BrowserSnapshot(
+            scanned.url, scanned.title, text, false, null, tabs.value,
+            stateLine = stateLine,
+        )
     }
 
     /** Plain text of the whole page, or of one element (read-only, no refs). */
@@ -1518,7 +1767,7 @@ class BrowserSession(
             return BrowserSnapshot(tab.url, tab.title, text, false, null, tabs.value)
         }
         val scanned = scanEntries() ?: return errorSnapshot("Could not read the page.")
-        val entry = scanned.third.firstOrNull { it.ref == ref }
+        val entry = scanned.allEntries.firstOrNull { it.ref == ref }
             ?: return errorSnapshot(
                 "ref $ref is stale or not found on the current page. Re-read the page to get fresh references.",
             )
@@ -1535,7 +1784,11 @@ class BrowserSession(
 
     suspend fun click(ref: Int): BrowserSnapshot {
         var label = ""
-        return act("click", ref, auditDetail = { mapOf("ref" to ref.toString(), "label" to label) }) { tab ->
+        return act(
+            "click", ref,
+            auditDetail = { mapOf("ref" to ref.toString(), "label" to label) },
+            settle = true, reportNavigation = true,
+        ) { tab ->
             val entry = resolveRef(tab, ref)
             if (entry.element.isLocked) throw lockedRefError()
             label = entry.element.label
@@ -1562,6 +1815,7 @@ class BrowserSession(
         return act(
             "click_point", null,
             auditDetail = { mapOf("x" to x.toString(), "y" to y.toString()) },
+            settle = true, reportNavigation = true,
         ) { tab ->
             driverFor(tab).tapRelativePoint(x, y)
         }
@@ -1583,7 +1837,11 @@ class BrowserSession(
     /** Fills a field by ref. NEVER a password/OTP/payment field — hard block with a readable error (brief §2/§5). */
     suspend fun fill(ref: Int, text: String): BrowserSnapshot {
         var label = ""
-        return act("fill", ref, auditDetail = { mapOf("ref" to ref.toString(), "label" to label) }) { tab ->
+        return act(
+            "fill", ref,
+            auditDetail = { mapOf("ref" to ref.toString(), "label" to label) },
+            settleIfUrlChanged = true,
+        ) { tab ->
             val entry = resolveRef(tab, ref)
             if (entry.element.isLocked) throw lockedRefError()
             label = entry.element.label
@@ -1595,7 +1853,11 @@ class BrowserSession(
 
     suspend fun select(ref: Int, values: List<String>): BrowserSnapshot {
         var label = ""
-        return act("select", ref, auditDetail = { mapOf("ref" to ref.toString(), "label" to label) }) { tab ->
+        return act(
+            "select", ref,
+            auditDetail = { mapOf("ref" to ref.toString(), "label" to label) },
+            settleIfUrlChanged = true,
+        ) { tab ->
             val entry = resolveRef(tab, ref)
             if (entry.element.isLocked) throw lockedRefError()
             label = entry.element.label
@@ -1614,7 +1876,10 @@ class BrowserSession(
     }
 
     suspend fun key(keys: String): BrowserSnapshot =
-        act("key", null, auditDetail = { mapOf("keys" to keys) }) { tab ->
+        act(
+            "key", null, auditDetail = { mapOf("keys" to keys) },
+            settleIfUrlChanged = true,
+        ) { tab ->
             driverFor(tab).pressKeys(keys)
         }
 
@@ -1736,21 +2001,39 @@ class BrowserSession(
         persistSession()
         auditLog.log(sessionId, "switch_tab", mapOf("tab" to tab.id))
         val pending = tab.pendingRestoreUrl
+        val settleDeadline = System.currentTimeMillis() + settleTimeoutMs
+        var stillLoading = false
         if (pending != null) {
             tab.pendingRestoreUrl = null
             val driver = driverFor(tab)
             tab.loading = true
             updateTabsFlow()
-            runCatching { withTimeout(ACTION_TIMEOUT_MS) { driver.loadUrl(pending) } }
-            tab.loading = false
+            if (agentDriven) {
+                val loaded = runCatching {
+                    withTimeoutOrNull(settleTimeoutMs) { driver.loadUrl(pending) }
+                }.getOrNull()
+                stillLoading = loaded == null
+            } else {
+                runCatching { withTimeout(ACTION_TIMEOUT_MS) { driver.loadUrl(pending) } }
+            }
+            tab.loading = stillLoading
             tab.url = runCatching { driver.currentUrl() }.getOrDefault(tab.url)
             tab.title = runCatching { driver.currentTitle() }.getOrDefault(tab.title)
             recordHistory(tab)
             updateTabsFlow()
             persistSession()
         }
-        return if (agentDriven) scanCurrentTab(null)
-        else BrowserSnapshot(tab.url, tab.title, "", false, tab.error, tabs.value)
+        if (!agentDriven) {
+            return BrowserSnapshot(tab.url, tab.title, "", false, tab.error, tabs.value)
+        }
+        val settle = if (stillLoading) {
+            SettleOutcome(false, settleTimeoutMs, probePageState(tab))
+        } else {
+            awaitSettled(tab, deadlineMs = settleDeadline)
+        }
+        tab.loading = !settle.settled && settle.pageState?.loaded != true
+        updateTabsFlow()
+        return scanCurrentTab(null, settle = settle)
     }
 
     /** Agent closes a tab: AI-collab only. */
