@@ -165,6 +165,9 @@ class AppContainer(val context: Context) {
     val ops = ChatOps(db)
 
     init {
+        // Background playback: poll tabs for playing web media so it
+        // can keep playing with the screen off (Duy 12/12/2026).
+        browserSession.backgroundMedia?.start()
         // The delegate tool runs the sub through this runner (the runner
         // needs the registry for the sub's own tools, so it is set here,
         // after both are built).

@@ -82,6 +82,8 @@ data class BrowserSettings(
     val desktopDefault: Boolean = false,
     val thirdPartyCookies: Boolean = false,
     val blockPopups: Boolean = true,
+    /** Keep web media playing with the screen off / while multitasking. */
+    val backgroundPlayback: Boolean = true,
 )
 
 data class PersistedTab(

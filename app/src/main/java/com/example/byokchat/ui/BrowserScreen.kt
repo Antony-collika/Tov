@@ -2870,6 +2870,23 @@ fun BrowserScreen(
                         onCheckedChange = { saveSettings(draft.copy(blockPopups = it)) },
                     )
                 }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Background playback", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Keep music and video playing with the screen off",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = draft.backgroundPlayback,
+                        onCheckedChange = { saveSettings(draft.copy(backgroundPlayback = it)) },
+                    )
+                }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Sites the web agent may use", style = MaterialTheme.typography.titleSmall)
                 val approved = remember(libraryTick) { session.approvedHosts().sorted() }

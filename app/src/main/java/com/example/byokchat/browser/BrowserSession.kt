@@ -427,8 +427,57 @@ class BrowserSession(
 
     fun browserSettings(): BrowserSettings = store?.settings() ?: BrowserSettings()
 
+    /**
+     * Background playback controller (screen off / multitasking).
+     * Null in unit tests (no app context). Polls loaded tabs for
+     * playing media; never touches ownership.
+     */
+    val backgroundMedia: BrowserBackgroundMedia? by lazy {
+        appContext?.let { ctx ->
+        BrowserBackgroundMedia(
+            context = ctx,
+            isEnabled = { browserSettings().backgroundPlayback },
+            probeTabs = { probePageMedia() },
+            controlTab = { tabId, control, seekSec -> controlPageMedia(tabId, control, seekSec) },
+            setFakeVisibility = { tabId, on ->
+                drivers[tabId]?.evaluateJs(fakeVisibilityJs(on))
+                Unit
+            },
+        )
+        }
+    }
+
+    /** Probe every loaded tab for started media (background playback). */
+    private suspend fun probePageMedia(): List<PageMedia> {
+        val results = mutableListOf<PageMedia>()
+        for (tab in tabsMap.values) {
+            val driver = drivers[tab.id] ?: continue
+            val raw = runCatching { driver.evaluateJs(MEDIA_PROBE_JS) }.getOrNull() ?: continue
+            parsePageMediaProbe(
+                json = unquoteJsResult(raw),
+                tabId = tab.id,
+                incognito = tab.mode == TabMode.INCOGNITO,
+                host = AddressInput.hostOf(tab.url),
+            )?.let { results += it }
+        }
+        return results
+    }
+
+    /** Notification / lock-screen control into the page. */
+    private suspend fun controlPageMedia(tabId: String, control: MediaControl, seekSec: Double?) {
+        val driver = drivers[tabId] ?: return
+        when (control) {
+            MediaControl.NEXT ->
+                driver.dispatchMediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT)
+            MediaControl.PREVIOUS ->
+                driver.dispatchMediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            else -> driver.evaluateJs(mediaControlJs(control, seekSec))
+        }
+    }
+
     fun saveBrowserSettings(settings: BrowserSettings) {
         store?.saveSettings(settings)
+        if (!settings.backgroundPlayback) backgroundMedia?.stopAll()
         drivers.values.filterIsInstance<WebViewDriver>().forEach { d ->
             d.textZoom = settings.textZoom
             d.thirdPartyCookies = settings.thirdPartyCookies

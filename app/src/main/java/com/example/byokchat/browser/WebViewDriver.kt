@@ -184,6 +184,13 @@ interface BrowserDriver {
      */
     fun setMediaAutoplayAllowed(allowed: Boolean) {}
 
+    /**
+     * Background playback: send a media key (next/previous) to the
+     * page. Chromium routes it to the page's own media session, which
+     * is how next/previous track works without site-specific code.
+     */
+    fun dispatchMediaKey(keyCode: Int) {}
+
     // Basic-browser additions; defaults keep test fakes compiling.
     suspend fun reloadPage(): Boolean = false
     suspend fun stopLoading() {}
@@ -570,6 +577,16 @@ class WebViewDriver(
         } else {
             wv.post { wv.settings.mediaPlaybackRequiresUserGesture = !allowed }
         }
+    }
+
+    override fun dispatchMediaKey(keyCode: Int) {
+        val wv = webView ?: return
+        val send = {
+            wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) send()
+        else wv.post { send() }
     }
 
     /** Apply desktop-site / text-zoom to the live WebView (Main thread). */

@@ -500,6 +500,7 @@ class BrowserStore(context: Context) {
             desktopDefault = o.optBoolean("desktopDefault", defaults.desktopDefault),
             thirdPartyCookies = o.optBoolean("thirdPartyCookies", defaults.thirdPartyCookies),
             blockPopups = o.optBoolean("blockPopups", defaults.blockPopups),
+            backgroundPlayback = o.optBoolean("backgroundPlayback", defaults.backgroundPlayback),
         )
     }
 
@@ -512,6 +513,7 @@ class BrowserStore(context: Context) {
             .put("desktopDefault", s.desktopDefault)
             .put("thirdPartyCookies", s.thirdPartyCookies)
             .put("blockPopups", s.blockPopups)
+            .put("backgroundPlayback", s.backgroundPlayback)
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }
 
