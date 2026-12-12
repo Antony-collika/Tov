@@ -113,8 +113,18 @@ class WebToolsTest {
             screenshotError?.let { throw it }
             return screenshotCapture
         }
-        override suspend fun newTab(url: String?): TabInfo = TabInfo("t2", url ?: "about:blank", "New tab")
-        override suspend fun listTabs(): List<TabInfo> = tabs
+        var newTabError: String? = null
+        var listTabsError: String? = null
+        val beginRunKeys = mutableListOf<String?>()
+        override suspend fun beginAgentRun(runKey: String?) {
+            beginRunKeys += runKey
+        }
+        override suspend fun newTab(url: String?): Snapshot =
+            if (newTabError != null) snap(ok = false, error = newTabError)
+            else snap(changed = true).copy(tabs = tabs)
+        override suspend fun listTabs(): Snapshot =
+            if (listTabsError != null) snap(ok = false, error = listTabsError)
+            else snap().copy(tabs = tabs)
         override suspend fun switchTab(id: String): Snapshot = snap()
         override suspend fun closeTab(id: String): Snapshot = snap()
         override suspend fun runScriptApproved(code: String): String {
@@ -605,5 +615,46 @@ class WebToolsTest {
         )
         assertTrue(rendered.contains("[tab_id=t1] [active]"))
         assertFalse(rendered.contains("[tab_id=t2] [active]"))
+    }
+
+    // ---------- Session lifecycle / model information (12/12/2026) ----------
+
+    @Test
+    fun `new tab error reaches the model instead of a later read error`() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.newTabError = "The user stopped this browsing task. Do not retry."
+        val result = WebTools.executeNewTab(gateway, "https://example.com")
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("Do not retry"))
+    }
+
+    @Test
+    fun `list tabs error reaches the model and empty list says AI tabs`() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.listTabsError = "The user stopped this browsing task. Do not retry."
+        val result = WebTools.executeListTabs(gateway)
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("Do not retry"))
+        assertTrue(WebTools.renderTabs(emptyList()).startsWith("No AI tabs are open"))
+        assertTrue(
+            WebTools.renderTabs(listOf(TabInfo("t1", "https://example.com", "Example")))
+                .startsWith("AI tabs (1):"),
+        )
+    }
+
+    @Test
+    fun `descriptions carry snapshot facts and no re-read invitation`() {
+        val tools = tools(FakeGateway()).associateBy { it.uid }
+        val navigate = tools.getValue("web.navigate").defaultDescription
+        assertTrue(navigate.contains("Start here"))
+        assertTrue(navigate.contains("Below"))
+        assertTrue(navigate.contains("more below"))
+        assertTrue(navigate.contains("overlay:"))
+        assertTrue(navigate.contains("popup:"))
+        val readPage = tools.getValue("web.read_page").defaultDescription
+        assertFalse(readPage.contains("after any action"))
+        assertTrue(readPage.contains("instead of re-reading"))
+        assertTrue(tools.getValue("web.list_tabs").defaultDescription.contains("AI tabs"))
+        assertTrue(tools.getValue("web.new_tab").defaultDescription.contains("Start here"))
     }
 }

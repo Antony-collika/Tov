@@ -415,10 +415,14 @@ class ToolRegistry(
                     WorkspaceFs.agentWorkspaceRoot.asContextElement(jailScope) +
                     ToolProgressScope(call.id) + imageScope +
                     if (conversationId != null) ConversationScope(conversationId, turnId) else EmptyCoroutineContext
+            val resultText = withContext(runContext) { tool.run(env, args) }.cap()
             val outcome = ToolOutcome(
                 tool.uid,
-                withContext(runContext) { tool.run(env, args) }.cap(),
-                false,
+                resultText,
+                // Web snapshots report failure as ok=false in the text
+                // (12/12/2026): that is a real error, so the error
+                // blocker and the work pill must see it as one.
+                tool.uid.startsWith("web.") && resultText.startsWith("ok=false"),
                 imagePaths = imageScope.imagePaths,
             )
             // Handoff step (16/11/2026): the delegate tool returned — the

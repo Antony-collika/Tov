@@ -124,18 +124,17 @@ class BrowserSessionGatewayAdapter(
         )
     }
 
-    override suspend fun newTab(url: String?): ToolsTabInfo {
-        session.newTab(url)
-        // Inventory from agentTabs() only — never fall back to the
-        // snapshot's tabs, which may include the user's own tabs.
-        val active = session.agentTabs().firstOrNull { it.isActive }
-            ?: session.agentTabs().firstOrNull()
-        return if (active != null) ToolsTabInfo(active.id, active.url, active.title, active.isActive)
-        else ToolsTabInfo("", "", "")
+    override suspend fun beginAgentRun(runKey: String?) {
+        session.beginAgentRun(runKey)
     }
 
-    override suspend fun listTabs(): List<ToolsTabInfo> =
-        session.agentTabs().map { ToolsTabInfo(it.id, it.url, it.title, it.isActive) }
+    // The action's own snapshot, error included (12/12/2026) — the
+    // old TabInfo return swallowed newTab's error entirely.
+    override suspend fun newTab(url: String?): Snapshot =
+        toSnapshot(session.newTab(url))
+
+    override suspend fun listTabs(): Snapshot =
+        toSnapshot(session.listTabs())
 
     override suspend fun switchTab(id: String): Snapshot =
         toSnapshot(session.switchTab(id))

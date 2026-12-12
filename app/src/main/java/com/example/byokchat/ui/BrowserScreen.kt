@@ -1062,6 +1062,8 @@ fun BrowserScreen(
                             }
                             Text(
                                 when {
+                                    ownership == BrowserOwnership.Stopped ->
+                                        "Task stopped"
                                     taskBrief == null -> "You're driving"
                                     agentDriving && anyApprovalWaiting ->
                                         "Waiting for your approval"
@@ -1070,8 +1072,6 @@ fun BrowserScreen(
                                     agentDriving -> "Web agent is working…"
                                     ownership == BrowserOwnership.CheckingChanges ->
                                         "Checking what changed…"
-                                    ownership == BrowserOwnership.Stopped ->
-                                        "Task stopped"
                                     else -> "You're driving"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
@@ -1111,6 +1111,17 @@ fun BrowserScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 4.dp),
                             )
+                        }
+                        if (ownership == BrowserOwnership.Stopped) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(top = 6.dp),
+                            ) {
+                                Button(onClick = { session.reopenAfterStop() }) {
+                                    Text("Reopen session")
+                                }
+                            }
                         }
                         if (taskActive) {
                             Row(

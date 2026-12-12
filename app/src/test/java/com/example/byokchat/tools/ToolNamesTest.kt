@@ -48,8 +48,8 @@ class ToolNamesTest {
         override suspend fun wait(seconds: Int) = snap()
         override suspend fun screenshot(): ScreenshotCapture =
             ScreenshotCapture(byteArrayOf(1), 360, 640, 0)
-        override suspend fun newTab(url: String?) = TabInfo("t1", url ?: "about:blank", "")
-        override suspend fun listTabs() = listOf(TabInfo("t1", "https://example.com", "Example"))
+        override suspend fun newTab(url: String?) = snap()
+        override suspend fun listTabs() = snap().copy(tabs = listOf(TabInfo("t1", "https://example.com", "Example")))
         override suspend fun switchTab(id: String) = snap()
         override suspend fun closeTab(id: String) = snap()
         override suspend fun runScriptApproved(code: String) = ""

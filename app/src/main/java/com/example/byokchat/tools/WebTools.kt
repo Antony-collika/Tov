@@ -107,6 +107,15 @@ data class TabInfo(val id: String, val url: String, val title: String, val isAct
  * holds the RefMap.
  */
 interface BrowserSessionGateway {
+    /**
+     * First web tool call of an agent run (12/12/2026): [runKey]
+     * identifies the run (sub delegation, or Main turn). A session
+     * stopped during an earlier run restarts for a new run; the
+     * same run retrying after Stop stays blocked. Default no-op
+     * for test fakes.
+     */
+    suspend fun beginAgentRun(runKey: String?) {}
+
     suspend fun navigate(url: String): Snapshot
 
     // History / loading controls. Default implementations return an
@@ -176,8 +185,8 @@ interface BrowserSessionGateway {
      * silent null the model cannot act on.
      */
     suspend fun screenshot(): ScreenshotCapture
-    suspend fun newTab(url: String?): TabInfo
-    suspend fun listTabs(): List<TabInfo>
+    suspend fun newTab(url: String?): Snapshot
+    suspend fun listTabs(): Snapshot
     suspend fun switchTab(id: String): Snapshot
     suspend fun closeTab(id: String): Snapshot
     suspend fun runScriptApproved(code: String): String
@@ -240,6 +249,25 @@ object WebTools {
         "web.wait", "web.screenshot", "web.new_tab", "web.list_tabs",
         "web.switch_tab", "web.close_tab", "web.script", "web.done",
     )
+
+    /**
+     * Code-level snapshot facts every model needs, instructions or
+     * not (12/12/2026): two tiers, state line, overlay line. Use-case
+     * guidance stays in user-configured instructions.
+     */
+    const val SNAPSHOT_GUIDE: String =
+        "The result is a snapshot in two tiers: elements in view in detail, then compact " +
+            "one-line items below the viewport under a \"Below\" heading \u2014 those are " +
+            "clickable by their reference number too, up to 30 items, with a \"+N more below\" " +
+            "line when more remain. A \"state:\" line reports whether the page loaded or is " +
+            "still loading and how many elements were found; an empty snapshot says why. " +
+            "An \"overlay:\" line means a full-screen overlay covers the page: take a " +
+            "screenshot to judge it, close only ads or notices, never accept consent or " +
+            "dismiss login or payment dialogs."
+
+    const val POPUP_LINE: String =
+        "If the page opens a popup, the result includes a \"popup:\" line with the new " +
+            "tab id: use web_switch_tab to go there or web_close_tab to close it."
 
     /** Timeout for one web.script run in the page (brief §2: 30s starting default). */
     const val SCRIPT_TIMEOUT_MS = 30_000L
@@ -336,12 +364,27 @@ object WebTools {
             // internal identity; only the name the model sees changes.
             // Dispatch maps name -> uid through the registry, so send
             // and dispatch stay in sync.
-        ) = Tool(uid, ToolGroup.WEB, risk, uid.replace('.', '_'), description, schema, needsWorkspace = false, run = run)
+        ) = Tool(
+            uid, ToolGroup.WEB, risk, uid.replace('.', '_'), description, schema,
+            needsWorkspace = false,
+            run = { env, args ->
+                // New run, fresh session (12/12/2026): a Stopped
+                // session from an earlier run restarts here, on the
+                // first web tool call of this run.
+                session.beginAgentRun(
+                    currentRunKey() ?: currentTurnId()?.let { "main:$it" },
+                )
+                run(env, args)
+            },
+        )
 
         return listOf(
             webTool(
                 "web.navigate", Risk.READ,
-                "Open a web page by URL. Use a full https:// URL; a URL without a scheme is treated as https://. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Open a web page by URL. Start here (or with web_new_tab) when no page is open yet; " +
+                    "the browsing session opens automatically on your first web tool call. " +
+                    "Use a full https:// URL; a URL without a scheme is treated as https://. " +
+                    SNAPSHOT_GUIDE + " " + POPUP_LINE,
                 schema { str("url", "The page to open, e.g. https://example.com", required = true) },
             ) { _, a -> executeNavigate(session, a.reqStr("url")) },
             webTool(
@@ -366,7 +409,10 @@ object WebTools {
             ) { _, _ -> renderSnapshot(session.stopLoading()) },
             webTool(
                 "web.read_page", Risk.READ,
-                "Read the current page again and return its elements with reference numbers. Use it after any action to see what changed, or when a reference is stale.",
+                "Read the current page again and return its elements with reference numbers. " +
+                    "Every action already returns a fresh snapshot, so use that instead of re-reading; " +
+                    "call this only when the last snapshot was empty, a reference is stale, or you " +
+                    "suspect the page had not finished drawing. " + SNAPSHOT_GUIDE,
                 schema {},
             ) { _, _ -> renderSnapshot(session.readPage()) },
             webTool(
@@ -387,8 +433,8 @@ object WebTools {
                     "reference, or clicking by reference did not work. A point is a real tap at x,y on a 0-1000 scale " +
                     "across the viewport width and height (the same scale as the screenshot image: x=0 left edge, " +
                     "x=1000 right edge, y=0 top, y=1000 bottom), and it only lands while the browser tab is on screen. " +
-                    "The snapshot shows whether a video or audio is playing or paused, so check that before tapping Play again." +
-                    "If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                    "The snapshot shows whether a video or audio is playing or paused, so check that before tapping Play again. " +
+                    POPUP_LINE,
                 schema {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
                     int("x", "Point to tap instead of a ref: 0-1000 across the viewport width, as seen in a screenshot. Give x and y together, without ref.")
@@ -457,33 +503,32 @@ object WebTools {
             },
             webTool(
                 "web.new_tab", Risk.READ,
-                "Open a new tab, optionally with a URL.",
+                "Open a new AI tab, optionally with a URL. Start here (or with web_navigate) when " +
+                    "no page is open yet; the browsing session opens automatically on your first " +
+                    "web tool call. Returns the new tab's page snapshot.",
                 schema { str("url", "Page to open in the new tab. Leave empty for a blank tab.") },
             ) { _, a ->
-                session.newTab(a.str("url")?.trim()?.takeIf { it.isNotEmpty() })
-                renderSnapshot(session.readPage(), session.listTabs())
+                // The action's own snapshot is the result (12/12/2026):
+                // its error must reach the model, never be replaced by
+                // a later readPage error.
+                executeNewTab(session, a.str("url"))
             },
             webTool(
                 "web.list_tabs", Risk.READ,
-                "List all open tabs.",
+                "List the AI tabs shared with you and their ids. Tabs the user opened " +
+                    "themselves are private and never listed here.",
                 schema {},
-            ) { _, _ -> renderTabs(session.listTabs()) },
+            ) { _, _ -> executeListTabs(session) },
             webTool(
                 "web.switch_tab", Risk.READ,
-                "Switch to another open tab by its id.",
-                schema { str("tab_id", "Id of the tab to switch to (from web.list_tabs)", required = true) },
-            ) { _, a ->
-                session.switchTab(a.reqStr("tab_id"))
-                renderSnapshot(session.readPage(), session.listTabs())
-            },
+                "Switch to another AI tab by its id (from web_list_tabs). Returns that tab's page snapshot.",
+                schema { str("tab_id", "Id of the AI tab to switch to (from web_list_tabs)", required = true) },
+            ) { _, a -> executeSwitchTab(session, a.reqStr("tab_id")) },
             webTool(
                 "web.close_tab", Risk.DELETE,
-                "Close a tab by its id.",
-                schema { str("tab_id", "Id of the tab to close (from web.list_tabs)", required = true) },
-            ) { _, a ->
-                session.closeTab(a.reqStr("tab_id"))
-                renderSnapshot(session.readPage(), session.listTabs())
-            },
+                "Close an AI tab by its id (from web_list_tabs). Returns the snapshot of the tab that becomes active.",
+                schema { str("tab_id", "Id of the AI tab to close (from web_list_tabs)", required = true) },
+            ) { _, a -> executeCloseTab(session, a.reqStr("tab_id")) },
             // Risk.READ on purpose: the specialized script approval
             // (interpreter verdict + plain-language dialog, §4) is the
             // one approval for a script. Risk.WRITE would also trigger
@@ -518,6 +563,22 @@ object WebTools {
         )
     }
 
+    // ---------- Tab actions: own snapshot, own error (12/12/2026) ----------
+
+    internal suspend fun executeNewTab(session: BrowserSessionGateway, url: String?): String =
+        renderSnapshot(session.newTab(url?.trim()?.takeIf { it.isNotEmpty() }))
+
+    internal suspend fun executeListTabs(session: BrowserSessionGateway): String {
+        val snap = session.listTabs()
+        return if (snap.ok) renderTabs(snap.tabs ?: emptyList()) else renderSnapshot(snap)
+    }
+
+    internal suspend fun executeSwitchTab(session: BrowserSessionGateway, id: String): String =
+        renderSnapshot(session.switchTab(id))
+
+    internal suspend fun executeCloseTab(session: BrowserSessionGateway, id: String): String =
+        renderSnapshot(session.closeTab(id))
+
     // ---------- Result shapes ----------
 
     /**
@@ -547,9 +608,11 @@ object WebTools {
     }
 
     internal fun renderTabs(tabs: List<TabInfo>): String {
-        if (tabs.isEmpty()) return "No tabs are open."
+        if (tabs.isEmpty()) {
+            return "No AI tabs are open. Tabs the user opened themselves are not shared with you."
+        }
         return buildString {
-            append("Tabs (${tabs.size}):")
+            append("AI tabs (${tabs.size}):")
             for (t in tabs) append("\n- ${t.title} (${t.url}) [tab_id=${t.id}]" + if (t.isActive) " [active]" else "")
         }
     }

@@ -139,6 +139,16 @@ const val SETTLE_POLL_MS = 150L
  */
 const val SETTLE_LOADED_ACCEPT_MS = 3_000L
 
+/**
+ * Blocked-after-Stop error (12/12/2026): cause, who can reopen, and
+ * what the model should do — never a bare "has stopped" it can only
+ * retry against.
+ */
+const val STOPPED_MESSAGE: String =
+    "The user stopped this browsing task, so page actions are refused for the " +
+        "rest of this run. Only the user can reopen the session, or a new task " +
+        "can start one. Do not retry; report that the task was stopped and finish."
+
 /** How long a popup background tab is watched for an ad redirect chain. */
 const val POPUP_WATCH_MS = 60_000L
 const val POPUP_WATCH_POLL_MS = 2_000L
@@ -431,6 +441,15 @@ class BrowserSession(
     private var activeTabIdInternal: String? = null
 
     private var stepCounter = 0
+
+    /**
+     * Run identity of the agent run that last called a web tool, and
+     * the run the user pressed Stop on (12/12/2026). Stop ends THAT
+     * run; a later run (new Main turn / new delegation) restarts the
+     * session instead of inheriting a dead Stopped state.
+     */
+    private var lastAgentRunKey: String? = null
+    private var stoppedForRunKey: String? = null
     private var pausedStepIndex = 0
     private var pausedUrl = ""
     private var pausedTitle = ""
@@ -880,13 +899,32 @@ class BrowserSession(
         BrowserSnapshot("", "", "", false, null, tabs.value)
 
     private fun errorSnapshot(error: String, changed: Boolean = false): BrowserSnapshot {
-        val tab = activeTab()
-        val stateLine = if (tab == null) "" else StateLine.build(
-            loaded = !tab.loading,
-            tabVisible = null,
-            inViewCount = tab.lastEntries.count { it.element.inView },
-            belowTotal = tab.lastEntries.count { it.element.compact },
-        )
+        // Agent-side truth only (12/12/2026): never borrow the user's
+        // tab to describe the agent's situation. When no AI tab is
+        // active the state line says so, instead of reporting the
+        // user tab as "loaded" next to an empty AI tab list.
+        val tab = activeTab()?.takeIf { it.mode == TabMode.AI_COLLAB }
+        val stateLine = if (tab != null) {
+            StateLine.build(
+                loaded = !tab.loading,
+                tabVisible = null,
+                inViewCount = tab.lastEntries.count { it.element.inView },
+                belowTotal = tab.lastEntries.count { it.element.compact },
+            )
+        } else {
+            val aiTabs = tabsMap.values.count { it.mode == TabMode.AI_COLLAB }
+            buildString {
+                append(
+                    if (aiTabs == 0) "state: no AI tab open"
+                    else "state: no AI tab is active ($aiTabs AI tab(s) open)",
+                )
+                when (_ownership.value) {
+                    BrowserOwnership.Stopped -> append(" · browsing task stopped")
+                    BrowserOwnership.UserDriving -> append(" · user is driving")
+                    else -> Unit
+                }
+            }
+        }
         return BrowserSnapshot(
             tab?.url ?: "", tab?.title ?: "", "", changed, error, tabs.value,
             stateLine = stateLine,
@@ -1393,14 +1431,47 @@ class BrowserSession(
 
     // ---------- Page actions ----------
 
+    private fun siteDeniedMessage(host: String): String =
+        "The user did not approve browsing $host, so the page was not opened. " +
+            "Do not retry this site; ask the user, or continue on an approved site."
+
     /** Why an acting tool call must refuse right now, or null when the agent may act. */
     private fun agentBlockedReason(): String? = when {
-        _ownership.value == BrowserOwnership.Stopped -> "The browsing task has stopped."
+        _ownership.value == BrowserOwnership.Stopped -> STOPPED_MESSAGE
         _ownership.value == BrowserOwnership.CheckingChanges ->
-            "Checking what changed on the page — try again in a moment."
+            "The user just handed the browser back and the app is checking what changed " +
+                "on the page. Wait a moment, then read the page once."
         _ownership.value == BrowserOwnership.UserDriving && _taskBrief.value != null ->
-            "The user is driving the browser right now. Wait until they hand back."
+            "The user took over and is driving the browser right now, so page actions " +
+                "are paused. Do not retry in a loop; wait for the user to hand back, " +
+                "or report that you are waiting and finish."
         else -> null
+    }
+
+    /**
+     * First web tool call of an agent run (12/12/2026). Records the
+     * run identity; when the session is Stopped from an EARLIER run,
+     * a new run restarts it — Stop ends the run it was pressed on,
+     * it must not lock every later task. The same run retrying after
+     * Stop stays blocked (see [STOPPED_MESSAGE]).
+     */
+    suspend fun beginAgentRun(runKey: String?) {
+        if (runKey != null) lastAgentRunKey = runKey
+        if (_ownership.value == BrowserOwnership.Stopped &&
+            runKey != null && runKey != stoppedForRunKey
+        ) {
+            stoppedForRunKey = null
+            startTask("Browsing task")
+        }
+    }
+
+    /** UI "Reopen session" after Stop: back to idle, user driving. */
+    fun reopenAfterStop() {
+        if (_ownership.value != BrowserOwnership.Stopped) return
+        stoppedForRunKey = null
+        _taskBrief.value = null
+        _ownership.value = BrowserOwnership.Paused
+        auditLog.log(sessionId, "reopen_after_stop", emptyMap())
     }
 
     /**
@@ -1477,7 +1548,7 @@ class BrowserSession(
             when (requestSiteApproval(hostAfter)) {
                 SiteApproval.Denied -> {
                     runCatching { driverFor(tab).goBack() }
-                    return errorSnapshot("The user did not approve browsing $hostAfter.")
+                    return errorSnapshot(siteDeniedMessage(hostAfter))
                 }
                 else -> Unit
             }
@@ -1513,7 +1584,7 @@ class BrowserSession(
         val raw = url.trim()
         if (raw.isEmpty()) return errorSnapshot("Give a web address to open.")
         if (_ownership.value == BrowserOwnership.Stopped) {
-            if (agentDriven) return errorSnapshot("The browsing task has stopped.")
+            if (agentDriven) return errorSnapshot(agentBlockedReason() ?: STOPPED_MESSAGE)
             _ownership.value = BrowserOwnership.UserDriving
         }
         if (agentDriven) {
@@ -1546,7 +1617,7 @@ class BrowserSession(
         }
         if (agentDriven && host.isNotBlank() && !isHostApproved(host)) {
             when (requestSiteApproval(host)) {
-                SiteApproval.Denied -> return errorSnapshot("The user did not approve browsing $host.")
+                SiteApproval.Denied -> return errorSnapshot(siteDeniedMessage(host))
                 else -> Unit
             }
         }
@@ -1607,7 +1678,7 @@ class BrowserSession(
                     runCatching {
                         if (previousUrl.isNotBlank()) driver.loadUrl(previousUrl) else driver.loadBlank()
                     }
-                    return errorSnapshot("The user did not approve browsing $finalHost.")
+                    return errorSnapshot(siteDeniedMessage(finalHost))
                 }
                 else -> Unit
             }
@@ -1799,7 +1870,7 @@ class BrowserSession(
     /** Fresh full snapshot of the current page (read-only: never gated by the login pause). */
     suspend fun readPage(): BrowserSnapshot {
         if (_ownership.value == BrowserOwnership.Stopped) {
-            return errorSnapshot("The browsing task has stopped.")
+            return errorSnapshot(agentBlockedReason() ?: STOPPED_MESSAGE)
         }
         ensureAgentTask()
         return scanCurrentTab(null)
@@ -1808,7 +1879,7 @@ class BrowserSession(
     /** Elements whose label matches the query (read-only). */
     suspend fun find(query: String): BrowserSnapshot {
         if (_ownership.value == BrowserOwnership.Stopped) {
-            return errorSnapshot("The browsing task has stopped.")
+            return errorSnapshot(agentBlockedReason() ?: STOPPED_MESSAGE)
         }
         ensureAgentTask()
         val scanned = scanEntries() ?: return errorSnapshot("Could not read the page.")
@@ -1846,7 +1917,7 @@ class BrowserSession(
     /** Plain text of the whole page, or of one element (read-only, no refs). */
     suspend fun getText(ref: Int?): BrowserSnapshot {
         if (_ownership.value == BrowserOwnership.Stopped) {
-            return errorSnapshot("The browsing task has stopped.")
+            return errorSnapshot(agentBlockedReason() ?: STOPPED_MESSAGE)
         }
         ensureAgentTask()
         val tab = activeTab() ?: return errorSnapshot("No tab is open.")
@@ -2139,17 +2210,23 @@ class BrowserSession(
 
     suspend fun listTabs(): BrowserSnapshot {
         if (_ownership.value == BrowserOwnership.Stopped) {
-            return errorSnapshot("The browsing task has stopped.")
+            return errorSnapshot(agentBlockedReason() ?: STOPPED_MESSAGE)
         }
         ensureAgentTask()
         return scanCurrentTab(null)
     }
 
     suspend fun switchTab(id: String): BrowserSnapshot {
+        agentBlockedReason()?.let { return errorSnapshot(it) }
         // Agent path: AI-collab tabs only.
-        val tab = tabsMap[id] ?: return errorSnapshot("No tab with id $id.")
+        val tab = tabsMap[id] ?: return errorSnapshot(
+            "No AI tab with id $id. Call web_list_tabs to see the AI tabs and their ids.",
+        )
         if (tab.mode != TabMode.AI_COLLAB) {
-            return errorSnapshot("That tab is not shared with the AI.")
+            return errorSnapshot(
+                "That tab belongs to the user and is not shared with the AI. " +
+                    "Use web_list_tabs to see the AI tabs you can switch to.",
+            )
         }
         ensureAgentTask()
         return activateTab(tab, agentDriven = true)
@@ -2209,9 +2286,15 @@ class BrowserSession(
 
     /** Agent closes a tab: AI-collab only. */
     suspend fun closeTab(id: String): BrowserSnapshot {
-        val tab = tabsMap[id] ?: return errorSnapshot("No tab with id $id.")
+        agentBlockedReason()?.let { return errorSnapshot(it) }
+        val tab = tabsMap[id] ?: return errorSnapshot(
+            "No AI tab with id $id. Call web_list_tabs to see the AI tabs and their ids.",
+        )
         if (tab.mode != TabMode.AI_COLLAB) {
-            return errorSnapshot("That tab is not shared with the AI.")
+            return errorSnapshot(
+                "That tab belongs to the user and is not shared with the AI, so it " +
+                    "cannot be closed. Use web_list_tabs to see the AI tabs.",
+            )
         }
         return closeTabInternal(id, agentDriven = true)
     }
@@ -2614,6 +2697,7 @@ class BrowserSession(
             tab.noChangeCount = 0
         }
         _noChangeRepeatCount.value = 0
+        stoppedForRunKey = lastAgentRunKey
         _ownership.value = BrowserOwnership.Stopped
         auditLog.log(sessionId, "stop", emptyMap())
     }

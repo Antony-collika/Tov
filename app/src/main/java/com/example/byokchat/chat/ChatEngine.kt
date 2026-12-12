@@ -687,7 +687,7 @@ class ChatEngine(
                 val outcome = errorBlocker.refusalFor(toolUid, call.name)?.let { refusal ->
                     ToolOutcome(toolUid, refusal, false)
                 } ?: try {
-                    tools.execute(call, turnId, exposed, conversationId).also { errorBlocker.record(toolUid, it.isError) }
+                    tools.execute(call, turnId, exposed, conversationId).also { errorBlocker.recordOutcome(toolUid, it.isError, it.resultText) }
                 } catch (e: CancellationException) {
                     // The user stopped the turn mid-tool: mark every call of
                     // this round that has no result yet as Interrupted, so

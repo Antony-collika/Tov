@@ -83,4 +83,31 @@ class ToolErrorBlockerTest {
         assertNotNull(refusal)
         assertTrue(refusal!!.contains(ToolErrorBlocker.REFUSAL_MARKER))
     }
+
+    @Test fun identicalErrorsAcrossWebToolsLockWebTools() {
+        val blocker = ToolErrorBlocker(3)
+        val err = "ok=false url= title=\"\" error=\"The user stopped this browsing task.\" changed=false"
+        blocker.recordOutcome("web.navigate", true, err)
+        blocker.recordOutcome("web.new_tab", true, err)
+        assertNull(blocker.refusalFor("web.list_tabs", "web_list_tabs"))
+        blocker.recordOutcome("web.list_tabs", true, err)
+        val refusal = blocker.refusalFor("web.navigate", "web_navigate")
+        assertNotNull(refusal)
+        assertTrue(refusal!!.contains("same browsing error"))
+        assertTrue(refusal.contains(ToolErrorBlocker.REFUSAL_MARKER))
+        // Non-web tools are untouched by the identical-error lock.
+        assertNull(blocker.refusalFor("fs.read", "read_file"))
+    }
+
+    @Test fun differentErrorsAndSuccessResetIdenticalCount() {
+        val blocker = ToolErrorBlocker(3)
+        blocker.recordOutcome("web.navigate", true, "ok=false error=\"A\"")
+        blocker.recordOutcome("web.new_tab", true, "ok=false error=\"B\"")
+        blocker.recordOutcome("web.list_tabs", true, "ok=false error=\"A\"")
+        assertNull(blocker.refusalFor("web.navigate", "web_navigate"))
+        blocker.recordOutcome("web.navigate", false, "ok=true")
+        blocker.recordOutcome("web.navigate", true, "ok=false error=\"A\"")
+        blocker.recordOutcome("web.new_tab", true, "ok=false error=\"A\"")
+        assertNull(blocker.refusalFor("web.navigate", "web_navigate"))
+    }
 }

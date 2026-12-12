@@ -691,4 +691,72 @@ class BrowserSessionTest {
         assertTrue(snap.stateLine.contains("0 elements in view"))
         assertTrue(snap.stateLine.contains("snapshot empty: the tab is not on screen"))
     }
+
+    // ---------- Stopped lifecycle (12/12/2026) ----------
+
+    @Test
+    fun `new run restarts a stopped session, same run stays blocked`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.beginAgentRun("run-1")
+        session.startTask("browse")
+        session.navigate("https://example.com")
+        session.stop()
+        assertEquals(BrowserOwnership.Stopped, session.ownership.value)
+
+        // Same run retrying after Stop: refused, with cause + escape.
+        session.beginAgentRun("run-1")
+        val refused = session.navigate("https://example.com")
+        assertFalse(refused.ok)
+        assertTrue(refused.error!!.contains("Do not retry"))
+        assertTrue(refused.error!!.contains("new task"))
+        // State line tells the agent-side truth, never borrows a tab.
+        assertTrue(refused.stateLine.contains("browsing task stopped"))
+        assertFalse(refused.stateLine.contains("loaded"))
+
+        // A new run restarts the session and can browse at once.
+        session.beginAgentRun("run-2")
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+        assertTrue(session.navigate("https://example.com").ok)
+    }
+
+    @Test
+    fun `reopen after stop returns to idle`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.startTask("browse")
+        session.navigate("https://example.com")
+        session.stop()
+        session.reopenAfterStop()
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
+        assertNull(session.taskBrief.value)
+    }
+
+    @Test
+    fun `error snapshot does not borrow the user tab`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        // Only the user's own tab exists; agent is blocked by Stop
+        // pressed before any run.
+        session.stop()
+        val refused = session.readPage()
+        assertFalse(refused.ok)
+        assertTrue(refused.stateLine.contains("no AI tab open"))
+        assertFalse(refused.stateLine.contains("loaded"))
+        assertEquals("", refused.url)
+    }
+
+    @Test
+    fun `switch and close errors name the AI tab scope`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.startTask("browse")
+        session.navigate("https://example.com")
+        val badSwitch = session.switchTab("nope")
+        assertFalse(badSwitch.ok)
+        assertTrue(badSwitch.error!!.contains("web_list_tabs"))
+        val badClose = session.closeTab("nope")
+        assertFalse(badClose.ok)
+        assertTrue(badClose.error!!.contains("web_list_tabs"))
+    }
 }

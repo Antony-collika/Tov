@@ -641,7 +641,7 @@ class SubAgentRunner(
                                 ToolOutcome(toolUid, refusal, false)
                             } ?: withContext(CallerScope(agent.id) + RunScope(runKey)) {
                                 tools.execute(call, turnId, exposed, conversationId)
-                            }.also { errorBlocker.record(toolUid, it.isError) }
+                            }.also { errorBlocker.recordOutcome(toolUid, it.isError, it.resultText) }
                             runCatching {
                                 writeSubToolResult(conversationId, turnId, turnNo, call, result)
                             }
