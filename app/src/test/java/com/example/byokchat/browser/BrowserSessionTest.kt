@@ -68,7 +68,7 @@ private class FakeDriver : BrowserDriver {
     var evaluateResult = "null"
     var screenshotBytes: ByteArray? = byteArrayOf(1, 2, 3)
 
-    var mediaAutoplayAllowed = false
+    var autoplayAllowed = false
     val mediaAutoplayAtLoad = mutableListOf<Boolean>()
     val loads = mutableListOf<String>()
     val fills = mutableListOf<Pair<String, String>>()
@@ -79,12 +79,12 @@ private class FakeDriver : BrowserDriver {
     private var doneAdded = false
 
     override fun setMediaAutoplayAllowed(allowed: Boolean) {
-        mediaAutoplayAllowed = allowed
+        autoplayAllowed = allowed
     }
 
     override suspend fun loadUrl(url: String): LoadResult {
         loads += url
-        mediaAutoplayAtLoad += mediaAutoplayAllowed
+        mediaAutoplayAtLoad += autoplayAllowed
         if (!loadOk) return LoadResult(url, "", false, loadError ?: "Could not load the page.")
         pageUrl = url
         return LoadResult(url, pageTitle, true, null)
@@ -561,7 +561,7 @@ class BrowserSessionTest {
         assertEquals(listOf(true), fakeDriver.mediaAutoplayAtLoad)
         val clicked = session.click(1)
         assertTrue(clicked.ok)
-        assertTrue(fakeDriver.mediaAutoplayAllowed)
+        assertTrue(fakeDriver.autoplayAllowed)
         assertEquals(listOf("button:nth-of-type(1)"), fakeDriver.clicks)
     }
 
@@ -573,15 +573,15 @@ class BrowserSessionTest {
         val snap = session.navigate("https://example.com", agentDriven = false)
         assertTrue(snap.ok)
         assertEquals(listOf(false), fakeDriver.mediaAutoplayAtLoad)
-        assertFalse(fakeDriver.mediaAutoplayAllowed)
+        assertFalse(fakeDriver.autoplayAllowed)
 
         // Switching the tab to AI-collab relaxes the rule immediately,
         // before the next load; switching back restores it.
         val tabId = session.tabs.value.first { it.isActive }.id
         session.setTabMode(tabId, TabMode.AI_COLLAB)
-        assertTrue(fakeDriver.mediaAutoplayAllowed)
+        assertTrue(fakeDriver.autoplayAllowed)
         session.setTabMode(tabId, TabMode.USER)
-        assertFalse(fakeDriver.mediaAutoplayAllowed)
+        assertFalse(fakeDriver.autoplayAllowed)
     }
 
     // ---------- C4: real tap at a relative point ----------
