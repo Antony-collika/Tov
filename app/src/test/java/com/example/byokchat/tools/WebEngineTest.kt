@@ -459,7 +459,7 @@ class WebEngineTest {
     @Test
     fun pageStateProbeParsesAndRejectsUnknown() {
         val state = PageStateProbe.parse(
-            "\"{\\"ready\\":\\"complete\\",\\"quietMs\\":1200,\\"w\\":412,\\"h\\":915}\"",
+            "\"{\\\"ready\\\":\\\"complete\\\",\\\"quietMs\\\":1200,\\\"w\\\":412,\\\"h\\\":915}\"",
         )
         assertNotNull(state)
         assertTrue(state!!.loaded)

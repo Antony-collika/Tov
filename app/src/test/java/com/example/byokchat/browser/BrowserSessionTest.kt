@@ -653,7 +653,7 @@ class BrowserSessionTest {
         approveExample(session)
         // Probe: page loaded, DOM quiet, tab on screen.
         fakeDriver.evaluateResult =
-            "\"{\\"ready\\":\\"complete\\",\\"quietMs\\":5000,\\"w\\":412,\\"h\\":915}\""
+            "\"{\\\"ready\\\":\\\"complete\\\",\\\"quietMs\\\":5000,\\\"w\\\":412,\\\"h\\\":915}\""
         session.startTask("search")
         session.navigate("https://example.com")
         val snap = session.click(1)
@@ -668,7 +668,7 @@ class BrowserSessionTest {
         approveExample(session)
         // Probe: page never finishes loading, tab not on screen.
         fakeDriver.evaluateResult =
-            "\"{\\"ready\\":\\"loading\\",\\"quietMs\\":0,\\"w\\":0,\\"h\\":0}\""
+            "\"{\\\"ready\\\":\\\"loading\\\",\\\"quietMs\\\":0,\\\"w\\\":0,\\\"h\\\":0}\""
         session.startTask("search")
         val started = System.currentTimeMillis()
         val snap = session.navigate("https://example.com")
@@ -685,7 +685,7 @@ class BrowserSessionTest {
         approveExample(session)
         fakeDriver.pageElements = emptyList()
         fakeDriver.evaluateResult =
-            "\"{\\"ready\\":\\"complete\\",\\"quietMs\\":5000,\\"w\\":0,\\"h\\":0}\""
+            "\"{\\\"ready\\\":\\\"complete\\\",\\\"quietMs\\\":5000,\\\"w\\\":0,\\\"h\\\":0}\""
         session.startTask("look")
         val snap = session.navigate("https://example.com")
         assertTrue(snap.stateLine.contains("0 elements in view"))
