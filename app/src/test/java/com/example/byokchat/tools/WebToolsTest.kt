@@ -42,10 +42,15 @@ class WebToolsTest {
         var title: String = "Example",
         var snapshotText: String = "- button \"Search\" [ref=1]",
         var approvalAnswer: Boolean = true,
+        var sensitiveAnswer: Boolean = true,
         var scriptResult: String = "42",
         var tabs: List<TabInfo> = listOf(TabInfo("t1", url, title)),
     ) : BrowserSessionGateway {
         val navigateCalls = mutableListOf<String>()
+        val clickCalls = mutableListOf<Int>()
+        val keyCalls = mutableListOf<String>()
+        val sensitiveCalls = mutableListOf<String>()
+        var endTaskCalls = 0
         val fillCalls = mutableListOf<Pair<Int, String>>()
         val scriptCalls = mutableListOf<String>()
         val approvalCalls = mutableListOf<ApprovalCall>()
@@ -62,7 +67,19 @@ class WebToolsTest {
         override suspend fun readPage(): Snapshot = snap()
         override suspend fun find(query: String): Snapshot = snap()
         override suspend fun getText(ref: Int?): String = "page text"
-        override suspend fun click(ref: Int): Snapshot = snap()
+        override suspend fun click(ref: Int): Snapshot {
+            clickCalls += ref
+            return snap()
+        }
+
+        override suspend fun requestSensitiveApproval(actionLabel: String): Boolean {
+            sensitiveCalls += actionLabel
+            return sensitiveAnswer
+        }
+
+        override suspend fun endTask() {
+            endTaskCalls++
+        }
         override suspend fun fill(ref: Int, text: String): Snapshot {
             fillCalls += ref to text
             return snap(changed = true)
@@ -70,7 +87,10 @@ class WebToolsTest {
 
         override suspend fun select(ref: Int, values: List<String>): Snapshot = snap()
         override suspend fun scroll(direction: String, amount: Int?): Snapshot = snap()
-        override suspend fun key(keys: String): Snapshot = snap()
+        override suspend fun key(keys: String): Snapshot {
+            keyCalls += keys
+            return snap()
+        }
         override suspend fun wait(seconds: Int): Snapshot = snap()
         override suspend fun screenshot(): ByteArray? = null
         override suspend fun newTab(url: String?): TabInfo = TabInfo("t2", url ?: "about:blank", "New tab")
@@ -138,16 +158,23 @@ class WebToolsTest {
         assertTrue(built.all { it.group == ToolGroup.WEB })
         assertTrue(built.all { !it.needsWorkspace })
         val byUid = built.associateBy { it.uid }
-        // Modes (brief §2): READ tools AUTO; fill/script ASK; close_tab ASK.
+        // Modes (brief §2): READ tools AUTO; fill ASK; close_tab ASK.
+        // web.script is Risk.READ/AUTO on purpose: its specialized
+        // script approval is the single approval, so the generic tool
+        // ASK box must not ask again first.
         assertEquals(ToolMode.AUTO, byUid.getValue("web.navigate").defaultMode)
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.back").defaultMode)
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.forward").defaultMode)
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.reload").defaultMode)
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.stop").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.read_page").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.click").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.done").defaultMode)
         assertEquals(ToolMode.ASK, byUid.getValue("web.fill").defaultMode)
-        assertEquals(ToolMode.ASK, byUid.getValue("web.script").defaultMode)
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.script").defaultMode)
         assertEquals(ToolMode.ASK, byUid.getValue("web.close_tab").defaultMode)
         assertEquals(Risk.WRITE, byUid.getValue("web.fill").risk)
-        assertEquals(Risk.WRITE, byUid.getValue("web.script").risk)
+        assertEquals(Risk.READ, byUid.getValue("web.script").risk)
         assertEquals(Risk.DELETE, byUid.getValue("web.close_tab").risk)
     }
 
@@ -240,6 +267,60 @@ class WebToolsTest {
         val gateway = FakeGateway(refs = listOf(refEntry(1)))
         val result = WebTools.executeGetText(gateway, 99)
         assertTrue(result.contains("ref 99 is stale"))
+    }
+
+    // ---------- Sensitive-action checkpoint ----------
+
+    @Test
+    fun sensitiveClickDeniedDoesNotClick() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(refEntry(1, role = "button", label = "Pay now")),
+            sensitiveAnswer = false,
+        )
+        val result = WebTools.executeClick(gateway, 1)
+        assertEquals(listOf("Pay now"), gateway.sensitiveCalls)
+        assertTrue(result.contains("did not approve"))
+        assertTrue(gateway.clickCalls.isEmpty())
+    }
+
+    @Test
+    fun sensitiveClickApprovedClicks() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(refEntry(1, role = "button", label = "Pay now")),
+            sensitiveAnswer = true,
+        )
+        val result = WebTools.executeClick(gateway, 1)
+        assertEquals(listOf("Pay now"), gateway.sensitiveCalls)
+        assertEquals(listOf(1), gateway.clickCalls)
+        assertTrue(result.startsWith("ok=true"))
+    }
+
+    @Test
+    fun ordinaryClickDoesNotAsk() = runBlocking {
+        val gateway = FakeGateway(refs = listOf(refEntry(1, role = "button", label = "Search")))
+        WebTools.executeClick(gateway, 1)
+        assertTrue(gateway.sensitiveCalls.isEmpty())
+        assertEquals(listOf(1), gateway.clickCalls)
+    }
+
+    @Test
+    fun enterOnPaymentPageDeniedDoesNotPress() = runBlocking {
+        val gateway = FakeGateway(
+            url = "https://example.com/checkout",
+            sensitiveAnswer = false,
+        )
+        val result = WebTools.executeKey(gateway, "Enter")
+        assertEquals(listOf("Press Enter"), gateway.sensitiveCalls)
+        assertTrue(result.contains("did not approve"))
+        assertTrue(gateway.keyCalls.isEmpty())
+    }
+
+    @Test
+    fun enterOnOrdinaryPageDoesNotAsk() = runBlocking {
+        val gateway = FakeGateway()
+        WebTools.executeKey(gateway, "Enter")
+        assertTrue(gateway.sensitiveCalls.isEmpty())
+        assertEquals(listOf("Enter"), gateway.keyCalls)
     }
 
     // ---------- web.script gate ----------
@@ -357,8 +438,10 @@ class WebToolsTest {
     // ---------- web.done ----------
 
     @Test
-    fun doneReturnsText() {
-        assertEquals("The price is \$12.", WebTools.executeDone("The price is \$12.", true))
-        assertEquals("Could not find the price.", WebTools.executeDone("Could not find the price.", false))
+    fun doneEndsTaskAndReturnsText() = runBlocking {
+        val gateway = FakeGateway()
+        assertEquals("The price is \$12.", WebTools.executeDone(gateway, "The price is \$12.", true))
+        assertEquals("Could not find the price.", WebTools.executeDone(gateway, "Could not find the price.", false))
+        assertEquals(2, gateway.endTaskCalls)
     }
 }

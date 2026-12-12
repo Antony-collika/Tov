@@ -1,6 +1,8 @@
 package com.example.byokchat.ui
 
+import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.BrowserOwnership
+import com.example.byokchat.browser.SearchEngine
 import com.example.byokchat.browser.HandbackState
 
 /**
@@ -51,12 +53,9 @@ object BrowserUiText {
         BrowserOwnership.Stopped -> "Task stopped"
     }
 
-    /** Scheme-less input becomes https; blank stays blank. */
-    fun normalizeAddressInput(input: String): String {
-        val raw = input.trim()
-        if (raw.isEmpty()) return ""
-        return if (raw.contains("://")) raw else "https://$raw"
-    }
+    /** Address or search phrase -> URL. Blank stays blank. */
+    fun normalizeAddressInput(input: String, engine: SearchEngine = SearchEngine.GOOGLE): String =
+        AddressInput.resolve(input, engine) ?: ""
 
     /** Plain-language lines for the hand-back card, from the state's fields. */
     fun handbackLines(state: HandbackState): List<String> {

@@ -877,7 +877,7 @@ class BrowserSession(
         val lookalike = isLookalikeHost(host, hostPolicy.approvedHosts())
         val masked = login?.username?.let { maskUsername(it) }
         val agentRunning = _ownership.value == BrowserOwnership.AgentDriving && _taskBrief.value != null
-        if (agentRunning && hostPolicy.isApproved(host) && login != null) {
+        if (agentRunning && isHostApproved(host) && login != null) {
             if (fillLoginHarness(login, entries)) {
                 loginResolvedKeys += key
                 auditLog.log(sessionId, "vault_fill", mapOf("host" to host, "username" to (masked ?: "***")))

@@ -221,6 +221,7 @@ class BrowserSessionTest {
     @Test
     fun `takeover timer expiry pauses without auto-resume`() = runBlocking {
         val session = newSession()
+        session.startTask("browse")
         session.takeOver()
         assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
         repeat(TAKEOVER_SECONDS) { session.tickTimerOnce() }

@@ -7,6 +7,7 @@ import com.example.byokchat.ai.MetadataParams
 import com.example.byokchat.ai.ProviderFactory
 import com.example.byokchat.ai.RequestLog
 import com.example.byokchat.ai.Role
+import com.example.byokchat.browser.SensitiveAction
 import com.example.byokchat.chat.DEFAULT_TIMEOUT_MS
 import com.example.byokchat.chat.ResolvedRef
 import com.example.byokchat.chat.ScriptCheckInput
@@ -89,6 +90,45 @@ data class TabInfo(val id: String, val url: String, val title: String)
  */
 interface BrowserSessionGateway {
     suspend fun navigate(url: String): Snapshot
+
+    // History / loading controls. Default implementations return an
+    // error snapshot (and approval defaults to false, fail-closed) so
+    // existing test fakes keep compiling without overriding them; the
+    // real adapter delegates to the session.
+    suspend fun back(): Snapshot = Snapshot(
+        ok = false, url = currentUrl(), title = currentTitle(),
+        error = "Going back is not available in this browser session.",
+    )
+
+    suspend fun forward(): Snapshot = Snapshot(
+        ok = false, url = currentUrl(), title = currentTitle(),
+        error = "Going forward is not available in this browser session.",
+    )
+
+    suspend fun reload(): Snapshot = Snapshot(
+        ok = false, url = currentUrl(), title = currentTitle(),
+        error = "Reloading is not available in this browser session.",
+    )
+
+    suspend fun stopLoading(): Snapshot = Snapshot(
+        ok = false, url = currentUrl(), title = currentTitle(),
+        error = "Stopping the page load is not available in this browser session.",
+    )
+
+    /**
+     * User approval for a sensitive action (payment, delete, send, …)
+     * detected by the checkpoint in web.click / web.select / web.key.
+     * Returns true only when the user approved [actionLabel].
+     */
+    suspend fun requestSensitiveApproval(actionLabel: String): Boolean = false
+
+    /**
+     * Ends the current browser task (web.done). The session starts a
+     * task implicitly on the agent's first action, so there is no
+     * matching start call here. Default no-op for test fakes.
+     */
+    suspend fun endTask() {}
+
     suspend fun readPage(): Snapshot
     suspend fun find(query: String): Snapshot
     suspend fun getText(ref: Int?): String
@@ -157,7 +197,8 @@ object WebTools {
 
     /** All web.* UIDs, in the order they are offered (also the web agent's tool list). */
     val WEB_TOOL_UIDS: List<String> = listOf(
-        "web.navigate", "web.read_page", "web.find", "web.get_text",
+        "web.navigate", "web.back", "web.forward", "web.reload", "web.stop",
+        "web.read_page", "web.find", "web.get_text",
         "web.click", "web.fill", "web.select", "web.scroll", "web.key",
         "web.wait", "web.screenshot", "web.new_tab", "web.list_tabs",
         "web.switch_tab", "web.close_tab", "web.script", "web.done",
@@ -267,6 +308,26 @@ object WebTools {
                 schema { str("url", "The page to open, e.g. https://example.com", required = true) },
             ) { _, a -> executeNavigate(session, a.reqStr("url")) },
             webTool(
+                "web.back", Risk.READ,
+                "Go back to the previous page in this tab. Returns the page as a list of elements with reference numbers.",
+                schema {},
+            ) { _, _ -> renderSnapshot(session.back()) },
+            webTool(
+                "web.forward", Risk.READ,
+                "Go forward to the next page in this tab, after going back. Returns the page as a list of elements with reference numbers.",
+                schema {},
+            ) { _, _ -> renderSnapshot(session.forward()) },
+            webTool(
+                "web.reload", Risk.READ,
+                "Reload the current page. Returns the page as a list of elements with reference numbers.",
+                schema {},
+            ) { _, _ -> renderSnapshot(session.reload()) },
+            webTool(
+                "web.stop", Risk.READ,
+                "Stop loading the current page. Returns the page as it is now, with reference numbers.",
+                schema {},
+            ) { _, _ -> renderSnapshot(session.stopLoading()) },
+            webTool(
                 "web.read_page", Risk.READ,
                 "Read the current page again and return its elements with reference numbers. Use it after any action to see what changed, or when a reference is stale.",
                 schema {},
@@ -285,7 +346,7 @@ object WebTools {
                 "web.click", Risk.READ,
                 "Click an element by its reference number.",
                 schema { int("ref", "Reference number of the element to click", required = true) },
-            ) { _, a -> renderSnapshot(session.click(a.int("ref") ?: throw ToolException("Missing parameter 'ref'."))) },
+            ) { _, a -> executeClick(session, a.int("ref") ?: throw ToolException("Missing parameter 'ref'.")) },
             webTool(
                 "web.fill", Risk.WRITE,
                 "Type text into a field by its reference number. Never use it on a password, one-time-code or payment field — those are locked.",
@@ -308,11 +369,10 @@ object WebTools {
                     strArray("values", "Option values to choose", required = true)
                 },
             ) { _, a ->
-                renderSnapshot(
-                    session.select(
-                        a.int("ref") ?: throw ToolException("Missing parameter 'ref'."),
-                        a.strList("values") ?: throw ToolException("Missing parameter 'values'."),
-                    ),
+                executeSelect(
+                    session,
+                    a.int("ref") ?: throw ToolException("Missing parameter 'ref'."),
+                    a.strList("values") ?: throw ToolException("Missing parameter 'values'."),
                 )
             },
             webTool(
@@ -327,7 +387,7 @@ object WebTools {
                 "web.key", Risk.READ,
                 "Press keys, for example Enter or Tab.",
                 schema { str("keys", "Keys to press, e.g. Enter, Tab, Escape", required = true) },
-            ) { _, a -> renderSnapshot(session.key(a.reqStr("keys"))) },
+            ) { _, a -> executeKey(session, a.reqStr("keys")) },
             webTool(
                 "web.wait", Risk.READ,
                 "Wait a number of seconds for the page to load or change.",
@@ -370,8 +430,14 @@ object WebTools {
                 session.closeTab(a.reqStr("tab_id"))
                 renderSnapshot(session.readPage(), session.listTabs())
             },
+            // Risk.READ on purpose: the specialized script approval
+            // (interpreter verdict + plain-language dialog, §4) is the
+            // one approval for a script. Risk.WRITE would also trigger
+            // the generic tool ASK box first — two approvals for the
+            // same action. The gate in executeScript still runs before
+            // any code executes; nothing runs without the user.
             webTool(
-                "web.script", Risk.WRITE,
+                "web.script", Risk.READ,
                 "Run a short JavaScript snippet on the current page. The script is checked first and the user is asked before it runs, so prefer the page tools when they can do the job.",
                 schema { str("code", "JavaScript code to run on the current page", required = true) },
             ) { _, a ->
@@ -394,7 +460,7 @@ object WebTools {
                     str("text", "The result to report", required = true)
                     bool("success", "Whether the task succeeded", required = true)
                 },
-            ) { _, a -> executeDone(a.reqStr("text"), a.bool("success") ?: true) },
+            ) { _, a -> executeDone(session, a.reqStr("text"), a.bool("success") ?: true) },
         )
     }
 
@@ -520,14 +586,86 @@ object WebTools {
         return renderSnapshot(session.fill(ref, text))
     }
 
+    // ---------- Sensitive-action checkpoint (click / select / Enter) ----------
+
+    /**
+     * Readable refusal when the user does not approve a sensitive
+     * action. Plain text, not a snapshot: nothing happened on the page,
+     * and the model must not retry the same action on its own.
+     */
+    internal fun sensitiveRefusalMessage(actionLabel: String): String =
+        "The user did not approve this action (\"$actionLabel\"), so it was not done. " +
+            "Do not retry it; ask the user or choose a different approach."
+
+    /**
+     * Checkpoint shared by web.click and web.select: resolve the ref
+     * against the latest snapshot and, when its label (in the current
+     * page's URL context) looks sensitive — pay, checkout, delete,
+     * send, … — ask the user first via
+     * [BrowserSessionGateway.requestSensitiveApproval]. Returns the
+     * refusal text when the user says no, null when the action may
+     * proceed (not sensitive, approved, or ref unknown — an unknown
+     * ref is left for the session, which reports it as before).
+     */
+    private suspend fun sensitiveCheckpoint(session: BrowserSessionGateway, ref: Int): String? {
+        val entry = session.currentRefs().firstOrNull { it.ref == ref } ?: return null
+        val label = entry.element.label
+        if (!SensitiveAction.isSensitive(label, url = session.currentUrl())) return null
+        // A blank label can still be sensitive on a payment page
+        // ("Continue"-style submit); show the role rather than "".
+        val actionLabel = label.ifBlank { describeElement(entry.element) }
+        return if (session.requestSensitiveApproval(actionLabel)) null
+        else sensitiveRefusalMessage(actionLabel)
+    }
+
+    internal suspend fun executeClick(session: BrowserSessionGateway, ref: Int): String {
+        sensitiveCheckpoint(session, ref)?.let { return it }
+        return renderSnapshot(session.click(ref))
+    }
+
+    internal suspend fun executeSelect(
+        session: BrowserSessionGateway,
+        ref: Int,
+        values: List<String>,
+    ): String {
+        sensitiveCheckpoint(session, ref)?.let { return it }
+        return renderSnapshot(session.select(ref, values))
+    }
+
+    /**
+     * Enter can submit a form, so on a payment-looking page it goes
+     * through the same checkpoint as a sensitive click. Other keys
+     * (Tab, Escape, …) never ask.
+     */
+    internal suspend fun executeKey(session: BrowserSessionGateway, keys: String): String {
+        if (keys.trim().equals("Enter", ignoreCase = true) &&
+            SensitiveAction.isSensitive("", url = session.currentUrl())
+        ) {
+            val actionLabel = "Press Enter"
+            if (!session.requestSensitiveApproval(actionLabel)) {
+                return sensitiveRefusalMessage(actionLabel)
+            }
+        }
+        return renderSnapshot(session.key(keys))
+    }
+
     // ---------- web.done ----------
 
     /**
      * No "done" precedent exists in the engine — the runner treats a
      * tool result as the turn's text and the model stops calling tools
-     * after this one. web.done simply returns its text.
+     * after this one. web.done ends the browser task in the session
+     * (real task lifecycle; the session started it implicitly on the
+     * agent's first action), then returns its text.
      */
-    internal fun executeDone(text: String, success: Boolean): String = text
+    internal suspend fun executeDone(
+        session: BrowserSessionGateway,
+        text: String,
+        success: Boolean,
+    ): String {
+        session.endTask()
+        return text
+    }
 
     // ---------- web.script: the §4 gate, in order ----------
 

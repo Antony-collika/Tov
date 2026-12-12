@@ -1,0 +1,47 @@
+package com.example.byokchat.browser
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BrowserCoreTest {
+
+    @Test
+    fun addressInputResolvesAddressesAndSearches() {
+        assertEquals("https://example.com", AddressInput.resolve("example.com", SearchEngine.GOOGLE))
+        assertEquals("https://www.example.com/path", AddressInput.resolve("www.example.com/path", SearchEngine.GOOGLE))
+        assertEquals("http://example.com", AddressInput.resolve("http://example.com", SearchEngine.GOOGLE))
+        assertEquals("http://localhost:8080/x", AddressInput.resolve("localhost:8080/x", SearchEngine.GOOGLE))
+        assertNull(AddressInput.resolve("   ", SearchEngine.GOOGLE))
+        val search = AddressInput.resolve("triển lãm quốc phòng 2026", SearchEngine.GOOGLE)!!
+        assertTrue(search.startsWith("https://www.google.com/search?q="))
+        val ddg = AddressInput.resolve("hello world", SearchEngine.DUCKDUCKGO)!!
+        assertTrue(ddg.startsWith("https://duckduckgo.com/?q="))
+        // A single word is a search, not a broken address.
+        assertTrue(AddressInput.resolve("wikipedia", SearchEngine.GOOGLE)!!.contains("/search?q="))
+    }
+
+    @Test
+    fun hostFamilyCoversWwwPairAndOptInSubdomains() {
+        val approved = setOf("example.com", "www.example.com")
+        assertTrue(HostFamily.matches("example.com", approved, emptySet()))
+        assertTrue(HostFamily.matches("www.example.com", approved, emptySet()))
+        assertFalse(HostFamily.matches("accounts.example.com", approved, emptySet()))
+        assertTrue(HostFamily.matches("accounts.example.com", approved, setOf("example.com")))
+        assertFalse(HostFamily.matches("example.com.evil.com", approved, setOf("example.com")))
+        assertFalse(HostFamily.matches("notexample.com", approved, setOf("example.com")))
+    }
+
+    @Test
+    fun sensitiveActionDetection() {
+        assertTrue(SensitiveAction.isSensitive("Pay now"))
+        assertTrue(SensitiveAction.isSensitive("Thanh toán"))
+        assertTrue(SensitiveAction.isSensitive("Delete account"))
+        assertTrue(SensitiveAction.isSensitive("Continue", url = "https://shop.example/checkout"))
+        assertFalse(SensitiveAction.isSensitive("Continue", url = "https://example.com/article"))
+        assertFalse(SensitiveAction.isSensitive("Read more"))
+        assertFalse(SensitiveAction.isSensitive("Search"))
+    }
+}
