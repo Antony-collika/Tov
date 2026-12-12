@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.PermissionRequest
 import android.webkit.WebView
@@ -19,6 +20,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -113,6 +115,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -222,6 +226,17 @@ private fun parseSelected(json: String): List<SelectedElement> {
 
 private fun toast(context: Context, msg: String) {
     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+}
+
+/** Forward one synthesized touch event to the WebView (scroll viewing
+ *  while the agent drives; taps never reach the page). */
+private fun dispatchTouch(view: WebView, action: Int, downTime: Long, eventTime: Long, pos: Offset) {
+    val ev = MotionEvent.obtain(downTime, eventTime, action, pos.x, pos.y, 0)
+    try {
+        view.dispatchTouchEvent(ev)
+    } finally {
+        ev.recycle()
+    }
 }
 
 private fun modeIcon(mode: TabMode): ImageVector = when (mode) {
@@ -424,11 +439,27 @@ fun BrowserScreen(
     var pendingPermissionRemember by remember { mutableStateOf<Boolean?>(null) }
     var pendingGeolocationRemember by remember { mutableStateOf<Boolean?>(null) }
 
+    // Throttled hint shown when the user tries to drive while the
+    // agent is driving. Only the Take over / Hand back buttons switch
+    // who drives (Duy, 12/12/2026) — touching the page or the address
+    // bar never takes over by itself.
+    var lastDriveHintAt by remember { mutableStateOf(0L) }
+    fun showDriveHint() {
+        val now = System.currentTimeMillis()
+        if (now - lastDriveHintAt > 2500) {
+            lastDriveHintAt = now
+            toast(context, "Agent is driving. Tap Take over to drive.")
+        }
+    }
+
     fun goTo(raw: String) {
+        if (agentDriving) {
+            showDriveHint()
+            return
+        }
         val url = AddressInput.resolve(raw, browserSettings.searchEngine) ?: return
         keyboard?.hide()
         addressFocused = false
-        if (agentDriving) session.takeOver()
         scope.launch {
             val result = session.navigate(url, agentDriven = false)
             if (!result.ok) toast(context, result.error ?: "Could not open that page.")
@@ -436,12 +467,18 @@ fun BrowserScreen(
     }
 
     fun goBack() {
-        if (agentDriving) session.takeOver()
+        if (agentDriving) {
+            showDriveHint()
+            return
+        }
         scope.launch { session.back(agentDriven = false) }
     }
 
     fun goForward() {
-        if (agentDriving) session.takeOver()
+        if (agentDriving) {
+            showDriveHint()
+            return
+        }
         scope.launch { session.forward(agentDriven = false) }
     }
 
@@ -635,12 +672,11 @@ fun BrowserScreen(
     }
 
     // "Send to AI" from the page's text-selection toolbar: the same
-    // brief popup as element selection. Selecting text is driving, so
-    // it takes over first when the agent is driving (like a tap does).
+    // brief popup as element selection. It is a brief to Main, not
+    // driving, so it never takes over (Duy, 12/12/2026).
     LaunchedEffect(selectedTextForAi) {
         val text = selectedTextForAi ?: return@LaunchedEffect
         session.consumeSelectedTextForAi()
-        if (ownership == BrowserOwnership.AgentDriving) session.takeOver()
         briefTarget = BriefTarget(preview = text, imagePath = null, url = currentUrl)
         briefInput = ""
     }
@@ -1225,16 +1261,85 @@ fun BrowserScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
-                    // While the agent drives, a tap on the page takes
-                    // over: the agent pauses and the user drives from
-                    // there (explicit hand back to resume). Scrolling
-                    // is only viewing and does not take over. Not
-                    // shown while picking, where taps go to the page's
-                    // own picker.
+                    // Touch lock while the agent drives (Duy,
+                    // 12/12/2026): touching the page never takes
+                    // over — only the Take over / Hand back buttons
+                    // switch who drives. Taps are swallowed with a
+                    // small hint so links are not hit by accident;
+                    // drags are forwarded to the WebView so the user
+                    // can scroll and watch. Not shown while picking,
+                    // where taps go to the page's own picker.
                     if (agentDriving && !selecting) {
                         Box(
-                            Modifier.fillMaxSize().pointerInput(Unit) {
-                                detectTapGestures(onTap = { session.takeOver() })
+                            Modifier.fillMaxSize().pointerInput(wv) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        down.consume()
+                                        val downTime = down.uptimeMillis
+                                        val downPos = down.position
+                                        var forwarding = false
+                                        var swallowRest = false
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            event.changes.forEach { it.consume() }
+                                            if (swallowRest) {
+                                                if (event.changes.none { it.pressed }) break
+                                                continue
+                                            }
+                                            if (event.changes.size > 1) {
+                                                // Second finger: not a scroll
+                                                // we forward. Cancel any
+                                                // forwarded stream and
+                                                // swallow until all up.
+                                                if (forwarding) {
+                                                    dispatchTouch(
+                                                        wv, MotionEvent.ACTION_CANCEL,
+                                                        downTime, down.uptimeMillis, downPos,
+                                                    )
+                                                    forwarding = false
+                                                }
+                                                swallowRest = true
+                                                if (event.changes.none { it.pressed }) break
+                                                continue
+                                            }
+                                            val change = event.changes.firstOrNull { it.id == down.id }
+                                                ?: break
+                                            if (!forwarding &&
+                                                (change.position - downPos).getDistance() >
+                                                viewConfiguration.touchSlop
+                                            ) {
+                                                forwarding = true
+                                                dispatchTouch(
+                                                    wv, MotionEvent.ACTION_DOWN,
+                                                    downTime, downTime, downPos,
+                                                )
+                                            }
+                                            if (forwarding) {
+                                                dispatchTouch(
+                                                    wv, MotionEvent.ACTION_MOVE,
+                                                    downTime, change.uptimeMillis, change.position,
+                                                )
+                                            }
+                                            if (change.changedToUpOrCanceled()) {
+                                                if (forwarding) {
+                                                    dispatchTouch(
+                                                        wv,
+                                                        if (change.changedToUp()) {
+                                                            MotionEvent.ACTION_UP
+                                                        } else {
+                                                            MotionEvent.ACTION_CANCEL
+                                                        },
+                                                        downTime, change.uptimeMillis, change.position,
+                                                    )
+                                                } else if (change.changedToUp()) {
+                                                    showDriveHint()
+                                                }
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
                             },
                         )
                     }
@@ -1627,10 +1732,9 @@ fun BrowserScreen(
                 TextButton(
                     onClick = {
                         showFabSheet = false
-                        // Dragging a region is driving: take over first
-                        // when the agent is driving, like a tap on the
-                        // page does.
-                        if (agentDriving) session.takeOver()
+                        // Capturing a region is a brief to Main, not
+                        // driving, so it never takes over
+                        // (Duy, 12/12/2026).
                         dragStart = null
                         dragEnd = null
                         capturing = true

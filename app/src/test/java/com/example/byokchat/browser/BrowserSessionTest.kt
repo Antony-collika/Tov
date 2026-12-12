@@ -188,6 +188,35 @@ class BrowserSessionTest {
     }
 
     @Test
+    fun `manual navigation while agent drives never takes over`() = runBlocking {
+        // Duy, 12/12/2026: only the Take over / Hand back buttons
+        // switch who drives. Typing an address or pressing
+        // back/forward by hand must not flip ownership (the UI
+        // blocks those with a hint; the session must not flip
+        // either if they are called).
+        val session = newSession()
+        approveExample(session)
+        session.startTask("find the price")
+        session.navigate("https://example.com")
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+
+        session.navigate("https://example.com/other", agentDriven = false)
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+        session.back(agentDriven = false)
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+        session.forward(agentDriven = false)
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+        session.reload(agentDriven = false)
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+
+        // Only the explicit buttons switch ownership.
+        session.takeOver()
+        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        session.handBack()
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+    }
+
+    @Test
     fun `stop terminates and later actions refuse`() = runBlocking {
         val session = newSession()
         approveExample(session)
