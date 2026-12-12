@@ -3,14 +3,32 @@ package com.example.byokchat.browser
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.net.Uri
+import android.net.http.SslError
+import android.os.Message
 import android.view.ActionMode
 import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.example.byokchat.tools.DistilledPage
 import com.example.byokchat.tools.WebDomDistiller
 import kotlinx.coroutines.CompletableDeferred
@@ -24,54 +42,86 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
-/** How long a page load (or back/forward) may take before it counts as failed (brief §6). */
 const val LOAD_TIMEOUT_MS = 30_000L
 
-/** Result of a page load: the final URL + title, or [error] when it failed/timed out. */
-data class LoadResult(
-    val url: String,
-    val title: String,
-    val ok: Boolean,
-    val error: String?,
+data class LoadResult(val url: String, val title: String, val ok: Boolean, val error: String?)
+
+/** Real page events from the WebView — the session's source of truth for tab state. */
+sealed interface DriverEvent {
+    data class Started(val url: String) : DriverEvent
+    data class Finished(val url: String, val title: String) : DriverEvent
+    /** SPA route change / history update without a full load. */
+    data class HistoryChanged(val url: String) : DriverEvent
+    data class TitleChanged(val title: String) : DriverEvent
+    data class Progress(val percent: Int) : DriverEvent
+    data class PageError(val url: String, val message: String) : DriverEvent
+    data class HttpError(val url: String, val statusCode: Int) : DriverEvent
+    data class SslErrorEvent(val url: String, val message: String) : DriverEvent
+    data object RenderGone : DriverEvent
+    /** A popup / target=_blank wanted to open [url] (empty when unknown yet). */
+    data class Popup(val url: String, val userGesture: Boolean) : DriverEvent
+    data class PopupBlocked(val url: String) : DriverEvent
+    data class Download(
+        val url: String,
+        val userAgent: String,
+        val contentDisposition: String,
+        val mimeType: String,
+        val contentLength: Long,
+    ) : DriverEvent
+
+    /** tel:/mailto:/geo:/intent: etc. — the app decides, the page never escapes silently. */
+    data class ExternalLink(val url: String) : DriverEvent
+    data class FindResult(val activeMatch: Int, val totalMatches: Int) : DriverEvent
+    data class Fullscreen(val view: View, val exit: () -> Unit) : DriverEvent
+    data object ExitFullscreen : DriverEvent
+}
+
+class PermissionAsk(
+    val origin: String,
+    val resources: List<String>,
+    val grant: (List<String>) -> Unit,
+    val deny: () -> Unit,
 )
 
-/**
- * The thin WebView wrapper (wave 2, web-session MVP, brief §8).
- *
- * One instance owns ONE tab's WebView. The WebView is created lazily on
- * the Main thread — every method here switches to [Dispatchers.Main]
- * before touching it, so callers (tool calls on IO) never have to.
- *
- * Security posture (brief §5): JavaScript on (the distiller and the
- * harness fills need it), DOM storage on, file/content access OFF, and
- * NO `addJavascriptInterface` — the model never gets a JS bridge into
- * the app. Non-http(s) navigations triggered by the page (tel:,
- * intent:, file:, ...) are blocked in [WebViewClient].
- *
- * The distiller JS runs through [WebDomDistiller] and is parsed with
- * [WebDomDistiller.parse]; the driver never sees input values — only
- * the `valuePresent` flag (brief §3).
- */
+class GeolocationAsk(val origin: String, val answer: (Boolean) -> Unit)
+
+class FileChooserAsk(
+    val acceptTypes: List<String>,
+    val allowMultiple: Boolean,
+    val result: (Array<Uri>?) -> Unit,
+)
+
+class JsDialogAsk(
+    val kind: String, // alert | confirm | prompt | beforeunload
+    val message: String,
+    val defaultValue: String?,
+    val confirm: (String?) -> Unit,
+    val cancel: () -> Unit,
+)
+
+/** Incognito profile support (AndroidX WebKit multi-profile). */
+object IncognitoProfiles {
+    fun supported(): Boolean = runCatching {
+        WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+    }.getOrDefault(false)
+
+    /** Best-effort delete; false when the platform refuses (e.g. profile still loaded). */
+    fun deleteProfile(name: String): Boolean {
+        if (!supported()) return false
+        return runCatching { ProfileStore.getInstance().deleteProfile(name) }.getOrDefault(false)
+    }
+}
+
 interface BrowserDriver {
     suspend fun loadUrl(url: String): LoadResult
     suspend fun loadBlank()
     suspend fun currentUrl(): String
     suspend fun currentTitle(): String
-
-    /** Runs JS and returns the raw [evaluateJavascript] result ("null" when the script returns null). */
     suspend fun evaluateJs(script: String): String
-
-    /** Runs the distiller JS in the page and parses the result. */
     suspend fun scanPage(): DistilledPage
     suspend fun getPageText(): String
     suspend fun getElementText(selector: String): String
     suspend fun clickElement(selector: String)
-
-    /**
-     * Sets a field's value with the harness's own JS (native setter +
-     * input/change events, so framework pages notice). NEVER called with
-     * model code and NEVER logged with the value — see [BrowserSession].
-     */
     suspend fun fillField(selector: String, value: String)
     suspend fun selectOptions(selector: String, values: List<String>)
     suspend fun scroll(direction: String, amount: Int)
@@ -81,16 +131,16 @@ interface BrowserDriver {
     suspend fun canGoBack(): Boolean
     suspend fun canGoForward(): Boolean
     suspend fun screenshot(): ByteArray?
-
-    /**
-     * Destroys the owned WebView. Must only be called for a tab that is
-     * NOT currently displayed by the UI (destroying an attached WebView
-     * is unsafe); [BrowserSession] guarantees this.
-     */
     suspend fun destroy()
+
+    // Basic-browser additions; defaults keep test fakes compiling.
+    suspend fun reloadPage(): Boolean = false
+    suspend fun stopLoading() {}
+    suspend fun findInPage(query: String) {}
+    suspend fun findNext(forward: Boolean) {}
+    suspend fun clearFind() {}
 }
 
-/** Escape a Kotlin string as a double-quoted JS string literal (no logging, no interpolation). */
 internal fun jsString(value: String): String {
     val sb = StringBuilder("\"")
     for (ch in value) {
@@ -100,7 +150,6 @@ internal fun jsString(value: String): String {
             '\n' -> sb.append("\\n")
             '\r' -> sb.append("\\r")
             '\t' -> sb.append("\\t")
-            // Avoid `</script>` breakouts if the literal ever lands in inline JS.
             '<' -> sb.append("\\u003c")
             else -> sb.append(ch)
         }
@@ -108,41 +157,14 @@ internal fun jsString(value: String): String {
     return sb.append('"').toString()
 }
 
-/**
- * Unquote one [evaluateJavascript] result: a JS string comes back
- * JSON-encoded (`"hello"`), everything else comes back raw. Null/blank
- * means the script returned nothing → "null".
- */
 internal fun unquoteJsResult(result: String?): String {
     if (result.isNullOrBlank()) return "null"
     val trimmed = result.trim()
     if (!trimmed.startsWith("\"")) return trimmed
-    return runCatching {
-        Json.decodeFromString<JsonPrimitive>(trimmed).content
-    }.getOrDefault(trimmed)
+    return runCatching { Json.decodeFromString<JsonPrimitive>(trimmed).content }.getOrDefault(trimmed)
 }
 
-/**
- * The WebView the browser screen shows (web-session MVP, brief §7):
- * a plain [WebView] plus a "Send to AI" item in Android's
- * text-selection toolbar.
- *
- * The seam: Android builds that toolbar through [startActionMode],
- * so both overloads wrap the platform's [ActionMode.Callback] and add
- * the item in `onCreateActionMode` (the floating toolbar on API 23+
- * and the old contextual bar both come through here). A WebView
- * exposes selected text no other way, so tapping the item reads it
- * back with plain JS (`window.getSelection()`) and hands it to
- * [onSendSelectedText]; the session surfaces it to the UI, which
- * opens the same brief popup the element picker uses. The mode is
- * finished only after the selection has been read — finishing first
- * would clear the selection before the JS runs. A tap with no text
- * selected does nothing. No model involvement, no checkpoint, no
- * audit entry — a UI-owned action.
- */
 class TovWebView(context: Context) : WebView(context) {
-
-    /** Called with the selected text when the user taps "Send to AI". */
     var onSendSelectedText: ((String) -> Unit)? = null
 
     override fun startActionMode(callback: ActionMode.Callback): ActionMode? =
@@ -176,102 +198,321 @@ class TovWebView(context: Context) : WebView(context) {
                 return original.onActionItemClicked(mode, item)
             }
 
-            override fun onDestroyActionMode(mode: ActionMode) {
-                original.onDestroyActionMode(mode)
-            }
+            override fun onDestroyActionMode(mode: ActionMode) = original.onDestroyActionMode(mode)
         }
 
     private companion object {
         const val MENU_SEND_TO_AI = 0x7e01
-        const val SELECTION_TEXT_JS =
-            "(function(){var s=window.getSelection();return s?s.toString():'';})()"
+        const val SELECTION_TEXT_JS = "(function(){var s=window.getSelection();return s?s.toString():'';})()"
     }
 }
 
-class WebViewDriver(private val context: Context) : BrowserDriver {
+/**
+ * One tab's WebView. [profileName] null = the normal profile shared by
+ * user + AI-collab tabs; a unique name = an incognito session profile
+ * with separate cookies/storage (only when the platform supports
+ * multi-profile — the session checks before offering incognito).
+ */
+class WebViewDriver(
+    private val context: Context,
+    val profileName: String? = null,
+) : BrowserDriver {
+
+    var onSendSelectedText: ((String) -> Unit)? = null
+    var onEvent: ((DriverEvent) -> Unit)? = null
+    var onPermissionAsk: ((PermissionAsk) -> Unit)? = null
+    var onGeolocationAsk: ((GeolocationAsk) -> Unit)? = null
+    var onFileChooserAsk: ((FileChooserAsk) -> Unit)? = null
+    var onJsDialogAsk: ((JsDialogAsk) -> Unit)? = null
+
+    var desktopSite: Boolean = false
+    var textZoom: Int = 100
+    var thirdPartyCookies: Boolean = false
+    var blockPopups: Boolean = true
+
+    @Volatile
+    var favicon: Bitmap? = null
+        private set
 
     private var webView: WebView? = null
-
-    /**
-     * Called with the selected text when the user taps "Send to AI" in
-     * the page's text-selection toolbar ([TovWebView]). Set by
-     * [BrowserSession]; UI-owned, no model involvement, no checkpoint,
-     * no audit entry.
-     */
-    var onSendSelectedText: ((String) -> Unit)? = null
-
-    /**
-     * The load the client is currently waiting for. [onPageFinished]
-     * fires for subframes too, so the FIRST finish wins — an
-     * approximation that is good enough for the MVP (a still-loading
-     * page is re-scanned by the session afterwards anyway).
-     */
     private val pendingLoad = AtomicReference<CompletableDeferred<LoadResult>?>(null)
+    private var defaultUserAgent: String? = null
 
-    /** The owned WebView, null until first use. The UI wave displays it with AndroidView — call [ensureCreated] first (Main thread). */
     fun webViewOrNull(): WebView? = webView
 
-    /** Creates the WebView if needed and returns it. Main thread. */
     suspend fun ensureCreated(): WebView = withContext(Dispatchers.Main) { getOrCreate() }
 
-    /** Main thread only. */
+    private fun emit(event: DriverEvent) {
+        runCatching { onEvent?.invoke(event) }
+    }
+
     private fun getOrCreate(): WebView {
         webView?.let { return it }
-        val wv = TovWebView(context.applicationContext).apply {
-            onSendSelectedText = { text -> this@WebViewDriver.onSendSelectedText?.invoke(text) }
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            // NO addJavascriptInterface — the model never gets a JS bridge
-            // into the app (brief §5 layer 1/3).
-            webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView, url: String) {
+        val wv = TovWebView(context.applicationContext)
+        // Profile must be set before the WebView is used.
+        if (profileName != null && IncognitoProfiles.supported()) {
+            runCatching { WebViewCompat.setProfile(wv, profileName) }
+        }
+        wv.onSendSelectedText = { text -> onSendSelectedText?.invoke(text) }
+        with(wv.settings) {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            cacheMode = WebSettings.LOAD_DEFAULT
+            mediaPlaybackRequiresUserGesture = true
+        }
+        defaultUserAgent = wv.settings.userAgentString
+        applyDisplaySettings(wv)
+        runCatching {
+            CookieManager.getInstance().setAcceptThirdPartyCookies(wv, thirdPartyCookies)
+        }
+        wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
+            emit(DriverEvent.Download(url ?: "", userAgent ?: "", contentDisposition ?: "", mimeType ?: "", contentLength))
+        }
+        wv.setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
+            if (isDoneCounting) emit(DriverEvent.FindResult(activeMatchOrdinal, numberOfMatches))
+        }
+        wv.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                emit(DriverEvent.Started(url))
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                emit(DriverEvent.Finished(url, view.title ?: ""))
+                pendingLoad.getAndSet(null)?.complete(LoadResult(url, view.title ?: "", true, null))
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                emit(DriverEvent.HistoryChanged(url))
+            }
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) {
+                    val msg = plainLoadError(error.errorCode, error.description?.toString())
+                    emit(DriverEvent.PageError(request.url.toString(), msg))
                     pendingLoad.getAndSet(null)?.complete(
-                        LoadResult(url, view.title ?: "", true, null),
+                        LoadResult(request.url.toString(), view.title ?: "", false, msg),
                     )
                 }
+            }
 
-                override fun onReceivedError(
-                    view: WebView,
-                    request: WebResourceRequest,
-                    error: WebResourceError,
-                ) {
-                    if (request.isForMainFrame) {
-                        pendingLoad.getAndSet(null)?.complete(
-                            LoadResult(
-                                view.url ?: "",
-                                view.title ?: "",
-                                false,
-                                "Could not load the page: ${error.description}",
-                            ),
-                        )
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                errorResponse: WebResourceResponse,
+            ) {
+                if (request.isForMainFrame) {
+                    emit(DriverEvent.HttpError(request.url.toString(), errorResponse.statusCode))
+                }
+            }
+
+            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                // Never silently proceed past a certificate problem.
+                handler.cancel()
+                val url = error.url ?: view.url ?: ""
+                val msg = "The site's security certificate could not be verified, so the page was not loaded."
+                emit(DriverEvent.SslErrorEvent(url, msg))
+                pendingLoad.getAndSet(null)?.complete(LoadResult(url, view.title ?: "", false, msg))
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                emit(DriverEvent.RenderGone)
+                pendingLoad.getAndSet(null)?.complete(
+                    LoadResult(view.url ?: "", "", false, "The page stopped unexpectedly. Reload to try again."),
+                )
+                if (webView === view) webView = null
+                runCatching { view.destroy() }
+                return true
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val url = request.url.toString()
+                return when (request.url.scheme?.lowercase()) {
+                    "http", "https", "about", "data", "blob" -> false
+                    "file", "content", "javascript" -> true // blocked, never escapes the app
+                    else -> {
+                        emit(DriverEvent.ExternalLink(url))
+                        true
                     }
                 }
+            }
+        }
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                emit(DriverEvent.Progress(newProgress))
+            }
 
-                override fun shouldOverrideUrlLoading(
-                    view: WebView,
-                    request: WebResourceRequest,
-                ): Boolean {
-                    // Keep http(s) inside the WebView; block other schemes
-                    // (tel:, intent:, file:, ...) from escaping the app.
-                    return request.url.scheme?.lowercase() !in setOf("http", "https")
+            override fun onReceivedTitle(view: WebView, title: String) {
+                emit(DriverEvent.TitleChanged(title))
+            }
+
+            override fun onReceivedIcon(view: WebView, icon: Bitmap) {
+                favicon = icon
+            }
+
+            override fun onCreateWindow(
+                view: WebView,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message,
+            ): Boolean {
+                if (blockPopups && !isUserGesture) {
+                    emit(DriverEvent.PopupBlocked(""))
+                    return false
                 }
+                // Capture the popup's first URL with a throwaway WebView,
+                // then let the session open it as a real tab. The popup
+                // never becomes a hidden second browser.
+                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                val popup = WebView(context.applicationContext)
+                popup.settings.javaScriptEnabled = true
+                popup.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
+                        emit(DriverEvent.Popup(request.url.toString(), isUserGesture))
+                        runCatching { popup.stopLoading(); popup.destroy() }
+                        return true
+                    }
+
+                    override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
+                        if (url.isNotBlank() && url != "about:blank") {
+                            emit(DriverEvent.Popup(url, isUserGesture))
+                            runCatching { popup.stopLoading(); popup.destroy() }
+                        }
+                    }
+                }
+                transport.webView = popup
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                val ask = onPermissionAsk
+                if (ask == null) {
+                    request.deny()
+                    return
+                }
+                ask(
+                    PermissionAsk(
+                        origin = request.origin?.toString() ?: "",
+                        resources = request.resources.toList(),
+                        grant = { granted -> runCatching { request.grant(granted.toTypedArray()) } },
+                        deny = { runCatching { request.deny() } },
+                    ),
+                )
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String,
+                callback: GeolocationPermissions.Callback,
+            ) {
+                val ask = onGeolocationAsk
+                if (ask == null) {
+                    callback.invoke(origin, false, false)
+                    return
+                }
+                ask(GeolocationAsk(origin) { allow -> callback.invoke(origin, allow, false) })
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView,
+                filePathCallback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams,
+            ): Boolean {
+                val ask = onFileChooserAsk ?: return false
+                ask(
+                    FileChooserAsk(
+                        acceptTypes = fileChooserParams.acceptTypes.toList(),
+                        allowMultiple = fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE,
+                        result = { uris -> runCatching { filePathCallback.onReceiveValue(uris) } },
+                    ),
+                )
+                return true
+            }
+
+            override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
+                val ask = onJsDialogAsk ?: return false
+                ask(JsDialogAsk("alert", message, null, { result.confirm() }, { result.cancel() }))
+                return true
+            }
+
+            override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean {
+                val ask = onJsDialogAsk ?: return false
+                ask(JsDialogAsk("confirm", message, null, { result.confirm() }, { result.cancel() }))
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView,
+                url: String,
+                message: String,
+                defaultValue: String?,
+                result: JsPromptResult,
+            ): Boolean {
+                val ask = onJsDialogAsk ?: return false
+                ask(
+                    JsDialogAsk(
+                        "prompt", message, defaultValue,
+                        { value -> result.confirm(value ?: "") },
+                        { result.cancel() },
+                    ),
+                )
+                return true
+            }
+
+            override fun onJsBeforeUnload(view: WebView, url: String, message: String, result: JsResult): Boolean {
+                val ask = onJsDialogAsk ?: return false
+                ask(JsDialogAsk("beforeunload", message, null, { result.confirm() }, { result.cancel() }))
+                return true
+            }
+
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                emit(DriverEvent.Fullscreen(view) { runCatching { callback.onCustomViewHidden() } })
+            }
+
+            override fun onHideCustomView() {
+                emit(DriverEvent.ExitFullscreen)
             }
         }
         webView = wv
         return wv
     }
 
-    /** Waits for the load [deferred] to finish, or times out after [LOAD_TIMEOUT_MS]. */
-    private suspend fun awaitLoad(deferred: CompletableDeferred<LoadResult>, url: String): LoadResult {
-        return withTimeoutOrNull(LOAD_TIMEOUT_MS) { deferred.await() }
+    private fun plainLoadError(code: Int, description: String?): String = when (code) {
+        WebViewClient.ERROR_HOST_LOOKUP -> "The site could not be found. Check the address or your connection."
+        WebViewClient.ERROR_CONNECT -> "Could not connect to the site. Check your connection and try again."
+        WebViewClient.ERROR_TIMEOUT -> "The site took too long to answer. Try again."
+        WebViewClient.ERROR_IO -> "The connection was interrupted while loading. Try again."
+        WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> "A secure connection to the site could not be made."
+        else -> "Could not load the page${description?.let { ": $it" } ?: "."}"
+    }
+
+    /** Apply desktop-site / text-zoom to the live WebView (Main thread). */
+    fun applyDisplaySettings() {
+        webView?.let { applyDisplaySettings(it) }
+    }
+
+    private fun applyDisplaySettings(wv: WebView) {
+        wv.settings.textZoom = textZoom.coerceIn(50, 300)
+        wv.settings.userAgentString = if (desktopSite) DESKTOP_UA else defaultUserAgent
+        wv.settings.loadWithOverviewMode = true
+        wv.settings.useWideViewPort = true
+    }
+
+    private suspend fun awaitLoad(deferred: CompletableDeferred<LoadResult>, url: String): LoadResult =
+        withTimeoutOrNull(LOAD_TIMEOUT_MS) { deferred.await() }
             ?: run {
-                // A late onPageFinished must not complete this stale wait.
                 pendingLoad.compareAndSet(deferred, null)
                 LoadResult(url, "", false, "Timed out after 30 seconds while loading $url.")
             }
-    }
 
     override suspend fun loadUrl(url: String): LoadResult {
         val deferred = CompletableDeferred<LoadResult>()
@@ -286,11 +527,37 @@ class WebViewDriver(private val context: Context) : BrowserDriver {
         runCatching { loadUrl("about:blank") }
     }
 
-    override suspend fun currentUrl(): String =
-        withContext(Dispatchers.Main) { webView?.url ?: "" }
+    override suspend fun reloadPage(): Boolean {
+        val deferred = CompletableDeferred<LoadResult>()
+        val url = currentUrl()
+        withContext(Dispatchers.Main) {
+            pendingLoad.set(deferred)
+            getOrCreate().reload()
+        }
+        return awaitLoad(deferred, url).ok
+    }
 
-    override suspend fun currentTitle(): String =
-        withContext(Dispatchers.Main) { webView?.title ?: "" }
+    override suspend fun stopLoading() {
+        withContext(Dispatchers.Main) { webView?.stopLoading() }
+        pendingLoad.getAndSet(null)?.complete(
+            LoadResult(currentUrl(), currentTitle(), false, "Loading stopped."),
+        )
+    }
+
+    override suspend fun findInPage(query: String) {
+        withContext(Dispatchers.Main) { getOrCreate().findAllAsync(query) }
+    }
+
+    override suspend fun findNext(forward: Boolean) {
+        withContext(Dispatchers.Main) { webView?.findNext(forward) }
+    }
+
+    override suspend fun clearFind() {
+        withContext(Dispatchers.Main) { webView?.clearMatches() }
+    }
+
+    override suspend fun currentUrl(): String = withContext(Dispatchers.Main) { webView?.url ?: "" }
+    override suspend fun currentTitle(): String = withContext(Dispatchers.Main) { webView?.title ?: "" }
 
     override suspend fun evaluateJs(script: String): String = withContext(Dispatchers.Main) {
         val wv = getOrCreate()
@@ -298,8 +565,6 @@ class WebViewDriver(private val context: Context) : BrowserDriver {
             wv.evaluateJavascript(script) { result ->
                 if (cont.isActive) cont.resume(result ?: "null")
             }
-            // A cancelled JS evaluation cannot be recalled from the page;
-            // the callback is ignored once the continuation is gone.
         }
     }
 
@@ -307,9 +572,7 @@ class WebViewDriver(private val context: Context) : BrowserDriver {
         WebDomDistiller.parse(evaluateJs(WebDomDistiller.DISTILLER_JS))
 
     override suspend fun getPageText(): String =
-        unquoteJsResult(
-            evaluateJs("(function(){return document.body ? (document.body.innerText || '') : '';})()"),
-        )
+        unquoteJsResult(evaluateJs("(function(){return document.body ? (document.body.innerText || '') : '';})()"))
 
     override suspend fun getElementText(selector: String): String =
         unquoteJsResult(
@@ -325,15 +588,10 @@ class WebViewDriver(private val context: Context) : BrowserDriver {
                 "if(!el) return 'not-found';" +
                 "el.scrollIntoView({block:'center'}); el.click(); return 'ok';})()",
         )
-        if (unquoteJsResult(result) != "ok") {
-            throw IllegalStateException("Element not found on the page.")
-        }
+        if (unquoteJsResult(result) != "ok") throw IllegalStateException("Element not found on the page.")
     }
 
     override suspend fun fillField(selector: String, value: String) {
-        // Native value setter (not `el.value = ...`) so React/framework
-        // pages notice the change; input/change events follow. The value
-        // travels only in this JS string — it is never logged anywhere.
         val result = evaluateJs(
             "(function(){var el=document.querySelector(${jsString(selector)});" +
                 "if(!el) return 'not-found';" +
@@ -345,9 +603,7 @@ class WebViewDriver(private val context: Context) : BrowserDriver {
                 "el.dispatchEvent(new Event('change',{bubbles:true}));" +
                 "return 'ok';} catch(e) { return 'error'; }})()",
         )
-        if (unquoteJsResult(result) != "ok") {
-            throw IllegalStateException("Could not fill the field on the page.")
-        }
+        if (unquoteJsResult(result) != "ok") throw IllegalStateException("Could not fill the field on the page.")
     }
 
     override suspend fun selectOptions(selector: String, values: List<String>) {
@@ -363,9 +619,7 @@ class WebViewDriver(private val context: Context) : BrowserDriver {
                 "el.dispatchEvent(new Event('change',{bubbles:true}));" +
                 "return 'ok';})()",
         )
-        if (unquoteJsResult(result) != "ok") {
-            throw IllegalStateException("Element not found on the page.")
-        }
+        if (unquoteJsResult(result) != "ok") throw IllegalStateException("Element not found on the page.")
     }
 
     override suspend fun scroll(direction: String, amount: Int) {
@@ -379,13 +633,6 @@ class WebViewDriver(private val context: Context) : BrowserDriver {
         evaluateJs("window.scrollBy($dx, $dy); 'ok'")
     }
 
-    /**
-     * Single well-known keys go through as REAL [KeyEvent]s (so Enter
-     * submits a form and Tab moves focus like a user pressing the key);
-     * anything else is dispatched as synthetic KeyboardEvents on the
-     * focused element — the page may ignore those, which the session
-     * reports as "no change" rather than a crash.
-     */
     override suspend fun pressKeys(keys: String) {
         val code = REAL_KEYS[keys.trim().lowercase()]
         if (code != null) {
@@ -428,18 +675,12 @@ class WebViewDriver(private val context: Context) : BrowserDriver {
         return true
     }
 
-    override suspend fun canGoBack(): Boolean =
-        withContext(Dispatchers.Main) { getOrCreate().canGoBack() }
-
-    override suspend fun canGoForward(): Boolean =
-        withContext(Dispatchers.Main) { getOrCreate().canGoForward() }
+    override suspend fun canGoBack(): Boolean = withContext(Dispatchers.Main) { getOrCreate().canGoBack() }
+    override suspend fun canGoForward(): Boolean = withContext(Dispatchers.Main) { getOrCreate().canGoForward() }
 
     override suspend fun screenshot(): ByteArray? = withContext(Dispatchers.Main) {
         val wv = getOrCreate()
         runCatching {
-            // A detached WebView (not on screen yet) reports 0 size; fall
-            // back to the screen width and the page's content height so
-            // the capture is still a real picture of the page.
             val width = if (wv.width > 0) wv.width else context.resources.displayMetrics.widthPixels
             val height = if (wv.height > 0) wv.height else (wv.contentHeight * wv.scale).toInt().coerceAtLeast(1)
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -455,14 +696,13 @@ class WebViewDriver(private val context: Context) : BrowserDriver {
         withContext(Dispatchers.Main) {
             val wv = webView ?: return@withContext
             webView = null
-            // Caller guarantees this WebView is not attached to the UI
-            // (see [BrowserDriver.destroy]); stop first so no load
-            // finishes into a destroyed view.
             runCatching { wv.stopLoading(); wv.destroy() }
         }
     }
 
     private companion object {
+        const val DESKTOP_UA =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
         val REAL_KEYS = mapOf(
             "enter" to KeyEvent.KEYCODE_ENTER,
             "tab" to KeyEvent.KEYCODE_TAB,

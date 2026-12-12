@@ -1,0 +1,179 @@
+package com.example.byokchat.browser
+
+import java.net.URI
+import java.net.URLEncoder
+
+/** Three mutually exclusive tab modes (Duy, 12/12/2026). AI has no incognito. */
+enum class TabMode { USER, INCOGNITO, AI_COLLAB }
+
+enum class SearchEngine(val label: String) {
+    GOOGLE("Google"),
+    DUCKDUCKGO("DuckDuckGo");
+
+    fun searchUrl(query: String): String {
+        val q = URLEncoder.encode(query, "UTF-8")
+        return when (this) {
+            GOOGLE -> "https://www.google.com/search?q=$q"
+            DUCKDUCKGO -> "https://duckduckgo.com/?q=$q"
+        }
+    }
+}
+
+data class BrowserSettings(
+    val searchEngine: SearchEngine = SearchEngine.GOOGLE,
+    val restoreTabs: Boolean = true,
+    val homePage: String = "",
+    val textZoom: Int = 100,
+    val desktopDefault: Boolean = false,
+    val thirdPartyCookies: Boolean = false,
+    val blockPopups: Boolean = true,
+)
+
+data class PersistedTab(
+    val id: String,
+    val url: String,
+    val title: String,
+    val mode: TabMode,
+    val order: Int,
+    val lastUsedAt: Long,
+    val desktopSite: Boolean = false,
+    val isActive: Boolean = false,
+)
+
+data class HistoryEntry(val url: String, val title: String, val visitedAt: Long)
+data class BookmarkEntry(val url: String, val title: String, val createdAt: Long)
+
+enum class DownloadStatus { RUNNING, DONE, FAILED }
+
+data class DownloadEntry(
+    val id: String,
+    val url: String,
+    val fileName: String,
+    val status: DownloadStatus,
+    val path: String,
+    val createdAt: Long,
+    val totalBytes: Long = -1,
+    val downloadedBytes: Long = 0,
+)
+
+enum class SitePermissionKind { CAMERA, MICROPHONE, LOCATION, NOTIFICATIONS }
+
+data class SitePermissionEntry(
+    val host: String,
+    val kind: SitePermissionKind,
+    val allowed: Boolean,
+    /** "normal" or "incognito" — permissions never cross profiles. */
+    val profile: String,
+)
+
+/**
+ * Address-bar input resolution: a likely address becomes a URL, anything
+ * else becomes a search with the user's chosen engine. Never glues
+ * https:// onto a sentence.
+ */
+object AddressInput {
+    fun resolve(raw: String, engine: SearchEngine): String? {
+        val input = raw.trim()
+        if (input.isEmpty()) return null
+        val lower = input.lowercase()
+        if (lower.startsWith("http://") || lower.startsWith("https://")) {
+            return if (hostOf(input).isNotBlank()) input else engine.searchUrl(input)
+        }
+        if (lower.startsWith("about:")) return input
+        if (isLikelyAddress(input)) {
+            val scheme = if (isLocalHost(input)) "http" else "https"
+            return "$scheme://$input"
+        }
+        return engine.searchUrl(input)
+    }
+
+    fun isLikelyAddress(input: String): Boolean {
+        if (input.any { it.isWhitespace() }) return false
+        val hostPart = input.substringBefore('/').substringBefore('?').substringBefore('#')
+        if (hostPart.isBlank()) return false
+        if (isLocalHost(input)) return true
+        // host[:port] with a dotted name and a plausible TLD
+        val host = hostPart.substringBefore(':')
+        if (!host.contains('.')) return false
+        if (host.startsWith(".") || host.endsWith(".") || host.contains("..")) return false
+        val tld = host.substringAfterLast('.')
+        if (tld.length < 2 || !tld.all { it.isLetter() }) return false
+        return host.all { it.isLetterOrDigit() || it == '.' || it == '-' }
+    }
+
+    fun isLocalHost(input: String): Boolean {
+        val host = input.substringBefore('/').substringBefore(':').lowercase()
+        if (host == "localhost") return true
+        val parts = host.split('.')
+        return parts.size == 4 && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
+    }
+
+    fun hostOf(url: String): String = try {
+        URI(url).host?.lowercase()?.trimEnd('.') ?: ""
+    } catch (e: Exception) {
+        ""
+    }
+}
+
+/**
+ * Allowlist host families: approving a site covers the www + bare pair.
+ * Subdomains are only covered when the user explicitly opted that site in.
+ */
+object HostFamily {
+    fun bare(host: String): String = host.lowercase().trimEnd('.').removePrefix("www.")
+
+    fun variants(host: String): Set<String> {
+        val b = bare(host)
+        return if (b.isBlank()) emptySet() else setOf(b, "www.$b")
+    }
+
+    fun matches(host: String, approved: Set<String>, subdomainOptIns: Set<String>): Boolean {
+        val h = host.lowercase().trimEnd('.')
+        if (h.isBlank()) return false
+        if (h in approved) return true
+        if (variants(h).any { it in approved }) return true
+        return subdomainOptIns.any { root ->
+            val r = bare(root)
+            h == r || h.endsWith(".$r")
+        }
+    }
+}
+
+/**
+ * Deterministic sensitive-action detection (dumb code, Duy 12/12/2026):
+ * clear labels / payment context stop for user approval even in Tool
+ * Auto. Uncertain cases are NOT decided here — they fall to the agent's
+ * instruction and, later, the advanced controlling agent.
+ */
+object SensitiveAction {
+    private val KEYWORDS = listOf(
+        // English
+        "pay", "payment", "checkout", "place order", "buy now", "purchase",
+        "delete", "remove account", "send", "publish", "post", "transfer",
+        "confirm order", "subscribe", "book now", "reserve",
+        // Vietnamese
+        "thanh toán", "đặt hàng", "mua ngay", "xóa", "xoá", "gửi",
+        "đăng bài", "chuyển tiền", "xác nhận đơn", "đăng ký trả phí", "đặt vé",
+    )
+
+    fun isSensitive(label: String, contextText: String = "", url: String = ""): Boolean {
+        val l = label.lowercase().trim()
+        if (l.isNotBlank() && KEYWORDS.any { kw -> containsWord(l, kw) }) return true
+        val u = url.lowercase()
+        if (listOf("/checkout", "/payment", "/pay/", "/order/confirm").any { it in u }) {
+            // On a payment page, a submit-like button is sensitive even
+            // when its label says only "Continue".
+            if (l in setOf("continue", "tiếp tục", "confirm", "xác nhận", "next", "submit", "")) return true
+        }
+        val c = contextText.lowercase()
+        if (("card number" in c || "số thẻ" in c || "cvv" in c) &&
+            l in setOf("continue", "tiếp tục", "confirm", "xác nhận", "submit", "pay", "thanh toán")
+        ) return true
+        return false
+    }
+
+    private fun containsWord(text: String, keyword: String): Boolean {
+        if (keyword.contains(' ')) return keyword in text
+        return text.split(Regex("[^\\p{L}\\p{N}]+")).any { it == keyword }
+    }
+}

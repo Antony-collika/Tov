@@ -118,6 +118,7 @@ dependencies {
     // js.run (09/12/2026): A2 JavaScriptEngine — chạy code JS của AI trong
     // tiến trình sandbox riêng, không dùng WebView.
     implementation(libs.androidx.javascriptengine)
+    implementation(libs.androidx.webkit)
 
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
