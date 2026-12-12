@@ -116,7 +116,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.changedToUp
-import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -1321,7 +1320,7 @@ fun BrowserScreen(
                                                     downTime, change.uptimeMillis, change.position,
                                                 )
                                             }
-                                            if (change.changedToUpOrCanceled()) {
+                                            if (change.previousPressed && !change.pressed) {
                                                 if (forwarding) {
                                                     dispatchTouch(
                                                         wv,
