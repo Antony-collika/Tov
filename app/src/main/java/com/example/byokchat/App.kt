@@ -175,6 +175,22 @@ class AppContainer(val context: Context) {
         // Wake Main (GĐ4 batch): finished subs report to the engine, which
         // wakes Main with their outcomes when the chat is free.
         subRunner.onWake = { conv, outcomes -> engine.requestWake(conv, outcomes) }
+        // Unified run lifecycle (Duy, 12/12/2026): every run end
+        // closes that run's browser task; browser Stop stops the
+        // driving run. No path leaves the browser AgentDriving.
+        subRunner.onRunEnded = { runKey, kind -> browserSession.endAgentRun(runKey, kind) }
+        engine.onTurnEnded = { turnId, kind ->
+            browserSession.endAgentRun("main:$turnId", kind)
+        }
+        browserSession.onUserStopBrowser = { runKey ->
+            when {
+                runKey == null -> Unit
+                runKey.startsWith("sub:") ->
+                    subRunner.stopAgentById(runKey.removePrefix("sub:").substringBefore(':'))
+                runKey.startsWith("main:") ->
+                    engine.stopTurn(runKey.removePrefix("main:"))
+            }
+        }
         // Manual wake (peer mode, 19/11/2026): a sub wakes Main with a
         // message through the wake tool.
         registry.onMainWakeText = { conv, text -> engine.requestWakeText(conv, text) }

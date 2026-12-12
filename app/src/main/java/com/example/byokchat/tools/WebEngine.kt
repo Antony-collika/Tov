@@ -129,7 +129,9 @@ data class DistilledPage(
  */
 object MediaStatusLine {
     fun line(page: DistilledPage): String? {
-        if (!page.mediaPresent && !page.mediaUnavailableText) return null
+        // No media element/player on the page (a news article, say):
+        // no media line at all — never "media: none" noise.
+        if (!page.mediaPresent) return null
         if (page.mediaUnavailableText && page.mediaPaused) {
             return "media: unavailable, the page reports this video cannot be played"
         }

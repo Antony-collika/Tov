@@ -10,6 +10,7 @@ import com.example.byokchat.ai.Role
 import com.example.byokchat.data.AppDatabase
 import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.encodeImages
+import com.example.byokchat.browser.AgentRunEnd
 import com.example.byokchat.util.ModelTimeBudget
 import com.example.byokchat.data.SubRunEntity
 import com.example.byokchat.data.ProviderConfig
@@ -213,6 +214,14 @@ class SubAgentRunner(
     var onWake: ((String, List<SubRunResult>) -> Unit)? = null
 
     /**
+     * THE run-end event (Duy, 12/12/2026): fired once per run, every
+     * ending path — normal, user stop, cap, timeout, error — with
+     * the runKey web tools carry. The browser session closes the
+     * run's browsing task on it. Set by the app container.
+     */
+    var onRunEnded: ((String, AgentRunEnd) -> Unit)? = null
+
+    /**
      * A sub woke Main by hand with its result (peer mode, 19/11/2026):
      * remember it, so the automatic wake later does not repeat that
      * run's result. Called by the wake tool; the run itself still
@@ -304,6 +313,12 @@ class SubAgentRunner(
     /** Stop one sub from the Members screen. Main's turn keeps going: the
      *  run ends as INTERRUPTED and its report is stored for Main to read
      *  back. No-op when this agent is not running here. */
+    /** Stop this agent's run wherever it is (browser Stop, 12/12/2026). */
+    fun stopAgentById(agentId: String) {
+        runResults.keys.filter { it.agentId == agentId }
+            .forEach { stopSub(it.conversationId, it.agentId) }
+    }
+
     fun stopSub(conversationId: String, agentId: String) {
         val key = SubRunKey(conversationId, agentId)
         if (!runResults.containsKey(key)) return
@@ -721,6 +736,21 @@ class SubAgentRunner(
             // complete() on an already-cancelled Job is a no-op, so the
             // stopSub / stopAgent paths are unaffected.
             subJob.complete()
+            // One run-end event for the browser task, every path.
+            runCatching {
+                onRunEnded?.invoke(
+                    runKey,
+                    when (status) {
+                        SubRunStatus.DONE -> AgentRunEnd.NORMAL
+                        SubRunStatus.ROUND_CAP, SubRunStatus.BUDGET_EXCEEDED -> AgentRunEnd.CAP
+                        SubRunStatus.TIMEOUT -> AgentRunEnd.TIMEOUT
+                        SubRunStatus.FAILED -> AgentRunEnd.ERROR
+                        SubRunStatus.INTERRUPTED ->
+                            if (stopSource == SubStopSource.MAIN) AgentRunEnd.NORMAL
+                            else AgentRunEnd.USER_STOP
+                    },
+                )
+            }
             _activeSubs.update { it - key }
             runSubJobs.remove(key)
             // A run that never greeted must not block the greetings behind

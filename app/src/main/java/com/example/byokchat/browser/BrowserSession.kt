@@ -452,6 +452,14 @@ class BrowserSession(
      */
     private var lastAgentRunKey: String? = null
     private var stoppedForRunKey: String? = null
+
+    /**
+     * Browser Stop pressed (12/12/2026): the app stops the agent run
+     * that was driving (runKey "sub:<agentId>:<uuid>" or
+     * "main:<turnId>"), so the agent does not burn rounds eating
+     * blocked errors. Set by the app container; null in tests.
+     */
+    var onUserStopBrowser: ((String?) -> Unit)? = null
     private var pausedStepIndex = 0
     private var pausedUrl = ""
     private var pausedTitle = ""
@@ -912,7 +920,7 @@ class BrowserSession(
                 tabVisible = null,
                 inViewCount = tab.lastEntries.count { it.element.inView },
                 belowTotal = tab.lastEntries.count { it.element.compact },
-            ) + if (_ownership.value == BrowserOwnership.Stopped) {
+            ) + if (_ownership.value == BrowserOwnership.Stopped || stopGuardActive()) {
                 " \u00b7 browsing task stopped"
             } else {
                 ""
@@ -924,9 +932,11 @@ class BrowserSession(
                     if (aiTabs == 0) "state: no AI tab open"
                     else "state: no AI tab is active ($aiTabs AI tab(s) open)",
                 )
-                when (_ownership.value) {
-                    BrowserOwnership.Stopped -> append(" · browsing task stopped")
-                    BrowserOwnership.UserDriving -> append(" · user is driving")
+                when {
+                    _ownership.value == BrowserOwnership.Stopped || stopGuardActive() ->
+                        append(" · browsing task stopped")
+                    _ownership.value == BrowserOwnership.UserDriving ->
+                        append(" · user is driving")
                     else -> Unit
                 }
             }
@@ -1475,9 +1485,15 @@ class BrowserSession(
         "The user did not approve browsing $host, so the page was not opened. " +
             "Do not retry this site; ask the user, or continue on an approved site."
 
+    /** The run the user pressed Stop on may not retry; a new run clears this. */
+    private fun stopGuardActive(): Boolean =
+        stoppedForRunKey != null &&
+            (stoppedForRunKey!!.isEmpty() || stoppedForRunKey == lastAgentRunKey)
+
     /** Why an acting tool call must refuse right now, or null when the agent may act. */
     private fun agentBlockedReason(): String? = when {
         _ownership.value == BrowserOwnership.Stopped -> STOPPED_MESSAGE
+        stopGuardActive() -> STOPPED_MESSAGE
         _ownership.value == BrowserOwnership.CheckingChanges ->
             "The user just handed the browser back and the app is checking what changed " +
                 "on the page. Wait a moment, then read the page once."
@@ -1497,11 +1513,11 @@ class BrowserSession(
      */
     suspend fun beginAgentRun(runKey: String?) {
         if (runKey != null) lastAgentRunKey = runKey
-        if (_ownership.value == BrowserOwnership.Stopped &&
-            runKey != null && runKey != stoppedForRunKey
-        ) {
+        if (runKey != null && runKey != stoppedForRunKey) {
+            // A new run is never locked by an earlier run's Stop.
+            val wasStopped = _ownership.value == BrowserOwnership.Stopped
             stoppedForRunKey = null
-            startTask("Browsing task")
+            if (wasStopped) startTask("Browsing task")
         }
     }
 
@@ -2595,17 +2611,80 @@ class BrowserSession(
         auditLog.log(sessionId, "task_start", mapOf("keep_login" to keepLogin.toString()))
     }
 
-    /** Ends a task normally: the agent goes idle (Paused), task state clears, tabs stay as they are. */
-    suspend fun endTask() {
+    /** web_done: optional report that also closes the task. The
+     *  run-end event closes it too — whichever comes first. */
+    suspend fun endTask() = closeBrowserTask(AgentRunEnd.NORMAL)
+
+    /**
+     * THE run-end event (Duy, 12/12/2026): the runner reports every
+     * run end here — normal, user stop, cap, timeout, error — and
+     * the browser task closes: ownership Paused, brief cleared,
+     * pending approvals refused, AI tabs handed to the user. A run
+     * that never drove the browser (different runKey) changes
+     * nothing. Media stops only on USER_STOP (intent), never on
+     * cap/timeout/error.
+     */
+    fun endAgentRun(runKey: String?, kind: AgentRunEnd) {
+        if (runKey != null && lastAgentRunKey != null && runKey != lastAgentRunKey) return
+        if (_taskBrief.value == null && _ownership.value != BrowserOwnership.AgentDriving &&
+            _ownership.value != BrowserOwnership.Stopped
+        ) {
+            // Nothing of this run's to close (web_done already did).
+            if (runKey == lastAgentRunKey) lastAgentRunKey = null
+            return
+        }
+        closeBrowserTask(kind)
+    }
+
+    private fun closeBrowserTask(kind: AgentRunEnd) {
         loginGate?.complete(LoginResolution.Skipped)
         loginGate = null
         _loginNeeded.value = null
+        _pendingScriptApproval.value?.result?.complete(false)
+        _pendingScriptApproval.value = null
+        _pendingSiteApproval.value?.result?.complete(SiteApproval.Denied)
+        _pendingSiteApproval.value = null
+        _pendingSensitiveApproval.value?.result?.complete(false)
+        _pendingSensitiveApproval.value = null
+        timerJob?.cancel()
+        _takeoverExpired.value = false
         _taskBrief.value = null
         stepCounter = 0
         _stepIndex.value = 0
         onceApprovedHosts.clear()
-        _ownership.value = BrowserOwnership.Paused
-        auditLog.log(sessionId, "task_end", emptyMap())
+        // Tabs belong to the user now: keep tab + content, drop the
+        // AI-collab label. The next task opens its own AI tab instead
+        // of silently inheriting this one.
+        val formerAiTabs = tabsMap.values.filter { it.mode == TabMode.AI_COLLAB }
+        formerAiTabs.forEach { tab ->
+            tab.mode = TabMode.USER
+            drivers[tab.id]?.setMediaAutoplayAllowed(false)
+            tab.refMap.reset()
+            tab.lastEntries = emptyList()
+        }
+        if (formerAiTabs.isNotEmpty()) {
+            updateTabsFlow()
+            persistSession()
+        }
+        _ownership.value = if (AgentRunEndPolicy.keepsUserDriving(
+                _ownership.value == BrowserOwnership.UserDriving,
+            )
+        ) {
+            BrowserOwnership.UserDriving
+        } else {
+            BrowserOwnership.Paused
+        }
+        if (AgentRunEndPolicy.stopsMedia(kind)) {
+            // User pressed stop somewhere: media stops too.
+            val tabIds = formerAiTabs.map { it.id }
+            scope.launch {
+                tabIds.forEach { id ->
+                    runCatching { drivers[id]?.evaluateJs(mediaControlJs(MediaControl.PAUSE)) }
+                }
+                runCatching { backgroundMedia?.stopAll() }
+            }
+        }
+        auditLog.log(sessionId, "task_end", mapOf("kind" to kind.name))
     }
 
     /**
@@ -2714,32 +2793,23 @@ class BrowserSession(
     }
 
     /** Terminates the task (brief §7: Stop ≠ Take over): unblocks any waiting approval/login, clears per-task state, keeps the page visible. */
+    /**
+     * Stop in the browser screen: ends this run's browser task
+     * (Paused, brief cleared, approvals refused, media paused),
+     * tells the runner to stop the driving agent run, and blocks
+     * only THIS run from retrying — later tasks start clean.
+     */
     fun stop() {
-        timerJob?.cancel()
-        _pendingScriptApproval.value?.result?.complete(false)
-        _pendingScriptApproval.value = null
-        _pendingSiteApproval.value?.result?.complete(SiteApproval.Denied)
-        _pendingSiteApproval.value = null
-        _pendingSensitiveApproval.value?.result?.complete(false)
-        _pendingSensitiveApproval.value = null
-        loginGate?.complete(LoginResolution.Skipped)
-        loginGate = null
-        _loginNeeded.value = null
-        _takeoverExpired.value = false
-        _taskBrief.value = null
-        stepCounter = 0
-        _stepIndex.value = 0
-        onceApprovedHosts.clear()
+        val runKey = lastAgentRunKey
+        stoppedForRunKey = runKey ?: ""
+        closeBrowserTask(AgentRunEnd.USER_STOP)
+        _noChangeRepeatCount.value = 0
         tabsMap.values.forEach { tab ->
-            tab.refMap.reset()
-            tab.lastEntries = emptyList()
             tab.lastSnapshotText = null
             tab.lastActionKey = null
             tab.noChangeCount = 0
         }
-        _noChangeRepeatCount.value = 0
-        stoppedForRunKey = lastAgentRunKey
-        _ownership.value = BrowserOwnership.Stopped
-        auditLog.log(sessionId, "stop", emptyMap())
+        auditLog.log(sessionId, "task_stopped", emptyMap())
+        onUserStopBrowser?.invoke(runKey)
     }
 }

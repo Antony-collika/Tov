@@ -523,10 +523,9 @@ class WebEngineTest {
             ),
         )
         // Unavailable text with no media element at all still reports.
-        assertEquals(
-            "media: unavailable, the page reports this video cannot be played",
-            MediaStatusLine.line(mediaPage(present = false, unavailableText = true)),
-        )
+        // No player on the page: no media line, even if the text
+        // mentions unavailable video (news pages stay clean).
+        assertEquals(null, MediaStatusLine.line(mediaPage(present = false, unavailableText = true)))
     }
 
     @Test

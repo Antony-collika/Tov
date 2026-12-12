@@ -244,7 +244,7 @@ class BrowserSessionTest {
         session.startTask("browse")
         session.navigate("https://example.com")
         session.stop()
-        assertEquals(BrowserOwnership.Stopped, session.ownership.value)
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
         assertNull(session.taskBrief.value)
 
         val refused = session.navigate("https://example.com")
@@ -707,7 +707,8 @@ class BrowserSessionTest {
         session.startTask("browse")
         session.navigate("https://example.com")
         session.stop()
-        assertEquals(BrowserOwnership.Stopped, session.ownership.value)
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
+        assertNull(session.taskBrief.value)
 
         // Same run retrying after Stop: refused, with cause + escape.
         session.beginAgentRun("run-1")
@@ -718,10 +719,10 @@ class BrowserSessionTest {
         // State line tells the agent-side truth, never borrows a tab.
         assertTrue(refused.stateLine.contains("browsing task stopped"))
 
-        // A new run restarts the session and can browse at once.
+        // A new run is not locked by the earlier Stop and browses at once.
         session.beginAgentRun("run-2")
-        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
         assertTrue(session.navigate("https://example.com").ok)
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
     }
 
     @Test
@@ -762,5 +763,64 @@ class BrowserSessionTest {
         val badClose = session.closeTab("nope")
         assertFalse(badClose.ok)
         assertTrue(badClose.error!!.contains("web_list_tabs"))
+    }
+
+    // ---------- Unified run lifecycle (12/12/2026) ----------
+
+    @Test
+    fun `every run end closes the browser task and hands tabs to the user`() = runBlocking {
+        for (kind in AgentRunEnd.entries) {
+            val session = newSession()
+            approveExample(session)
+            session.beginAgentRun("run-x")
+            session.startTask("browse")
+            session.navigate("https://example.com")
+            assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+            assertTrue(session.tabs.value.any { it.mode == TabMode.AI_COLLAB })
+
+            session.endAgentRun("run-x", kind)
+            assertEquals("kind=$kind", BrowserOwnership.Paused, session.ownership.value)
+            assertNull("kind=$kind", session.taskBrief.value)
+            assertTrue(
+                "kind=$kind tabs handed to user",
+                session.tabs.value.none { it.mode == TabMode.AI_COLLAB },
+            )
+        }
+    }
+
+    @Test
+    fun `run end from another run does not close this task`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.beginAgentRun("run-a")
+        session.startTask("browse")
+        session.navigate("https://example.com")
+        session.endAgentRun("run-b", AgentRunEnd.NORMAL)
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+        assertTrue(session.taskBrief.value != null)
+    }
+
+    @Test
+    fun `media stops only on user stop`() {
+        assertTrue(AgentRunEndPolicy.stopsMedia(AgentRunEnd.USER_STOP))
+        for (kind in listOf(
+            AgentRunEnd.NORMAL, AgentRunEnd.CAP, AgentRunEnd.TIMEOUT, AgentRunEnd.ERROR,
+        )) {
+            assertFalse("kind=$kind", AgentRunEndPolicy.stopsMedia(kind))
+        }
+    }
+
+    @Test
+    fun `browser stop notifies the runner with the driving run`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        var notified: String? = "unset"
+        session.onUserStopBrowser = { notified = it }
+        session.beginAgentRun("sub:web:123")
+        session.startTask("browse")
+        session.navigate("https://example.com")
+        session.stop()
+        assertEquals("sub:web:123", notified)
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
     }
 }

@@ -22,6 +22,7 @@ import com.example.byokchat.data.RequestLayout
 import com.example.byokchat.data.RequestLayoutStore
 import com.example.byokchat.data.SettingsRepository
 import com.example.byokchat.tools.SubAgentTools
+import com.example.byokchat.browser.AgentRunEnd
 import com.example.byokchat.util.ModelTimeBudget
 import com.example.byokchat.tools.WorkspaceFs
 import kotlinx.coroutines.CancellationException
@@ -112,6 +113,15 @@ class ChatEngine(
     /** Serializes the wake queue ([requestWake] and the turn-end wake in [start]'s finally). */
     private val wakeMutex = Mutex()
 
+    /**
+     * THE turn-end event (Duy, 12/12/2026): fired once per Main turn
+     * with its turnId — USER_STOP when the user pressed Stop (fired
+     * at once, not when the job unwinds), NORMAL otherwise. The
+     * browser session closes Main's browsing task on it.
+     */
+    var onTurnEnded: ((String, AgentRunEnd) -> Unit)? = null
+    private val userStoppedTurns = ConcurrentHashMap.newKeySet<String>()
+
     // Text of the answers being streamed right now (messageId -> text so far). Kept in memory so the UI can
     // update just the streaming message without waiting for the database; the DB is only written every
     // DB_FLUSH_MS and when the answer is finished.
@@ -136,6 +146,9 @@ class ChatEngine(
             try {
                 run(conversationId, turnId, repair, wakeText, wakeTurnNo)
             } finally {
+                if (!userStoppedTurns.remove(turnId)) {
+                    runCatching { onTurnEnded?.invoke(turnId, AgentRunEnd.NORMAL) }
+                }
                 tools.endTurn(turnId)
                 turnIds.remove(conversationId, turnId)
                 // Only the job that still owns the conversation clears the
@@ -258,11 +271,21 @@ class ChatEngine(
         val turnId = turnIds.remove(conversationId)
         jobs.remove(conversationId)?.cancel()
         _active.update { it - conversationId }
+        if (turnId != null) {
+            userStoppedTurns += turnId
+            runCatching { onTurnEnded?.invoke(turnId, AgentRunEnd.USER_STOP) }
+        }
         if (turnId != null) scope.launch {
             settleTurn(conversationId, turnId)
             // Như trên: lượt bị dừng cũng xuất file để file khớp Room.
             exportHistory(conversationId)
         }
+    }
+
+    /** Stop the turn with this id wherever it is (browser Stop, 12/12/2026). */
+    fun stopTurn(turnId: String) {
+        val conversationId = turnIds.entries.firstOrNull { it.value == turnId }?.key ?: return
+        stop(conversationId)
     }
 
     /** Wait for any settle launched by a Stop press (or a supersede) to finish. A send right after a stop uses this so the next request is assembled only after the old turn's Interrupted markers are in the database. */

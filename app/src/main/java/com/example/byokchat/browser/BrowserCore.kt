@@ -7,6 +7,26 @@ import java.net.URLEncoder
 enum class TabMode { USER, INCOGNITO, AI_COLLAB }
 
 /**
+ * How an agent run ended (Duy, 12/12/2026): ONE run-end event from
+ * the runner closes the browser task, whatever the path — normal
+ * finish, user stop, round/token cap, timeout, or error. web_done
+ * is an optional report, never the only way a task closes.
+ */
+enum class AgentRunEnd { NORMAL, USER_STOP, CAP, TIMEOUT, ERROR }
+
+/** Pure run-end policy, unit-tested without Android. */
+object AgentRunEndPolicy {
+    /** Media follows intent: only a user stop silences it. Caps,
+     *  timeouts and errors are not a request for silence, so media
+     *  keeps playing exactly as after a normal finish. */
+    fun stopsMedia(kind: AgentRunEnd): Boolean = kind == AgentRunEnd.USER_STOP
+
+    /** Ownership after any run end is Paused (idle), unless the
+     *  user had taken over — their hands stay on the wheel. */
+    fun keepsUserDriving(currentIsUserDriving: Boolean): Boolean = currentIsUserDriving
+}
+
+/**
  * Whether media with sound needs a real finger tap before it may play
  * (C1, Duy 12/12/2026). An AI-collab tab drops the requirement: the
  * agent's click is a command sent into the page, not a real touch, so
