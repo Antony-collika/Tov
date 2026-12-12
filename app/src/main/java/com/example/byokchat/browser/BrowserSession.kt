@@ -1925,18 +1925,14 @@ class BrowserSession(
 
     /** Fresh full snapshot of the current page (read-only: never gated by the login pause). */
     suspend fun readPage(): BrowserSnapshot {
-        if (_ownership.value == BrowserOwnership.Stopped) {
-            return errorSnapshot(agentBlockedReason() ?: STOPPED_MESSAGE)
-        }
+        agentBlockedReason()?.let { return errorSnapshot(it) }
         ensureAgentTask()
         return scanCurrentTab(null)
     }
 
     /** Elements whose label matches the query (read-only). */
     suspend fun find(query: String): BrowserSnapshot {
-        if (_ownership.value == BrowserOwnership.Stopped) {
-            return errorSnapshot(agentBlockedReason() ?: STOPPED_MESSAGE)
-        }
+        agentBlockedReason()?.let { return errorSnapshot(it) }
         ensureAgentTask()
         val scanned = scanEntries() ?: return errorSnapshot("Could not read the page.")
         val matches = scanned.allEntries.filter { it.element.label.contains(query, ignoreCase = true) }
@@ -1973,9 +1969,7 @@ class BrowserSession(
 
     /** Plain text of the whole page, or of one element (read-only, no refs). */
     suspend fun getText(ref: Int?): BrowserSnapshot {
-        if (_ownership.value == BrowserOwnership.Stopped) {
-            return errorSnapshot(agentBlockedReason() ?: STOPPED_MESSAGE)
-        }
+        agentBlockedReason()?.let { return errorSnapshot(it) }
         ensureAgentTask()
         val tab = activeTab() ?: return errorSnapshot("No tab is open.")
         val driver = driverFor(tab)
@@ -2121,7 +2115,7 @@ class BrowserSession(
 
     /** Page screenshot (PNG bytes), or null when it could not be taken. Read-only. */
     suspend fun screenshot(): ByteArray? {
-        if (_ownership.value == BrowserOwnership.Stopped) return null
+        if (agentBlockedReason() != null) return null
         ensureAgentTask()
         val tab = activeTab() ?: return null
         return runCatching { driverFor(tab).screenshot() }.getOrNull()
@@ -2266,9 +2260,7 @@ class BrowserSession(
     }
 
     suspend fun listTabs(): BrowserSnapshot {
-        if (_ownership.value == BrowserOwnership.Stopped) {
-            return errorSnapshot(agentBlockedReason() ?: STOPPED_MESSAGE)
-        }
+        agentBlockedReason()?.let { return errorSnapshot(it) }
         ensureAgentTask()
         return scanCurrentTab(null)
     }

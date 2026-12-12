@@ -262,12 +262,11 @@ class BrowserSessionTest {
         session.endTask()
         assertEquals(BrowserOwnership.Paused, session.ownership.value)
         assertNull(session.taskBrief.value)
-        // The user's own tab is preserved; the agent worked in its own AI-collab tab.
+        // Tabs are kept and handed to the user: the agent's tab
+        // loses its AI-collab label, content stays.
         assertEquals(2, session.tabs.value.size)
-        assertEquals(
-            "https://example.com",
-            session.tabs.value.first { it.mode == TabMode.AI_COLLAB }.url,
-        )
+        assertTrue(session.tabs.value.none { it.mode == TabMode.AI_COLLAB })
+        assertTrue(session.tabs.value.any { it.url == "https://example.com" })
     }
 
     // ---------- Takeover timer ----------

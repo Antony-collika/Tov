@@ -188,7 +188,7 @@ class WebToolsTest {
         assertTrue(built.all { it.group == ToolGroup.WEB })
         assertTrue(built.all { !it.needsWorkspace })
         val byUid = built.associateBy { it.uid }
-        // Modes (brief §2): READ tools AUTO; fill ASK; close_tab ASK.
+        // Modes: READ tools AUTO (fill included, 12/12/2026); close_tab ASK.
         // web.script is Risk.READ/AUTO on purpose: its specialized
         // script approval is the single approval, so the generic tool
         // ASK box must not ask again first.
@@ -200,10 +200,10 @@ class WebToolsTest {
         assertEquals(ToolMode.AUTO, byUid.getValue("web.read_page").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.click").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.done").defaultMode)
-        assertEquals(ToolMode.ASK, byUid.getValue("web.fill").defaultMode)
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.fill").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.script").defaultMode)
         assertEquals(ToolMode.ASK, byUid.getValue("web.close_tab").defaultMode)
-        assertEquals(Risk.WRITE, byUid.getValue("web.fill").risk)
+        assertEquals(Risk.READ, byUid.getValue("web.fill").risk)
         assertEquals(Risk.READ, byUid.getValue("web.script").risk)
         assertEquals(Risk.DELETE, byUid.getValue("web.close_tab").risk)
     }
@@ -289,6 +289,15 @@ class WebToolsTest {
         val gateway = FakeGateway(refs = listOf(refEntry(1)))
         val result = WebTools.executeFill(gateway, 1, "hello")
         assertEquals(listOf(1 to "hello"), gateway.fillCalls)
+        assertTrue(result.startsWith("ok=true"))
+    }
+
+    @Test
+    fun fillSearchFieldDoesNotAsk() = runBlocking {
+        val gateway = FakeGateway(refs = listOf(refEntry(1, label = "Search")))
+        val result = WebTools.executeFill(gateway, 1, "lofi")
+        assertTrue(gateway.sensitiveCalls.isEmpty())
+        assertEquals(listOf(1 to "lofi"), gateway.fillCalls)
         assertTrue(result.startsWith("ok=true"))
     }
 

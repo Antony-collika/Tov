@@ -228,6 +228,45 @@ object HostFamily {
  * Auto. Uncertain cases are NOT decided here — they fall to the agent's
  * instruction and, later, the advanced controlling agent.
  */
+/**
+ * Fill classification (Duy, 12/12/2026): typing into a field is not
+ * submitting it. Ordinary fields (search included) fill with no
+ * approval box on an approved site; locked password/OTP/payment
+ * fields stay hard-blocked; personal-data fields fill freely too —
+ * the checkpoint is the submit/send action, not the typing. Only a
+ * field whose type cannot be recognised asks first.
+ */
+enum class FillFieldKind { ORDINARY, PERSONAL, LOCKED, UNKNOWN }
+
+object FillFieldClassifier {
+    private val ORDINARY_TYPES = setOf(
+        "text", "search", "url", "number", "date", "time", "datetime-local",
+        "month", "week", "color", "range", "textarea", "select", "checkbox",
+        "radio", "hidden",
+    )
+    private val PERSONAL_TYPES = setOf("email", "tel")
+    private val PERSONAL_LABELS = listOf(
+        "email", "e-mail", "phone", "mobile", "address", "full name",
+        "your name", "first name", "last name", "date of birth",
+        "số điện thoại", "địa chỉ", "họ tên", "họ và tên", "ngày sinh",
+    )
+
+    fun classify(
+        type: String,
+        label: String,
+        isLocked: Boolean,
+        sensitiveKind: String?,
+    ): FillFieldKind {
+        val t = type.lowercase().trim()
+        if (isLocked || sensitiveKind != null || t == "password") return FillFieldKind.LOCKED
+        if (t in PERSONAL_TYPES) return FillFieldKind.PERSONAL
+        val l = label.lowercase()
+        if (PERSONAL_LABELS.any { it in l }) return FillFieldKind.PERSONAL
+        if (t in ORDINARY_TYPES) return FillFieldKind.ORDINARY
+        return FillFieldKind.UNKNOWN
+    }
+}
+
 object SensitiveAction {
     private val KEYWORDS = listOf(
         // English

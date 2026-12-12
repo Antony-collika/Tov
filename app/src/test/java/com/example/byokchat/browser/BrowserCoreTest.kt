@@ -95,4 +95,29 @@ class BrowserCoreTest {
         assertFalse(SensitiveAction.isSensitive("Read more"))
         assertFalse(SensitiveAction.isSensitive("Search"))
     }
+
+    @Test
+    fun fillFieldClassification() {
+        // Ordinary: search and plain text fill without asking.
+        assertEquals(FillFieldKind.ORDINARY,
+            FillFieldClassifier.classify("search", "Search", false, null))
+        assertEquals(FillFieldKind.ORDINARY,
+            FillFieldClassifier.classify("text", "Keyword", false, null))
+        // Personal data fills freely; submit carries the checkpoint.
+        assertEquals(FillFieldKind.PERSONAL,
+            FillFieldClassifier.classify("email", "Email", false, null))
+        assertEquals(FillFieldKind.PERSONAL,
+            FillFieldClassifier.classify("text", "Số điện thoại", false, null))
+        // Locked stays hard-blocked.
+        assertEquals(FillFieldKind.LOCKED,
+            FillFieldClassifier.classify("password", "Password", true, "password"))
+        assertEquals(FillFieldKind.LOCKED,
+            FillFieldClassifier.classify("text", "Code", true, "otp"))
+        // Unrecognised type asks instead of guessing.
+        assertEquals(FillFieldKind.UNKNOWN,
+            FillFieldClassifier.classify("weird-widget", "Thing", false, null))
+        // Submit/send stays sensitive; typing is not submitting.
+        assertTrue(SensitiveAction.isSensitive("Send"))
+        assertFalse(SensitiveAction.isSensitive("Search"))
+    }
 }

@@ -7,6 +7,8 @@ import com.example.byokchat.ai.MetadataParams
 import com.example.byokchat.ai.ProviderFactory
 import com.example.byokchat.ai.RequestLog
 import com.example.byokchat.ai.Role
+import com.example.byokchat.browser.FillFieldClassifier
+import com.example.byokchat.browser.FillFieldKind
 import com.example.byokchat.browser.SensitiveAction
 import com.example.byokchat.browser.TapTarget
 import com.example.byokchat.browser.isValidRelativePoint
@@ -446,7 +448,11 @@ object WebTools {
                 },
             ) { _, a -> executeClick(session, a.int("ref"), a.int("x"), a.int("y")) },
             webTool(
-                "web.fill", Risk.WRITE,
+                // READ/AUTO on purpose (12/12/2026): typing into an
+                // ordinary field (search included) is not submitting.
+                // Locked fields hard-block in executeFill; the submit
+                // action carries the sensitive checkpoint.
+                "web.fill", Risk.READ,
                 "Type text into a field by its reference number. Never use it on a password, one-time-code or payment field — those are locked. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
                 schema {
                     int("ref", "Reference number of the field to fill", required = true)
@@ -708,9 +714,22 @@ object WebTools {
     ): String {
         val entry = session.currentRefs().firstOrNull { it.ref == ref }
             ?: return staleRefMessage(ref)
-        if (entry.element.isLocked) {
-            return "That field is locked (${lockedLabel(entry.element.sensitiveKind ?: "password")}). " +
+        when (FillFieldClassifier.classify(
+            entry.element.type, entry.element.label,
+            entry.element.isLocked, entry.element.sensitiveKind,
+        )) {
+            FillFieldKind.LOCKED -> return "That field is locked " +
+                "(${lockedLabel(entry.element.sensitiveKind ?: "password")}). " +
                 "Password, one-time-code and payment fields cannot be filled."
+            FillFieldKind.UNKNOWN -> {
+                // Unrecognised field type: ask, never guess.
+                val actionLabel = "Fill field \"${entry.element.label}\" " +
+                    "(type ${entry.element.type})"
+                if (!session.requestSensitiveApproval(actionLabel)) {
+                    return sensitiveRefusalMessage(actionLabel)
+                }
+            }
+            FillFieldKind.ORDINARY, FillFieldKind.PERSONAL -> Unit
         }
         return renderSnapshot(session.fill(ref, text))
     }
