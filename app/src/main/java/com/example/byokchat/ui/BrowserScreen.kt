@@ -1,11 +1,21 @@
 package com.example.byokchat.ui
 
+import android.Manifest
+import android.app.DownloadManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.view.ViewGroup
+import android.webkit.PermissionRequest
 import android.webkit.WebView
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +29,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -31,26 +42,58 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,7 +110,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -83,10 +128,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.byokchat.AppContainer
 import com.example.byokchat.ai.ImageStore
+import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.BrowserOwnership
+import com.example.byokchat.browser.BrowserSettings
+import com.example.byokchat.browser.DownloadStatus
 import com.example.byokchat.browser.HandbackState
 import com.example.byokchat.browser.LoginResolution
+import com.example.byokchat.browser.SearchEngine
 import com.example.byokchat.browser.SiteApproval
+import com.example.byokchat.browser.SitePermissionKind
+import com.example.byokchat.browser.TabMode
+import androidx.core.content.FileProvider
 import com.example.byokchat.chat.temporaryTitle
 import com.example.byokchat.container
 import com.example.byokchat.data.MessageEntity
@@ -172,6 +224,45 @@ private fun toast(context: Context, msg: String) {
     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 }
 
+private fun modeIcon(mode: TabMode): ImageVector = when (mode) {
+    TabMode.USER -> Icons.Default.Person
+    TabMode.INCOGNITO -> Icons.Default.VisibilityOff
+    TabMode.AI_COLLAB -> Icons.Default.AutoAwesome
+}
+
+private fun modeLabel(mode: TabMode): String = when (mode) {
+    TabMode.USER -> "Normal tab"
+    TabMode.INCOGNITO -> "Incognito"
+    TabMode.AI_COLLAB -> "With AI"
+}
+
+private data class AddressSuggestion(val title: String, val url: String, val kind: String)
+
+private fun shareLink(context: Context, url: String, title: String?) {
+    if (url.isBlank()) return
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, url)
+        if (!title.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, title)
+    }
+    runCatching { context.startActivity(Intent.createChooser(intent, "Share link")) }
+        .onFailure { toast(context, "No app found to share with.") }
+}
+
+private fun openExternally(context: Context, url: String) {
+    if (url.isBlank()) return
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    runCatching { context.startActivity(intent) }
+        .onFailure { toast(context, "No app found to open that link.") }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes < 0 -> ""
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+    else -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+}
+
 /**
  * The send-to-Main seam — the SAME path ChatScreen uses, reused from a
  * non-chat screen ([ChatViewModel.send]): insert a user message into the
@@ -234,18 +325,44 @@ fun BrowserScreen(
     val ownership by session.ownership.collectAsState()
     val tabs by session.tabs.collectAsState()
     val activeTabId by session.activeTabId.collectAsState()
-    val snapshot by session.currentSnapshot.collectAsState()
     val taskBrief by session.taskBrief.collectAsState()
     val takeoverRemaining by session.takeoverSecondsRemaining.collectAsState()
     val takeoverExpired by session.takeoverExpired.collectAsState()
     val loginNeeded by session.loginNeeded.collectAsState()
     val pendingScript by session.pendingScriptApproval.collectAsState()
     val pendingSite by session.pendingSiteApproval.collectAsState()
+    val pendingSensitive by session.pendingSensitiveApproval.collectAsState()
+    val notice by session.notice.collectAsState()
+    val externalLink by session.externalLink.collectAsState()
+    val permissionAsk by session.permissionAsk.collectAsState()
+    val geolocationAsk by session.geolocationAsk.collectAsState()
+    val fileChooserAsk by session.fileChooserAsk.collectAsState()
+    val jsDialogAsk by session.jsDialogAsk.collectAsState()
+    val fullscreenView by session.fullscreenView.collectAsState()
+    val findResult by session.findResult.collectAsState()
     val selectedTextForAi by session.selectedTextForAi.collectAsState()
 
-    val currentUrl = snapshot?.url ?: session.currentUrlNow()
-    val currentTitle = snapshot?.title?.takeIf { it.isNotBlank() }
-        ?: session.currentTitleNow().takeIf { it.isNotBlank() }
+    // The address bar follows the ACTIVE TAB, never the agent's last
+    // snapshot (which can be stale or from another tab).
+    val activeTab = tabs.firstOrNull { it.isActive }
+        ?: tabs.firstOrNull { it.id == activeTabId }
+    val currentUrl = activeTab?.url ?: ""
+    val currentTitle = activeTab?.title?.takeIf { it.isNotBlank() }
+    val activeMode = activeTab?.mode ?: TabMode.USER
+    val userDriving = ownership == BrowserOwnership.UserDriving
+    val agentDriving = ownership == BrowserOwnership.AgentDriving
+    val taskActive = taskBrief != null && ownership != BrowserOwnership.Stopped
+    val anyApprovalWaiting = pendingScript != null || pendingSite != null ||
+        pendingSensitive != null || loginNeeded != null
+
+    var browserSettings by remember { mutableStateOf(session.browserSettings()) }
+    var bookmarkTick by remember { mutableStateOf(0) }
+    val isBookmarked = remember(currentUrl, bookmarkTick) {
+        currentUrl.isNotBlank() && session.store?.isBookmarked(currentUrl) == true
+    }
+    val favicon = remember(activeTabId, currentUrl) {
+        runCatching { session.activeFavicon() }.getOrNull()
+    }
 
     var webView by remember { mutableStateOf<WebView?>(null) }
     LaunchedEffect(activeTabId) {
@@ -292,14 +409,128 @@ fun BrowserScreen(
     var briefInput by rememberSaveable { mutableStateOf("") }
     var showScriptDetails by remember { mutableStateOf(false) }
     var clipboardText by remember { mutableStateOf<String?>(null) }
+    var showHistorySheet by remember { mutableStateOf(false) }
+    var showBookmarksSheet by remember { mutableStateOf(false) }
+    var showDownloadsSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showClearDataDialog by remember { mutableStateOf(false) }
+    var showFindBar by remember { mutableStateOf(false) }
+    var findQuery by rememberSaveable { mutableStateOf("") }
+    var libraryTick by remember { mutableStateOf(0) }
+    var longPressLink by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var includeSubdomains by remember { mutableStateOf(false) }
+    var jsPromptValue by remember { mutableStateOf("") }
+    // Pending "allow" answers waiting on the Android runtime permission.
+    var pendingPermissionRemember by remember { mutableStateOf<Boolean?>(null) }
+    var pendingGeolocationRemember by remember { mutableStateOf<Boolean?>(null) }
 
     fun goTo(raw: String) {
-        val url = BrowserUiText.normalizeAddressInput(raw)
-        if (url.isBlank()) return
+        val url = AddressInput.resolve(raw, browserSettings.searchEngine) ?: return
         keyboard?.hide()
+        addressFocused = false
+        if (agentDriving) session.takeOver()
         scope.launch {
             val result = session.navigate(url, agentDriven = false)
             if (!result.ok) toast(context, result.error ?: "Could not open that page.")
+        }
+    }
+
+    fun goBack() {
+        if (agentDriving) session.takeOver()
+        scope.launch { session.back(agentDriven = false) }
+    }
+
+    fun goForward() {
+        if (agentDriving) session.takeOver()
+        scope.launch { session.forward(agentDriven = false) }
+    }
+
+    fun reloadOrStop() {
+        if (activeTab?.loading == true) {
+            scope.launch { session.stopLoading(agentDriven = false) }
+        } else {
+            scope.launch {
+                val result = session.reload(agentDriven = false)
+                if (!result.ok && currentUrl.isBlank()) {
+                    // Nothing loaded yet — just read the page state.
+                    session.readPage()
+                }
+            }
+        }
+    }
+
+    // Android runtime permissions for camera / microphone / location:
+    // asked only when the user taps Allow on a site's request.
+    val runtimePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        val allGranted = grants.values.all { it }
+        pendingPermissionRemember?.let { remember ->
+            pendingPermissionRemember = null
+            session.resolvePermissionAsk(remember = remember, allowed = allGranted)
+            if (!allGranted) toast(context, "Permission not given, so the site can't use it.")
+        }
+        pendingGeolocationRemember?.let { remember ->
+            pendingGeolocationRemember = null
+            session.resolveGeolocationAsk(remember = remember, allowed = allGranted)
+            if (!allGranted) toast(context, "Location permission not given.")
+        }
+    }
+
+    val fileChooserLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        session.resolveFileChooser(
+            if (uris.isEmpty()) null else uris.toTypedArray(),
+        )
+    }
+
+    LaunchedEffect(fileChooserAsk) {
+        val ask = fileChooserAsk ?: return@LaunchedEffect
+        val types = ask.acceptTypes.filter { it.isNotBlank() }
+            .ifEmpty { listOf("*/*") }.toTypedArray()
+        runCatching { fileChooserLauncher.launch(types) }
+            .onFailure { session.resolveFileChooser(null) }
+    }
+
+    LaunchedEffect(jsDialogAsk) {
+        jsPromptValue = jsDialogAsk?.defaultValue ?: ""
+    }
+
+    LaunchedEffect(pendingSite) { includeSubdomains = false }
+
+    // Long-press on a link or image offers a small menu. Only link /
+    // image hits are handled, so normal text selection still works.
+    LaunchedEffect(webView) {
+        val wv = webView ?: return@LaunchedEffect
+        wv.setOnLongClickListener {
+            val hit = runCatching { wv.hitTestResult }.getOrNull()
+            val extra = hit?.extra
+            val handled = when (hit?.type) {
+                WebView.HitTestResult.SRC_ANCHOR_TYPE,
+                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE,
+                -> !extra.isNullOrBlank()
+                WebView.HitTestResult.IMAGE_TYPE -> !extra.isNullOrBlank()
+                else -> false
+            }
+            if (handled && extra != null) {
+                longPressLink = extra to (hit?.type == WebView.HitTestResult.IMAGE_TYPE)
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    BackHandler {
+        when {
+            fullscreenView != null -> session.exitFullscreen()
+            showFindBar -> {
+                showFindBar = false
+                scope.launch { session.clearFind() }
+            }
+            activeTab?.canGoBack == true -> goBack()
+            else -> onBack()
         }
     }
 
@@ -426,110 +657,456 @@ fun BrowserScreen(
     // A new script request starts with its details collapsed.
     LaunchedEffect(pendingScript) { showScriptDetails = false }
 
-    val userDriving = ownership == BrowserOwnership.UserDriving
-    val agentDriving = ownership == BrowserOwnership.AgentDriving
-    val taskActive = taskBrief != null && ownership != BrowserOwnership.Stopped
-
     Scaffold(
         topBar = {
             Column {
+                // Top bar colour + icon follow the tab mode, theme
+                // tokens only: incognito is dark-ish, AI tabs use the
+                // primary container, normal tabs stay default.
+                val topBarColors = when (activeMode) {
+                    TabMode.INCOGNITO -> TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface,
+                        navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
+                        actionIconContentColor = MaterialTheme.colorScheme.onSurface,
+                    )
+                    TabMode.AI_COLLAB -> TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        navigationIconContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        actionIconContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    TabMode.USER -> TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    )
+                }
                 TovTopBar(
-                    title = { Text(currentTitle ?: "Browser", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (activeMode != TabMode.USER) {
+                                Icon(
+                                    modeIcon(activeMode),
+                                    contentDescription = modeLabel(activeMode),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(
+                                when (activeMode) {
+                                    TabMode.INCOGNITO -> "Incognito"
+                                    else -> activeTab?.name ?: "Browser"
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     },
+                    colors = topBarColors,
                 )
-                // Editable address bar (manual navigation never goes
-                // through the site gate — agentDriven=false).
+                // Navigation + editable address bar (manual navigation
+                // never goes through the site gate — agentDriven=false).
+                // Back/forward while the agent drives takes over first.
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    IconButton(
+                        onClick = { goBack() },
+                        enabled = activeTab?.canGoBack == true,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Previous page",
+                        )
+                    }
+                    IconButton(
+                        onClick = { goForward() },
+                        enabled = activeTab?.canGoForward == true,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = "Next page",
+                        )
+                    }
                     OutlinedTextField(
                         value = addressText,
-                        onValueChange = { addressText = it },
+                        onValueChange = {
+                            addressText = it
+                            addressFocused = true
+                        },
                         singleLine = true,
-                        placeholder = { Text("Enter a web address") },
+                        placeholder = { Text("Search or enter a web address") },
+                        leadingIcon = {
+                            when {
+                                currentUrl.startsWith("https://") -> Icon(
+                                    Icons.Default.Lock,
+                                    contentDescription = "Secure connection",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                currentUrl.startsWith("http://") -> Icon(
+                                    Icons.Default.Warning,
+                                    contentDescription = "Not secure",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                favicon != null -> Image(
+                                    bitmap = favicon.asImageBitmap(),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                else -> Icon(
+                                    Icons.Default.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        },
+                        trailingIcon = {
+                            if (addressText.isNotEmpty() && addressFocused) {
+                                IconButton(
+                                    onClick = { addressText = "" },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Clear address",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = { goTo(addressText) }),
                         modifier = Modifier.weight(1f)
                             .onFocusChanged { addressFocused = it.isFocused },
                     )
-                    IconButton(onClick = {
-                        scope.launch {
-                            val result = if (currentUrl.isNotBlank()) {
-                                session.navigate(currentUrl, agentDriven = false)
-                            } else {
-                                session.readPage()
-                            }
-                            if (!result.ok) toast(context, result.error ?: "Could not reload the page.")
+                    IconButton(
+                        onClick = { reloadOrStop() },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        if (activeTab?.loading == true) {
+                            Icon(Icons.Default.Stop, contentDescription = "Stop loading")
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = "Reload")
                         }
-                    }) { Icon(Icons.Default.Refresh, contentDescription = "Reload") }
-                    Box {
-                        IconButton(onClick = { showTabsSheet = true }) {
-                            Text("${tabs.size}", style = MaterialTheme.typography.labelLarge)
+                    }
+                    IconButton(
+                        onClick = { showTabsSheet = true },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Text("${tabs.size}", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                // Suggestions from history, bookmarks and open tabs
+                // while typing in the address bar.
+                if (addressFocused && addressText.isNotBlank() && addressText != currentUrl) {
+                    val query = addressText.trim()
+                    val suggestions = remember(query, tabs, libraryTick) {
+                        val store = session.store
+                        val fromHistory = store?.searchHistory(query).orEmpty()
+                            .map { AddressSuggestion(it.title.ifBlank { it.url }, it.url, "History") }
+                        val fromBookmarks = store?.bookmarks().orEmpty()
+                            .filter {
+                                it.title.contains(query, ignoreCase = true) ||
+                                    it.url.contains(query, ignoreCase = true)
+                            }
+                            .map { AddressSuggestion(it.title.ifBlank { it.url }, it.url, "Bookmark") }
+                        val fromTabs = tabs
+                            .filter {
+                                it.url.isNotBlank() && (
+                                    it.title.contains(query, ignoreCase = true) ||
+                                        it.url.contains(query, ignoreCase = true)
+                                    )
+                            }
+                            .map { AddressSuggestion(it.name, it.url, "Open tab") }
+                        (fromBookmarks + fromHistory + fromTabs)
+                            .distinctBy { it.url }
+                            .take(6)
+                    }
+                    if (suggestions.isNotEmpty()) {
+                        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                            Column(Modifier.fillMaxWidth()) {
+                                suggestions.forEach { suggestion ->
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clickable {
+                                                addressText = suggestion.url
+                                                goTo(suggestion.url)
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            when (suggestion.kind) {
+                                                "Bookmark" -> Icons.Default.Star
+                                                "Open tab" -> Icons.Default.OpenInBrowser
+                                                else -> Icons.Default.History
+                                            },
+                                            contentDescription = suggestion.kind,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                suggestion.title,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                            Text(
+                                                suggestion.url,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Loading progress under the address bar.
+                if (activeTab?.loading == true) {
+                    val progress = activeTab.progress
+                    if (progress in 1..99) {
+                        LinearProgressIndicator(
+                            progress = { progress / 100f },
+                            modifier = Modifier.fillMaxWidth().height(3.dp),
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(3.dp),
+                        )
+                    }
+                }
+                // Page error banner with Retry.
+                activeTab?.error?.let { pageError ->
+                    Surface(color = MaterialTheme.colorScheme.errorContainer) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                pageError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { reloadOrStop() }) { Text("Retry") }
+                        }
+                    }
+                }
+                // Find-in-page bar.
+                if (showFindBar) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = findQuery,
+                                onValueChange = { value ->
+                                    findQuery = value
+                                    scope.launch {
+                                        if (value.isBlank()) session.clearFind()
+                                        else session.findInPage(value)
+                                    }
+                                },
+                                singleLine = true,
+                                placeholder = { Text("Find on this page") },
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = {
+                                    scope.launch { session.findNext(true) }
+                                }),
+                                modifier = Modifier.weight(1f),
+                            )
+                            val matches = findResult
+                            Text(
+                                when {
+                                    findQuery.isBlank() -> ""
+                                    matches == null || matches.second == 0 -> "0 found"
+                                    else -> "${matches.first} of ${matches.second}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                            IconButton(
+                                onClick = { scope.launch { session.findNext(false) } },
+                                enabled = (findResult?.second ?: 0) > 0,
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.KeyboardArrowUp,
+                                    contentDescription = "Previous match",
+                                )
+                            }
+                            IconButton(
+                                onClick = { scope.launch { session.findNext(true) } },
+                                enabled = (findResult?.second ?: 0) > 0,
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Next match",
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    showFindBar = false
+                                    findQuery = ""
+                                    scope.launch { session.clearFind() }
+                                },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Close find")
+                            }
+                        }
+                    }
+                }
+                // Plain notice from the browser (download started, ...).
+                notice?.let { browserNotice ->
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                browserNotice.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { session.clearNotice() },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Dismiss",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                 }
                 // Ownership bar — always visible, plain words only.
+                // With no task running it simply says "You're
+                // driving" (never "Paused").
                 Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (agentDriving || ownership == BrowserOwnership.CheckingChanges) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
                             Text(
-                                BrowserUiText.ownershipText(ownership),
+                                when {
+                                    taskBrief == null -> "You're driving"
+                                    agentDriving && anyApprovalWaiting ->
+                                        "Waiting for your approval"
+                                    agentDriving && activeTab?.loading == true ->
+                                        "Loading page…"
+                                    agentDriving -> "Web agent is working…"
+                                    ownership == BrowserOwnership.CheckingChanges ->
+                                        "Checking what changed…"
+                                    ownership == BrowserOwnership.Stopped ->
+                                        "Task stopped"
+                                    else -> "You're driving"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (userDriving) {
+                            AssistChip(
+                                onClick = { showTabsSheet = true },
+                                label = {
+                                    Text(
+                                        modeLabel(activeMode),
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        modeIcon(activeMode),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                            )
+                            if (taskActive && userDriving) {
+                                Spacer(Modifier.width(8.dp))
                                 Text(
                                     BrowserUiText.formatCountdown(takeoverRemaining),
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
-                            if (takeoverExpired && ownership == BrowserOwnership.Paused) {
-                                Text(
-                                    "Your time driving ran out.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(top = 6.dp),
-                        ) {
-                            when (ownership) {
-                                BrowserOwnership.AgentDriving -> {
-                                    Button(onClick = { session.takeOver() }) { Text("Take over") }
-                                }
-                                BrowserOwnership.UserDriving -> {
-                                    Button(onClick = {
-                                        scope.launch {
-                                            handbackState = session.handBack()
+                        if (takeoverExpired && taskActive && !userDriving && !agentDriving) {
+                            Text(
+                                "Your time driving ran out.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                        if (taskActive) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(top = 6.dp),
+                            ) {
+                                when (ownership) {
+                                    BrowserOwnership.AgentDriving -> {
+                                        Button(onClick = { session.takeOver() }) {
+                                            Text("Take over")
                                         }
-                                    }) { Text("Hand back") }
-                                    OutlinedButton(onClick = { showCantSolve = true }) { Text("Can't solve") }
-                                }
-                                BrowserOwnership.Paused -> {
-                                    if (taskActive) {
+                                    }
+                                    BrowserOwnership.UserDriving,
+                                    BrowserOwnership.Paused,
+                                    -> {
                                         Button(onClick = {
                                             scope.launch {
                                                 handbackState = session.handBack()
                                             }
                                         }) { Text("Hand back") }
+                                        if (userDriving) {
+                                            OutlinedButton(
+                                                onClick = { showCantSolve = true },
+                                            ) { Text("Can't solve") }
+                                        }
                                     }
+                                    else -> Unit
                                 }
-                                else -> Unit
-                            }
-                            // Stop ends the task — a different kind of
-                            // action from Take over, so it sits apart in
-                            // its own red text style, never next to it as
-                            // an equal button.
-                            if (taskActive) {
+                                // Stop ends the task — a different kind
+                                // of action from Take over, so it sits
+                                // apart in its own red text style.
                                 Spacer(Modifier.weight(1f))
                                 TextButton(
                                     onClick = { showStopConfirm = true },
@@ -717,6 +1294,131 @@ fun BrowserScreen(
                             }
                         }
                     }
+                    // New-tab start page over the (blank) WebView:
+                    // search, bookmarks and recent pages.
+                    if (currentUrl.isBlank() || currentUrl == "about:blank") {
+                        var startQuery by rememberSaveable { mutableStateOf("") }
+                        val startBookmarks = remember(libraryTick, bookmarkTick) {
+                            session.store?.bookmarks().orEmpty()
+                        }
+                        val startHistory = remember(libraryTick) {
+                            session.store?.history().orEmpty().take(8)
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Column(
+                                Modifier.fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    if (activeMode == TabMode.INCOGNITO) {
+                                        "Incognito tab"
+                                    } else {
+                                        "New tab"
+                                    },
+                                    style = MaterialTheme.typography.titleLarge,
+                                )
+                                if (activeMode == TabMode.INCOGNITO) {
+                                    Text(
+                                        "Pages you open here are not saved to history.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = startQuery,
+                                    onValueChange = { startQuery = it },
+                                    singleLine = true,
+                                    placeholder = {
+                                        Text("Search with ${browserSettings.searchEngine.label} or enter a web address")
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Search, contentDescription = null)
+                                    },
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                    keyboardActions = KeyboardActions(
+                                        onGo = { goTo(startQuery) },
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (startBookmarks.isNotEmpty()) {
+                                    Text(
+                                        "Bookmarks",
+                                        style = MaterialTheme.typography.titleSmall,
+                                    )
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        startBookmarks.take(12).forEach { bookmark ->
+                                            AssistChip(
+                                                onClick = { goTo(bookmark.url) },
+                                                label = {
+                                                    Text(
+                                                        bookmark.title.ifBlank {
+                                                            AddressInput.hostOf(bookmark.url)
+                                                        },
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Default.Star,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                if (startHistory.isNotEmpty()) {
+                                    Text(
+                                        "Recent pages",
+                                        style = MaterialTheme.typography.titleSmall,
+                                    )
+                                    startHistory.forEach { entry ->
+                                        Row(
+                                            Modifier.fillMaxWidth()
+                                                .clickable { goTo(entry.url) }
+                                                .padding(vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                Icons.Default.History,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(20.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Spacer(Modifier.width(12.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    entry.title.ifBlank { entry.url },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                )
+                                                Text(
+                                                    AddressInput.hostOf(entry.url)
+                                                        .ifBlank { entry.url },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("Opening the browser…", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -809,7 +1511,7 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- FAB sheet ----------
+    // ---------- FAB sheet: browser actions ----------
     if (showFabSheet) {
         ModalBottomSheet(
             onDismissRequest = { showFabSheet = false },
@@ -817,7 +1519,8 @@ fun BrowserScreen(
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .navigationBarsPadding().imePadding(),
+                    .navigationBarsPadding().imePadding()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (taskBrief != null) {
@@ -831,6 +1534,63 @@ fun BrowserScreen(
                             modifier = Modifier.padding(12.dp),
                         )
                     }
+                }
+                // Mode quick buttons: tap the active one again to go
+                // back to a normal tab.
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = activeMode == TabMode.INCOGNITO,
+                        enabled = session.incognitoSupported,
+                        onClick = {
+                            val tabId = activeTab?.id ?: return@FilterChip
+                            val target = if (activeMode == TabMode.INCOGNITO) {
+                                TabMode.USER
+                            } else {
+                                TabMode.INCOGNITO
+                            }
+                            scope.launch { session.setTabMode(tabId, target) }
+                        },
+                        label = { Text("Incognito") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.VisibilityOff,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilterChip(
+                        selected = activeMode == TabMode.AI_COLLAB,
+                        onClick = {
+                            val tabId = activeTab?.id ?: return@FilterChip
+                            val target = if (activeMode == TabMode.AI_COLLAB) {
+                                TabMode.USER
+                            } else {
+                                TabMode.AI_COLLAB
+                            }
+                            scope.launch { session.setTabMode(tabId, target) }
+                        },
+                        label = { Text("With AI") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (!session.incognitoSupported) {
+                    Text(
+                        "Incognito tabs are not available on this device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 TextButton(
                     onClick = {
@@ -895,6 +1655,180 @@ fun BrowserScreen(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Brief for Main", modifier = Modifier.fillMaxWidth()) }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                TextButton(
+                    onClick = {
+                        showFabSheet = false
+                        scope.launch { session.openUserTab(TabMode.USER) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text("New tab", modifier = Modifier.weight(1f))
+                }
+                TextButton(
+                    onClick = {
+                        showFabSheet = false
+                        scope.launch { session.openUserTab(TabMode.INCOGNITO) }
+                    },
+                    enabled = session.incognitoSupported,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        Icons.Default.VisibilityOff,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text("New incognito tab", modifier = Modifier.weight(1f))
+                }
+                TextButton(
+                    onClick = {
+                        val store = session.store
+                        if (store != null && currentUrl.isNotBlank()) {
+                            if (isBookmarked) {
+                                store.removeBookmark(currentUrl)
+                                toast(context, "Bookmark removed")
+                            } else {
+                                store.addBookmark(currentUrl, currentTitle ?: currentUrl)
+                                toast(context, "Bookmarked")
+                            }
+                            bookmarkTick++
+                            libraryTick++
+                        }
+                        showFabSheet = false
+                    },
+                    enabled = currentUrl.isNotBlank() && currentUrl != "about:blank",
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        if (isBookmarked) "Remove bookmark" else "Bookmark this page",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        showFabSheet = false
+                        shareLink(context, currentUrl, currentTitle)
+                    },
+                    enabled = currentUrl.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text("Share link", modifier = Modifier.weight(1f))
+                }
+                TextButton(
+                    onClick = {
+                        showFabSheet = false
+                        openExternally(context, currentUrl)
+                    },
+                    enabled = currentUrl.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        Icons.Default.OpenInBrowser,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text("Open in other browser", modifier = Modifier.weight(1f))
+                }
+                TextButton(
+                    onClick = {
+                        showFabSheet = false
+                        showFindBar = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text("Find in page", modifier = Modifier.weight(1f))
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.DesktopWindows,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text("Desktop site", modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = activeTab?.desktopSite == true,
+                        onCheckedChange = { enabled ->
+                            val tabId = activeTab?.id ?: return@Switch
+                            scope.launch { session.setDesktopSite(tabId, enabled) }
+                        },
+                    )
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                TextButton(
+                    onClick = {
+                        showFabSheet = false
+                        showHistorySheet = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text("History", modifier = Modifier.weight(1f))
+                }
+                TextButton(
+                    onClick = {
+                        showFabSheet = false
+                        showBookmarksSheet = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text("Bookmarks", modifier = Modifier.weight(1f))
+                }
+                TextButton(
+                    onClick = {
+                        showFabSheet = false
+                        showDownloadsSheet = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text("Downloads", modifier = Modifier.weight(1f))
+                }
+                TextButton(
+                    onClick = {
+                        showFabSheet = false
+                        browserSettings = session.browserSettings()
+                        showSettingsSheet = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text("Browser settings", modifier = Modifier.weight(1f))
+                }
+                TextButton(
+                    onClick = {
+                        showFabSheet = false
+                        showClearDataDialog = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text("Clear browsing data", modifier = Modifier.weight(1f))
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
@@ -911,14 +1845,7 @@ fun BrowserScreen(
                     OutlinedButton(
                         onClick = {
                             showFabSheet = false
-                            scope.launch {
-                                val result = if (currentUrl.isNotBlank()) {
-                                    session.navigate(currentUrl, agentDriven = false)
-                                } else {
-                                    session.readPage()
-                                }
-                                if (!result.ok) toast(context, result.error ?: "Could not reload the page.")
-                            }
+                            reloadOrStop()
                         },
                         modifier = Modifier.weight(1f),
                     ) {
@@ -940,46 +1867,143 @@ fun BrowserScreen(
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .navigationBarsPadding(),
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                Text("Tabs", style = MaterialTheme.typography.titleMedium)
                 tabs.forEach { tab ->
                     Row(
                         Modifier.fillMaxWidth().clickable {
                             showTabsSheet = false
-                            scope.launch { session.switchTab(tab.id) }
+                            scope.launch { session.switchTabByUser(tab.id) }
                         }.padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Icon(
+                            modeIcon(tab.mode),
+                            contentDescription = modeLabel(tab.mode),
+                            modifier = Modifier.size(20.dp),
+                            tint = if (tab.isActive) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                        Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                tab.title.ifBlank { tab.url.ifBlank { "New tab" } },
+                                tab.name,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                fontWeight = if (tab.isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                fontWeight = if (tab.isActive) {
+                                    FontWeight.SemiBold
+                                } else {
+                                    FontWeight.Normal
+                                },
                             )
-                            if (tab.url.isNotBlank()) {
-                                Text(
-                                    tab.url,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                            Text(
+                                AddressInput.hostOf(tab.url).ifBlank {
+                                    if (tab.mode == TabMode.INCOGNITO) {
+                                        "Incognito"
+                                    } else {
+                                        "New tab"
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        IconButton(onClick = { scope.launch { session.closeTab(tab.id) } }) {
+                        if (tab.loading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                scope.launch { session.closeTabByUser(tab.id) }
+                                libraryTick++
+                            },
+                            modifier = Modifier.size(40.dp),
+                        ) {
                             Icon(Icons.Default.Close, contentDescription = "Close tab")
                         }
                     }
                 }
-                Button(
-                    onClick = {
-                        showTabsSheet = false
-                        scope.launch { session.newTab() }
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                ) { Text("New tab") }
+                if (session.hasClosedTab()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Tab closed",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = {
+                                scope.launch { session.reopenClosedTab() }
+                                libraryTick++
+                            }) { Text("Undo") }
+                        }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            showTabsSheet = false
+                            scope.launch { session.openUserTab(TabMode.USER) }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("New tab")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showTabsSheet = false
+                            scope.launch { session.openUserTab(TabMode.INCOGNITO) }
+                        },
+                        enabled = session.incognitoSupported,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            Icons.Default.VisibilityOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Incognito", maxLines = 1)
+                    }
+                }
+                if (!session.incognitoSupported) {
+                    Text(
+                        "Incognito tabs are not available on this device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (session.hasClosedTab()) {
+                    TextButton(
+                        onClick = {
+                            showTabsSheet = false
+                            scope.launch { session.reopenClosedTab() }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Reopen closed tab", modifier = Modifier.fillMaxWidth()) }
+                }
                 Spacer(Modifier.height(16.dp))
             }
         }
@@ -1109,7 +2133,9 @@ fun BrowserScreen(
     // ---------- Site approval dialog (brief §5 layer 5) ----------
     pendingSite?.let { req ->
         AlertDialog(
-            onDismissRequest = { session.resolveSiteApproval(SiteApproval.Denied) },
+            onDismissRequest = {
+                session.resolveSiteApproval(SiteApproval.Denied, includeSubdomains)
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Let the web agent use ${req.host}?")
@@ -1120,17 +2146,49 @@ fun BrowserScreen(
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { includeSubdomains = !includeSubdomains },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = includeSubdomains,
+                            onCheckedChange = { includeSubdomains = it },
+                        )
+                        Text(
+                            "Also allow subdomains of this site",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Button(
-                            onClick = { session.resolveSiteApproval(SiteApproval.ApprovedOnce) },
+                            onClick = {
+                                session.resolveSiteApproval(
+                                    SiteApproval.ApprovedOnce,
+                                    includeSubdomains,
+                                )
+                            },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("Approve once") }
-                        OutlinedButton(
-                            onClick = { session.resolveSiteApproval(SiteApproval.ApprovedAlways) },
+                        Button(
+                            onClick = {
+                                session.resolveSiteApproval(
+                                    SiteApproval.ApprovedAlways,
+                                    includeSubdomains,
+                                )
+                            },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("Always allow") }
                         TextButton(
-                            onClick = { session.resolveSiteApproval(SiteApproval.Denied) },
+                            onClick = {
+                                session.resolveSiteApproval(
+                                    SiteApproval.Denied,
+                                    includeSubdomains,
+                                )
+                            },
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("Don't allow") }
                     }
@@ -1254,5 +2312,903 @@ fun BrowserScreen(
                 TextButton(onClick = { showCantSolve = false }) { Text("Cancel") }
             },
         )
+    }
+
+    // ---------- History sheet ----------
+    if (showHistorySheet) {
+        var historyQuery by remember { mutableStateOf("") }
+        ModalBottomSheet(
+            onDismissRequest = { showHistorySheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .navigationBarsPadding().imePadding(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "History",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        session.store?.clearHistory(0)
+                        libraryTick++
+                    }) { Text("Clear all") }
+                }
+                OutlinedTextField(
+                    value = historyQuery,
+                    onValueChange = { historyQuery = it },
+                    singleLine = true,
+                    placeholder = { Text("Search history") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val entries = remember(historyQuery, libraryTick) {
+                    val store = session.store
+                    if (historyQuery.isBlank()) {
+                        store?.history().orEmpty()
+                    } else {
+                        store?.searchHistory(historyQuery).orEmpty()
+                    }
+                }
+                if (entries.isEmpty()) {
+                    Text(
+                        "No pages here yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                }
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    entries.forEach { entry ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable {
+                                    showHistorySheet = false
+                                    goTo(entry.url)
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    entry.title.ifBlank { entry.url },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    entry.url,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    session.store?.deleteHistory(entry.url, entry.visitedAt)
+                                    libraryTick++
+                                },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Remove from history",
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // ---------- Bookmarks sheet ----------
+    if (showBookmarksSheet) {
+        var renameTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+        ModalBottomSheet(
+            onDismissRequest = { showBookmarksSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text("Bookmarks", style = MaterialTheme.typography.titleMedium)
+                val bookmarks = remember(libraryTick, bookmarkTick) {
+                    session.store?.bookmarks().orEmpty()
+                }
+                if (bookmarks.isEmpty()) {
+                    Text(
+                        "No bookmarks yet. Use \"Bookmark this page\" to save one.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                }
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    bookmarks.forEach { bookmark ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable {
+                                    showBookmarksSheet = false
+                                    goTo(bookmark.url)
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Default.Star,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    bookmark.title.ifBlank { bookmark.url },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    AddressInput.hostOf(bookmark.url).ifBlank { bookmark.url },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = { renameTarget = bookmark.url to bookmark.title },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = "Rename bookmark")
+                            }
+                            IconButton(
+                                onClick = {
+                                    session.store?.removeBookmark(bookmark.url)
+                                    bookmarkTick++
+                                    libraryTick++
+                                },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete bookmark")
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+        renameTarget?.let { (url, oldTitle) ->
+            var newTitle by remember(url) { mutableStateOf(oldTitle) }
+            AlertDialog(
+                onDismissRequest = { renameTarget = null },
+                title = { Text("Rename bookmark") },
+                text = {
+                    OutlinedTextField(
+                        value = newTitle,
+                        onValueChange = { newTitle = it },
+                        singleLine = true,
+                        label = { Text("Name") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        session.store?.renameBookmark(url, newTitle.trim())
+                        renameTarget = null
+                        libraryTick++
+                    }) { Text("Save") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+                },
+            )
+        }
+    }
+
+    // ---------- Downloads sheet ----------
+    if (showDownloadsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showDownloadsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text("Downloads", style = MaterialTheme.typography.titleMedium)
+                val downloads = remember(libraryTick) {
+                    session.store?.downloads().orEmpty()
+                }
+                if (downloads.isEmpty()) {
+                    Text(
+                        "Nothing downloaded yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                }
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    downloads.forEach { download ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable {
+                                    val file = File(download.path)
+                                    if (download.path.isNotBlank() && file.exists()) {
+                                        val uri = runCatching {
+                                            FileProvider.getUriForFile(
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                file,
+                                            )
+                                        }.getOrNull()
+                                        if (uri != null) {
+                                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                setDataAndType(
+                                                    uri,
+                                                    context.contentResolver.getType(uri) ?: "*/*",
+                                                )
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            runCatching { context.startActivity(intent) }
+                                                .onFailure {
+                                                    toast(context, "No app found to open that file.")
+                                                }
+                                        } else {
+                                            toast(context, "Could not open that file.")
+                                        }
+                                    } else {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(DownloadManager.ACTION_VIEW_DOWNLOADS),
+                                            )
+                                        }.onFailure {
+                                            toast(context, "Could not open downloads.")
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Default.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    download.fileName.ifBlank { download.url },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    buildString {
+                                        append(
+                                            when (download.status) {
+                                                DownloadStatus.RUNNING -> "Downloading…"
+                                                DownloadStatus.DONE -> "Done"
+                                                DownloadStatus.FAILED -> "Failed"
+                                            },
+                                        )
+                                        val size = formatBytes(
+                                            if (download.status == DownloadStatus.RUNNING) {
+                                                download.downloadedBytes
+                                            } else {
+                                                download.totalBytes
+                                            },
+                                        )
+                                        if (size.isNotBlank()) append(" · ").append(size)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    session.store?.removeDownload(download.id)
+                                    libraryTick++
+                                },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Remove from list",
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // ---------- Browser settings sheet ----------
+    if (showSettingsSheet) {
+        var draft by remember { mutableStateOf(session.browserSettings()) }
+        var homePageText by remember { mutableStateOf(draft.homePage) }
+        fun saveSettings(updated: BrowserSettings) {
+            draft = updated
+            browserSettings = updated
+            session.saveBrowserSettings(updated)
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showSettingsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .navigationBarsPadding().imePadding()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Browser settings", style = MaterialTheme.typography.titleMedium)
+                Text("Search engine", style = MaterialTheme.typography.titleSmall)
+                SearchEngine.entries.forEach { engine ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { saveSettings(draft.copy(searchEngine = engine)) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = draft.searchEngine == engine,
+                            onClick = { saveSettings(draft.copy(searchEngine = engine)) },
+                        )
+                        Text(engine.label, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Restore tabs", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Reopen your tabs next time",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = draft.restoreTabs,
+                        onCheckedChange = { saveSettings(draft.copy(restoreTabs = it)) },
+                    )
+                }
+                OutlinedTextField(
+                    value = homePageText,
+                    onValueChange = { homePageText = it },
+                    singleLine = true,
+                    label = { Text("Home page") },
+                    placeholder = { Text("Leave empty for the start page") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        saveSettings(draft.copy(homePage = homePageText.trim()))
+                        keyboard?.hide()
+                    }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(
+                    onClick = {
+                        saveSettings(draft.copy(homePage = homePageText.trim()))
+                        toast(context, "Home page saved")
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Save home page", modifier = Modifier.fillMaxWidth()) }
+                Text(
+                    "Text size: ${draft.textZoom}%",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Slider(
+                    value = draft.textZoom.toFloat(),
+                    onValueChange = { value ->
+                        draft = draft.copy(textZoom = value.toInt())
+                    },
+                    onValueChangeFinished = { saveSettings(draft) },
+                    valueRange = 75f..200f,
+                    steps = 24,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Desktop site by default", modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = draft.desktopDefault,
+                        onCheckedChange = { saveSettings(draft.copy(desktopDefault = it)) },
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Cookies from other sites", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Let other sites save cookies while you browse",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = draft.thirdPartyCookies,
+                        onCheckedChange = { saveSettings(draft.copy(thirdPartyCookies = it)) },
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Block pop-ups", modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = draft.blockPopups,
+                        onCheckedChange = { saveSettings(draft.copy(blockPopups = it)) },
+                    )
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Sites the web agent may use", style = MaterialTheme.typography.titleSmall)
+                val approved = remember(libraryTick) { session.approvedHosts().sorted() }
+                val subdomainHosts = remember(libraryTick) { session.subdomainOptIns() }
+                if (approved.isEmpty()) {
+                    Text(
+                        "No sites approved yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                approved.forEach { host ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(host, style = MaterialTheme.typography.bodyMedium)
+                            if (host in subdomainHosts) {
+                                Text(
+                                    "Including subdomains",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        TextButton(onClick = {
+                            session.revokeHostApproval(host)
+                            libraryTick++
+                        }) { Text("Remove") }
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Site permissions",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        session.store?.clearSitePermissions()
+                        libraryTick++
+                    }) { Text("Clear") }
+                }
+                val sitePermissions = remember(libraryTick) {
+                    session.store?.sitePermissions().orEmpty()
+                }
+                if (sitePermissions.isEmpty()) {
+                    Text(
+                        "No site permissions saved.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                sitePermissions.forEach { permission ->
+                    Text(
+                        "${permission.host} · " + when (permission.kind) {
+                            SitePermissionKind.CAMERA -> "Camera"
+                            SitePermissionKind.MICROPHONE -> "Microphone"
+                            SitePermissionKind.LOCATION -> "Location"
+                            SitePermissionKind.NOTIFICATIONS -> "Notifications"
+                        } + if (permission.allowed) " · Allowed" else " · Not allowed",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 2.dp),
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // ---------- Clear browsing data dialog ----------
+    if (showClearDataDialog) {
+        var clearHistory by remember { mutableStateOf(true) }
+        var clearCookies by remember { mutableStateOf(false) }
+        var clearCache by remember { mutableStateOf(false) }
+        var clearPermissions by remember { mutableStateOf(false) }
+        var clearDownloads by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showClearDataDialog = false },
+            title = { Text("Clear browsing data") },
+            text = {
+                Column {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { clearHistory = !clearHistory },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = clearHistory, onCheckedChange = { clearHistory = it })
+                        Text("History")
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().clickable { clearCookies = !clearCookies },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = clearCookies, onCheckedChange = { clearCookies = it })
+                        Text("Cookies and site data")
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().clickable { clearCache = !clearCache },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = clearCache, onCheckedChange = { clearCache = it })
+                        Text("Saved page files (cache)")
+                    }
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { clearPermissions = !clearPermissions },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = clearPermissions,
+                            onCheckedChange = { clearPermissions = it },
+                        )
+                        Text("Site permissions")
+                    }
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { clearDownloads = !clearDownloads },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = clearDownloads,
+                            onCheckedChange = { clearDownloads = it },
+                        )
+                        Text("Downloads list")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        session.clearBrowsingData(
+                            history = clearHistory,
+                            cookiesAndSiteData = clearCookies,
+                            cache = clearCache,
+                            sitePermissions = clearPermissions,
+                            downloadsList = clearDownloads,
+                        )
+                        libraryTick++
+                        bookmarkTick++
+                        showClearDataDialog = false
+                        toast(context, "Browsing data cleared")
+                    },
+                    enabled = clearHistory || clearCookies || clearCache ||
+                        clearPermissions || clearDownloads,
+                ) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDataDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // ---------- Sensitive action approval ----------
+    pendingSensitive?.let { req ->
+        AlertDialog(
+            onDismissRequest = { session.resolveSensitiveApproval(false) },
+            title = { Text("Allow this step?") },
+            text = { Text(req.actionLabel) },
+            confirmButton = {
+                Button(onClick = { session.resolveSensitiveApproval(true) }) {
+                    Text("Allow")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { session.resolveSensitiveApproval(false) }) {
+                    Text("Don't allow")
+                }
+            },
+        )
+    }
+
+    // ---------- Site permission ask (camera / microphone) ----------
+    permissionAsk?.let { ask ->
+        val host = AddressInput.hostOf(ask.origin).ifBlank { ask.origin }
+        val plainNames = ask.resources.map { resource ->
+            when (resource) {
+                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "camera"
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "microphone"
+                else -> "device features"
+            }
+        }.distinct()
+        fun allow(remember: Boolean) {
+            val needed = ask.resources.mapNotNull { resource ->
+                when (resource) {
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
+                    else -> null
+                }
+            }.distinct().toTypedArray()
+            if (needed.isEmpty()) {
+                session.resolvePermissionAsk(remember = remember, allowed = true)
+            } else {
+                pendingPermissionRemember = remember
+                runCatching { runtimePermissionLauncher.launch(needed) }
+                    .onFailure {
+                        pendingPermissionRemember = null
+                        session.resolvePermissionAsk(remember = remember, allowed = false)
+                    }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = {
+                session.resolvePermissionAsk(remember = false, allowed = false)
+            },
+            title = { Text("Allow $host to use your ${plainNames.joinToString(" and ")}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Button(
+                        onClick = { allow(remember = false) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Allow once") }
+                    Button(
+                        onClick = { allow(remember = true) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Always allow") }
+                    TextButton(
+                        onClick = {
+                            session.resolvePermissionAsk(remember = false, allowed = false)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Don't allow") }
+                }
+            },
+            confirmButton = {},
+        )
+    }
+
+    // ---------- Geolocation ask ----------
+    geolocationAsk?.let { ask ->
+        val host = AddressInput.hostOf(ask.origin).ifBlank { ask.origin }
+        fun allow(remember: Boolean) {
+            pendingGeolocationRemember = remember
+            runCatching {
+                runtimePermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                    ),
+                )
+            }.onFailure {
+                pendingGeolocationRemember = null
+                session.resolveGeolocationAsk(remember = remember, allowed = false)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = {
+                session.resolveGeolocationAsk(remember = false, allowed = false)
+            },
+            title = { Text("Allow $host to see your location?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Button(
+                        onClick = { allow(remember = false) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Allow once") }
+                    Button(
+                        onClick = { allow(remember = true) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Always allow") }
+                    TextButton(
+                        onClick = {
+                            session.resolveGeolocationAsk(remember = false, allowed = false)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Don't allow") }
+                }
+            },
+            confirmButton = {},
+        )
+    }
+
+    // ---------- Page dialog (alert / confirm / prompt / leave page) ----------
+    jsDialogAsk?.let { ask ->
+        val host = AddressInput.hostOf(currentUrl)
+        AlertDialog(
+            onDismissRequest = { session.resolveJsDialog(false) },
+            title = {
+                Text(
+                    when (ask.kind) {
+                        "beforeunload" -> "Leave this page?"
+                        else -> if (host.isNotBlank()) host else "Message from the page"
+                    },
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        ask.message.ifBlank {
+                            if (ask.kind == "beforeunload") {
+                                "Changes you made may not be saved."
+                            } else {
+                                ""
+                            }
+                        },
+                    )
+                    if (ask.kind == "prompt") {
+                        OutlinedTextField(
+                            value = jsPromptValue,
+                            onValueChange = { jsPromptValue = it },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        session.resolveJsDialog(
+                            true,
+                            if (ask.kind == "prompt") jsPromptValue else null,
+                        )
+                    },
+                ) {
+                    Text(
+                        when (ask.kind) {
+                            "alert" -> "OK"
+                            "beforeunload" -> "Leave"
+                            else -> "OK"
+                        },
+                    )
+                }
+            },
+            dismissButton = {
+                if (ask.kind != "alert") {
+                    TextButton(onClick = { session.resolveJsDialog(false) }) {
+                        Text(if (ask.kind == "beforeunload") "Stay" else "Cancel")
+                    }
+                }
+            },
+        )
+    }
+
+    // ---------- Link that opens in another app ----------
+    externalLink?.let { link ->
+        AlertDialog(
+            onDismissRequest = { session.clearExternalLink() },
+            title = { Text("Open in another app?") },
+            text = {
+                Text(
+                    link,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    session.clearExternalLink()
+                    openExternally(context, link)
+                }) { Text("Open") }
+            },
+            dismissButton = {
+                TextButton(onClick = { session.clearExternalLink() }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // ---------- Long-press link / image menu ----------
+    longPressLink?.let { (link, isImage) ->
+        ModalBottomSheet(
+            onDismissRequest = { longPressLink = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    link,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                TextButton(
+                    onClick = {
+                        longPressLink = null
+                        goTo(link)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (isImage) "Open image" else "Open",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        longPressLink = null
+                        scope.launch { session.openUserTab(activeMode, link) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Open in new tab", modifier = Modifier.fillMaxWidth()) }
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(link))
+                        toast(context, "Link copied")
+                        longPressLink = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Copy link", modifier = Modifier.fillMaxWidth()) }
+                TextButton(
+                    onClick = {
+                        longPressLink = null
+                        shareLink(context, link, null)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Share link", modifier = Modifier.fillMaxWidth()) }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // ---------- Fullscreen page content (video etc.) ----------
+    fullscreenView?.let { view ->
+        Surface(
+            color = MaterialTheme.colorScheme.scrim,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                key(view) {
+                    AndroidView(
+                        factory = {
+                            (view.parent as? ViewGroup)?.removeView(view)
+                            view
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                IconButton(
+                    onClick = { session.exitFullscreen() },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Exit fullscreen",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
     }
 }
