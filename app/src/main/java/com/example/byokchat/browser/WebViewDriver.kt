@@ -502,7 +502,7 @@ class WebViewDriver(
 
     private fun applyDisplaySettings(wv: WebView) {
         wv.settings.textZoom = textZoom.coerceIn(50, 300)
-        wv.settings.userAgentString = if (desktopSite) DESKTOP_UA else defaultUserAgent
+        wv.settings.userAgentString = if (desktopSite) DESKTOP_UA else (defaultUserAgent ?: DESKTOP_UA)
         wv.settings.loadWithOverviewMode = true
         wv.settings.useWideViewPort = true
     }
