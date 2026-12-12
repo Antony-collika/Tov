@@ -191,6 +191,16 @@ interface BrowserDriver {
      */
     fun dispatchMediaKey(keyCode: Int) {}
 
+    /**
+     * Background playback: keep the engine believing its window is
+     * visible while media plays with the app in the background.
+     * Chromium pauses video when the WebView window goes GONE, and
+     * the JS fake-visibility script cannot lie to the engine — only
+     * the view layer can (Duy, 12/12/2026). Turned off the moment
+     * playback stops so the renderer is not kept awake for nothing.
+     */
+    fun setBackgroundPlaybackKeepVisible(keep: Boolean) {}
+
     // Basic-browser additions; defaults keep test fakes compiling.
     suspend fun reloadPage(): Boolean = false
     suspend fun stopLoading() {}
@@ -222,8 +232,67 @@ internal fun unquoteJsResult(result: String?): String {
     return runCatching { Json.decodeFromString<JsonPrimitive>(trimmed).content }.getOrDefault(trimmed)
 }
 
+/**
+ * Window visibility forwarded to Chromium: while background playback
+ * keeps the tab alive, a GONE/INVISIBLE window is reported VISIBLE
+ * so the engine does not pause the media. Otherwise the real value.
+ */
+internal fun windowVisibilityToForward(keepVisible: Boolean, visibility: Int): Int =
+    if (keepVisible) View.VISIBLE else visibility
+
+/** Detach is forwarded to the engine only when not keeping playback alive. */
+internal fun shouldForwardDetach(keepVisible: Boolean): Boolean = !keepVisible
+
 class TovWebView(context: Context) : WebView(context) {
     var onSendSelectedText: ((String) -> Unit)? = null
+
+    /**
+     * Background playback is active for this tab (media playing +
+     * setting on). While true, window-visibility GONE and detach
+     * (leaving the browser screen for chat removes the AndroidView)
+     * are not forwarded to Chromium, which would pause the video.
+     */
+    var keepWindowVisible: Boolean = false
+        set(value) {
+            field = value
+            if (value) {
+                // Engaging while already in the background (resume
+                // from the notification): tell the engine the window
+                // is visible again before play() is called.
+                if (windowVisibility != View.VISIBLE) {
+                    super.onWindowVisibilityChanged(View.VISIBLE)
+                }
+            } else {
+                // Playback stopped: hand the engine the real state
+                // now, so the renderer is not kept awake for nothing.
+                if (!attachedToWindow) super.onDetachedFromWindow()
+                val real = windowVisibility
+                if (real != View.VISIBLE) super.onWindowVisibilityChanged(real)
+            }
+        }
+
+    private var attachedToWindow: Boolean = false
+
+    override fun onAttachedToWindow() {
+        attachedToWindow = true
+        super.onAttachedToWindow()
+    }
+
+    override fun onDetachedFromWindow() {
+        attachedToWindow = false
+        if (shouldForwardDetach(keepWindowVisible)) super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(windowVisibilityToForward(keepWindowVisible, visibility))
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(
+            changedView,
+            windowVisibilityToForward(keepWindowVisible, visibility),
+        )
+    }
 
     override fun startActionMode(callback: ActionMode.Callback): ActionMode? =
         super.startActionMode(wrapSelectionCallback(callback))
@@ -287,6 +356,20 @@ class WebViewDriver(
     var mediaAutoplayAllowed: Boolean = false
         private set
 
+    /** Background playback keep-visible, applied to the WebView when it exists. */
+    var backgroundKeepVisible: Boolean = false
+        private set
+
+    override fun setBackgroundPlaybackKeepVisible(keep: Boolean) {
+        backgroundKeepVisible = keep
+        val wv = webView as? TovWebView ?: return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            wv.keepWindowVisible = keep
+        } else {
+            wv.post { wv.keepWindowVisible = keep }
+        }
+    }
+
     var desktopSite: Boolean = false
     var textZoom: Int = 100
     var thirdPartyCookies: Boolean = false
@@ -317,6 +400,7 @@ class WebViewDriver(
             runCatching { WebViewCompat.setProfile(wv, profile) }
         }
         wv.onSendSelectedText = { text -> onSendSelectedText?.invoke(text) }
+        wv.keepWindowVisible = backgroundKeepVisible
         with(wv.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true

@@ -475,6 +475,11 @@ class BrowserSession(
             probeTabs = { probePageMedia() },
             controlTab = { tabId, control, seekSec -> controlPageMedia(tabId, control, seekSec) },
             setFakeVisibility = { tabId, on ->
+                // JS fake visibility tells the PAGE it is on screen;
+                // window keep-visible stops Chromium itself pausing
+                // the media when the window goes GONE / the view is
+                // detached. Both follow the playing target only.
+                drivers[tabId]?.setBackgroundPlaybackKeepVisible(on)
                 drivers[tabId]?.evaluateJs(fakeVisibilityJs(on))
                 Unit
             },

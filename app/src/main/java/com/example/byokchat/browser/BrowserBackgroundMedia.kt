@@ -61,6 +61,8 @@ data class PageMedia(
     val hasMetadata: Boolean,
     val incognito: Boolean,
     val host: String,
+    /** Why the last play() was rejected (e.g. NotAllowedError); null when fine. */
+    val playError: String? = null,
 )
 
 /** What the notification / lock screen should show right now. */
@@ -73,6 +75,7 @@ data class BackgroundMediaState(
     val durationSec: Double?,
     val showSkipButtons: Boolean,
     val incognito: Boolean,
+    val playError: String? = null,
 )
 
 enum class MediaControl { PLAY, PAUSE, NEXT, PREVIOUS, STOP }
@@ -113,6 +116,9 @@ internal fun decideBackgroundMedia(
 internal fun notificationText(state: BackgroundMediaState, appName: String): Pair<String, String> =
     if (state.incognito) {
         appName to "Playing in a private tab"
+    } else if (!state.playing && state.playError != null) {
+        // A rejected play() must surface, not fail silently.
+        state.title.ifBlank { appName } to "Could not resume playback (${state.playError})"
     } else {
         state.title.ifBlank { appName } to state.artist
     }
@@ -138,6 +144,7 @@ internal fun parsePageMediaProbe(
         hasMetadata = obj["hasMetadata"]?.jsonPrimitive?.booleanOrNull ?: false,
         incognito = incognito,
         host = host,
+        playError = obj["playError"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
     )
 }
 
@@ -155,6 +162,7 @@ internal const val MEDIA_PROBE_JS = """
   });
   if(!best) return JSON.stringify(null);
   window.__tovBgMediaEl=best;
+  if(!best.paused) window.__tovBgPlayError=null;
   var md=(navigator.mediaSession&&navigator.mediaSession.metadata)||null;
   return JSON.stringify({
     playing:!best.paused&&!best.ended,
@@ -162,7 +170,8 @@ internal const val MEDIA_PROBE_JS = """
     artist:(md&&md.artist)||'',
     position:best.currentTime||0,
     duration:(best.duration&&isFinite(best.duration))?best.duration:null,
-    hasMetadata:!!md
+    hasMetadata:!!md,
+    playError:window.__tovBgPlayError||null
   });
 })()
 """
@@ -202,7 +211,12 @@ internal fun fakeVisibilityJs(on: Boolean): String = """
 /** Play/pause/seek the probed element; falls back to the first started media element. */
 internal fun mediaControlJs(control: MediaControl, seekSec: Double? = null): String {
     val action = when (control) {
-        MediaControl.PLAY -> "el.play();"
+        MediaControl.PLAY ->
+            "window.__tovBgPlayError=null;" +
+                "var p=el.play();" +
+                "if(p&&p.catch){p.catch(function(e){" +
+                "window.__tovBgPlayError=String((e&&e.name)||e||'play rejected');" +
+                "});}"
         MediaControl.PAUSE, MediaControl.STOP -> "el.pause();"
         MediaControl.NEXT, MediaControl.PREVIOUS -> "" // media keys, not JS
     }
@@ -299,6 +313,7 @@ class BrowserBackgroundMedia(
             durationSec = target.durationSec,
             showSkipButtons = target.hasMetadata,
             incognito = target.incognito,
+            playError = target.playError,
         )
         _state.value = newState
         updateMediaSession(newState)
@@ -311,6 +326,13 @@ class BrowserBackgroundMedia(
         val tabId = _state.value?.tabId ?: return
         if (control == MediaControl.STOP) dismissedTabId = tabId
         scope.launch {
+            // Resume from the background: engage fake visibility +
+            // window keep-visible BEFORE play(), or Chromium pauses
+            // the media again before the next poll notices.
+            if (control == MediaControl.PLAY) {
+                runCatching { setFakeVisibility(tabId, true) }
+                fakeVisibilityTabId = tabId
+            }
             runCatching { controlTab(tabId, control, seekSec) }
             // Reflect the change promptly instead of waiting a poll.
             runCatching { pollOnce() }

@@ -147,4 +147,56 @@ class BrowserBackgroundMediaTest {
         assertTrue(fakeVisibilityJs(on = false).contains("})(false)"))
         assertTrue(fakeVisibilityJs(on = true).contains("visibilityState"))
     }
+
+    // ---------- Engine-level keep-visible + play() rejection (Duy, 12/12/2026) ----------
+
+    @Test
+    fun windowVisibilityKeptVisibleOnlyWhileBackgroundPlaybackActive() {
+        // View.VISIBLE=0, INVISIBLE=4, GONE=8 (compile-time constants).
+        assertEquals(0, windowVisibilityToForward(keepVisible = true, visibility = 8))
+        assertEquals(0, windowVisibilityToForward(keepVisible = true, visibility = 4))
+        assertEquals(0, windowVisibilityToForward(keepVisible = true, visibility = 0))
+        assertEquals(8, windowVisibilityToForward(keepVisible = false, visibility = 8))
+        assertEquals(4, windowVisibilityToForward(keepVisible = false, visibility = 4))
+    }
+
+    @Test
+    fun detachForwardedOnlyWhenNotKeepingPlaybackAlive() {
+        assertFalse(shouldForwardDetach(keepVisible = true))
+        assertTrue(shouldForwardDetach(keepVisible = false))
+    }
+
+    @Test
+    fun playControlCapturesPromiseRejection() {
+        val js = mediaControlJs(MediaControl.PLAY)
+        assertTrue(js.contains("el.play()"))
+        assertTrue(js.contains("p.catch"))
+        assertTrue(js.contains("__tovBgPlayError"))
+        assertTrue(MEDIA_PROBE_JS.contains("playError"))
+    }
+
+    @Test
+    fun probeParsesPlayErrorAndNotificationSurfacesIt() {
+        val parsed = parsePageMediaProbe(
+            json = """{"playing":false,"title":"Lofi radio","artist":"Chill","position":5,"duration":null,"hasMetadata":true,"playError":"NotAllowedError"}""",
+            tabId = "t1",
+            incognito = false,
+            host = "youtube.com",
+        )
+        assertEquals("NotAllowedError", parsed?.playError)
+        val state = BackgroundMediaState(
+            tabId = "t1",
+            playing = false,
+            title = "Lofi radio",
+            artist = "Chill",
+            positionSec = 5.0,
+            durationSec = null,
+            showSkipButtons = true,
+            incognito = false,
+            playError = parsed?.playError,
+        )
+        val (_, text) = notificationText(state, "Tov")
+        assertTrue(text.contains("Could not resume playback"))
+        assertTrue(text.contains("NotAllowedError"))
+    }
 }
