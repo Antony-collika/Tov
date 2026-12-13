@@ -1874,7 +1874,7 @@ fun BrowserScreen(
                                 color = MaterialTheme.colorScheme
                                     .inverseSurface,
                                 contentColor = MaterialTheme.colorScheme
-                                    .onInverseSurface,
+                                    .inverseOnSurface,
                                 shadowElevation = 4.dp,
                             ) {
                                 Row(
