@@ -126,6 +126,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -847,28 +849,50 @@ fun BrowserScreen(
 
     Scaffold(
         topBar = {
-            Column {
-                // Contextual top block (re-layout v5, Duy
-                // 13/12/2026): top bar + status row share one
-                // background by tab mode, theme tokens only —
-                // Normal: surface/onSurface; With AI:
-                // primaryContainer/onPrimaryContainer (distinct
-                // tint at a glance); Incognito:
-                // inverseSurface/inverseOnSurface (dark with light
-                // content whatever the app theme). The URL box
-                // itself stays surface/onSurface in every mode so
-                // its text always contrasts.
-                val topRowContainer = when (activeMode) {
-                    TabMode.INCOGNITO -> MaterialTheme.colorScheme.inverseSurface
-                    TabMode.AI_COLLAB -> MaterialTheme.colorScheme.primaryContainer
-                    TabMode.USER -> MaterialTheme.colorScheme.surface
-                }
-                val topRowContent = when (activeMode) {
-                    TabMode.INCOGNITO -> MaterialTheme.colorScheme.inverseOnSurface
-                    TabMode.AI_COLLAB -> MaterialTheme.colorScheme.onPrimaryContainer
-                    TabMode.USER -> MaterialTheme.colorScheme.onSurface
-                }
-                Surface(color = topRowContainer, contentColor = topRowContent) {
+            // Contextual top block (re-layout v5, Duy 13/12/2026):
+            // top bar + status row share one background by tab
+            // mode, theme tokens only — Normal: flat
+            // surface/onSurface; With AI: vertical gradient
+            // primary (deep, top) -> primaryContainer (lighter,
+            // bottom), like the Members header's themed depth;
+            // top-row content uses onPrimary (readable on the
+            // deep stop), status-row content onPrimaryContainer
+            // (readable on the light stop). Incognito: flat
+            // inverseSurface/inverseOnSurface (dark with light
+            // content whatever the app theme). The URL box itself
+            // stays surface/onSurface in every mode so its text
+            // always contrasts. (Members' own header art is a
+            // full-screen scene drawable, not a reusable gradient
+            // token, so the gradient is built from colorScheme.)
+            val topRowContainer = when (activeMode) {
+                TabMode.INCOGNITO -> MaterialTheme.colorScheme.inverseSurface
+                TabMode.AI_COLLAB -> Color.Transparent
+                TabMode.USER -> MaterialTheme.colorScheme.surface
+            }
+            val topRowContent = when (activeMode) {
+                TabMode.INCOGNITO -> MaterialTheme.colorScheme.inverseOnSurface
+                TabMode.AI_COLLAB -> MaterialTheme.colorScheme.onPrimary
+                TabMode.USER -> MaterialTheme.colorScheme.onSurface
+            }
+            val statusRowContent = when (activeMode) {
+                TabMode.INCOGNITO -> MaterialTheme.colorScheme.inverseOnSurface
+                TabMode.AI_COLLAB -> MaterialTheme.colorScheme.onPrimaryContainer
+                TabMode.USER -> MaterialTheme.colorScheme.onSurface
+            }
+            val topBlockModifier = if (activeMode == TabMode.AI_COLLAB) {
+                Modifier.background(
+                    Brush.verticalGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primary,
+                            MaterialTheme.colorScheme.primaryContainer,
+                        ),
+                    ),
+                )
+            } else {
+                Modifier.background(topRowContainer)
+            }
+            Column(topBlockModifier) {
+                Surface(color = Color.Transparent, contentColor = topRowContent) {
                     Row(
                         Modifier.fillMaxWidth().statusBarsPadding()
                             .height(48.dp).padding(horizontal = 4.dp),
@@ -1253,7 +1277,7 @@ fun BrowserScreen(
                 // 12/12/2026) — touching the page never takes over.
                 // With no task running it simply says "You're
                 // driving" (never "Paused").
-                Surface(color = topRowContainer, contentColor = topRowContent) {
+                Surface(color = Color.Transparent, contentColor = statusRowContent) {
                     Row(
                         Modifier.fillMaxWidth()
                             .height(
