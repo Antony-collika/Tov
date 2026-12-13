@@ -60,9 +60,11 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
@@ -83,8 +85,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -98,6 +100,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -130,13 +133,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
@@ -151,6 +155,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.byokchat.AppContainer
+import com.example.byokchat.R
 import com.example.byokchat.ai.ImageStore
 import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.BrowserOwnership
@@ -234,7 +239,7 @@ private const val SELECT_CLEAR_JS = """(function(){
 })()"""
 
 /**
- * Paste-pill focus tracking (re-layout v5): the UI's own JS reports
+ * Paste-button focus tracking (re-layout v5): the UI's own JS reports
  * only whether an editable field is focused and where it sits —
  * never the field's value, never the clipboard. Password fields
  * count as editable (paste is allowed; only the AI reading the
@@ -255,8 +260,12 @@ private const val FOCUS_READ_JS = """(function(){
   if (!editable(el)) return JSON.stringify({focused:false});
   window.__tovPasteEl = el;
   var r = el.getBoundingClientRect();
+  var cs = window.getComputedStyle(el);
+  var lh = parseFloat(cs.lineHeight);
+  if (!lh || isNaN(lh)) lh = (parseFloat(cs.fontSize) || 16) * 1.2;
   return JSON.stringify({focused:true,left:r.left,top:r.top,right:r.right,bottom:r.bottom,
-    vw:window.innerWidth,vh:window.innerHeight});
+    vw:window.innerWidth,vh:window.innerHeight,
+    tag:el.tagName.toLowerCase(),ce:!!el.isContentEditable,lh:lh});
 })()"""
 
 /** Insert text at the cursor of the tracked field, firing input
@@ -285,18 +294,27 @@ private fun pasteInsertJs(text: String): String =
 private data class FocusedField(
     val left: Float, val top: Float, val right: Float, val bottom: Float,
     val viewportWidth: Float, val viewportHeight: Float,
+    val multiLine: Boolean,
 )
 
 private fun parseFocusedField(json: String): FocusedField? = runCatching {
     val o = JSONObject(json)
     if (!o.optBoolean("focused")) return@runCatching null
+    val top = o.optDouble("top").toFloat()
+    val bottom = o.optDouble("bottom").toFloat()
     FocusedField(
         left = o.optDouble("left").toFloat(),
-        top = o.optDouble("top").toFloat(),
+        top = top,
         right = o.optDouble("right").toFloat(),
-        bottom = o.optDouble("bottom").toFloat(),
+        bottom = bottom,
         viewportWidth = o.optDouble("vw").toFloat(),
         viewportHeight = o.optDouble("vh").toFloat(),
+        multiLine = BrowserUiText.pasteMultiLine(
+            textareaOrContentEditable =
+                o.optString("tag") == "textarea" || o.optBoolean("ce"),
+            fieldHeightPx = bottom - top,
+            lineHeightPx = o.optDouble("lh").toFloat(),
+        ),
     )
 }.getOrNull()
 
@@ -330,10 +348,30 @@ private fun dispatchTouch(view: WebView, action: Int, downTime: Long, eventTime:
     }
 }
 
-private fun modeIcon(mode: TabMode): ImageVector = when (mode) {
-    TabMode.USER -> Icons.Default.Person
-    TabMode.INCOGNITO -> Icons.Default.VisibilityOff
-    TabMode.AI_COLLAB -> Icons.Default.AutoAwesome
+/**
+ * Tab-mode icon (fix round 13/12/2026): conventional glyphs only —
+ * Material person / sparkle, and the glasses+hat incognito drawable
+ * (Material has no incognito glyph; the eye-slash read wrong).
+ */
+@Composable
+private fun ModeIcon(
+    mode: TabMode,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+) {
+    when (mode) {
+        TabMode.USER -> Icon(
+            Icons.Default.Person, contentDescription, modifier, tint,
+        )
+        TabMode.AI_COLLAB -> Icon(
+            Icons.Default.AutoAwesome, contentDescription, modifier, tint,
+        )
+        TabMode.INCOGNITO -> Icon(
+            painterResource(R.drawable.ic_incognito),
+            contentDescription, modifier, tint,
+        )
+    }
 }
 
 private fun modeLabel(mode: TabMode): String = when (mode) {
@@ -532,7 +570,6 @@ fun BrowserScreen(
     var showBriefSheet by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
     var focusedField by remember { mutableStateOf<FocusedField?>(null) }
-    var pastePillSize by remember { mutableStateOf(IntSize.Zero) }
     var showTabsSheet by remember { mutableStateOf(false) }
     var showStopConfirm by remember { mutableStateOf(false) }
     var showCantSolve by remember { mutableStateOf(false) }
@@ -824,11 +861,11 @@ fun BrowserScreen(
         if (ownership != BrowserOwnership.UserDriving) clipboardText = null
     }
 
-    // Paste pill (re-layout v5): while the user drives and the
+    // Paste button (re-layout v5): while the user drives and the
     // clipboard has text, poll the focused editable field's rect.
-    // Reading it fresh each poll keeps the pill glued to the field
+    // Reading it fresh each poll keeps the button glued to the field
     // through scroll/resize/keyboard; a stale or missing rect hides
-    // the pill rather than guessing. Only geometry crosses this
+    // the button rather than guessing. Only geometry crosses this
     // channel — never field values, never clipboard content.
     LaunchedEffect(ownership, clipboardText, activeTabId) {
         if (ownership != BrowserOwnership.UserDriving || clipboardText == null) {
@@ -962,8 +999,8 @@ fun BrowserScreen(
                                     onClick = { showModeMenu = true },
                                     modifier = Modifier.size(40.dp),
                                 ) {
-                                    Icon(
-                                        modeIcon(activeMode),
+                                    ModeIcon(
+                                        activeMode,
                                         contentDescription =
                                             "Tab mode: ${modeLabel(activeMode)}",
                                         modifier = Modifier.size(21.dp),
@@ -981,8 +1018,8 @@ fun BrowserScreen(
                                         DropdownMenuItem(
                                             text = { Text(modeLabel(mode)) },
                                             leadingIcon = {
-                                                Icon(
-                                                    modeIcon(mode),
+                                                ModeIcon(
+                                                    mode,
                                                     contentDescription = null,
                                                     modifier = Modifier.size(18.dp),
                                                 )
@@ -1080,18 +1117,19 @@ fun BrowserScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Box(
-                                    Modifier.size(24.dp)
+                                    Modifier.size(22.dp)
                                         .border(
-                                            1.5.dp,
-                                            topRowContent.copy(alpha = 0.7f),
-                                            RoundedCornerShape(5.dp),
+                                            2.dp,
+                                            topRowContent,
+                                            RoundedCornerShape(4.dp),
                                         ),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         "${tabs.size}",
-                                        fontSize = 13.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
+                                        color = topRowContent,
                                     )
                                 }
                             }
@@ -1981,51 +2019,46 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Paste pill (re-layout v5): only while the user
-                // drives, the clipboard has text and a page field
-                // is focused. It sits below the focused field,
-                // right-aligned with it; one tap pastes at the
-                // cursor. Geometry comes from the focus poll; a
-                // missing/stale rect hides it instead of guessing.
+                // Paste button (fix round 13/12/2026, Duy): icon
+                // only, INSIDE the focused field at its right edge —
+                // vertically centred for single-line fields, top-
+                // right corner for multi-line. Only while the user
+                // drives, the clipboard has text and a page field is
+                // focused; one tap pastes at the cursor. Geometry
+                // comes from the focus poll; a missing/stale rect
+                // hides it instead of guessing.
                 val pasteField = focusedField
                 val pasteClip = clipboardText
-                if (BrowserUiText.pastePillVisible(
+                if (BrowserUiText.pasteButtonVisible(
                         userDriving, pasteClip != null, pasteField != null,
                     ) && pasteClip != null && pasteField != null &&
                     pasteField.viewportWidth > 0f && webAreaSize.width > 0 &&
                     !selecting && !capturing
                 ) {
+                    val density = LocalDensity.current
                     val scale = webAreaSize.width / pasteField.viewportWidth
-                    val pillW = if (pastePillSize.width > 0) {
-                        pastePillSize.width
-                    } else {
-                        72
-                    }
-                    val pillH = if (pastePillSize.height > 0) {
-                        pastePillSize.height
-                    } else {
-                        36
-                    }
-                    val gapPx = 6f * scale
-                    var pillX = (pasteField.right * scale - pillW).toInt()
-                    var pillY = (pasteField.bottom * scale + gapPx).toInt()
-                    pillX = pillX.coerceIn(
-                        0, maxOf(0, webAreaSize.width - pillW),
+                    val buttonPx = with(density) { 32.dp.toPx() }
+                    val insetPx = with(density) { 4.dp.toPx() }
+                    val buttonX = (pasteField.right * scale - buttonPx - insetPx)
+                        .toInt()
+                        .coerceIn(0, maxOf(0, webAreaSize.width - buttonPx.toInt()))
+                    val buttonY = BrowserUiText.pasteButtonTopPx(
+                        fieldTopPx = pasteField.top * scale,
+                        fieldBottomPx = pasteField.bottom * scale,
+                        buttonPx = buttonPx,
+                        insetPx = insetPx,
+                        multiLine = pasteField.multiLine,
+                    ).toInt().coerceIn(
+                        0, maxOf(0, webAreaSize.height - buttonPx.toInt()),
                     )
-                    if (pillY + pillH > webAreaSize.height) {
-                        // No room below (keyboard): sit above the
-                        // field instead of covering the keyboard.
-                        pillY = (pasteField.top * scale - gapPx - pillH)
-                            .toInt()
-                            .coerceAtLeast(0)
-                    }
                     Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.inverseSurface,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.inverseSurface
+                            .copy(alpha = 0.92f),
                         shadowElevation = 4.dp,
                         modifier = Modifier
-                            .offset { IntOffset(pillX, pillY) }
-                            .onSizeChanged { pastePillSize = it }
+                            .offset { IntOffset(buttonX, buttonY) }
+                            .size(32.dp)
                             .clickable {
                                 focusedField = null
                                 scope.launch {
@@ -2035,15 +2068,17 @@ fun BrowserScreen(
                                 }
                             },
                     ) {
-                        Text(
-                            "Paste",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.inversePrimary,
-                            modifier = Modifier.padding(
-                                horizontal = 14.dp, vertical = 7.dp,
-                            ),
-                        )
+                        Box(
+                            Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Default.ContentPaste,
+                                contentDescription = "Paste",
+                                tint = MaterialTheme.colorScheme.inversePrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
                 // Main's reply card floats
@@ -2178,9 +2213,11 @@ fun BrowserScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         IconButton(onClick = onOpenChat) {
-                            ChatBubbleIcon(
-                                Modifier.size(24.dp),
-                                bubbleColor = MaterialTheme.colorScheme.onSurface,
+                            Icon(
+                                Icons.Outlined.ChatBubbleOutline,
+                                contentDescription = "Back to chat",
+                                modifier = Modifier.size(24.dp),
+                                tint = MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }
@@ -2520,7 +2557,7 @@ fun BrowserScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(
-                        Icons.Default.VisibilityOff,
+                        painterResource(R.drawable.ic_incognito),
                         contentDescription = null,
                         modifier = Modifier.size(20.dp),
                     )
@@ -2611,7 +2648,7 @@ fun BrowserScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            Icons.Default.VisibilityOff,
+                            Icons.Default.Block,
                             contentDescription = null,
                             modifier = Modifier.size(20.dp),
                         )
@@ -2764,8 +2801,8 @@ fun BrowserScreen(
                         }.padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            modeIcon(tab.mode),
+                        ModeIcon(
+                            tab.mode,
                             contentDescription = modeLabel(tab.mode),
                             modifier = Modifier.size(20.dp),
                             tint = if (tab.isActive) {
@@ -2864,7 +2901,7 @@ fun BrowserScreen(
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(
-                            Icons.Default.VisibilityOff,
+                            painterResource(R.drawable.ic_incognito),
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )

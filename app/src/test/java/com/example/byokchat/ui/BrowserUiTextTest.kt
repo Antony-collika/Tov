@@ -227,10 +227,39 @@ class BrowserUiTextTest {
     }
 
     @Test
-    fun pastePillNeedsDrivingClipboardAndFocus() {
-        assertEquals(true, BrowserUiText.pastePillVisible(true, true, true))
-        assertEquals(false, BrowserUiText.pastePillVisible(false, true, true))
-        assertEquals(false, BrowserUiText.pastePillVisible(true, false, true))
-        assertEquals(false, BrowserUiText.pastePillVisible(true, true, false))
+    fun pasteButtonNeedsDrivingClipboardAndFocus() {
+        assertEquals(true, BrowserUiText.pasteButtonVisible(true, true, true))
+        assertEquals(false, BrowserUiText.pasteButtonVisible(false, true, true))
+        assertEquals(false, BrowserUiText.pasteButtonVisible(true, false, true))
+        assertEquals(false, BrowserUiText.pasteButtonVisible(true, true, false))
+    }
+
+    @Test
+    fun pasteMultiLineNeedsTextareaAndHeight() {
+        // Tall textarea/contenteditable: multi-line.
+        assertEquals(true, BrowserUiText.pasteMultiLine(true, 120f, 20f))
+        // One-line textarea: not multi-line.
+        assertEquals(false, BrowserUiText.pasteMultiLine(true, 36f, 20f))
+        // Single-line input is never multi-line, however tall.
+        assertEquals(false, BrowserUiText.pasteMultiLine(false, 120f, 20f))
+        // Missing line height falls back to 20px.
+        assertEquals(true, BrowserUiText.pasteMultiLine(true, 100f, 0f))
+        assertEquals(false, BrowserUiText.pasteMultiLine(true, 30f, 0f))
+    }
+
+    @Test
+    fun pasteButtonSitsCentredOrTopRightInsideField() {
+        // Single-line: vertically centred in the field.
+        assertEquals(
+            104f,
+            BrowserUiText.pasteButtonTopPx(100f, 140f, 32f, 4f, multiLine = false),
+            0.01f,
+        )
+        // Multi-line: top-right corner, small inset from the top.
+        assertEquals(
+            104f,
+            BrowserUiText.pasteButtonTopPx(100f, 300f, 32f, 4f, multiLine = true),
+            0.01f,
+        )
     }
 }

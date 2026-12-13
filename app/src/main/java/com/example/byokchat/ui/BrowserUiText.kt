@@ -170,16 +170,50 @@ object BrowserUiText {
     )
 
     /**
-     * Paste pill visibility (re-layout v5): only while the user
-     * drives, the clipboard has text and a page field is focused.
-     * Password fields count as focused-editable upstream — paste
-     * is allowed; only the AI reading the value is blocked.
+     * Paste button visibility (re-layout v5, icon-in-field fix
+     * 13/12/2026): only while the user drives, the clipboard has
+     * text and a page field is focused. Password fields count as
+     * focused-editable upstream — paste is allowed; only the AI
+     * reading the value is blocked.
      */
-    fun pastePillVisible(
+    fun pasteButtonVisible(
         userDriving: Boolean,
         clipboardHasText: Boolean,
         fieldFocused: Boolean,
     ): Boolean = userDriving && clipboardHasText && fieldFocused
+
+    /**
+     * Whether the focused field counts as multi-line for paste
+     * button placement: a textarea / contenteditable whose height
+     * exceeds ~1.8 line heights. Single-line inputs are never
+     * multi-line, however tall their padding makes them.
+     */
+    fun pasteMultiLine(
+        textareaOrContentEditable: Boolean,
+        fieldHeightPx: Float,
+        lineHeightPx: Float,
+    ): Boolean {
+        if (!textareaOrContentEditable) return false
+        val line = if (lineHeightPx > 0f) lineHeightPx else 20f
+        return fieldHeightPx > 1.8f * line
+    }
+
+    /**
+     * Paste button top edge (device px in the web area): inside the
+     * field's right edge, vertically centred for single-line fields,
+     * top-right corner for multi-line fields.
+     */
+    fun pasteButtonTopPx(
+        fieldTopPx: Float,
+        fieldBottomPx: Float,
+        buttonPx: Float,
+        insetPx: Float,
+        multiLine: Boolean,
+    ): Float = if (multiLine) {
+        fieldTopPx + insetPx
+    } else {
+        (fieldTopPx + fieldBottomPx) / 2f - buttonPx / 2f
+    }
 
     /** A drag shorter than this in either direction is a tap, not a region. */
     private const val MIN_CAPTURE_DRAG_PX = 8f

@@ -1,0 +1,27 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24"
+    android:tint="?attr/colorControlNormal">
+    <!-- Conventional incognito glyph: hat (dome + brim) over round
+         glasses. Generic shape drawn for Tov, single tintable colour.
+         Separate paths so overlaps composite normally; each lens ring
+         uses even-odd fill to stay hollow. -->
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M6.6,9.4 C6.6,5.6 8.9,3.2 12,3.2 C15.1,3.2 17.4,5.6 17.4,9.4 L21.2,9.4 C21.9,9.4 22.4,9.9 22.4,10.5 C22.4,11.1 21.9,11.6 21.2,11.6 L2.8,11.6 C2.1,11.6 1.6,11.1 1.6,10.5 C1.6,9.9 2.1,9.4 2.8,9.4 Z
+            M5,15.3 L1.9,14 L2.3,12.7 L5.2,13.9 Z
+            M19,15.3 L22.1,14 L21.7,12.7 L18.8,13.9 Z
+            M11,15.2 L13,15.2 L13,16.3 L11,16.3 Z" />
+    <path
+        android:fillColor="@android:color/white"
+        android:fillType="evenOdd"
+        android:pathData="M4.1,16.7 a3.6,3.6 0 1,0 7.2,0 a3.6,3.6 0 1,0 -7.2,0 Z
+            M5.4,16.7 a2.3,2.3 0 1,0 4.6,0 a2.3,2.3 0 1,0 -4.6,0 Z" />
+    <path
+        android:fillColor="@android:color/white"
+        android:fillType="evenOdd"
+        android:pathData="M12.7,16.7 a3.6,3.6 0 1,0 7.2,0 a3.6,3.6 0 1,0 -7.2,0 Z
+            M14,16.7 a2.3,2.3 0 1,0 4.6,0 a2.3,2.3 0 1,0 -4.6,0 Z" />
+</vector>
