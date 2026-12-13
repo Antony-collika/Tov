@@ -1966,6 +1966,27 @@ fun BrowserScreen(
                 }
                 TextButton(
                     onClick = {
+                        val log = session.pageLogText()
+                        if (log.isBlank()) {
+                            toast(context, "No page log yet")
+                        } else {
+                            clipboard.setText(AnnotatedString(log))
+                            toast(context, "Page log copied")
+                        }
+                        showFabSheet = false
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        Icons.Default.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text("Copy page log", modifier = Modifier.weight(1f))
+                }
+                TextButton(
+                    onClick = {
                         showFabSheet = false
                         browserSettings = session.browserSettings()
                         showSettingsSheet = true

@@ -16,6 +16,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
@@ -364,6 +365,9 @@ class WebViewDriver(
     var onFileChooserAsk: ((FileChooserAsk) -> Unit)? = null
     var onJsDialogAsk: ((JsDialogAsk) -> Unit)? = null
 
+    /** Page console line: level, message, source file, source line. */
+    var onConsoleMessage: ((level: String, message: String, source: String, line: Int) -> Unit)? = null
+
     /** C1: true only on AI-collab tabs; see [mediaPlaybackRequiresUserGesture]. */
     var mediaAutoplayAllowed: Boolean = false
         private set
@@ -649,6 +653,10 @@ class WebViewDriver(
             override fun onPageFinished(view: WebView, url: String) {
                 currentPageHost = AddressInput.hostOf(url)
                 applyHostNoticeRules(view, url)
+                // Generic state probe: records taps and panel/drawer
+                // state through the console path, so a page that
+                // breaks silently still leaves a diagnosable trace.
+                runCatching { view.evaluateJavascript(PageProbe.SCRIPT, null) }
                 emit(DriverEvent.Finished(url, view.title ?: ""))
                 pendingLoad.getAndSet(null)?.complete(LoadResult(url, view.title ?: "", true, null))
             }
@@ -715,6 +723,18 @@ class WebViewDriver(
             }
         }
         wv.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                runCatching {
+                    onConsoleMessage?.invoke(
+                        consoleMessage.messageLevel()?.name ?: "LOG",
+                        consoleMessage.message() ?: "",
+                        consoleMessage.sourceId() ?: "",
+                        consoleMessage.lineNumber(),
+                    )
+                }
+                return true
+            }
+
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 emit(DriverEvent.Progress(newProgress))
             }

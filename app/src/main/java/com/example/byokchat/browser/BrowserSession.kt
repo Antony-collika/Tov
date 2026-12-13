@@ -43,6 +43,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URI
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -405,6 +408,39 @@ class BrowserSession(
     /** Popups to report once in the next tool result (Duy, 12/12/2026). */
     private val popupEvents = PopupEventQueue()
 
+    /**
+     * Page console lines (13/12/2026): ring buffer the user can
+     * copy from the browser menu ("Copy page log") to diagnose a
+     * page that misbehaves; every line also lands in the audit log.
+     */
+    private val pageLog = PageLogBuffer()
+
+    /** Whole page-log buffer as plain text, for the copy action. */
+    fun pageLogText(): String = pageLog.text()
+
+    private fun onPageConsole(
+        tab: TabState,
+        level: String,
+        message: String,
+        source: String,
+        line: Int,
+    ) {
+        val host = AddressInput.hostOf(tab.url).ifBlank { AddressInput.hostOf(source) }
+        val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        pageLog.add(time, host, level, message)
+        val detail = mapOf(
+            "host" to host,
+            "level" to level.uppercase(),
+            "message" to PageLogBuffer.truncate(message),
+            "source" to PageLogBuffer.cleanSource(source),
+            "line" to line.toString(),
+        )
+        // File IO off the console callback (which runs on Main).
+        scope.launch(Dispatchers.IO) {
+            auditLog.log(sessionId, "console", detail)
+        }
+    }
+
     private val _notice = MutableStateFlow<BrowserNotice?>(null)
     val notice: StateFlow<BrowserNotice?> = _notice.asStateFlow()
 
@@ -621,6 +657,9 @@ class BrowserSession(
                 driver.onGeolocationAsk = { ask -> onGeolocationAsk(tab, ask) }
                 driver.onFileChooserAsk = { ask -> _fileChooserAsk.value = ask }
                 driver.onJsDialogAsk = { ask -> _jsDialogAsk.value = ask }
+                driver.onConsoleMessage = { level, message, source, line ->
+                    onPageConsole(tab, level, message, source, line)
+                }
             }
         }
 

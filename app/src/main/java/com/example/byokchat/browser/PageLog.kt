@@ -1,0 +1,196 @@
+package com.example.byokchat.browser
+
+/**
+ * In-memory ring buffer of page console lines (13/12/2026).
+ *
+ * The audit log file lives in the app's private folder, which the
+ * user cannot read on the phone, so the browser screen offers
+ * "Copy page log" backed by this buffer: the newest [capacity]
+ * lines, plain text, ready to paste somewhere for diagnosis.
+ */
+class PageLogBuffer(private val capacity: Int = DEFAULT_CAPACITY) {
+
+    private val lines = ArrayDeque<String>()
+
+    /** Append one console line; returns the formatted line. */
+    @Synchronized
+    fun add(time: String, host: String, level: String, message: String): String {
+        val line = format(time, host, level, message)
+        lines.addLast(line)
+        while (lines.size > capacity) lines.removeFirst()
+        return line
+    }
+
+    /** The whole buffer as plain text, oldest line first. */
+    @Synchronized
+    fun text(): String = lines.joinToString("\n")
+
+    @Synchronized
+    fun size(): Int = lines.size
+
+    companion object {
+        const val DEFAULT_CAPACITY = 300
+        const val MAX_MESSAGE_CHARS = 1000
+
+        /** Cap one console message so a chatty page cannot flood the log. */
+        fun truncate(message: String): String {
+            val clean = message.replace("\r\n", "\n").replace('\r', '\n')
+            return if (clean.length <= MAX_MESSAGE_CHARS) clean
+            else clean.take(MAX_MESSAGE_CHARS) + "…[truncated]"
+        }
+
+        fun format(time: String, host: String, level: String, message: String): String {
+            val h = host.ifBlank { "-" }
+            val l = level.ifBlank { "LOG" }.uppercase()
+            return "$time [$h] $l ${truncate(message)}"
+        }
+
+        /**
+         * Console source URLs can carry query strings (tokens,
+         * session ids); the log only needs to know which file
+         * spoke, so query and fragment are dropped.
+         */
+        fun cleanSource(source: String): String =
+            source.substringBefore('?').substringBefore('#').take(300)
+    }
+}
+
+/**
+ * Generic page-state probe (13/12/2026), injected when a page
+ * finishes loading. It exists for pages that break silently —
+ * no console error, just a drawer/menu that does not open — so
+ * the state around a tap is still on record.
+ *
+ * Rules: same script for every site (nothing site-specific),
+ * install-once guard, everything wrapped in try/catch so it can
+ * never break the page, no network, and it never reads the value
+ * of any input field. Everything it reports goes through
+ * console.log with the "[tov-probe]" prefix, i.e. down the same
+ * console path as the page's own messages.
+ */
+object PageProbe {
+
+    val SCRIPT: String = """
+        (function () {
+          try {
+            if (window.__tovProbeInstalled) return;
+            window.__tovProbeInstalled = true;
+
+            function clean(s, max) {
+              try {
+                s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+                return s.length > max ? s.slice(0, max) + '…' : s;
+              } catch (e) { return ''; }
+            }
+            function cls(el) {
+              try { return clean(el.getAttribute && el.getAttribute('class'), 120); }
+              catch (e) { return ''; }
+            }
+            function describe(el) {
+              try {
+                if (!el || !el.tagName) return '(unknown)';
+                var out = String(el.tagName).toLowerCase();
+                if (el.id) out += '#' + clean(el.id, 60);
+                var c = cls(el);
+                if (c) out += '.' + c.split(' ').join('.');
+                var aria = el.getAttribute && el.getAttribute('aria-label');
+                if (aria) out += ' aria-label="' + clean(aria, 60) + '"';
+                var tag = String(el.tagName).toLowerCase();
+                // Never read what the user typed: form fields get no text.
+                if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+                  var t = clean(el.innerText || el.textContent, 60);
+                  if (t) out += ' "' + t + '"';
+                }
+                return out;
+              } catch (e) { return '(describe failed)'; }
+            }
+            function log(msg) {
+              try { console.log('[tov-probe] ' + msg); } catch (e) {}
+            }
+
+            function scanPanels() {
+              try {
+                var body = document.body;
+                var bodyStyle = body ? getComputedStyle(body) : null;
+                log('page html-class="' + cls(document.documentElement) +
+                    '" body-class="' + (body ? cls(body) : '') +
+                    '" body-overflow=' + (bodyStyle ? bodyStyle.overflow : '?') +
+                    ' scrollY=' + Math.round(window.scrollY || 0));
+                var groups = [
+                  '[class*="drawer" i],[id*="drawer" i],[class*="sidebar" i],[id*="sidebar" i],' +
+                    '[class*="sidenav" i],[id*="sidenav" i],[class*="offcanvas" i],[id*="offcanvas" i]',
+                  '[role="navigation"],[role="dialog"],[role="menu"]',
+                  '[class*="menu" i],[id*="menu" i],[class*="panel" i],[id*="panel" i]',
+                  '[aria-hidden]',
+                  'nav,[class*="nav" i],[id*="nav" i]'
+                ];
+                var seen = [];
+                var pool = [];
+                for (var g = 0; g < groups.length && pool.length < 60; g++) {
+                  var found = document.querySelectorAll(groups[g]);
+                  for (var i = 0; i < found.length && pool.length < 60; i++) {
+                    if (seen.indexOf(found[i]) === -1) {
+                      seen.push(found[i]);
+                      pool.push({ el: found[i], rank: g });
+                    }
+                  }
+                }
+                function score(item) {
+                  var el = item.el;
+                  var s = (groups.length - item.rank) * 10;
+                  try {
+                    var st = getComputedStyle(el);
+                    if (st.position === 'fixed' || st.position === 'absolute') s += 15;
+                    var r = el.getBoundingClientRect();
+                    if (r.width >= 150 && r.height >= 200) s += 10;
+                    if (el.getAttribute && el.getAttribute('aria-hidden') !== null) s += 5;
+                  } catch (e) {}
+                  return s;
+                }
+                pool.sort(function (a, b) { return score(b) - score(a); });
+                var top = pool.slice(0, 8);
+                if (top.length === 0) log('panels: none found');
+                for (var k = 0; k < top.length; k++) {
+                  try {
+                    var el2 = top[k].el;
+                    var st2 = getComputedStyle(el2);
+                    var r2 = el2.getBoundingClientRect();
+                    log('panel ' + describe(el2) +
+                        ' aria-hidden=' + (el2.getAttribute ? el2.getAttribute('aria-hidden') : null) +
+                        ' display=' + st2.display +
+                        ' visibility=' + st2.visibility +
+                        ' opacity=' + st2.opacity +
+                        ' transform=' + clean(st2.transform, 80) +
+                        ' rect=' + Math.round(r2.x) + ',' + Math.round(r2.y) + ',' +
+                        Math.round(r2.width) + 'x' + Math.round(r2.height));
+                  } catch (e) { log('panel (read failed)'); }
+                }
+              } catch (e) { log('scan failed: ' + clean(e && e.message, 120)); }
+            }
+
+            document.addEventListener('click', function (ev) {
+              try {
+                log('click ' + describe(ev.target));
+                setTimeout(scanPanels, 700);
+              } catch (e) {}
+            }, true);
+
+            window.addEventListener('error', function (ev) {
+              try {
+                log('error: ' + clean(ev.message, 300) +
+                    (ev.filename ? ' @ ' + clean(ev.filename, 160) + ':' + ev.lineno : ''));
+              } catch (e) {}
+            }, true);
+            window.addEventListener('unhandledrejection', function (ev) {
+              try {
+                var reason = ev.reason;
+                log('error: unhandled rejection: ' +
+                    clean(reason && reason.message ? reason.message : reason, 300));
+              } catch (e) {}
+            });
+
+            log('installed on ' + clean(location.origin + location.pathname, 160));
+          } catch (e) {}
+        })();
+    """.trimIndent()
+}
