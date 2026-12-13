@@ -2,6 +2,7 @@ package com.example.byokchat.ui
 
 import android.Manifest
 import android.app.DownloadManager
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -153,6 +154,9 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -260,6 +264,30 @@ private fun shareLink(context: Context, url: String, title: String?) {
         if (!title.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, title)
     }
     runCatching { context.startActivity(Intent.createChooser(intent, "Share link")) }
+        .onFailure { toast(context, "No app found to share with.") }
+}
+
+/** Write the page log to a cache file and share it as a .txt attachment
+ *  (long logs are impractical to copy/paste). Same content as Copy. */
+private fun exportPageLog(context: Context, log: String) {
+    val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+    val dir = File(context.cacheDir, "page-log").apply { mkdirs() }
+    val file = File(dir, "page-log-$stamp.txt")
+    val uri = runCatching {
+        file.writeText(log)
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    }.getOrNull()
+    if (uri == null) {
+        toast(context, "Could not export page log.")
+        return
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newUri(context.contentResolver, file.name, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching { context.startActivity(Intent.createChooser(intent, "Export page log")) }
         .onFailure { toast(context, "No app found to share with.") }
 }
 
@@ -1984,6 +2012,26 @@ fun BrowserScreen(
                     )
                     Spacer(Modifier.width(12.dp))
                     Text("Copy page log", modifier = Modifier.weight(1f))
+                }
+                TextButton(
+                    onClick = {
+                        val log = session.pageLogText()
+                        if (log.isBlank()) {
+                            toast(context, "No page log yet")
+                        } else {
+                            exportPageLog(context, log)
+                        }
+                        showFabSheet = false
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        Icons.Default.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text("Export page log", modifier = Modifier.weight(1f))
                 }
                 TextButton(
                     onClick = {
