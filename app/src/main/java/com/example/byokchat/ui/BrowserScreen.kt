@@ -853,8 +853,9 @@ fun BrowserScreen(
             // top bar + status row share one background by tab
             // mode, theme tokens only — Normal: flat
             // surface/onSurface; With AI: vertical gradient
-            // primary (deep, top) -> primaryContainer (lighter,
-            // bottom), like the Members header's themed depth;
+            // primary (deep, top-left) -> primaryContainer
+            // (lighter, bottom-right), diagonal like the Members
+            // header's themed depth;
             // top-row content uses onPrimary (readable on the
             // deep stop), status-row content onPrimaryContainer
             // (readable on the light stop). Incognito: flat
@@ -881,7 +882,7 @@ fun BrowserScreen(
             }
             val topBlockModifier = if (activeMode == TabMode.AI_COLLAB) {
                 Modifier.background(
-                    Brush.verticalGradient(
+                    Brush.linearGradient(
                         listOf(
                             MaterialTheme.colorScheme.primary,
                             MaterialTheme.colorScheme.primaryContainer,
