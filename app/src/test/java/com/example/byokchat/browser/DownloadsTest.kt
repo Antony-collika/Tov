@@ -11,7 +11,8 @@ class DownloadsTest {
     @Test
     fun `safe file name strips path and illegal characters`() {
         assertEquals("report.pdf", DownloadNames.safeFileName("../report.pdf", ""))
-        assertEquals("a_b_c.txt", DownloadNames.safeFileName("a/b\\c.txt", ""))
+        assertEquals("c.txt", DownloadNames.safeFileName("a/b\\c.txt", ""))
+        assertEquals("a_b_c_.txt", DownloadNames.safeFileName("a:b*c?.txt", ""))
         assertEquals("download", DownloadNames.safeFileName("...", ""))
         assertEquals("download", DownloadNames.safeFileName("", ""))
     }

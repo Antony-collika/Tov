@@ -1725,7 +1725,7 @@ class BrowserSession(
             ) {
                 return SettleOutcome(true, waited, state)
             }
-            if (SnapshotReadiness.loadedAcceptable(
+            if (quietSinceAction && SnapshotReadiness.loadedAcceptable(
                     state.loaded, waited, settleLoadedAcceptMs,
                     state.viewportWidth, state.viewportHeight,
                 )
