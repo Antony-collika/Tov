@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -53,6 +54,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -63,13 +66,15 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
@@ -86,8 +91,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -126,6 +132,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -163,6 +170,7 @@ import com.example.byokchat.ui.theme.TovColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
@@ -222,6 +230,73 @@ private const val SELECT_CLEAR_JS = """(function(){
   els.forEach(function(el){el.style.outline='';el.removeAttribute('data-tov-pick-id');});
   window.__tovPicked=[]; return 'ok';
 })()"""
+
+/**
+ * Paste-pill focus tracking (re-layout v5): the UI's own JS reports
+ * only whether an editable field is focused and where it sits —
+ * never the field's value, never the clipboard. Password fields
+ * count as editable (paste is allowed; only the AI reading the
+ * value is blocked, and this channel never reaches the model).
+ */
+private const val FOCUS_READ_JS = """(function(){
+  var el = document.activeElement;
+  function editable(e){
+    if (!e || !e.tagName) return false;
+    if (e.isContentEditable) return true;
+    var t = e.tagName.toLowerCase();
+    if (t === 'textarea') return !e.disabled && !e.readOnly;
+    if (t !== 'input') return false;
+    var type = (e.getAttribute('type') || 'text').toLowerCase();
+    var ok = ['text','search','email','password','tel','url','number','date','time','datetime-local','month','week'];
+    return ok.indexOf(type) >= 0 && !e.disabled && !e.readOnly;
+  }
+  if (!editable(el)) return JSON.stringify({focused:false});
+  window.__tovPasteEl = el;
+  var r = el.getBoundingClientRect();
+  return JSON.stringify({focused:true,left:r.left,top:r.top,right:r.right,bottom:r.bottom,
+    vw:window.innerWidth,vh:window.innerHeight});
+})()"""
+
+/** Insert text at the cursor of the tracked field, firing input
+ *  events so page frameworks notice. The text is the user's own
+ *  clipboard, inserted by the app at the user's tap — it is never
+ *  logged and never sent to the model. */
+private fun pasteInsertJs(text: String): String =
+    "(function(){var el=window.__tovPasteEl||document.activeElement;" +
+        "if(!el)return 'no';" +
+        "try{el.focus();}catch(e){}" +
+        "var t=" + JSONObject.quote(text) + ";" +
+        "var done=false;" +
+        "try{done=document.execCommand('insertText',false,t);}catch(e){}" +
+        "if(!done){" +
+        "if(typeof el.setRangeText==='function'&&typeof el.selectionStart==='number'){" +
+        "el.setRangeText(t,el.selectionStart,el.selectionEnd,'end');}" +
+        "else if(el.isContentEditable){document.execCommand('insertText',false,t);}" +
+        "else if('value' in el){el.value=(el.value||'')+t;}" +
+        "}" +
+        "try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste',data:t}));}catch(e){" +
+        "el.dispatchEvent(new Event('input',{bubbles:true}));}" +
+        "el.dispatchEvent(new Event('change',{bubbles:true}));" +
+        "return 'ok';})()"
+
+/** Focused editable field geometry, CSS px in the page viewport. */
+private data class FocusedField(
+    val left: Float, val top: Float, val right: Float, val bottom: Float,
+    val viewportWidth: Float, val viewportHeight: Float,
+)
+
+private fun parseFocusedField(json: String): FocusedField? = runCatching {
+    val o = JSONObject(json)
+    if (!o.optBoolean("focused")) return@runCatching null
+    FocusedField(
+        left = o.optDouble("left").toFloat(),
+        top = o.optDouble("top").toFloat(),
+        right = o.optDouble("right").toFloat(),
+        bottom = o.optDouble("bottom").toFloat(),
+        viewportWidth = o.optDouble("vw").toFloat(),
+        viewportHeight = o.optDouble("vh").toFloat(),
+    )
+}.getOrNull()
 
 private fun parseSelected(json: String): List<SelectedElement> {
     return runCatching {
@@ -451,6 +526,11 @@ fun BrowserScreen(
 
     var messageText by rememberSaveable { mutableStateOf("") }
     var showFabSheet by remember { mutableStateOf(false) }
+    var showOverflowSheet by remember { mutableStateOf(false) }
+    var showBriefSheet by remember { mutableStateOf(false) }
+    var showModeMenu by remember { mutableStateOf(false) }
+    var focusedField by remember { mutableStateOf<FocusedField?>(null) }
+    var pastePillSize by remember { mutableStateOf(IntSize.Zero) }
     var showTabsSheet by remember { mutableStateOf(false) }
     var showStopConfirm by remember { mutableStateOf(false) }
     var showCantSolve by remember { mutableStateOf(false) }
@@ -742,26 +822,49 @@ fun BrowserScreen(
         if (ownership != BrowserOwnership.UserDriving) clipboardText = null
     }
 
+    // Paste pill (re-layout v5): while the user drives and the
+    // clipboard has text, poll the focused editable field's rect.
+    // Reading it fresh each poll keeps the pill glued to the field
+    // through scroll/resize/keyboard; a stale or missing rect hides
+    // the pill rather than guessing. Only geometry crosses this
+    // channel — never field values, never clipboard content.
+    LaunchedEffect(ownership, clipboardText, activeTabId) {
+        if (ownership != BrowserOwnership.UserDriving || clipboardText == null) {
+            focusedField = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            focusedField = parseFocusedField(
+                runCatching { session.evaluateForUi(FOCUS_READ_JS) }
+                    .getOrDefault("null"),
+            )
+            delay(400)
+        }
+    }
+
     // A new script request starts with its details collapsed.
     LaunchedEffect(pendingScript) { showScriptDetails = false }
 
     Scaffold(
         topBar = {
             Column {
-                // Flat contextual title row (re-layout v3, Duy
-                // 13/12/2026): page back/forward arrows, the page
-                // title (tap to edit the address), reload. No boxed
-                // address field, no separate title row, no tab count
-                // here. Colour follows the tab mode, theme tokens
-                // only: incognito is dark-ish, AI tabs use the
-                // primary container, normal tabs stay default.
+                // Contextual top block (re-layout v5, Duy
+                // 13/12/2026): top bar + status row share one
+                // background by tab mode, theme tokens only —
+                // Normal: surface/onSurface; With AI:
+                // primaryContainer/onPrimaryContainer (distinct
+                // tint at a glance); Incognito:
+                // inverseSurface/inverseOnSurface (dark with light
+                // content whatever the app theme). The URL box
+                // itself stays surface/onSurface in every mode so
+                // its text always contrasts.
                 val topRowContainer = when (activeMode) {
-                    TabMode.INCOGNITO -> MaterialTheme.colorScheme.surfaceContainerHighest
+                    TabMode.INCOGNITO -> MaterialTheme.colorScheme.inverseSurface
                     TabMode.AI_COLLAB -> MaterialTheme.colorScheme.primaryContainer
                     TabMode.USER -> MaterialTheme.colorScheme.surface
                 }
                 val topRowContent = when (activeMode) {
-                    TabMode.INCOGNITO -> MaterialTheme.colorScheme.onSurface
+                    TabMode.INCOGNITO -> MaterialTheme.colorScheme.inverseOnSurface
                     TabMode.AI_COLLAB -> MaterialTheme.colorScheme.onPrimaryContainer
                     TabMode.USER -> MaterialTheme.colorScheme.onSurface
                 }
@@ -826,92 +929,156 @@ fun BrowserScreen(
                                 }
                             }
                         } else {
-                            IconButton(
-                                onClick = { goBack() },
-                                enabled = activeTab?.canGoBack == true,
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Previous page",
-                                    modifier = Modifier.size(21.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = { goForward() },
-                                enabled = activeTab?.canGoForward == true,
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowForward,
-                                    contentDescription = "Next page",
-                                    modifier = Modifier.size(21.dp),
-                                )
-                            }
-                            Row(
-                                Modifier.weight(1f).fillMaxHeight()
-                                    .clickable { startEditingAddress() }
-                                    .padding(horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (activeMode == TabMode.AI_COLLAB) {
+                            // Tab-mode icon: person / sparkle /
+                            // glasses. Tap opens the mode dropdown.
+                            // The sparkle appears only here.
+                            Box {
+                                IconButton(
+                                    onClick = { showModeMenu = true },
+                                    modifier = Modifier.size(40.dp),
+                                ) {
                                     Icon(
-                                        Icons.Default.AutoAwesome,
-                                        contentDescription = "With AI",
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                }
-                                if (currentUrl.startsWith("https://")) {
-                                    Icon(
-                                        Icons.Default.Lock,
-                                        contentDescription = "Secure connection",
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                } else if (currentUrl.startsWith("http://")) {
-                                    Icon(
-                                        Icons.Default.Warning,
-                                        contentDescription = "Not secure",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                }
-                                val rowTitle = BrowserUiText.topRowTitle(
-                                    currentTitle, currentUrl,
-                                )
-                                Text(
-                                    rowTitle.ifBlank {
-                                        "Search or enter a web address"
-                                    },
-                                    fontSize = 16.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = if (rowTitle.isBlank()) {
-                                        topRowContent.copy(alpha = 0.6f)
-                                    } else {
-                                        topRowContent
-                                    },
-                                )
-                            }
-                            IconButton(
-                                onClick = { reloadOrStop() },
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                if (activeTab?.loading == true) {
-                                    Icon(
-                                        Icons.Default.Stop,
-                                        contentDescription = "Stop loading",
-                                        modifier = Modifier.size(21.dp),
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Default.Refresh,
-                                        contentDescription = "Reload",
+                                        modeIcon(activeMode),
+                                        contentDescription =
+                                            "Tab mode: ${modeLabel(activeMode)}",
                                         modifier = Modifier.size(21.dp),
                                     )
                                 }
+                                DropdownMenu(
+                                    expanded = showModeMenu,
+                                    onDismissRequest = { showModeMenu = false },
+                                ) {
+                                    listOf(
+                                        TabMode.USER,
+                                        TabMode.AI_COLLAB,
+                                        TabMode.INCOGNITO,
+                                    ).forEach { mode ->
+                                        DropdownMenuItem(
+                                            text = { Text(modeLabel(mode)) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    modeIcon(mode),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            trailingIcon = if (mode == activeMode) {
+                                                {
+                                                    Icon(
+                                                        Icons.Default.Check,
+                                                        contentDescription = "Current mode",
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                            enabled = mode != TabMode.INCOGNITO ||
+                                                session.incognitoSupported,
+                                            onClick = {
+                                                showModeMenu = false
+                                                val tabId = activeTab?.id
+                                                if (tabId != null && mode != activeMode) {
+                                                    scope.launch {
+                                                        session.setTabMode(tabId, mode)
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                    if (!session.incognitoSupported) {
+                                        Text(
+                                            "Incognito tabs are not available on this device.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
+                                            modifier = Modifier.padding(
+                                                horizontal = 12.dp, vertical = 6.dp,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                            // URL box: lock inside left, tap to edit.
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.surface,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f).height(40.dp)
+                                    .clickable { startEditingAddress() },
+                            ) {
+                                Row(
+                                    Modifier.fillMaxSize()
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (currentUrl.startsWith("https://")) {
+                                        Icon(
+                                            Icons.Default.Lock,
+                                            contentDescription = "Secure connection",
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                    } else if (currentUrl.startsWith("http://")) {
+                                        Icon(
+                                            Icons.Default.Warning,
+                                            contentDescription = "Not secure",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    val rowTitle = BrowserUiText.topRowTitle(
+                                        currentTitle, currentUrl,
+                                    )
+                                    Text(
+                                        rowTitle.ifBlank {
+                                            "Search or enter a web address"
+                                        },
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = if (rowTitle.isBlank()) {
+                                            MaterialTheme.colorScheme
+                                                .onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            // Square tab-count chip.
+                            Box(
+                                Modifier.size(36.dp)
+                                    .clickable { showTabsSheet = true },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    Modifier.size(24.dp)
+                                        .border(
+                                            1.5.dp,
+                                            topRowContent.copy(alpha = 0.7f),
+                                            RoundedCornerShape(5.dp),
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        "${tabs.size}",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { showOverflowSheet = true },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.MoreVert,
+                                    contentDescription = "Browser menu",
+                                    modifier = Modifier.size(21.dp),
+                                )
                             }
                         }
                     }
@@ -1078,14 +1245,15 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Slim status strip (re-layout v3): who is driving
-                // + tab mode in one thin row; while a task runs,
+                // Slim status strip (re-layout v5): who is driving
+                // in one thin row sharing the top bar's contextual
+                // background; while a task runs,
                 // Take over / Hand back / Stop sit in the same row.
                 // Only those buttons switch who drives (Duy,
                 // 12/12/2026) — touching the page never takes over.
                 // With no task running it simply says "You're
                 // driving" (never "Paused").
-                Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Surface(color = topRowContainer, contentColor = topRowContent) {
                     Row(
                         Modifier.fillMaxWidth()
                             .height(
@@ -1134,32 +1302,6 @@ fun BrowserScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant,
-                            ),
-                            modifier = Modifier.clickable {
-                                showTabsSheet = true
-                            },
-                        ) {
-                            Row(
-                                Modifier.padding(
-                                    horizontal = 6.dp, vertical = 3.dp,
-                                ),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    modeIcon(activeMode),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(modeLabel(activeMode), fontSize = 12.sp)
-                            }
-                        }
                         if (ownership == BrowserOwnership.Stopped) {
                             Spacer(Modifier.width(8.dp))
                             Button(
@@ -1814,7 +1956,72 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Main's reply card and the copied-text chip float
+                // Paste pill (re-layout v5): only while the user
+                // drives, the clipboard has text and a page field
+                // is focused. It sits below the focused field,
+                // right-aligned with it; one tap pastes at the
+                // cursor. Geometry comes from the focus poll; a
+                // missing/stale rect hides it instead of guessing.
+                val pasteField = focusedField
+                val pasteClip = clipboardText
+                if (BrowserUiText.pastePillVisible(
+                        userDriving, pasteClip != null, pasteField != null,
+                    ) && pasteClip != null && pasteField != null &&
+                    pasteField.viewportWidth > 0f && webAreaSize.width > 0 &&
+                    !selecting && !capturing
+                ) {
+                    val scale = webAreaSize.width / pasteField.viewportWidth
+                    val pillW = if (pastePillSize.width > 0) {
+                        pastePillSize.width
+                    } else {
+                        72
+                    }
+                    val pillH = if (pastePillSize.height > 0) {
+                        pastePillSize.height
+                    } else {
+                        36
+                    }
+                    val gapPx = 6f * scale
+                    var pillX = (pasteField.right * scale - pillW).toInt()
+                    var pillY = (pasteField.bottom * scale + gapPx).toInt()
+                    pillX = pillX.coerceIn(
+                        0, maxOf(0, webAreaSize.width - pillW),
+                    )
+                    if (pillY + pillH > webAreaSize.height) {
+                        // No room below (keyboard): sit above the
+                        // field instead of covering the keyboard.
+                        pillY = (pasteField.top * scale - gapPx - pillH)
+                            .toInt()
+                            .coerceAtLeast(0)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.inverseSurface,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .offset { IntOffset(pillX, pillY) }
+                            .onSizeChanged { pastePillSize = it }
+                            .clickable {
+                                focusedField = null
+                                scope.launch {
+                                    session.evaluateForUi(
+                                        pasteInsertJs(pasteClip),
+                                    )
+                                }
+                            },
+                    ) {
+                        Text(
+                            "Paste",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.inversePrimary,
+                            modifier = Modifier.padding(
+                                horizontal = 14.dp, vertical = 7.dp,
+                            ),
+                        )
+                    }
+                }
+                // Main's reply card floats
                 // above the bottom row instead of pushing the page
                 // (re-layout v3).
                 Column(
@@ -1864,195 +2071,116 @@ fun BrowserScreen(
                             }
                         }
                     }
-                    if (userDriving && clipboardText != null) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme
-                                    .inverseSurface,
-                                contentColor = MaterialTheme.colorScheme
-                                    .inverseOnSurface,
-                                shadowElevation = 4.dp,
-                            ) {
-                                Row(
-                                    Modifier.padding(
-                                        start = 14.dp, end = 6.dp,
-                                        top = 2.dp, bottom = 2.dp,
-                                    ),
-                                    verticalAlignment =
-                                        Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        "Copied text is ready",
-                                        fontSize = 13.sp,
-                                    )
-                                    TextButton(
-                                        onClick = {
-                                            val clip = clipboardText
-                                                ?: return@TextButton
-                                            messageText =
-                                                if (messageText.isBlank()) {
-                                                    clip
-                                                } else {
-                                                    "$messageText\n$clip"
-                                                }
-                                        },
-                                        colors = ButtonDefaults
-                                            .textButtonColors(
-                                                contentColor = MaterialTheme
-                                                    .colorScheme.inversePrimary,
-                                            ),
-                                        contentPadding = PaddingValues(
-                                            horizontal = 8.dp, vertical = 0.dp,
-                                        ),
-                                    ) {
-                                        Text(
-                                            "Paste",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
-            // Bottom row (re-layout v3, Duy 13/12/2026): hook icon
-            // back to chat (clearly different from the straight
-            // page-back arrow), Message Main pill, tab count,
-            // hamburger opening the browser actions sheet. No
-            // floating button.
+            // Bottom bar (re-layout v5, Duy 13/12/2026): five
+            // equal thumb zones, icon centred in each zone —
+            // Previous | Next | Brief | Back to Chat | hamburger
+            // (AI-features menu). Corner icons are not flush to
+            // the edge. Normal surface in every tab mode.
             Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                 Row(
                     Modifier.fillMaxWidth().navigationBarsPadding()
-                        .height(48.dp).padding(horizontal = 4.dp),
+                        .height(52.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.size(40.dp),
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            Icons.Default.KeyboardReturn,
-                            contentDescription = "Back to chat",
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant,
-                        ),
-                        modifier = Modifier.weight(1f).height(40.dp),
-                    ) {
-                        Box(
-                            Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            if (messageText.isEmpty()) {
-                                Text(
-                                    "Message Main…",
-                                    fontSize = 15.sp,
-                                    color = MaterialTheme.colorScheme
-                                        .onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 14.dp),
-                                )
-                            }
-                            BasicTextField(
-                                value = messageText,
-                                onValueChange = { messageText = it },
-                                singleLine = true,
-                                textStyle = TextStyle(
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 15.sp,
-                                ),
-                                cursorBrush = SolidColor(
-                                    MaterialTheme.colorScheme.primary,
-                                ),
-                                keyboardOptions = KeyboardOptions(
-                                    imeAction = ImeAction.Send,
-                                ),
-                                keyboardActions = KeyboardActions(onSend = {
-                                    sendMessage(messageText)
-                                    messageText = ""
-                                }),
-                                modifier = Modifier.fillMaxWidth().padding(
-                                    start = 14.dp,
-                                    end = if (messageText.isNotBlank()) {
-                                        40.dp
-                                    } else {
-                                        14.dp
-                                    },
-                                ),
-                            )
-                            if (messageText.isNotBlank()) {
-                                IconButton(
-                                    onClick = {
-                                        sendMessage(messageText)
-                                        messageText = ""
-                                        keyboard?.hide()
-                                    },
-                                    modifier = Modifier
-                                        .align(Alignment.CenterEnd)
-                                        .size(36.dp),
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.Send,
-                                        contentDescription = "Send to Main",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    IconButton(
-                        onClick = { showTabsSheet = true },
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Box(
-                            Modifier.border(
-                                1.5.dp,
-                                MaterialTheme.colorScheme.onSurfaceVariant,
-                                RoundedCornerShape(5.dp),
-                            ).padding(horizontal = 5.dp, vertical = 1.dp),
-                        ) {
-                            Text(
-                                "${tabs.size}",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                    Box {
-                        IconButton(
-                            onClick = { showFabSheet = true },
-                            modifier = Modifier.size(40.dp),
-                        ) {
+                        IconButton(onClick = { goBack() }) {
                             Icon(
-                                Icons.Default.Menu,
-                                contentDescription = "Browser actions",
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                        // Green dot while the agent is driving, as the
-                        // old floating button showed.
-                        if (agentDriving) {
-                            Box(
-                                Modifier.size(10.dp)
-                                    .align(Alignment.TopEnd)
-                                    .background(
-                                        TovColors.StatusAvailable,
-                                        CircleShape,
+                                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = "Previous page",
+                                modifier = Modifier.size(26.dp),
+                                tint = MaterialTheme.colorScheme.onSurface
+                                    .copy(
+                                        alpha = if (activeTab?.canGoBack == true) {
+                                            1f
+                                        } else {
+                                            0.35f
+                                        },
                                     ),
                             )
+                        }
+                    }
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        IconButton(onClick = { goForward() }) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Next page",
+                                modifier = Modifier.size(26.dp),
+                                tint = MaterialTheme.colorScheme.onSurface
+                                    .copy(
+                                        alpha = if (activeTab?.canGoForward == true) {
+                                            1f
+                                        } else {
+                                            0.35f
+                                        },
+                                    ),
+                            )
+                        }
+                    }
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(width = 52.dp, height = 36.dp)
+                                .clickable { showBriefSheet = true },
+                        ) {
+                            Box(
+                                Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Default.EditNote,
+                                    contentDescription = "Brief for Main",
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        IconButton(onClick = onOpenChat) {
+                            ChatBubbleIcon(
+                                Modifier.size(24.dp),
+                                bubbleColor = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box {
+                            IconButton(onClick = { showFabSheet = true }) {
+                                Icon(
+                                    Icons.Default.Menu,
+                                    contentDescription = "AI features",
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                            if (agentDriving) {
+                                Box(
+                                    Modifier.size(10.dp)
+                                        .align(Alignment.TopEnd)
+                                        .background(
+                                            TovColors.StatusAvailable,
+                                            CircleShape,
+                                        ),
+                                )
+                            }
                         }
                     }
                 }
@@ -2060,7 +2188,9 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Actions sheet (hamburger): browser actions ----------
+    // ---------- AI features sheet (bottom hamburger) ----------
+    // AI-only actions; basic-browser items live in the overflow
+    // sheet, tab mode in the top-bar mode dropdown (re-layout v5).
     if (showFabSheet) {
         ModalBottomSheet(
             onDismissRequest = { showFabSheet = false },
@@ -2072,6 +2202,11 @@ fun BrowserScreen(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                Text(
+                    "AI features",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
                 if (taskBrief != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -2083,63 +2218,6 @@ fun BrowserScreen(
                             modifier = Modifier.padding(12.dp),
                         )
                     }
-                }
-                // Mode quick buttons: tap the active one again to go
-                // back to a normal tab.
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = activeMode == TabMode.INCOGNITO,
-                        enabled = session.incognitoSupported,
-                        onClick = {
-                            val tabId = activeTab?.id ?: return@FilterChip
-                            val target = if (activeMode == TabMode.INCOGNITO) {
-                                TabMode.USER
-                            } else {
-                                TabMode.INCOGNITO
-                            }
-                            scope.launch { session.setTabMode(tabId, target) }
-                        },
-                        label = { Text("Incognito") },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.VisibilityOff,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    FilterChip(
-                        selected = activeMode == TabMode.AI_COLLAB,
-                        onClick = {
-                            val tabId = activeTab?.id ?: return@FilterChip
-                            val target = if (activeMode == TabMode.AI_COLLAB) {
-                                TabMode.USER
-                            } else {
-                                TabMode.AI_COLLAB
-                            }
-                            scope.launch { session.setTabMode(tabId, target) }
-                        },
-                        label = { Text("With AI") },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.AutoAwesome,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (!session.incognitoSupported) {
-                    Text(
-                        "Incognito tabs are not available on this device.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 TextButton(
                     onClick = {
@@ -2203,10 +2281,203 @@ fun BrowserScreen(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Brief for Main", modifier = Modifier.fillMaxWidth()) }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // ---------- Brief sheet (bottom Brief button) ----------
+    // One input + Send, same send-to-Main path as the old inline
+    // Message Main box. The draft survives dismissing the sheet
+    // (messageText is saveable screen state); sending clears it.
+    if (showBriefSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showBriefSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                    .navigationBarsPadding().imePadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedTextField(
+                    value = messageText,
+                    onValueChange = { messageText = it },
+                    placeholder = {
+                        Text("Tell Main what to do with this page")
+                    },
+                    minLines = 3,
+                    maxLines = 5,
+                    keyboardOptions = KeyboardOptions(
+                        imeAction = ImeAction.Send,
+                    ),
+                    keyboardActions = KeyboardActions(onSend = {
+                        sendMessage(messageText)
+                        messageText = ""
+                        showBriefSheet = false
+                        keyboard?.hide()
+                    }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(bottom = 16.dp),
+                ) {
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = {
+                            sendMessage(messageText)
+                            messageText = ""
+                            showBriefSheet = false
+                            keyboard?.hide()
+                        },
+                        enabled = messageText.isNotBlank(),
+                    ) { Text("Send") }
+                }
+            }
+        }
+    }
+
+    // ---------- Overflow sheet (top-bar three dots) ----------
+    // Basic-browser menu, Chrome-style: round icon row on top
+    // (back / forward / bookmark / downloads / reload), then rows.
+    if (showOverflowSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showOverflowSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .navigationBarsPadding().imePadding()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        IconButton(
+                            onClick = {
+                                showOverflowSheet = false
+                                goBack()
+                            },
+                            enabled = activeTab?.canGoBack == true,
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Previous page",
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        IconButton(
+                            onClick = {
+                                showOverflowSheet = false
+                                goForward()
+                            },
+                            enabled = activeTab?.canGoForward == true,
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = "Next page",
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        IconButton(
+                            onClick = {
+                                val store = session.store
+                                if (store != null && currentUrl.isNotBlank()) {
+                                    if (isBookmarked) {
+                                        store.removeBookmark(currentUrl)
+                                        toast(context, "Bookmark removed")
+                                    } else {
+                                        store.addBookmark(
+                                            currentUrl,
+                                            currentTitle ?: currentUrl,
+                                        )
+                                        toast(context, "Bookmarked")
+                                    }
+                                    bookmarkTick++
+                                    libraryTick++
+                                }
+                                showOverflowSheet = false
+                            },
+                            enabled = currentUrl.isNotBlank() &&
+                                currentUrl != "about:blank",
+                        ) {
+                            Icon(
+                                if (isBookmarked) {
+                                    Icons.Default.Star
+                                } else {
+                                    Icons.Default.BookmarkBorder
+                                },
+                                contentDescription = if (isBookmarked) {
+                                    "Remove bookmark"
+                                } else {
+                                    "Bookmark this page"
+                                },
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        IconButton(
+                            onClick = {
+                                showOverflowSheet = false
+                                showDownloadsSheet = true
+                            },
+                        ) {
+                            Icon(
+                                Icons.Default.Download,
+                                contentDescription = "Downloads",
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        IconButton(
+                            onClick = {
+                                showOverflowSheet = false
+                                reloadOrStop()
+                            },
+                        ) {
+                            if (activeTab?.loading == true) {
+                                Icon(
+                                    Icons.Default.Stop,
+                                    contentDescription = "Stop loading",
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = "Reload",
+                                )
+                            }
+                        }
+                    }
+                }
                 TextButton(
                     onClick = {
-                        showFabSheet = false
+                        showOverflowSheet = false
                         scope.launch { session.openUserTab(TabMode.USER) }
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -2217,7 +2488,7 @@ fun BrowserScreen(
                 }
                 TextButton(
                     onClick = {
-                        showFabSheet = false
+                        showOverflowSheet = false
                         scope.launch { session.openUserTab(TabMode.INCOGNITO) }
                     },
                     enabled = session.incognitoSupported,
@@ -2233,37 +2504,7 @@ fun BrowserScreen(
                 }
                 TextButton(
                     onClick = {
-                        val store = session.store
-                        if (store != null && currentUrl.isNotBlank()) {
-                            if (isBookmarked) {
-                                store.removeBookmark(currentUrl)
-                                toast(context, "Bookmark removed")
-                            } else {
-                                store.addBookmark(currentUrl, currentTitle ?: currentUrl)
-                                toast(context, "Bookmarked")
-                            }
-                            bookmarkTick++
-                            libraryTick++
-                        }
-                        showFabSheet = false
-                    },
-                    enabled = currentUrl.isNotBlank() && currentUrl != "about:blank",
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(
-                        if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        if (isBookmarked) "Remove bookmark" else "Bookmark this page",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                TextButton(
-                    onClick = {
-                        showFabSheet = false
+                        showOverflowSheet = false
                         shareLink(context, currentUrl, currentTitle)
                     },
                     enabled = currentUrl.isNotBlank(),
@@ -2275,7 +2516,20 @@ fun BrowserScreen(
                 }
                 TextButton(
                     onClick = {
-                        showFabSheet = false
+                        clipboard.setText(AnnotatedString(currentUrl))
+                        toast(context, "Link copied")
+                        showOverflowSheet = false
+                    },
+                    enabled = currentUrl.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Text("Copy link", modifier = Modifier.weight(1f))
+                }
+                TextButton(
+                    onClick = {
+                        showOverflowSheet = false
                         openExternally(context, currentUrl)
                     },
                     enabled = currentUrl.isNotBlank(),
@@ -2291,7 +2545,7 @@ fun BrowserScreen(
                 }
                 TextButton(
                     onClick = {
-                        showFabSheet = false
+                        showOverflowSheet = false
                         showFindBar = true
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -2319,8 +2573,6 @@ fun BrowserScreen(
                         },
                     )
                 }
-                // Per-site escape hatch when ad blocking breaks a page,
-                // with the blocked count for the current page.
                 val adBlockHost = AddressInput.hostOf(currentUrl)
                 if (adBlockHost.isNotBlank()) {
                     val siteAllowlisted = remember(adBlockHost, adBlockTick) {
@@ -2357,7 +2609,7 @@ fun BrowserScreen(
                             onCheckedChange = { enabled ->
                                 session.setAdBlockAllowlisted(adBlockHost, !enabled)
                                 adBlockTick++
-                                showFabSheet = false
+                                showOverflowSheet = false
                                 reloadOrStop()
                             },
                         )
@@ -2366,7 +2618,7 @@ fun BrowserScreen(
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 TextButton(
                     onClick = {
-                        showFabSheet = false
+                        showOverflowSheet = false
                         showHistorySheet = true
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -2377,7 +2629,7 @@ fun BrowserScreen(
                 }
                 TextButton(
                     onClick = {
-                        showFabSheet = false
+                        showOverflowSheet = false
                         showBookmarksSheet = true
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -2388,7 +2640,7 @@ fun BrowserScreen(
                 }
                 TextButton(
                     onClick = {
-                        showFabSheet = false
+                        showOverflowSheet = false
                         showDownloadsSheet = true
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -2406,7 +2658,7 @@ fun BrowserScreen(
                             clipboard.setText(AnnotatedString(log))
                             toast(context, "Page log copied")
                         }
-                        showFabSheet = false
+                        showOverflowSheet = false
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -2426,7 +2678,7 @@ fun BrowserScreen(
                         } else {
                             exportPageLog(context, log)
                         }
-                        showFabSheet = false
+                        showOverflowSheet = false
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -2440,7 +2692,7 @@ fun BrowserScreen(
                 }
                 TextButton(
                     onClick = {
-                        showFabSheet = false
+                        showOverflowSheet = false
                         browserSettings = session.browserSettings()
                         showSettingsSheet = true
                     },
@@ -2452,7 +2704,7 @@ fun BrowserScreen(
                 }
                 TextButton(
                     onClick = {
-                        showFabSheet = false
+                        showOverflowSheet = false
                         showClearDataDialog = true
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -2460,32 +2712,6 @@ fun BrowserScreen(
                     Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(12.dp))
                     Text("Clear browsing data", modifier = Modifier.weight(1f))
-                }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(currentUrl))
-                            toast(context, "Link copied")
-                            showFabSheet = false
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Copy link")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            showFabSheet = false
-                            reloadOrStop()
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Reload")
-                    }
                 }
                 Spacer(Modifier.height(16.dp))
             }

@@ -213,4 +213,24 @@ class BrowserUiTextTest {
         assertEquals(40, BrowserUiText.statusStripHeightDp(taskActive = true, stopped = false))
         assertEquals(40, BrowserUiText.statusStripHeightDp(taskActive = false, stopped = true))
     }
+
+    @Test
+    fun menusSplitWithoutOverlapOrLoss() {
+        val overlap = BrowserUiText.overflowMenuItems
+            .intersect(BrowserUiText.aiMenuItems.toSet())
+        assertEquals(emptySet<String>(), overlap)
+        // Basic-browser items stay in overflow, AI items in hamburger.
+        assertEquals(true, "Reload" !in BrowserUiText.aiMenuItems)
+        assertEquals(true, "History" in BrowserUiText.overflowMenuItems)
+        assertEquals(true, "Select elements" in BrowserUiText.aiMenuItems)
+        assertEquals(true, "Screenshot to Main" in BrowserUiText.aiMenuItems)
+    }
+
+    @Test
+    fun pastePillNeedsDrivingClipboardAndFocus() {
+        assertEquals(true, BrowserUiText.pastePillVisible(true, true, true))
+        assertEquals(false, BrowserUiText.pastePillVisible(false, true, true))
+        assertEquals(false, BrowserUiText.pastePillVisible(true, false, true))
+        assertEquals(false, BrowserUiText.pastePillVisible(true, true, false))
+    }
 }

@@ -151,6 +151,36 @@ object BrowserUiText {
     fun statusStripHeightDp(taskActive: Boolean, stopped: Boolean): Int =
         if (taskActive || stopped) 40 else 28
 
+    /**
+     * Menu split (re-layout v5): the top-bar overflow holds
+     * basic-browser items only; the bottom hamburger holds
+     * AI-features only. No item appears in both, none is lost.
+     */
+    val overflowMenuItems: List<String> = listOf(
+        "New tab", "New incognito tab", "Share link", "Copy link",
+        "Open in other browser", "Find in page", "Desktop site",
+        "Block ads on this site", "History", "Bookmarks", "Downloads",
+        "Copy page log", "Export page log", "Browser settings",
+        "Clear browsing data",
+    )
+
+    val aiMenuItems: List<String> = listOf(
+        "Select elements", "Screenshot to Main",
+        "Screenshot part of the page", "Brief for Main",
+    )
+
+    /**
+     * Paste pill visibility (re-layout v5): only while the user
+     * drives, the clipboard has text and a page field is focused.
+     * Password fields count as focused-editable upstream — paste
+     * is allowed; only the AI reading the value is blocked.
+     */
+    fun pastePillVisible(
+        userDriving: Boolean,
+        clipboardHasText: Boolean,
+        fieldFocused: Boolean,
+    ): Boolean = userDriving && clipboardHasText && fieldFocused
+
     /** A drag shorter than this in either direction is a tap, not a region. */
     private const val MIN_CAPTURE_DRAG_PX = 8f
 }
