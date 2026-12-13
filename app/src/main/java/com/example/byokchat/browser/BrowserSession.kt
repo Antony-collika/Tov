@@ -594,6 +594,19 @@ class BrowserSession(
         // Old builds persisted login skips forever; purge them so the
         // pause is never silently suppressed across restarts (A06).
         store?.clearLoginSkipKeys()
+        // A download still marked RUNNING at startup was interrupted
+        // by the process ending; say so instead of "Downloading…"
+        // forever (B03).
+        store?.downloads()
+            ?.filter { it.status == DownloadStatus.RUNNING }
+            ?.forEach { stale ->
+                store.upsertDownload(
+                    stale.copy(
+                        status = DownloadStatus.FAILED,
+                        error = "Interrupted when the app closed. Download it again.",
+                    ),
+                )
+            }
         // Clean up incognito profiles orphaned by a previous process.
         store?.orphanIncognitoProfiles()?.forEach { name ->
             if (IncognitoProfiles.deleteProfile(name)) store.removeOrphanIncognitoProfile(name)
@@ -1153,7 +1166,9 @@ class BrowserSession(
         val fileName = DownloadNames.safeFileName(guessed, event.mimeType)
         val entry = DownloadEntry(
             id = UUID.randomUUID().toString().take(8),
-            url = event.url, fileName = fileName,
+            // Incognito downloads keep no source URL in the list.
+            url = if (tab.mode == TabMode.INCOGNITO) "" else event.url,
+            fileName = fileName,
             status = DownloadStatus.RUNNING, path = "",
             createdAt = System.currentTimeMillis(),
             totalBytes = event.contentLength,
@@ -2983,6 +2998,7 @@ class BrowserSession(
         tab.ownerConversationId = source.ownerConversationId
         tab.desktopSite = source.desktopSite
         tab.openerTabId = source.id
+        tab.loading = true
         tab.popupOpenedAtMs = System.currentTimeMillis()
         tabsMap[tab.id] = tab
         val foreground = userGesture && source.mode != TabMode.AI_COLLAB

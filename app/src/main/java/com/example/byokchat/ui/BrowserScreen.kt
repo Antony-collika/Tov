@@ -1747,7 +1747,11 @@ fun BrowserScreen(
                     }
                     // New-tab start page over the (blank) WebView:
                     // search, bookmarks and recent pages.
-                    if (currentUrl.isBlank() || currentUrl == "about:blank") {
+                    // Not while loading: a foreground about:blank
+                    // popup writing its own content must stay visible.
+                    if ((currentUrl.isBlank() || currentUrl == "about:blank") &&
+                        activeTab?.loading != true
+                    ) {
                         var startQuery by rememberSaveable { mutableStateOf("") }
                         val startBookmarks = remember(libraryTick, bookmarkTick) {
                             session.store?.bookmarks().orEmpty()
