@@ -157,17 +157,21 @@ class AnnoyanceBlockTest {
 
     @Test
     fun openNavigationPanelIsNeverHidden() {
-        // Safeguard CSS rides after the hide rules: an open
-        // drawer/menu panel displays even if a generic rule
-        // matched it; closed desktop nav is untouched because
-        // the safeguard only applies in open states.
+        // No CSS display safeguard any more: display:revert
+        // clobbered the open nguonc panel's display:flex
+        // (13/12/2026). NavSafeguard JS restores the site's own
+        // computed display instead, only for open-state panels.
         val css = AnnoyanceBlock.cssRules(listOf(".cookie-banner"))
-        assertTrue(css.contains(".cookie-banner{display:none!important}"))
-        assertTrue(css.contains("[class*=\"drawer\" i].active"))
-        assertTrue(css.contains("nav.open"))
-        assertTrue(css.contains("{display:revert!important}"))
-        assertTrue(css.contains(":not([class*=\"cookie\" i])"))
+        assertEquals(".cookie-banner{display:none!important}", css)
+        assertFalse(css.contains("revert"))
         assertEquals("", AnnoyanceBlock.cssRules(emptyList()))
+        assertTrue(AnnoyanceBlock.NAV_OPEN_SELECTOR.contains("[class*=\"drawer\" i].active"))
+        assertTrue(AnnoyanceBlock.NAV_OPEN_SELECTOR.contains("nav.open"))
+        assertTrue(AnnoyanceBlock.NAV_OPEN_SELECTOR.contains(":not([class*=\"cookie\" i])"))
+        assertTrue(NavSafeguard.JS.contains("siteDisplay"))
+        assertTrue(NavSafeguard.JS.contains("data-tov-nav-restore"))
+        assertTrue(NavSafeguard.JS.contains("MutationObserver"))
+        assertFalse(NavSafeguard.JS.contains("revert"))
     }
 
     @Test

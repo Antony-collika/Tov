@@ -161,6 +161,10 @@ interface BrowserSessionGateway {
     suspend fun readPage(): Snapshot
     suspend fun find(query: String): Snapshot
     suspend fun getText(ref: Int?): String
+
+    /** Read a finished download by the id its completion line reported. */
+    suspend fun readDownload(id: String): String =
+        "Reading downloads is not available in this browser session."
     suspend fun click(ref: Int): Snapshot
 
     /**
@@ -246,7 +250,7 @@ object WebTools {
     /** All web.* UIDs, in the order they are offered (also the web agent's tool list). */
     val WEB_TOOL_UIDS: List<String> = listOf(
         "web.navigate", "web.back", "web.forward", "web.reload", "web.stop",
-        "web.read_page", "web.find", "web.get_text",
+        "web.read_page", "web.find", "web.get_text", "web.read_download",
         "web.click", "web.fill", "web.select", "web.scroll", "web.key",
         "web.wait", "web.screenshot", "web.new_tab", "web.list_tabs",
         "web.switch_tab", "web.close_tab", "web.script", "web.done",
@@ -432,6 +436,14 @@ object WebTools {
                 "Read the plain text of the whole page, or of one element when a reference is given.",
                 schema { int("ref", "Reference number of the element to read. Leave empty to read the whole page.") },
             ) { _, a -> executeGetText(session, a.int("ref")) },
+            webTool(
+                "web.read_download", Risk.READ,
+                "Read a file that finished downloading in the browser. When a download " +
+                    "finishes, the snapshot includes a \"download: done\" line with its id; " +
+                    "give that id here. Text files return their text; other files report " +
+                    "their name, size, type and where they are saved.",
+                schema { str("download_id", "Id from the download completion line", required = true) },
+            ) { _, a -> session.readDownload(a.reqStr("download_id")).cap() },
             webTool(
                 "web.click", Risk.READ,
                 "Click on the page. Give either ref or a point (x and y), not both. " +

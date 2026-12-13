@@ -95,6 +95,9 @@ class BrowserSessionGatewayAdapter(
         else snapshot.error ?: "Could not read the text."
     }
 
+    override suspend fun readDownload(id: String): String =
+        session.readDownload(id)
+
     override suspend fun click(ref: Int): Snapshot =
         toSnapshot(session.click(ref))
 

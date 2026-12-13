@@ -128,15 +128,16 @@ object AnnoyanceBlock {
     }
 
     /**
-     * Safeguard CSS appended after the hide rules: a navigation
-     * panel in its open state is never display:none, whatever a
-     * generic rule matched. Scoped to open-state classes so a
-     * desktop nav the site itself hides on mobile stays hidden,
-     * and notice/social/share containers stay hidden. Specificity
-     * is boosted with repeated attribute selectors so it beats a
-     * plain class hide rule.
+     * Selector for a navigation panel in its open state (drawer /
+     * menu / sidebar carrying .active/.open/... or a direct panel
+     * child of such an element, e.g. nguonc.com
+     * nav.nc-mobile-drawer > ul.nc-mobile-drawer__panel). Notice
+     * containers are excluded. Used by [NavSafeguard] — NOT as a
+     * CSS display rule: the old `display:revert!important`
+     * safeguard overrode the site's own `display:flex` on the open
+     * panel and broke its layout (proven 13/12/2026).
      */
-    val NAV_SAFEGUARD_CSS: String = run {
+    val NAV_OPEN_SELECTOR: String = run {
         val bases = listOf(
             "nav", "aside", "[role=\"navigation\"]",
             "[class*=\"drawer\" i]", "[id*=\"drawer\" i]",
@@ -152,17 +153,13 @@ object AnnoyanceBlock {
         )
         val excluded = listOf("cookie", "consent", "newsletter", "social", "share")
             .joinToString("") { ":not([class*=\"$it\" i])" }
-        // The panel is often a child of the backdrop element that
-        // carries the open state (nguonc.com: nav.nc-mobile-drawer
-        // > ul.nc-mobile-drawer__panel, backdrop dims but panel
-        // never shows), so direct panel children are covered too.
         val panelChildren = listOf(">ul", ">div", ">aside", ">nav")
         bases.flatMap { base ->
             openStates.flatMap { state ->
-                listOf("$base$state[class][class]$excluded") +
-                    panelChildren.map { child -> "$base$state$child[class][class]$excluded" }
+                listOf("$base$state$excluded") +
+                    panelChildren.map { child -> "$base$state$child$excluded" }
             }
-        }.joinToString(",") + "{display:revert!important}"
+        }.joinToString(",")
     }
 
     /**
@@ -199,6 +196,7 @@ object AnnoyanceBlock {
                 s.textContent=${jsString(css)};
                 (document.head||document.documentElement).appendChild(s);
                 ${ScrollRestore.JS}
+                ${NavSafeguard.JS}
               }catch(e){}
             })();
         """.trimIndent()
@@ -211,7 +209,7 @@ object AnnoyanceBlock {
     fun cssRules(selectors: List<String>): String =
         selectors.chunked(250).joinToString("") {
             it.joinToString(",") + "{display:none!important}"
-        } + if (selectors.isEmpty()) "" else NAV_SAFEGUARD_CSS
+        }
 
     /** A JS double-quoted string literal for [value]. */
     fun jsString(value: String): String = buildString {
@@ -301,6 +299,74 @@ object ScrollRestore {
           }
           setTimeout(restore,800);
           setTimeout(restore,2500);
+        })();
+    """.trimIndent()
+}
+
+/**
+ * Open-navigation safeguard, JS instead of CSS (13/12/2026): if one
+ * of OUR hide rules made an open drawer/menu panel display:none,
+ * restore the exact display the site itself computes (flex, block,
+ * grid...) by briefly disabling our own style elements and reading
+ * the computed value. A CSS `display:revert` cannot do that — it
+ * clobbered the nguonc panel's display:flex. Panels the site
+ * itself keeps hidden stay hidden; when the open state goes away
+ * our inline restore is removed again.
+ */
+object NavSafeguard {
+    val JS: String = """
+        (function(){
+          if(window.__tovNavSafeguard)return;
+          window.__tovNavSafeguard=true;
+          var SEL=${AnnoyanceBlock.jsString(AnnoyanceBlock.NAV_OPEN_SELECTOR)};
+          var ours=['tov-cosmetic','tov-annoyance-host'];
+          function siteDisplay(el){
+            var sheets=[];
+            for(var i=0;i<ours.length;i++){
+              var s=document.getElementById(ours[i]);
+              if(s&&s.sheet&&!s.sheet.disabled){s.sheet.disabled=true;sheets.push(s);}
+            }
+            var d='';
+            try{d=getComputedStyle(el).display;}catch(e){}
+            for(var j=0;j<sheets.length;j++)sheets[j].sheet.disabled=false;
+            return d;
+          }
+          function fix(){
+            try{
+              var els=document.querySelectorAll(SEL);
+              var open=new Set();
+              for(var i=0;i<els.length;i++){
+                var el=els[i];open.add(el);
+                if(getComputedStyle(el).display!=='none')continue;
+                var d=siteDisplay(el);
+                if(d&&d!=='none'){
+                  el.style.setProperty('display',d,'important');
+                  el.setAttribute('data-tov-nav-restore','1');
+                }
+              }
+              var restored=document.querySelectorAll('[data-tov-nav-restore]');
+              for(var k=0;k<restored.length;k++){
+                if(!open.has(restored[k])){
+                  restored[k].style.removeProperty('display');
+                  restored[k].removeAttribute('data-tov-nav-restore');
+                }
+              }
+            }catch(e){}
+          }
+          var queued=false;
+          function queue(){
+            if(queued)return;queued=true;
+            requestAnimationFrame(function(){queued=false;fix();});
+          }
+          try{
+            new MutationObserver(queue).observe(document.documentElement,{
+              subtree:true,attributes:true,attributeFilter:['class','aria-hidden']
+            });
+          }catch(e){}
+          if(document.readyState==='loading'){
+            document.addEventListener('DOMContentLoaded',queue);
+          }
+          queue();setTimeout(queue,800);
         })();
     """.trimIndent()
 }

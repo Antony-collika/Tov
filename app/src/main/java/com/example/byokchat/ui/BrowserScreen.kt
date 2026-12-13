@@ -160,6 +160,8 @@ import com.example.byokchat.ai.ImageStore
 import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.BrowserOwnership
 import com.example.byokchat.browser.BrowserSettings
+import com.example.byokchat.browser.DownloadFolder
+import com.example.byokchat.browser.DownloadFolderKind
 import com.example.byokchat.browser.DownloadStatus
 import com.example.byokchat.browser.HandbackState
 import com.example.byokchat.browser.LoginResolution
@@ -507,6 +509,7 @@ fun BrowserScreen(
     val geolocationAsk by session.geolocationAsk.collectAsState()
     val fileChooserAsk by session.fileChooserAsk.collectAsState()
     val jsDialogAsk by session.jsDialogAsk.collectAsState()
+    val downloadFolderAsk by session.downloadFolderAsk.collectAsState()
     val fullscreenView by session.fullscreenView.collectAsState()
     val findResult by session.findResult.collectAsState()
     val selectedTextForAi by session.selectedTextForAi.collectAsState()
@@ -531,7 +534,11 @@ fun BrowserScreen(
         currentUrl.isNotBlank() && session.store?.isBookmarked(currentUrl) == true
     }
     var webView by remember { mutableStateOf<WebView?>(null) }
-    LaunchedEffect(activeTabId) {
+    val webViewGeneration by session.webViewGeneration.collectAsState()
+    // B05: also re-fetch when the WebView is recreated under the
+    // same tab id (incognito toggle / renderer crash), not only
+    // when the active tab changes.
+    LaunchedEffect(activeTabId, webViewGeneration) {
         webView = runCatching { session.activeWebView() }.getOrNull()
     }
 
@@ -695,6 +702,64 @@ fun BrowserScreen(
             pendingFileChooserAsk,
         )
         pendingFileChooserAsk = null
+    }
+
+    // Download folder picker: used by the first-download ask and by
+    // the Browser settings / Downloads change entry. One shared
+    // folder for the user and the agent (Duy, 13/12/2026).
+    var folderPickForAsk by remember { mutableStateOf(false) }
+    var downloadFolderTick by remember { mutableStateOf(0) }
+    val downloadFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        val forAsk = folderPickForAsk
+        folderPickForAsk = false
+        if (uri == null) {
+            // Picker cancelled: an ask stays open so the user can
+            // still choose Downloads or cancel the download itself.
+            if (!forAsk) toast(context, "Download folder unchanged.")
+        } else {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            val label = runCatching {
+                androidx.documentfile.provider.DocumentFile
+                    .fromTreeUri(context, uri)?.name
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Chosen folder"
+            val folder = DownloadFolder(
+                DownloadFolderKind.CHOSEN_FOLDER, uri.toString(), label,
+            )
+            if (forAsk) {
+                session.resolveDownloadFolderAsk(folder)
+            } else {
+                session.setDownloadFolder(folder)
+                toast(context, "Downloads will save to $label.")
+            }
+            downloadFolderTick++
+            libraryTick++
+        }
+    }
+    fun chooseDownloadFolder(forAsk: Boolean) {
+        folderPickForAsk = forAsk
+        runCatching { downloadFolderLauncher.launch(null) }
+            .onFailure {
+                folderPickForAsk = false
+                toast(context, "Could not open the folder picker.")
+            }
+    }
+    fun useDeviceDownloads(forAsk: Boolean) {
+        val folder = DownloadFolder(DownloadFolderKind.DEVICE_DOWNLOADS)
+        if (forAsk) session.resolveDownloadFolderAsk(folder)
+        else {
+            session.setDownloadFolder(folder)
+            toast(context, "Downloads will save to Downloads.")
+        }
+        downloadFolderTick++
+        libraryTick++
     }
 
     LaunchedEffect(fileChooserAsk) {
@@ -1155,33 +1220,9 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Page error banner with Retry.
-                activeTab?.error?.let { pageError ->
-                    Surface(color = MaterialTheme.colorScheme.errorContainer) {
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Default.Warning,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                pageError,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = { reloadOrStop() }) { Text("Retry") }
-                        }
-                    }
-                }
+                // Load failures show ONE friendly error page inside
+                // the WebView itself (Retry + Search, B07) — no
+                // banner stacked over it any more.
                 // Find-in-page bar.
                 if (showFindBar) {
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -1976,32 +2017,64 @@ fun BrowserScreen(
                                 HorizontalDivider()
                             }
                             if (draft.isNotBlank() && draft != currentUrl) {
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .clickable { goTo(draft) }
-                                        .padding(
-                                            horizontal = 16.dp,
-                                            vertical = 12.dp,
-                                        ),
-                                    verticalAlignment =
-                                        Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        Icons.Default.Search,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                        tint = MaterialTheme.colorScheme
-                                            .onSurfaceVariant,
-                                    )
-                                    Spacer(Modifier.width(12.dp))
-                                    Text(
-                                        "Search for \u201c$draft\u201d",
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography
-                                            .bodyMedium,
-                                        modifier = Modifier.weight(1f),
-                                    )
+                                // B07: both readings of the draft are
+                                // offered — Search and Open <address> —
+                                // with the likely one first (node.js
+                                // searches by default, but can be opened).
+                                val openUrl = AddressInput.forcedAddressUrl(draft)
+                                val likelyAddress = AddressInput.isLikelyAddress(draft) ||
+                                    draft.startsWith("http://", true) ||
+                                    draft.startsWith("https://", true)
+                                val actions = buildList {
+                                    if (openUrl != null && likelyAddress) add(true)
+                                    add(false)
+                                    if (openUrl != null && !likelyAddress) add(true)
+                                }
+                                actions.forEach { isOpen ->
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clickable {
+                                                if (isOpen && openUrl != null) {
+                                                    goTo(openUrl)
+                                                } else {
+                                                    goTo(
+                                                        browserSettings.searchEngine
+                                                            .searchUrl(draft),
+                                                    )
+                                                }
+                                            }
+                                            .padding(
+                                                horizontal = 16.dp,
+                                                vertical = 12.dp,
+                                            ),
+                                        verticalAlignment =
+                                            Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            if (isOpen) {
+                                                Icons.Default.OpenInBrowser
+                                            } else {
+                                                Icons.Default.Search
+                                            },
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Text(
+                                            if (isOpen) {
+                                                "Open $draft"
+                                            } else {
+                                                "Search for \u201c$draft\u201d"
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography
+                                                .bodyMedium,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
                                 }
                             }
                             suggestions.forEach { suggestion ->
@@ -3479,6 +3552,36 @@ fun BrowserScreen(
         }
     }
 
+    // ---------- First-download folder ask ----------
+    downloadFolderAsk?.let { ask ->
+        AlertDialog(
+            onDismissRequest = { session.resolveDownloadFolderAsk(null) },
+            title = { Text("Where should downloads be saved?") },
+            text = {
+                Text(
+                    "\"${ask.fileName}\" is ready to download. Choose a folder once; " +
+                        "every later download — yours and the agent's — uses the same " +
+                        "folder. You can change it in Browser settings.",
+                )
+            },
+            confirmButton = {
+                Button(onClick = { useDeviceDownloads(forAsk = true) }) {
+                    Text("Downloads folder")
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { chooseDownloadFolder(forAsk = true) }) {
+                        Text("Choose folder…")
+                    }
+                    TextButton(onClick = { session.resolveDownloadFolderAsk(null) }) {
+                        Text("Cancel download")
+                    }
+                }
+            },
+        )
+    }
+
     // ---------- Downloads sheet ----------
     if (showDownloadsSheet) {
         ModalBottomSheet(
@@ -3491,6 +3594,31 @@ fun BrowserScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text("Downloads", style = MaterialTheme.typography.titleMedium)
+                val currentFolder = remember(libraryTick, downloadFolderTick) {
+                    session.downloadFolder()
+                }
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { chooseDownloadFolder(forAsk = false) }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Save downloads to", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            currentFolder?.label
+                                ?: "Not chosen yet — the first download will ask",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = { useDeviceDownloads(forAsk = false) }) {
+                        Text("Downloads")
+                    }
+                    TextButton(onClick = { chooseDownloadFolder(forAsk = false) }) {
+                        Text("Change…")
+                    }
+                }
                 val downloads = remember(libraryTick) {
                     session.store?.downloads().orEmpty()
                 }
@@ -3511,7 +3639,27 @@ fun BrowserScreen(
                             Modifier.fillMaxWidth()
                                 .clickable {
                                     val file = File(download.path)
-                                    if (download.path.isNotBlank() && file.exists()) {
+                                    if (download.path.startsWith("content://")) {
+                                        val uri = Uri.parse(download.path)
+                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(
+                                                uri,
+                                                download.mimeType.ifBlank {
+                                                    context.contentResolver.getType(uri)
+                                                        ?: "*/*"
+                                                },
+                                            )
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        runCatching { context.startActivity(intent) }
+                                            .onFailure {
+                                                toast(
+                                                    context,
+                                                    "No app found to open that file, " +
+                                                        "or it was moved.",
+                                                )
+                                            }
+                                    } else if (download.path.isNotBlank() && file.exists()) {
                                         val uri = runCatching {
                                             FileProvider.getUriForFile(
                                                 context,
@@ -3578,6 +3726,11 @@ fun BrowserScreen(
                                             },
                                         )
                                         if (size.isNotBlank()) append(" · ").append(size)
+                                        if (download.status == DownloadStatus.FAILED &&
+                                            download.error.isNotBlank()
+                                        ) {
+                                            append(" · ").append(download.error)
+                                        }
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -3793,6 +3946,35 @@ fun BrowserScreen(
                         checked = draft.hideNotices,
                         onCheckedChange = { saveSettings(draft.copy(hideNotices = it)) },
                     )
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Downloads", style = MaterialTheme.typography.titleSmall)
+                val settingsFolder = remember(libraryTick, downloadFolderTick) {
+                    session.downloadFolder()
+                }
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { chooseDownloadFolder(forAsk = false) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Save downloads to", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            (settingsFolder?.label
+                                ?: "Not chosen yet — the first download will ask") +
+                                ". Applies to your downloads and the agent's; " +
+                                "files already downloaded stay where they are.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = { useDeviceDownloads(forAsk = false) }) {
+                        Text("Downloads")
+                    }
+                    TextButton(onClick = { chooseDownloadFolder(forAsk = false) }) {
+                        Text("Change…")
+                    }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Sites the web agent may use", style = MaterialTheme.typography.titleSmall)

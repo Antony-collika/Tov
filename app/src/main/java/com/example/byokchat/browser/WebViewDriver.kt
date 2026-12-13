@@ -77,13 +77,18 @@ sealed interface DriverEvent {
     data class HistoryChanged(val url: String) : DriverEvent
     data class TitleChanged(val title: String) : DriverEvent
     data class Progress(val percent: Int) : DriverEvent
-    data class PageError(val url: String, val message: String) : DriverEvent
+    /** [message] is user-facing; [detail] is the technical cause for the audit log only. */
+    data class PageError(val url: String, val message: String, val detail: String = "") : DriverEvent
+    /** User tapped Search on Tov's error page for [failedUrl]. */
+    data class ErrorSearch(val failedUrl: String) : DriverEvent
     data class HttpError(val url: String, val statusCode: Int) : DriverEvent
     data class SslErrorEvent(val url: String, val message: String) : DriverEvent
     data object RenderGone : DriverEvent
     /** A popup / target=_blank wanted to open [url] (empty when unknown yet). */
     data class Popup(val url: String, val userGesture: Boolean) : DriverEvent
     data class PopupBlocked(val url: String) : DriverEvent
+    /** Page called window.close() (login popup finishing, B02). */
+    data object CloseWindow : DriverEvent
     data class Download(
         val url: String,
         val userAgent: String,
@@ -140,7 +145,9 @@ interface BrowserDriver {
     suspend fun loadBlank()
     suspend fun currentUrl(): String
     suspend fun currentTitle(): String
-    suspend fun evaluateJs(script: String): String
+    /** Runs JS in the page; throws with the cause when the page does
+     *  not answer within [timeoutMs] (A04: no unbounded waits). */
+    suspend fun evaluateJs(script: String, timeoutMs: Long = 10_000): String
     suspend fun scanPage(): DistilledPage
     suspend fun getPageText(): String
     suspend fun getElementText(selector: String): String
@@ -180,6 +187,14 @@ interface BrowserDriver {
     }
 
     suspend fun destroy()
+
+    /**
+     * B02: the real WebView to hand to a popup's WebViewTransport,
+     * so window.opener, POST data and the source tab's profile
+     * survive. Null for test fakes (popup then falls back to a
+     * URL-capture tab).
+     */
+    fun popupWebView(): WebView? = null
 
     /**
      * C1: allow media with sound to play without a real finger tap
@@ -392,6 +407,13 @@ class WebViewDriver(
     var thirdPartyCookies: Boolean = false
     var blockPopups: Boolean = true
 
+    /**
+     * B02: session creates the popup's real tab (same mode/profile
+     * as this tab) and returns its WebView for the transport.
+     * Returning null refuses the window.
+     */
+    var onCreatePopupTab: ((userGesture: Boolean) -> WebView?)? = null
+
     /** Block YouTube ads (document-start script, YouTube origins only). */
     var youtubeAdBlock: Boolean = true
 
@@ -412,6 +434,10 @@ class WebViewDriver(
     /** Host of the page currently loaded; read by the request filter. */
     @Volatile
     private var currentPageHost: String = ""
+
+    /** Last main-frame load failure, for the error page's Retry. */
+    @Volatile
+    private var lastFailedUrl: String = ""
 
     /** Requests blocked on the current page (reset on navigation). */
     private val blockedOnPage = AtomicInteger(0)
@@ -690,11 +716,20 @@ class WebViewDriver(
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
-                    val msg = plainLoadError(error.errorCode, error.description?.toString())
-                    emit(DriverEvent.PageError(request.url.toString(), msg))
-                    pendingLoad.getAndSet(null)?.complete(
-                        LoadResult(request.url.toString(), view.title ?: "", false, msg),
+                    val failedUrl = request.url.toString()
+                    val msg = plainLoadError(error.errorCode)
+                    // Technical detail (net::ERR_…) goes to the audit
+                    // log only; the user sees one friendly page (B07).
+                    emit(
+                        DriverEvent.PageError(
+                            failedUrl, msg,
+                            detail = "code=${error.errorCode} ${error.description ?: ""}".trim(),
+                        ),
                     )
+                    pendingLoad.getAndSet(null)?.complete(
+                        LoadResult(failedUrl, view.title ?: "", false, msg),
+                    )
+                    showErrorPage(view, failedUrl, msg)
                 }
             }
 
@@ -715,6 +750,7 @@ class WebViewDriver(
                 val msg = "The site's security certificate could not be verified, so the page was not loaded."
                 emit(DriverEvent.SslErrorEvent(url, msg))
                 pendingLoad.getAndSet(null)?.complete(LoadResult(url, view.title ?: "", false, msg))
+                showErrorPage(view, url, msg)
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -734,6 +770,16 @@ class WebViewDriver(
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url.toString()
+                // Tov error-page actions never leave the app (B07).
+                if (url == ErrorPage.RETRY_URL) {
+                    val target = lastFailedUrl
+                    if (target.isNotBlank()) view.loadUrl(target)
+                    return true
+                }
+                if (url == ErrorPage.SEARCH_URL) {
+                    emit(DriverEvent.ErrorSearch(lastFailedUrl))
+                    return true
+                }
                 return when (request.url.scheme?.lowercase()) {
                     "http", "https", "about", "data", "blob" -> false
                     "file", "content", "javascript" -> true // blocked, never escapes the app
@@ -779,34 +825,54 @@ class WebViewDriver(
                     emit(DriverEvent.PopupBlocked(""))
                     return false
                 }
-                // Capture the popup's first URL with a throwaway WebView,
-                // then let the session open it as a real tab. The popup
-                // never becomes a hidden second browser.
                 val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                // B02: hand the popup a REAL tab's WebView (created by
+                // the session in this tab's mode/profile), so
+                // window.opener, POST bodies and login-popup return
+                // flows keep working, and an about:blank popup that
+                // writes its own content lives in a visible tab —
+                // never a hidden throwaway running forever.
+                val popupView = onCreatePopupTab?.invoke(isUserGesture)
+                if (popupView != null) {
+                    transport.webView = popupView
+                    resultMsg.sendToTarget()
+                    return true
+                }
+                // Fallback (no session hook, e.g. tests): capture the
+                // first URL, then let the session open it as a tab.
                 val popup = WebView(webViewCreationContext())
-                // Same MATCH_PARENT-at-birth declaration as tab WebViews (B31).
                 popup.layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 )
                 popup.settings.javaScriptEnabled = true
+                var reported = false
+                fun report(url: String) {
+                    if (reported) return
+                    reported = true
+                    emit(DriverEvent.Popup(url, isUserGesture))
+                    runCatching { popup.stopLoading(); popup.destroy() }
+                }
                 popup.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
-                        emit(DriverEvent.Popup(request.url.toString(), isUserGesture))
-                        runCatching { popup.stopLoading(); popup.destroy() }
+                        report(request.url.toString())
                         return true
                     }
 
                     override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
-                        if (url.isNotBlank() && url != "about:blank") {
-                            emit(DriverEvent.Popup(url, isUserGesture))
-                            runCatching { popup.stopLoading(); popup.destroy() }
-                        }
+                        if (url.isNotBlank() && url != "about:blank") report(url)
                     }
                 }
+                // An about:blank popup that never navigates must not
+                // live hidden: report it as a blank tab after a beat.
+                popup.postDelayed({ report("about:blank") }, 1500)
                 transport.webView = popup
                 resultMsg.sendToTarget()
                 return true
+            }
+
+            override fun onCloseWindow(window: WebView) {
+                emit(DriverEvent.CloseWindow)
             }
 
             override fun onPermissionRequest(request: PermissionRequest) {
@@ -901,13 +967,29 @@ class WebViewDriver(
         return wv
     }
 
-    private fun plainLoadError(code: Int, description: String?): String = when (code) {
+    private fun plainLoadError(code: Int): String = when (code) {
         WebViewClient.ERROR_HOST_LOOKUP -> "The site could not be found. Check the address or your connection."
         WebViewClient.ERROR_CONNECT -> "Could not connect to the site. Check your connection and try again."
         WebViewClient.ERROR_TIMEOUT -> "The site took too long to answer. Try again."
         WebViewClient.ERROR_IO -> "The connection was interrupted while loading. Try again."
         WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> "A secure connection to the site could not be made."
-        else -> "Could not load the page${description?.let { ": $it" } ?: "."}"
+        else -> "Could not load the page. Check your connection and try again."
+    }
+
+    /**
+     * Replace WebView's default error page (raw net::ERR_… text)
+     * with Tov's single friendly page, based at the failed URL so
+     * the address bar and history keep showing where the user is.
+     */
+    private fun showErrorPage(view: WebView, failedUrl: String, message: String) {
+        if (failedUrl.isBlank() || failedUrl.startsWith("tov-error:")) return
+        lastFailedUrl = failedUrl
+        runCatching {
+            view.loadDataWithBaseURL(
+                failedUrl, ErrorPage.html(message, failedUrl),
+                "text/html", "utf-8", failedUrl,
+            )
+        }
     }
 
     /**
@@ -1008,13 +1090,21 @@ class WebViewDriver(
     override suspend fun currentUrl(): String = withContext(Dispatchers.Main) { webView?.url ?: "" }
     override suspend fun currentTitle(): String = withContext(Dispatchers.Main) { webView?.title ?: "" }
 
-    override suspend fun evaluateJs(script: String): String = withContext(Dispatchers.Main) {
-        val wv = getOrCreate()
-        suspendCancellableCoroutine { cont ->
-            wv.evaluateJavascript(script) { result ->
-                if (cont.isActive) cont.resume(result ?: "null")
+    override suspend fun evaluateJs(script: String, timeoutMs: Long): String {
+        val result = withTimeoutOrNull(timeoutMs.coerceAtLeast(1)) {
+            withContext(Dispatchers.Main) {
+                val wv = getOrCreate()
+                suspendCancellableCoroutine { cont ->
+                    wv.evaluateJavascript(script) { value ->
+                        if (cont.isActive) cont.resume(value ?: "null")
+                    }
+                }
             }
         }
+        return result ?: throw IllegalStateException(
+            "The page did not answer within ${timeoutMs / 1000} seconds " +
+                "(it may be busy or still loading).",
+        )
     }
 
     override suspend fun scanPage(): DistilledPage =
@@ -1328,6 +1418,9 @@ class WebViewDriver(
         }
         return total > 0 && white.toDouble() / total >= 0.995
     }
+
+    override fun popupWebView(): WebView? =
+        runCatching { getOrCreate() }.getOrNull()
 
     override suspend fun destroy() {
         withContext(Dispatchers.Main) {

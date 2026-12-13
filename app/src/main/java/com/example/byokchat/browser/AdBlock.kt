@@ -158,7 +158,11 @@ object AdBlock {
         val selectors = (if (includeAds) COSMETIC_SELECTORS else emptyList()) + noticeSelectors
         if (selectors.isEmpty()) return ""
         val css = AnnoyanceBlock.cssRules(selectors)
-        val scrollRestore = if (noticeSelectors.isNotEmpty()) ScrollRestore.JS else ""
+        val scrollRestore = if (noticeSelectors.isNotEmpty()) {
+            ScrollRestore.JS + "\n" + NavSafeguard.JS
+        } else {
+            ""
+        }
         return """
             (function(){
               try{

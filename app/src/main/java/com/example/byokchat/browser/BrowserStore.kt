@@ -127,6 +127,32 @@ class BrowserStore(context: Context) {
         synchronized(lock) { writeDownloads(readDownloads().filterNot { it.id == id }) }
     }
 
+    /**
+     * The one shared download folder (user + agent), or null when
+     * the user has never chosen — the first download asks, whoever
+     * starts it; cancelling that ask stores nothing.
+     */
+    fun downloadFolder(): DownloadFolder? = synchronized(lock) {
+        val kind = prefs.getString(KEY_DOWNLOAD_FOLDER_KIND, null) ?: return null
+        val parsed = runCatching { DownloadFolderKind.valueOf(kind) }.getOrNull()
+            ?: return null
+        DownloadFolder(
+            kind = parsed,
+            treeUri = prefs.getString(KEY_DOWNLOAD_FOLDER_URI, "") ?: "",
+            label = prefs.getString(KEY_DOWNLOAD_FOLDER_LABEL, "Downloads") ?: "Downloads",
+        )
+    }
+
+    fun setDownloadFolder(folder: DownloadFolder) {
+        synchronized(lock) {
+            prefs.edit()
+                .putString(KEY_DOWNLOAD_FOLDER_KIND, folder.kind.name)
+                .putString(KEY_DOWNLOAD_FOLDER_URI, folder.treeUri)
+                .putString(KEY_DOWNLOAD_FOLDER_LABEL, folder.label)
+                .apply()
+        }
+    }
+
     // ------------------------------------------------------- site permissions
 
     fun sitePermissions(): List<SitePermissionEntry> = synchronized(lock) { readPermissions() }
@@ -146,6 +172,17 @@ class BrowserStore(context: Context) {
                 .firstOrNull { it.host == h && it.kind == kind && it.profile == p }
                 ?.allowed
         }
+
+    /** Clears ONLY this host's permissions (www + bare pair). Other
+     *  sites keep theirs (B04: clearing one site's data used to wipe
+     *  every site's camera/microphone/location decisions). */
+    fun clearSitePermissionsForHost(host: String) {
+        val variants = HostFamily.variants(normalizeHost(host))
+        if (variants.isEmpty()) return
+        synchronized(lock) {
+            writePermissions(permissionsAfterHostClear(readPermissions(), variants))
+        }
+    }
 
     /** Clears permissions for one profile, or all of them when [profile] is null. */
     fun clearSitePermissions(profile: String? = null) {
@@ -266,12 +303,10 @@ class BrowserStore(context: Context) {
         }
     }
 
-    /** Clears history and the downloads list. Bookmarks are kept. */
-    fun clearAllLibrary() {
-        synchronized(lock) {
-            writeHistory(emptyList())
-            writeDownloads(emptyList())
-        }
+    /** Clears ONLY the downloads list (records, not files). History
+     *  and bookmarks are kept (B04). */
+    fun clearDownloadsList() {
+        synchronized(lock) { writeDownloads(emptyList()) }
     }
 
     // ------------------------------------------------------------ raw access
@@ -439,6 +474,8 @@ class BrowserStore(context: Context) {
                     createdAt = o.optLong("createdAt", 0L),
                     totalBytes = o.optLong("totalBytes", -1L),
                     downloadedBytes = o.optLong("downloadedBytes", 0L),
+                    mimeType = o.optString("mimeType"),
+                    error = o.optString("error"),
                 )
             }.getOrNull() ?: continue
             result.add(entry)
@@ -459,6 +496,8 @@ class BrowserStore(context: Context) {
                     .put("createdAt", entry.createdAt)
                     .put("totalBytes", entry.totalBytes)
                     .put("downloadedBytes", entry.downloadedBytes)
+                    .put("mimeType", entry.mimeType)
+                    .put("error", entry.error)
             )
         }
         writeArray(KEY_DOWNLOADS, array)
@@ -550,6 +589,9 @@ class BrowserStore(context: Context) {
         private const val KEY_HISTORY = "v1_history"
         private const val KEY_BOOKMARKS = "v1_bookmarks"
         private const val KEY_DOWNLOADS = "v1_downloads"
+        private const val KEY_DOWNLOAD_FOLDER_KIND = "v1_download_folder_kind"
+        private const val KEY_DOWNLOAD_FOLDER_URI = "v1_download_folder_uri"
+        private const val KEY_DOWNLOAD_FOLDER_LABEL = "v1_download_folder_label"
         private const val KEY_SITE_PERMISSIONS = "v1_site_permissions"
         private const val KEY_SETTINGS = "v1_settings"
         private const val KEY_SUBDOMAIN_OPT_INS = "v1_subdomain_opt_ins"
@@ -643,6 +685,13 @@ class BrowserStore(context: Context) {
          *  without a trailing dot, so lookups match however the caller cased it. */
         internal fun normalizeHost(host: String): String =
             host.trim().lowercase().trimEnd('.')
+
+        /** Permissions left after clearing [variants] (one host family). */
+        internal fun permissionsAfterHostClear(
+            existing: List<SitePermissionEntry>,
+            variants: Set<String>,
+        ): List<SitePermissionEntry> =
+            existing.filterNot { normalizeHost(it.host) in variants }
 
         internal fun normalizeProfile(profile: String): String =
             profile.trim().lowercase().ifBlank { PROFILE_NORMAL }

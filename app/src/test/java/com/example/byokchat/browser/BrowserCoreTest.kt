@@ -46,6 +46,7 @@ class BrowserCoreTest {
 
     @Test
     fun addressInputResolvesAddressesAndSearches() {
+        TldList.installForTest(setOf("com", "vn", "io", "photography", "museum", "org"))
         assertEquals("https://example.com", AddressInput.resolve("example.com", SearchEngine.GOOGLE))
         assertEquals("https://www.example.com/path", AddressInput.resolve("www.example.com/path", SearchEngine.GOOGLE))
         assertEquals("http://example.com", AddressInput.resolve("http://example.com", SearchEngine.GOOGLE))
@@ -57,6 +58,33 @@ class BrowserCoreTest {
         assertTrue(ddg.startsWith("https://duckduckgo.com/?q="))
         // A single word is a search, not a broken address.
         assertTrue(AddressInput.resolve("wikipedia", SearchEngine.GOOGLE)!!.contains("/search?q="))
+    }
+
+    @Test
+    fun addressInputUsesRealTldListNotDotHeuristic() {
+        // B07: .js/.txt are not delegated TLDs, so these are searches;
+        // a rare real TLD is an address. Explicit https is honoured
+        // even with [] in the query (java.net.URI lost that host).
+        TldList.installForTest(
+            TldList.parse(sequenceOf("# header", "COM", "vn", "photography", "", "museum")),
+        )
+        assertTrue(AddressInput.resolve("node.js", SearchEngine.GOOGLE)!!.contains("/search?q=node.js"))
+        assertTrue(AddressInput.resolve("next.js", SearchEngine.GOOGLE)!!.contains("/search?q="))
+        assertTrue(AddressInput.resolve("file.txt", SearchEngine.GOOGLE)!!.contains("/search?q="))
+        assertEquals(
+            "https://example.photography",
+            AddressInput.resolve("example.photography", SearchEngine.GOOGLE),
+        )
+        assertEquals(
+            "https://example.com/?a[]=1",
+            AddressInput.resolve("https://example.com/?a[]=1", SearchEngine.GOOGLE),
+        )
+        assertEquals("example.com", AddressInput.hostOf("https://example.com/?a[]=1"))
+        assertEquals("https://node.js", AddressInput.resolve("https://node.js", SearchEngine.GOOGLE))
+        assertEquals("http://192.168.1.1:8080/x", AddressInput.resolve("192.168.1.1:8080/x", SearchEngine.GOOGLE))
+        // The explicit "Open <input>" suggestion can still force it.
+        assertEquals("https://node.js", AddressInput.forcedAddressUrl("node.js"))
+        assertNull(AddressInput.forcedAddressUrl("two words"))
     }
 
     @Test

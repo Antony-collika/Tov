@@ -218,6 +218,21 @@ class BrowserStoreTest {
     }
 
     @Test
+    fun `clearing one host permissions keeps other sites`() {
+        // B04: clearSiteData used to wipe every site's permissions.
+        val existing = listOf(
+            SitePermissionEntry("example.com", SitePermissionKind.CAMERA, true, "normal"),
+            SitePermissionEntry("www.example.com", SitePermissionKind.LOCATION, true, "normal"),
+            SitePermissionEntry("other.com", SitePermissionKind.CAMERA, true, "normal"),
+            SitePermissionEntry("sub.example.com", SitePermissionKind.CAMERA, true, "normal"),
+        )
+        val left = BrowserStore.permissionsAfterHostClear(
+            existing, HostFamily.variants("example.com"),
+        )
+        assertEquals(listOf("other.com", "sub.example.com"), left.map { it.host })
+    }
+
+    @Test
     fun `normalizeProfile lowercases and defaults blank to normal`() {
         assertEquals("incognito", BrowserStore.normalizeProfile(" Incognito "))
         assertEquals("normal", BrowserStore.normalizeProfile(""))

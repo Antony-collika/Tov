@@ -66,6 +66,15 @@ private class FakeDriver : BrowserDriver {
     var loadOk = true
     var loadError: String? = null
     var evaluateResult = "null"
+    /** A04 probe hook: script -> result, for settle tests. */
+    var probeHook: ((String) -> String)? = null
+    var probeCalls = 0
+    var hangProbe = false
+    var hangScan = false
+    var scanReadyState = ""
+    val selects = mutableListOf<Pair<String, List<String>>>()
+    val scrolls = mutableListOf<Pair<String, Int>>()
+    val keysPressed = mutableListOf<String>()
     var screenshotBytes: ByteArray? = byteArrayOf(1, 2, 3)
 
     var autoplayAllowed = false
@@ -96,8 +105,19 @@ private class FakeDriver : BrowserDriver {
 
     override suspend fun currentUrl(): String = pageUrl
     override suspend fun currentTitle(): String = pageTitle
-    override suspend fun evaluateJs(script: String): String = evaluateResult
-    override suspend fun scanPage(): DistilledPage = DistilledPage(pageElements)
+    override suspend fun evaluateJs(script: String, timeoutMs: Long): String {
+        if (script.contains("__tovSettle")) {
+            probeCalls++
+            if (hangProbe) delay(Long.MAX_VALUE)
+            probeHook?.let { return it(script) }
+        }
+        return evaluateResult
+    }
+
+    override suspend fun scanPage(): DistilledPage {
+        if (hangScan) delay(Long.MAX_VALUE)
+        return DistilledPage(pageElements, readyState = scanReadyState)
+    }
     override suspend fun getPageText(): String = pageText
 
     override suspend fun getElementText(selector: String): String =
@@ -130,9 +150,17 @@ private class FakeDriver : BrowserDriver {
         fills += selector to value
     }
 
-    override suspend fun selectOptions(selector: String, values: List<String>) = Unit
-    override suspend fun scroll(direction: String, amount: Int) = Unit
-    override suspend fun pressKeys(keys: String) = Unit
+    override suspend fun selectOptions(selector: String, values: List<String>) {
+        selects += selector to values
+    }
+
+    override suspend fun scroll(direction: String, amount: Int) {
+        scrolls += direction to amount
+    }
+
+    override suspend fun pressKeys(keys: String) {
+        keysPressed += keys
+    }
     override suspend fun goBack(): Boolean = false
     override suspend fun goForward(): Boolean = false
     override suspend fun canGoBack(): Boolean = false
@@ -161,6 +189,9 @@ class BrowserSessionTest {
     private fun newSession(
         approvalTimeoutMs: Long = 10_000L,
         settleTimeoutMs: Long = 10_000L,
+        settleQuietMs: Long = 50L,
+        settleUnknownMs: Long = 100L,
+        settleLoadedAcceptMs: Long = 300L,
     ): BrowserSession {
         val dir = Files.createTempDirectory("browser-session-test").toFile()
         return BrowserSession(
@@ -173,6 +204,9 @@ class BrowserSessionTest {
             approvalTimeoutMs = approvalTimeoutMs,
             settleTimeoutMs = settleTimeoutMs,
             settlePollMs = 20L,
+            settleQuietMs = settleQuietMs,
+            settleUnknownMs = settleUnknownMs,
+            settleLoadedAcceptMs = settleLoadedAcceptMs,
         )
     }
 
@@ -690,6 +724,119 @@ class BrowserSessionTest {
         assertTrue(snap.ok)
         assertTrue(snap.stateLine.contains("still loading"))
         assertTrue(snap.stateLine.contains("tab not on screen"))
+    }
+
+    private fun probeJson(ready: String, quietMs: Long): String =
+        "\"{\\\"ready\\\":\\\"$ready\\\",\\\"quietMs\\\":$quietMs," +
+            "\\\"w\\\":412,\\\"h\\\":915}\""
+
+    @Test
+    fun `unreadable probe is unknown not settled`() = runBlocking {
+        // A04: probe null used to settle instantly and claim loaded.
+        val session = newSession(settleTimeoutMs = 2_000L, settleUnknownMs = 300L)
+        approveExample(session)
+        fakeDriver.evaluateResult = "null"
+        fakeDriver.scanReadyState = "loading"
+        session.startTask("search")
+        session.navigate("https://example.com")
+        val started = System.currentTimeMillis()
+        val snap = session.click(1)
+        val elapsed = System.currentTimeMillis() - started
+        assertTrue("unknown probe must wait its budget, took ${elapsed}ms", elapsed >= 250)
+        assertTrue(snap.stateLine.contains("still loading"))
+        assertFalse(snap.stateLine.startsWith("state: loaded"))
+    }
+
+    @Test
+    fun `quiet is measured from the action not before it`() = runBlocking {
+        // A04: page quiet for 5s BEFORE the click must not settle
+        // the click instantly; its async result needs the window.
+        val session = newSession(settleQuietMs = 400L)
+        approveExample(session)
+        fakeDriver.evaluateResult = probeJson("complete", 5000)
+        session.startTask("search")
+        session.navigate("https://example.com")
+        val started = System.currentTimeMillis()
+        val snap = session.click(1)
+        val elapsed = System.currentTimeMillis() - started
+        assertTrue(snap.ok)
+        assertTrue("click must wait the quiet window, took ${elapsed}ms", elapsed >= 350)
+    }
+
+    @Test
+    fun `fill and scroll wait for late content without url change`() = runBlocking {
+        // A04: fill/scroll used to scan immediately; late DOM
+        // content (autocomplete, lazy load) was missed.
+        val session = newSession(settleTimeoutMs = 3_000L)
+        approveExample(session)
+        fakeDriver.pageElements = listOf(usernameEl())
+        var probes = 0
+        fakeDriver.probeHook = {
+            probes++
+            if (probes < 4) {
+                probeJson("loading", 0)
+            } else {
+                if (fakeDriver.pageElements.none { it.label == "Result" }) {
+                    fakeDriver.pageElements = fakeDriver.pageElements + DistilledElement(
+                        selector = "p:nth-of-type(1)", role = "text",
+                        label = "Result", type = "text",
+                    )
+                }
+                probeJson("complete", 5000)
+            }
+        }
+        session.startTask("search")
+        fakeDriver.probeHook = { probeJson("complete", 5000) }
+        session.navigate("https://example.com")
+        probes = 0
+        fakeDriver.probeCalls = 0
+        fakeDriver.probeHook = {
+            probes++
+            if (probes < 4) {
+                probeJson("loading", 0)
+            } else {
+                if (fakeDriver.pageElements.none { it.label == "Result" }) {
+                    fakeDriver.pageElements = fakeDriver.pageElements + DistilledElement(
+                        selector = "p:nth-of-type(1)", role = "text",
+                        label = "Result", type = "text",
+                    )
+                }
+                probeJson("complete", 5000)
+            }
+        }
+        val filled = session.fill(1, "hello")
+        assertTrue(filled.ok)
+        assertTrue(filled.snapshotText.contains("Result"))
+        assertTrue(fakeDriver.probeCalls > 1)
+        probes = 0
+        fakeDriver.probeCalls = 0
+        val scrolled = session.scroll("down")
+        assertTrue(scrolled.ok)
+        assertTrue(fakeDriver.probeCalls > 1)
+        assertEquals(listOf("down" to 600), fakeDriver.scrolls)
+    }
+
+    @Test
+    fun `hung probe and hung scan return with the cause`() = runBlocking {
+        // A04: evaluateJs/scan had no bound, voiding the settle cap.
+        val session = newSession(settleTimeoutMs = 600L, settleUnknownMs = 200L)
+        approveExample(session)
+        fakeDriver.hangProbe = true
+        session.startTask("search")
+        val started = System.currentTimeMillis()
+        val snap = session.navigate("https://example.com")
+        val elapsed = System.currentTimeMillis() - started
+        assertTrue("hung probe must not hang the tool, took ${elapsed}ms", elapsed < 5_000)
+        assertTrue(snap.stateLine.contains("still loading"))
+        fakeDriver.hangProbe = false
+        fakeDriver.hangScan = true
+        val scanStarted = System.currentTimeMillis()
+        val read = session.readPage()
+        val scanElapsed = System.currentTimeMillis() - scanStarted
+        assertTrue("hung scan must time out, took ${scanElapsed}ms", scanElapsed < 9_000)
+        assertFalse(read.ok)
+        assertTrue(read.error!!.contains("did not answer"))
+        assertFalse(read.error!!.contains("No AI tab"))
     }
 
     @Test
