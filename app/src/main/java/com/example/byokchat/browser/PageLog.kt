@@ -107,14 +107,42 @@ object PageProbe {
             function log(msg) {
               try { console.log('[tov-probe] ' + msg); } catch (e) {}
             }
+            function describeShort(el) {
+              try {
+                if (!el || !el.tagName) return '(none)';
+                var out = String(el.tagName).toLowerCase();
+                if (el.id) out += '#' + clean(el.id, 60);
+                var c = cls(el);
+                if (c) out += '.' + c.split(' ').join('.');
+                return out;
+              } catch (e) { return '(describe failed)'; }
+            }
+            function logEnv() {
+              try {
+                var vv = window.visualViewport;
+                var scr = window.screen || {};
+                log('env ua="' + clean(navigator.userAgent, 240) + '"' +
+                    ' inner=' + Math.round(window.innerWidth || 0) + 'x' +
+                    Math.round(window.innerHeight || 0) +
+                    ' visual=' + (vv ? Math.round(vv.width || 0) + 'x' +
+                      Math.round(vv.height || 0) : 'none') +
+                    ' dpr=' + (window.devicePixelRatio || '?') +
+                    ' screen=' + Math.round(scr.width || 0) + 'x' +
+                    Math.round(scr.height || 0));
+              } catch (e) { log('env (read failed)'); }
+            }
 
             function scanPanels() {
               try {
                 var body = document.body;
+                var htmlStyle = document.documentElement ?
+                  getComputedStyle(document.documentElement) : null;
                 var bodyStyle = body ? getComputedStyle(body) : null;
                 log('page html-class="' + cls(document.documentElement) +
                     '" body-class="' + (body ? cls(body) : '') +
-                    '" body-overflow=' + (bodyStyle ? bodyStyle.overflow : '?') +
+                    '" html-height=' + (htmlStyle ? clean(htmlStyle.height, 40) : '?') +
+                    ' body-height=' + (bodyStyle ? clean(bodyStyle.height, 40) : '?') +
+                    ' body-overflow=' + (bodyStyle ? bodyStyle.overflow : '?') +
                     ' scrollY=' + Math.round(window.scrollY || 0));
                 var groups = [
                   '[class*="drawer" i],[id*="drawer" i],[class*="sidebar" i],[id*="sidebar" i],' +
@@ -155,16 +183,38 @@ object PageProbe {
                     var el2 = top[k].el;
                     var st2 = getComputedStyle(el2);
                     var r2 = el2.getBoundingClientRect();
+                    var overflow = st2.overflowX === st2.overflowY ?
+                      st2.overflowX : st2.overflowX + '/' + st2.overflowY;
                     log('panel ' + describe(el2) +
                         ' aria-hidden=' + (el2.getAttribute ? el2.getAttribute('aria-hidden') : null) +
                         ' display=' + st2.display +
                         ' visibility=' + st2.visibility +
                         ' opacity=' + st2.opacity +
                         ' transform=' + clean(st2.transform, 80) +
+                        ' overflow=' + clean(overflow, 40) +
+                        ' position=' + st2.position +
+                        ' z-index=' + st2.zIndex +
+                        ' background=' + clean(st2.backgroundColor, 40) +
+                        ' height=' + clean(st2.height, 40) +
+                        ' max-height=' + clean(st2.maxHeight, 40) +
                         ' rect=' + Math.round(r2.x) + ',' + Math.round(r2.y) + ',' +
                         Math.round(r2.width) + 'x' + Math.round(r2.height));
                   } catch (e) { log('panel (read failed)'); }
                 }
+                try {
+                  if (top.length === 0) {
+                    log('top none (no panel scanned)');
+                  } else {
+                    var firstRect = top[0].el.getBoundingClientRect();
+                    var px = firstRect.x + firstRect.width / 2;
+                    var py = firstRect.height === 0 ? 200 :
+                      firstRect.y + firstRect.height / 2;
+                    var hit = document.elementFromPoint(px, py);
+                    log('top at ' + Math.round(px) + ',' + Math.round(py) +
+                        ' panel=' + describeShort(top[0].el) +
+                        ' hit=' + describeShort(hit));
+                  }
+                } catch (e) { log('top (read failed)'); }
               } catch (e) { log('scan failed: ' + clean(e && e.message, 120)); }
             }
 
@@ -189,6 +239,7 @@ object PageProbe {
               } catch (e) {}
             });
 
+            logEnv();
             log('installed on ' + clean(location.origin + location.pathname, 160));
           } catch (e) {}
         })();

@@ -55,6 +55,22 @@ class PageLogTest {
         // Install-once guard and error listeners.
         assertTrue(script.contains("__tovProbeInstalled"))
         assertTrue(script.contains("unhandledrejection"))
+        // Round-two diagnostics: environment, clipping/stacking state,
+        // and which element is actually on top at the panel centre.
+        assertTrue(script.contains("'env ua="))
+        assertTrue(script.contains("navigator.userAgent"))
+        assertTrue(script.contains("window.innerWidth"))
+        assertTrue(script.contains("window.visualViewport"))
+        assertTrue(script.contains("window.devicePixelRatio"))
+        assertTrue(script.contains("html-height="))
+        assertTrue(script.contains("body-height="))
+        assertTrue(script.contains("overflowX"))
+        assertTrue(script.contains("overflowY"))
+        assertTrue(script.contains("zIndex"))
+        assertTrue(script.contains("backgroundColor"))
+        assertTrue(script.contains("maxHeight"))
+        assertTrue(script.contains("document.elementFromPoint"))
+        assertTrue(script.contains("'top at '"))
         // Never reads what the user typed, no network, no site hardcode.
         assertFalse(script.contains(".value"))
         assertFalse(script.contains("fetch("))
