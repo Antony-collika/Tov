@@ -850,9 +850,10 @@ class BrowserSessionTest {
         assertTrue(created.ok)
         val aiTabId = session.tabs.value.first { it.mode == TabMode.AI_COLLAB }.id
         val closed = session.closeTab(aiTabId)
-        // A13: error naming the real situation, no user-tab content.
-        assertFalse(closed.ok)
-        assertTrue(closed.error!!.contains("last AI tab"))
+        // A13: close succeeds, result names the real situation and
+        // carries no user-tab content.
+        assertTrue(closed.ok)
+        assertTrue(closed.note!!.contains("last AI tab"))
         assertFalse(closed.url.contains("private"))
         assertFalse(closed.snapshotText.contains("Welcome"))
         assertTrue(session.agentTabs().isEmpty())

@@ -2751,10 +2751,11 @@ class BrowserSession(
             // scan the neighbouring user/incognito tab that became
             // active on screen.
             val nextAi = tabsMap.values.firstOrNull { isAgentVisible(it) }
-                ?: return errorSnapshot(
-                    "That was the last AI tab in this chat and it is now closed. " +
-                        "No AI tab is open; open a new tab or navigate to continue. " +
-                        "The user's own tabs are never read.",
+                ?: return BrowserSnapshot(
+                    "", "", "", true, null, tabs.value,
+                    stateLine = "state: no AI tab open",
+                    note = "Closed the last AI tab in this chat. No AI tab is open now; " +
+                        "open a new tab or navigate to continue. The user's own tabs are never read.",
                 )
             if (activeTabIdInternal != nextAi.id) {
                 activeTabIdInternal = nextAi.id
