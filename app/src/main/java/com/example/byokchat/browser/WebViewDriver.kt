@@ -16,6 +16,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
@@ -587,6 +588,15 @@ class WebViewDriver(
     private fun getOrCreate(): WebView {
         webView?.let { return it }
         val wv = TovWebView(webViewCreationContext())
+        // Born with a MATCH_PARENT size declaration, like the standard
+        // Android layout pattern. Without it, CSS viewport-height
+        // units (vh/dvh/svh/lvh) computed to 0 in this WebView even
+        // though innerHeight was correct, collapsing 100dvh panels
+        // (B31, nguonc drawer). Set before any load or settings use.
+        wv.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        )
         // Profile must be set before the WebView is used.
         val profile = profileName
         if (profile != null && IncognitoProfiles.supported()) {
@@ -774,6 +784,11 @@ class WebViewDriver(
                 // never becomes a hidden second browser.
                 val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
                 val popup = WebView(webViewCreationContext())
+                // Same MATCH_PARENT-at-birth declaration as tab WebViews (B31).
+                popup.layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
                 popup.settings.javaScriptEnabled = true
                 popup.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
