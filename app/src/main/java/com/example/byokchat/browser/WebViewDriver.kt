@@ -572,9 +572,21 @@ class WebViewDriver(
         runCatching { onEvent?.invoke(event) }
     }
 
+    /**
+     * Context a new WebView is born with (B31 trial, 13/12/2026):
+     * the visible MainActivity context when one is registered, so
+     * the WebView knows its real window from birth like other
+     * WebView browsers. Falls back to the application context only
+     * when no activity is registered/alive (e.g. a tab created
+     * before MainActivity first registers, or after it is gone).
+     * Everything else in this driver keeps using the app context.
+     */
+    private fun webViewCreationContext(): Context =
+        WebViewActivityContext.current() ?: context.applicationContext
+
     private fun getOrCreate(): WebView {
         webView?.let { return it }
-        val wv = TovWebView(context.applicationContext)
+        val wv = TovWebView(webViewCreationContext())
         // Profile must be set before the WebView is used.
         val profile = profileName
         if (profile != null && IncognitoProfiles.supported()) {
@@ -761,7 +773,7 @@ class WebViewDriver(
                 // then let the session open it as a real tab. The popup
                 // never becomes a hidden second browser.
                 val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
-                val popup = WebView(context.applicationContext)
+                val popup = WebView(webViewCreationContext())
                 popup.settings.javaScriptEnabled = true
                 popup.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {

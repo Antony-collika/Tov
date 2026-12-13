@@ -71,6 +71,11 @@ class PageLogTest {
         assertTrue(script.contains("maxHeight"))
         assertTrue(script.contains("document.elementFromPoint"))
         assertTrue(script.contains("'top at '"))
+        // B31 trial: viewport-unit measurements, element removed after.
+        assertTrue(script.contains("measureViewportUnits"))
+        assertTrue(script.contains("'vh', 'dvh', 'svh', 'lvh'"))
+        assertTrue(script.contains("visualHeight="))
+        assertTrue(script.contains("removeChild(el)"))
         // Never reads what the user typed, no network, no site hardcode.
         assertFalse(script.contains(".value"))
         assertFalse(script.contains("fetch("))

@@ -15,6 +15,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import com.example.byokchat.browser.WebViewActivityContext
 import com.example.byokchat.chat.AppVisibility
 import com.example.byokchat.chat.ChatNotifier
 import com.example.byokchat.data.ThemeMode
@@ -35,6 +36,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // B31 trial: WebViews are created with this activity's context
+        // (weakly held, replaced on recreation, cleared on destroy).
+        WebViewActivityContext.register(this)
         val settings = container.settings
         handleNotificationIntent(intent)
 
@@ -98,6 +102,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        WebViewActivityContext.unregister(this)
         if (isFinishing) container.permissions.requester = null
         super.onDestroy()
     }

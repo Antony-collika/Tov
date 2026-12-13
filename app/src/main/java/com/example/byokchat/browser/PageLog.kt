@@ -117,6 +117,33 @@ object PageProbe {
                 return out;
               } catch (e) { return '(describe failed)'; }
             }
+            function measureViewportUnits() {
+              // B31 trial: how tall 100vh/100dvh/100svh/100lvh really
+              // compute in this WebView. One temporary element, kept
+              // invisible and off-screen, removed in the same tick
+              // before any paint, so the page never shows a trace.
+              var units = ['vh', 'dvh', 'svh', 'lvh'];
+              var out = [];
+              var el = null;
+              try {
+                el = document.createElement('div');
+                el.style.cssText = 'position:fixed;left:-10000px;top:0;' +
+                  'width:1px;visibility:hidden;pointer-events:none;' +
+                  'margin:0;padding:0;border:0;';
+                (document.body || document.documentElement).appendChild(el);
+                for (var i = 0; i < units.length; i++) {
+                  el.style.height = '100' + units[i];
+                  out.push(units[i] + '=' +
+                    Math.round(el.getBoundingClientRect().height || 0));
+                }
+              } catch (e) {
+                out.push('units-failed');
+              } finally {
+                try { if (el && el.parentNode) el.parentNode.removeChild(el); }
+                catch (e2) {}
+              }
+              return out.join(' ');
+            }
             function logEnv() {
               try {
                 var vv = window.visualViewport;
@@ -126,9 +153,11 @@ object PageProbe {
                     Math.round(window.innerHeight || 0) +
                     ' visual=' + (vv ? Math.round(vv.width || 0) + 'x' +
                       Math.round(vv.height || 0) : 'none') +
+                    ' visualHeight=' + (vv ? Math.round(vv.height || 0) : 'none') +
                     ' dpr=' + (window.devicePixelRatio || '?') +
                     ' screen=' + Math.round(scr.width || 0) + 'x' +
-                    Math.round(scr.height || 0));
+                    Math.round(scr.height || 0) +
+                    ' units ' + measureViewportUnits());
               } catch (e) { log('env (read failed)'); }
             }
 
