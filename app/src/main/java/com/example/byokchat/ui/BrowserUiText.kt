@@ -123,6 +123,34 @@ object BrowserUiText {
         return CropRect(cropLeft, cropTop, cropRight - cropLeft, cropBottom - cropTop)
     }
 
+    /**
+     * What the flat top row shows while browsing (re-layout v3,
+     * Duy 13/12/2026): the page title, else the site host, else
+     * empty — the screen then shows the search/address placeholder
+     * (new tab). Tapping the row edits the address instead.
+     */
+    fun topRowTitle(pageTitle: String?, url: String): String {
+        if (url.isBlank() || url == "about:blank") return ""
+        val title = pageTitle?.trim().orEmpty()
+        if (title.isNotEmpty()) return title
+        return AddressInput.hostOf(url).ifBlank { url }
+    }
+
+    /**
+     * The address editor's starting text: the current address, or
+     * empty on a new tab so the placeholder shows.
+     */
+    fun addressDraftFor(url: String): String =
+        if (url.isBlank() || url == "about:blank") "" else url
+
+    /**
+     * Status strip height in dp (re-layout v3): a thin 28dp line
+     * while the user simply drives; 40dp while a task runs (Take
+     * over / Hand back / Stop inline) or after Stop (Reopen).
+     */
+    fun statusStripHeightDp(taskActive: Boolean, stopped: Boolean): Int =
+        if (taskActive || stopped) 40 else 28
+
     /** A drag shorter than this in either direction is a tap, not a region. */
     private const val MIN_CAPTURE_DRAG_PX = 8f
 }

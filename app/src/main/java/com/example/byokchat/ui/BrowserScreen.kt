@@ -16,19 +16,23 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,9 +41,12 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -58,10 +65,11 @@ import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
@@ -80,7 +88,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -96,7 +103,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -110,10 +116,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.changedToUp
@@ -123,12 +130,16 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.byokchat.AppContainer
 import com.example.byokchat.ai.ImageStore
@@ -403,22 +414,25 @@ fun BrowserScreen(
     val isBookmarked = remember(currentUrl, bookmarkTick) {
         currentUrl.isNotBlank() && session.store?.isBookmarked(currentUrl) == true
     }
-    val favicon = remember(activeTabId, currentUrl) {
-        runCatching { session.activeFavicon() }.getOrNull()
-    }
-
     var webView by remember { mutableStateOf<WebView?>(null) }
     LaunchedEffect(activeTabId) {
         webView = runCatching { session.activeWebView() }.getOrNull()
     }
 
-    var addressText by rememberSaveable { mutableStateOf("") }
-    var addressFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(currentUrl) {
-        if (!addressFocused && currentUrl.isNotBlank() && currentUrl != addressText) {
-            addressText = currentUrl
+    // Contextual title row (re-layout v3, Duy 13/12/2026): browsing
+    // shows the page title; tapping it turns the row into a flat
+    // address editor with the current address selected, suggestions
+    // over the page. No permanent address box.
+    var editingAddress by remember { mutableStateOf(false) }
+    var addressDraft by remember { mutableStateOf(TextFieldValue("")) }
+    val addressFocus = remember { FocusRequester() }
+    LaunchedEffect(editingAddress) {
+        if (editingAddress) {
+            runCatching { addressFocus.requestFocus() }
+            keyboard?.show()
         }
     }
+    LaunchedEffect(activeTabId) { editingAddress = false }
 
     // Resolved conversation for Main's replies: the one passed in, or
     // the one the first send created.
@@ -487,11 +501,17 @@ fun BrowserScreen(
         }
         val url = AddressInput.resolve(raw, browserSettings.searchEngine) ?: return
         keyboard?.hide()
-        addressFocused = false
+        editingAddress = false
         scope.launch {
             val result = session.navigate(url, agentDriven = false)
             if (!result.ok) toast(context, result.error ?: "Could not open that page.")
         }
+    }
+
+    fun startEditingAddress() {
+        val draft = BrowserUiText.addressDraftFor(currentUrl)
+        addressDraft = TextFieldValue(draft, selection = TextRange(0, draft.length))
+        editingAddress = true
     }
 
     fun goBack() {
@@ -589,6 +609,10 @@ fun BrowserScreen(
 
     BackHandler {
         when {
+            editingAddress -> {
+                editingAddress = false
+                keyboard?.hide()
+            }
             fullscreenView != null -> session.exitFullscreen()
             showFindBar -> {
                 showFindBar = false
@@ -724,233 +748,172 @@ fun BrowserScreen(
     Scaffold(
         topBar = {
             Column {
-                // Top bar colour + icon follow the tab mode, theme
-                // tokens only: incognito is dark-ish, AI tabs use the
+                // Flat contextual title row (re-layout v3, Duy
+                // 13/12/2026): page back/forward arrows, the page
+                // title (tap to edit the address), reload. No boxed
+                // address field, no separate title row, no tab count
+                // here. Colour follows the tab mode, theme tokens
+                // only: incognito is dark-ish, AI tabs use the
                 // primary container, normal tabs stay default.
-                val topBarColors = when (activeMode) {
-                    TabMode.INCOGNITO -> TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        titleContentColor = MaterialTheme.colorScheme.onSurface,
-                        navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
-                        actionIconContentColor = MaterialTheme.colorScheme.onSurface,
-                    )
-                    TabMode.AI_COLLAB -> TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        navigationIconContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        actionIconContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    TabMode.USER -> TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    )
+                val topRowContainer = when (activeMode) {
+                    TabMode.INCOGNITO -> MaterialTheme.colorScheme.surfaceContainerHighest
+                    TabMode.AI_COLLAB -> MaterialTheme.colorScheme.primaryContainer
+                    TabMode.USER -> MaterialTheme.colorScheme.surface
                 }
-                TovTopBar(
-                    title = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (activeMode != TabMode.USER) {
-                                Icon(
-                                    modeIcon(activeMode),
-                                    contentDescription = modeLabel(activeMode),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                            }
-                            Text(
-                                when (activeMode) {
-                                    TabMode.INCOGNITO -> "Incognito"
-                                    else -> activeTab?.name ?: "Browser"
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                val topRowContent = when (activeMode) {
+                    TabMode.INCOGNITO -> MaterialTheme.colorScheme.onSurface
+                    TabMode.AI_COLLAB -> MaterialTheme.colorScheme.onPrimaryContainer
+                    TabMode.USER -> MaterialTheme.colorScheme.onSurface
+                }
+                Surface(color = topRowContainer, contentColor = topRowContent) {
+                    Row(
+                        Modifier.fillMaxWidth().statusBarsPadding()
+                            .height(48.dp).padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (editingAddress) {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                                    .padding(start = 4.dp),
                             )
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    },
-                    colors = topBarColors,
-                )
-                // Navigation + editable address bar (manual navigation
-                // never goes through the site gate — agentDriven=false).
-                // Back/forward while the agent drives takes over first.
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(
-                        onClick = { goBack() },
-                        enabled = activeTab?.canGoBack == true,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Previous page",
-                        )
-                    }
-                    IconButton(
-                        onClick = { goForward() },
-                        enabled = activeTab?.canGoForward == true,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "Next page",
-                        )
-                    }
-                    OutlinedTextField(
-                        value = addressText,
-                        onValueChange = {
-                            addressText = it
-                            addressFocused = true
-                        },
-                        singleLine = true,
-                        placeholder = { Text("Search or enter a web address") },
-                        leadingIcon = {
-                            when {
-                                currentUrl.startsWith("https://") -> Icon(
-                                    Icons.Default.Lock,
-                                    contentDescription = "Secure connection",
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                currentUrl.startsWith("http://") -> Icon(
-                                    Icons.Default.Warning,
-                                    contentDescription = "Not secure",
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                favicon != null -> Image(
-                                    bitmap = favicon.asImageBitmap(),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                else -> Icon(
-                                    Icons.Default.Search,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
+                            Box(
+                                Modifier.weight(1f).fillMaxHeight()
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (addressDraft.text.isEmpty()) {
+                                    Text(
+                                        "Search or enter a web address",
+                                        fontSize = 16.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = topRowContent.copy(alpha = 0.6f),
+                                    )
+                                }
+                                BasicTextField(
+                                    value = addressDraft,
+                                    onValueChange = { addressDraft = it },
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        color = topRowContent,
+                                        fontSize = 16.sp,
+                                    ),
+                                    cursorBrush = SolidColor(
+                                        MaterialTheme.colorScheme.primary,
+                                    ),
+                                    keyboardOptions = KeyboardOptions(
+                                        imeAction = ImeAction.Go,
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onGo = { goTo(addressDraft.text) },
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                        .focusRequester(addressFocus),
                                 )
                             }
-                        },
-                        trailingIcon = {
-                            if (addressText.isNotEmpty() && addressFocused) {
+                            if (addressDraft.text.isNotEmpty()) {
                                 IconButton(
-                                    onClick = { addressText = "" },
-                                    modifier = Modifier.size(36.dp),
+                                    onClick = { addressDraft = TextFieldValue("") },
+                                    modifier = Modifier.size(40.dp),
                                 ) {
                                     Icon(
                                         Icons.Default.Close,
                                         contentDescription = "Clear address",
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { goTo(addressText) }),
-                        modifier = Modifier.weight(1f)
-                            .onFocusChanged { addressFocused = it.isFocused },
-                    )
-                    IconButton(
-                        onClick = { reloadOrStop() },
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        if (activeTab?.loading == true) {
-                            Icon(Icons.Default.Stop, contentDescription = "Stop loading")
                         } else {
-                            Icon(Icons.Default.Refresh, contentDescription = "Reload")
-                        }
-                    }
-                    IconButton(
-                        onClick = { showTabsSheet = true },
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Text("${tabs.size}", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-                // Suggestions from history, bookmarks and open tabs
-                // while typing in the address bar.
-                if (addressFocused && addressText.isNotBlank() && addressText != currentUrl) {
-                    val query = addressText.trim()
-                    val suggestions = remember(query, tabs, libraryTick) {
-                        val store = session.store
-                        val fromHistory = store?.searchHistory(query).orEmpty()
-                            .map { AddressSuggestion(it.title.ifBlank { it.url }, it.url, "History") }
-                        val fromBookmarks = store?.bookmarks().orEmpty()
-                            .filter {
-                                it.title.contains(query, ignoreCase = true) ||
-                                    it.url.contains(query, ignoreCase = true)
+                            IconButton(
+                                onClick = { goBack() },
+                                enabled = activeTab?.canGoBack == true,
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Previous page",
+                                    modifier = Modifier.size(21.dp),
+                                )
                             }
-                            .map { AddressSuggestion(it.title.ifBlank { it.url }, it.url, "Bookmark") }
-                        val fromTabs = tabs
-                            .filter {
-                                it.url.isNotBlank() && (
-                                    it.title.contains(query, ignoreCase = true) ||
-                                        it.url.contains(query, ignoreCase = true)
+                            IconButton(
+                                onClick = { goForward() },
+                                enabled = activeTab?.canGoForward == true,
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = "Next page",
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                            Row(
+                                Modifier.weight(1f).fillMaxHeight()
+                                    .clickable { startEditingAddress() }
+                                    .padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (activeMode == TabMode.AI_COLLAB) {
+                                    Icon(
+                                        Icons.Default.AutoAwesome,
+                                        contentDescription = "With AI",
+                                        modifier = Modifier.size(16.dp),
                                     )
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                if (currentUrl.startsWith("https://")) {
+                                    Icon(
+                                        Icons.Default.Lock,
+                                        contentDescription = "Secure connection",
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                } else if (currentUrl.startsWith("http://")) {
+                                    Icon(
+                                        Icons.Default.Warning,
+                                        contentDescription = "Not secure",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                val rowTitle = BrowserUiText.topRowTitle(
+                                    currentTitle, currentUrl,
+                                )
+                                Text(
+                                    rowTitle.ifBlank {
+                                        "Search or enter a web address"
+                                    },
+                                    fontSize = 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = if (rowTitle.isBlank()) {
+                                        topRowContent.copy(alpha = 0.6f)
+                                    } else {
+                                        topRowContent
+                                    },
+                                )
                             }
-                            .map { AddressSuggestion(it.name, it.url, "Open tab") }
-                        (fromBookmarks + fromHistory + fromTabs)
-                            .distinctBy { it.url }
-                            .take(6)
-                    }
-                    if (suggestions.isNotEmpty()) {
-                        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                            Column(Modifier.fillMaxWidth()) {
-                                suggestions.forEach { suggestion ->
-                                    Row(
-                                        Modifier.fillMaxWidth()
-                                            .clickable {
-                                                addressText = suggestion.url
-                                                goTo(suggestion.url)
-                                            }
-                                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            when (suggestion.kind) {
-                                                "Bookmark" -> Icons.Default.Star
-                                                "Open tab" -> Icons.Default.OpenInBrowser
-                                                else -> Icons.Default.History
-                                            },
-                                            contentDescription = suggestion.kind,
-                                            modifier = Modifier.size(18.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                suggestion.title,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                            )
-                                            Text(
-                                                suggestion.url,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
+                            IconButton(
+                                onClick = { reloadOrStop() },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                if (activeTab?.loading == true) {
+                                    Icon(
+                                        Icons.Default.Stop,
+                                        contentDescription = "Stop loading",
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.Refresh,
+                                        contentDescription = "Reload",
+                                        modifier = Modifier.size(21.dp),
+                                    )
                                 }
                             }
                         }
-                    }
-                }
-                // Loading progress under the address bar.
-                if (activeTab?.loading == true) {
-                    val progress = activeTab.progress
-                    if (progress in 1..99) {
-                        LinearProgressIndicator(
-                            progress = { progress / 100f },
-                            modifier = Modifier.fillMaxWidth().height(3.dp),
-                        )
-                    } else {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth().height(3.dp),
-                        )
                     }
                 }
                 // Page error banner with Retry.
@@ -988,23 +951,63 @@ fun BrowserScreen(
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            OutlinedTextField(
-                                value = findQuery,
-                                onValueChange = { value ->
-                                    findQuery = value
-                                    scope.launch {
-                                        if (value.isBlank()) session.clearFind()
-                                        else session.findInPage(value)
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                                modifier = Modifier.weight(1f).height(40.dp),
+                            ) {
+                                Box(
+                                    Modifier.fillMaxSize()
+                                        .padding(horizontal = 14.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (findQuery.isEmpty()) {
+                                        Text(
+                                            "Find on this page",
+                                            fontSize = 15.sp,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
+                                        )
                                     }
-                                },
-                                singleLine = true,
-                                placeholder = { Text("Find on this page") },
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = {
-                                    scope.launch { session.findNext(true) }
-                                }),
-                                modifier = Modifier.weight(1f),
-                            )
+                                    BasicTextField(
+                                        value = findQuery,
+                                        onValueChange = { value ->
+                                            findQuery = value
+                                            scope.launch {
+                                                if (value.isBlank()) {
+                                                    session.clearFind()
+                                                } else {
+                                                    session.findInPage(value)
+                                                }
+                                            }
+                                        },
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            color = MaterialTheme.colorScheme
+                                                .onSurface,
+                                            fontSize = 15.sp,
+                                        ),
+                                        cursorBrush = SolidColor(
+                                            MaterialTheme.colorScheme.primary,
+                                        ),
+                                        keyboardOptions = KeyboardOptions(
+                                            imeAction = ImeAction.Search,
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onSearch = {
+                                                scope.launch {
+                                                    session.findNext(true)
+                                                }
+                                            },
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
                             val matches = findResult
                             Text(
                                 when {
@@ -1019,7 +1022,7 @@ fun BrowserScreen(
                             IconButton(
                                 onClick = { scope.launch { session.findNext(false) } },
                                 enabled = (findResult?.second ?: 0) > 0,
-                                modifier = Modifier.size(40.dp),
+                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
                                     Icons.Default.KeyboardArrowUp,
@@ -1029,7 +1032,7 @@ fun BrowserScreen(
                             IconButton(
                                 onClick = { scope.launch { session.findNext(true) } },
                                 enabled = (findResult?.second ?: 0) > 0,
-                                modifier = Modifier.size(40.dp),
+                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
                                     Icons.Default.KeyboardArrowDown,
@@ -1075,121 +1078,157 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Ownership bar — always visible, plain words only.
+                // Slim status strip (re-layout v3): who is driving
+                // + tab mode in one thin row; while a task runs,
+                // Take over / Hand back / Stop sit in the same row.
+                // Only those buttons switch who drives (Duy,
+                // 12/12/2026) — touching the page never takes over.
                 // With no task running it simply says "You're
                 // driving" (never "Paused").
                 Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (agentDriving || ownership == BrowserOwnership.CheckingChanges) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                            }
-                            Text(
-                                when {
-                                    ownership == BrowserOwnership.Stopped ->
-                                        "Task stopped"
-                                    taskBrief == null -> "You're driving"
-                                    agentDriving && anyApprovalWaiting ->
-                                        "Waiting for your approval"
-                                    agentDriving && activeTab?.loading == true ->
-                                        "Loading page…"
-                                    agentDriving -> "Web agent is working…"
-                                    ownership == BrowserOwnership.CheckingChanges ->
-                                        "Checking what changed…"
-                                    else -> "You're driving"
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .height(
+                                BrowserUiText.statusStripHeightDp(
+                                    taskActive,
+                                    ownership == BrowserOwnership.Stopped,
+                                ).dp,
                             )
-                            AssistChip(
-                                onClick = { showTabsSheet = true },
-                                label = {
-                                    Text(
-                                        modeLabel(activeMode),
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        modeIcon(activeMode),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                },
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (agentDriving ||
+                            ownership == BrowserOwnership.CheckingChanges
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
                             )
-                            if (taskActive && userDriving) {
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    BrowserUiText.formatCountdown(takeoverRemaining),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
+                            Spacer(Modifier.width(6.dp))
                         }
-                        if (takeoverExpired && taskActive && !userDriving && !agentDriving) {
-                            Text(
-                                "Your time driving ran out.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
+                        Text(
+                            when {
+                                ownership == BrowserOwnership.Stopped ->
+                                    "Task stopped"
+                                takeoverExpired && taskActive &&
+                                    !userDriving && !agentDriving ->
+                                    "Your time driving ran out."
+                                taskBrief == null -> "You're driving"
+                                agentDriving && anyApprovalWaiting ->
+                                    "Waiting for your approval"
+                                agentDriving && activeTab?.loading == true ->
+                                    "Loading page…"
+                                agentDriving -> "Web agent is working…"
+                                ownership ==
+                                    BrowserOwnership.CheckingChanges ->
+                                    "Checking what changed…"
+                                taskActive && userDriving ->
+                                    "You're driving · " +
+                                        BrowserUiText.formatCountdown(
+                                            takeoverRemaining,
+                                        )
+                                else -> "You're driving"
+                            },
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                            modifier = Modifier.clickable {
+                                showTabsSheet = true
+                            },
+                        ) {
+                            Row(
+                                Modifier.padding(
+                                    horizontal = 6.dp, vertical = 3.dp,
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    modeIcon(activeMode),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(modeLabel(activeMode), fontSize = 12.sp)
+                            }
                         }
                         if (ownership == BrowserOwnership.Stopped) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(top = 6.dp),
-                            ) {
-                                Button(onClick = { session.reopenAfterStop() }) {
-                                    Text("Reopen session")
-                                }
-                            }
+                            Spacer(Modifier.width(8.dp))
+                            Button(
+                                onClick = { session.reopenAfterStop() },
+                                modifier = Modifier.height(32.dp),
+                                contentPadding = PaddingValues(
+                                    horizontal = 12.dp, vertical = 0.dp,
+                                ),
+                            ) { Text("Reopen session", fontSize = 13.sp) }
                         }
                         if (taskActive) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(top = 6.dp),
-                            ) {
-                                when (ownership) {
-                                    BrowserOwnership.AgentDriving -> {
-                                        Button(onClick = { session.takeOver() }) {
-                                            Text("Take over")
-                                        }
-                                    }
-                                    BrowserOwnership.UserDriving,
-                                    BrowserOwnership.Paused,
-                                    -> {
-                                        Button(onClick = {
-                                            scope.launch {
-                                                handbackState = session.handBack()
-                                            }
-                                        }) { Text("Hand back") }
-                                        if (userDriving) {
-                                            OutlinedButton(
-                                                onClick = { showCantSolve = true },
-                                            ) { Text("Can't solve") }
-                                        }
-                                    }
-                                    else -> Unit
+                            Spacer(Modifier.width(8.dp))
+                            when (ownership) {
+                                BrowserOwnership.AgentDriving -> {
+                                    Button(
+                                        onClick = { session.takeOver() },
+                                        modifier = Modifier.height(32.dp),
+                                        contentPadding = PaddingValues(
+                                            horizontal = 12.dp, vertical = 0.dp,
+                                        ),
+                                    ) { Text("Take over", fontSize = 13.sp) }
                                 }
-                                // Stop ends the task — a different kind
-                                // of action from Take over, so it sits
-                                // apart in its own red text style.
-                                Spacer(Modifier.weight(1f))
-                                TextButton(
-                                    onClick = { showStopConfirm = true },
-                                    colors = ButtonDefaults.textButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error,
-                                    ),
-                                ) { Text("Stop") }
+                                BrowserOwnership.UserDriving,
+                                BrowserOwnership.Paused,
+                                -> {
+                                    Button(
+                                        onClick = {
+                                            scope.launch {
+                                                handbackState =
+                                                    session.handBack()
+                                            }
+                                        },
+                                        modifier = Modifier.height(32.dp),
+                                        contentPadding = PaddingValues(
+                                            horizontal = 12.dp, vertical = 0.dp,
+                                        ),
+                                    ) { Text("Hand back", fontSize = 13.sp) }
+                                    if (userDriving) {
+                                        TextButton(
+                                            onClick = { showCantSolve = true },
+                                            modifier = Modifier.height(32.dp),
+                                            contentPadding = PaddingValues(
+                                                horizontal = 8.dp,
+                                                vertical = 0.dp,
+                                            ),
+                                        ) {
+                                            Text(
+                                                "Can't solve",
+                                                fontSize = 13.sp,
+                                            )
+                                        }
+                                    }
+                                }
+                                else -> Unit
                             }
+                            // Stop ends the task — a different kind of
+                            // action from Take over, so it keeps its
+                            // own red text style.
+                            TextButton(
+                                onClick = { showStopConfirm = true },
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = MaterialTheme
+                                        .colorScheme.error,
+                                ),
+                                modifier = Modifier.height(32.dp),
+                                contentPadding = PaddingValues(
+                                    horizontal = 8.dp, vertical = 0.dp,
+                                ),
+                            ) { Text("Stop", fontSize = 13.sp) }
                         }
                     }
                 }
@@ -1197,7 +1236,7 @@ fun BrowserScreen(
                 if (selecting) {
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -1206,14 +1245,20 @@ fun BrowserScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             if (selected.isNotEmpty()) {
-                                Button(onClick = {
+                                Button(
+                                    modifier = Modifier.height(36.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 12.dp, vertical = 0.dp,
+                                    ),
+                                    onClick = {
                                     val preview = selected.joinToString("\n\n") { el ->
                                         val label = el.label.ifBlank { el.tag }
                                         if (el.text.isNotBlank() && el.text != el.label) "$label\n${el.text}" else label
                                     }
                                     briefTarget = BriefTarget(preview = preview, imagePath = null, url = currentUrl)
                                     briefInput = ""
-                                }) { Text("Send ${selected.size} to Main") }
+                                    },
+                                ) { Text("Send ${selected.size} to Main", fontSize = 13.sp) }
                                 Spacer(Modifier.width(8.dp))
                             }
                             TextButton(onClick = {
@@ -1228,7 +1273,7 @@ fun BrowserScreen(
                 if (capturing) {
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -1264,22 +1309,6 @@ fun BrowserScreen(
                             }
                         }
                     }
-                }
-            }
-        },
-        floatingActionButton = {
-            // Single floating button, usable while watching and while
-            // driving. Green dot while the agent is reading/driving.
-            Box {
-                FloatingActionButton(onClick = { showFabSheet = true }) {
-                    Icon(Icons.Default.MoreHoriz, contentDescription = "Browser actions")
-                }
-                if (agentDriving) {
-                    Box(
-                        Modifier.size(12.dp)
-                            .align(Alignment.TopEnd)
-                            .background(TovColors.StatusAvailable, CircleShape),
-                    )
                 }
             }
         },
@@ -1568,94 +1597,470 @@ fun BrowserScreen(
                         Text("Opening the browser…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-            }
-
-            // Main's reply card (stays on the page; "Open chat" leaves).
-            if (latestReply != null && !replyDismissed) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(
-                            latestReply.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
+                // Loading progress: a thin line over the top of the
+                // page, never permanent chrome height.
+                if (activeTab?.loading == true) {
+                    val progress = activeTab.progress
+                    if (progress in 1..99) {
+                        LinearProgressIndicator(
+                            progress = { progress / 100f },
+                            modifier = Modifier.fillMaxWidth().height(3.dp)
+                                .align(Alignment.TopCenter),
                         )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(top = 8.dp),
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(3.dp)
+                                .align(Alignment.TopCenter),
+                        )
+                    }
+                }
+                // Address suggestions while editing: an overlay over
+                // the page (mockup v3), tap outside to cancel.
+                // Current page first, then a search line, then
+                // history / bookmarks / open tabs matching the draft.
+                if (editingAddress) {
+                    Box(
+                        Modifier.fillMaxSize()
+                            .background(
+                                MaterialTheme.colorScheme.scrim
+                                    .copy(alpha = 0.25f),
+                            )
+                            .clickable(
+                                interactionSource = remember {
+                                    MutableInteractionSource()
+                                },
+                                indication = null,
+                            ) {
+                                editingAddress = false
+                                keyboard?.hide()
+                            },
+                    )
+                    val draft = addressDraft.text.trim()
+                    val suggestions = remember(draft, tabs, libraryTick) {
+                        if (draft.isBlank()) {
+                            emptyList()
+                        } else {
+                            val store = session.store
+                            val fromHistory = store?.searchHistory(draft)
+                                .orEmpty()
+                                .map {
+                                    AddressSuggestion(
+                                        it.title.ifBlank { it.url },
+                                        it.url, "History",
+                                    )
+                                }
+                            val fromBookmarks = store?.bookmarks().orEmpty()
+                                .filter {
+                                    it.title.contains(
+                                        draft, ignoreCase = true,
+                                    ) || it.url.contains(
+                                        draft, ignoreCase = true,
+                                    )
+                                }
+                                .map {
+                                    AddressSuggestion(
+                                        it.title.ifBlank { it.url },
+                                        it.url, "Bookmark",
+                                    )
+                                }
+                            val fromTabs = tabs
+                                .filter {
+                                    it.url.isNotBlank() && (
+                                        it.title.contains(
+                                            draft, ignoreCase = true,
+                                        ) || it.url.contains(
+                                            draft, ignoreCase = true,
+                                        )
+                                        )
+                                }
+                                .map {
+                                    AddressSuggestion(it.name, it.url, "Open tab")
+                                }
+                            (fromBookmarks + fromHistory + fromTabs)
+                                .distinctBy { it.url }
+                                .filter { it.url != currentUrl }
+                                .take(6)
+                        }
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.fillMaxWidth()
+                            .align(Alignment.TopCenter),
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .heightIn(max = 340.dp)
+                                .verticalScroll(rememberScrollState()),
                         ) {
-                            if (mainGenerating) {
-                                Text(
-                                    "Main is writing…",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            if (currentUrl.isNotBlank() &&
+                                currentUrl != "about:blank"
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clickable {
+                                            editingAddress = false
+                                            keyboard?.hide()
+                                        }
+                                        .padding(
+                                            horizontal = 16.dp,
+                                            vertical = 10.dp,
+                                        ),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        Icons.Default.OpenInBrowser,
+                                        contentDescription = "Current page",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            currentTitle ?: currentUrl,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography
+                                                .bodyMedium,
+                                        )
+                                        Text(
+                                            currentUrl,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography
+                                                .bodySmall,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                HorizontalDivider()
                             }
-                            Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { replyDismissed = true }) { Text("Stay on page") }
-                            TextButton(onClick = onOpenChat) { Text("Open chat") }
+                            if (draft.isNotBlank() && draft != currentUrl) {
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clickable { goTo(draft) }
+                                        .padding(
+                                            horizontal = 16.dp,
+                                            vertical = 12.dp,
+                                        ),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        Icons.Default.Search,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        "Search for \u201c$draft\u201d",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography
+                                            .bodyMedium,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                            suggestions.forEach { suggestion ->
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clickable { goTo(suggestion.url) }
+                                        .padding(
+                                            horizontal = 16.dp,
+                                            vertical = 10.dp,
+                                        ),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        when (suggestion.kind) {
+                                            "Bookmark" -> Icons.Default.Star
+                                            "Open tab" ->
+                                                Icons.Default.OpenInBrowser
+                                            else -> Icons.Default.History
+                                        },
+                                        contentDescription = suggestion.kind,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            suggestion.title,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography
+                                                .bodyMedium,
+                                        )
+                                        Text(
+                                            suggestion.url,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography
+                                                .bodySmall,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Main's reply card and the copied-text chip float
+                // above the bottom row instead of pushing the page
+                // (re-layout v3).
+                Column(
+                    Modifier.align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (latestReply != null && !replyDismissed) {
+                        Surface(
+                            color = MaterialTheme.colorScheme
+                                .surfaceContainerLow,
+                            shape = MaterialTheme.shapes.medium,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(
+                                    latestReply.text,
+                                    style = MaterialTheme.typography
+                                        .bodyMedium,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(top = 8.dp),
+                                ) {
+                                    if (mainGenerating) {
+                                        Text(
+                                            "Main is writing…",
+                                            style = MaterialTheme.typography
+                                                .bodySmall,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
+                                        )
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    TextButton(
+                                        onClick = { replyDismissed = true },
+                                    ) { Text("Stay on page") }
+                                    TextButton(onClick = onOpenChat) {
+                                        Text("Open chat")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (userDriving && clipboardText != null) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme
+                                    .inverseSurface,
+                                contentColor = MaterialTheme.colorScheme
+                                    .onInverseSurface,
+                                shadowElevation = 4.dp,
+                            ) {
+                                Row(
+                                    Modifier.padding(
+                                        start = 14.dp, end = 6.dp,
+                                        top = 2.dp, bottom = 2.dp,
+                                    ),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "Copied text is ready",
+                                        fontSize = 13.sp,
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            val clip = clipboardText
+                                                ?: return@TextButton
+                                            messageText =
+                                                if (messageText.isBlank()) {
+                                                    clip
+                                                } else {
+                                                    "$messageText\n$clip"
+                                                }
+                                        },
+                                        colors = ButtonDefaults
+                                            .textButtonColors(
+                                                contentColor = MaterialTheme
+                                                    .colorScheme.inversePrimary,
+                                            ),
+                                        contentPadding = PaddingValues(
+                                            horizontal = 8.dp, vertical = 0.dp,
+                                        ),
+                                    ) {
+                                        Text(
+                                            "Paste",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // Manual layer: clipboard text ready — Paste sits right above
-            // the message box while the user drives.
-            if (userDriving && clipboardText != null) {
+            // Bottom row (re-layout v3, Duy 13/12/2026): hook icon
+            // back to chat (clearly different from the straight
+            // page-back arrow), Message Main pill, tab count,
+            // hamburger opening the browser actions sheet. No
+            // floating button.
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    Modifier.fillMaxWidth().navigationBarsPadding()
+                        .height(48.dp).padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        "Copied text is ready",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = {
-                        val clip = clipboardText ?: return@TextButton
-                        messageText = if (messageText.isBlank()) clip else "$messageText\n$clip"
-                    }) { Text("Paste") }
-                }
-            }
-
-            // Message-to-Main box: talk to Main without leaving the page.
-            Row(
-                Modifier.fillMaxWidth().navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = messageText,
-                    onValueChange = { messageText = it },
-                    singleLine = true,
-                    placeholder = { Text("Message Main…") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = {
-                        sendMessage(messageText)
-                        messageText = ""
-                    }),
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(8.dp))
-                IconButton(
-                    enabled = messageText.isNotBlank(),
-                    onClick = {
-                        sendMessage(messageText)
-                        messageText = ""
-                        keyboard?.hide()
-                    },
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send to Main")
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.KeyboardReturn,
+                            contentDescription = "Back to chat",
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                        modifier = Modifier.weight(1f).height(40.dp),
+                    ) {
+                        Box(
+                            Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (messageText.isEmpty()) {
+                                Text(
+                                    "Message Main…",
+                                    fontSize = 15.sp,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 14.dp),
+                                )
+                            }
+                            BasicTextField(
+                                value = messageText,
+                                onValueChange = { messageText = it },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 15.sp,
+                                ),
+                                cursorBrush = SolidColor(
+                                    MaterialTheme.colorScheme.primary,
+                                ),
+                                keyboardOptions = KeyboardOptions(
+                                    imeAction = ImeAction.Send,
+                                ),
+                                keyboardActions = KeyboardActions(onSend = {
+                                    sendMessage(messageText)
+                                    messageText = ""
+                                }),
+                                modifier = Modifier.fillMaxWidth().padding(
+                                    start = 14.dp,
+                                    end = if (messageText.isNotBlank()) {
+                                        40.dp
+                                    } else {
+                                        14.dp
+                                    },
+                                ),
+                            )
+                            if (messageText.isNotBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        sendMessage(messageText)
+                                        messageText = ""
+                                        keyboard?.hide()
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Send to Main",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = { showTabsSheet = true },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Box(
+                            Modifier.border(
+                                1.5.dp,
+                                MaterialTheme.colorScheme.onSurfaceVariant,
+                                RoundedCornerShape(5.dp),
+                            ).padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                "${tabs.size}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { showFabSheet = true },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Menu,
+                                contentDescription = "Browser actions",
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        // Green dot while the agent is driving, as the
+                        // old floating button showed.
+                        if (agentDriving) {
+                            Box(
+                                Modifier.size(10.dp)
+                                    .align(Alignment.TopEnd)
+                                    .background(
+                                        TovColors.StatusAvailable,
+                                        CircleShape,
+                                    ),
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 
-    // ---------- FAB sheet: browser actions ----------
+    // ---------- Actions sheet (hamburger): browser actions ----------
     if (showFabSheet) {
         ModalBottomSheet(
             onDismissRequest = { showFabSheet = false },

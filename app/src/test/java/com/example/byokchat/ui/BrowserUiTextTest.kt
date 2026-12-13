@@ -163,4 +163,54 @@ class BrowserUiTextTest {
         assertNull(BrowserUiText.cropRectForBitmap(0f, 2000f, 500, 1000, 0f, 0f, 100f, 100f))
         assertNull(BrowserUiText.cropRectForBitmap(1000f, 2000f, 0, 1000, 0f, 0f, 100f, 100f))
     }
+
+    // Re-layout v3 (Duy 13/12/2026): flat contextual title row and
+    // slim status strip. Chrome heights: top row 48dp + strip
+    // 28/40dp + bottom row 48dp, so the page keeps most of the
+    // screen at any size (the nguonc drawer fix, B31).
+
+    @Test
+    fun topRowTitleShowsPageTitle() {
+        assertEquals(
+            "Movie site — sample page",
+            BrowserUiText.topRowTitle("Movie site — sample page", "https://phim.nguonc.com/"),
+        )
+    }
+
+    @Test
+    fun topRowTitleFallsBackToHost() {
+        assertEquals(
+            "phim.nguonc.com",
+            BrowserUiText.topRowTitle(null, "https://phim.nguonc.com/phim/le"),
+        )
+        assertEquals(
+            "phim.nguonc.com",
+            BrowserUiText.topRowTitle("  ", "https://phim.nguonc.com/"),
+        )
+    }
+
+    @Test
+    fun topRowTitleEmptyOnNewTab() {
+        // Empty means the screen shows the search/address placeholder.
+        assertEquals("", BrowserUiText.topRowTitle(null, ""))
+        assertEquals("", BrowserUiText.topRowTitle(null, "about:blank"))
+        assertEquals("", BrowserUiText.topRowTitle("New tab", "about:blank"))
+    }
+
+    @Test
+    fun addressDraftStartsFromCurrentAddress() {
+        assertEquals(
+            "https://phim.nguonc.com/",
+            BrowserUiText.addressDraftFor("https://phim.nguonc.com/"),
+        )
+        assertEquals("", BrowserUiText.addressDraftFor(""))
+        assertEquals("", BrowserUiText.addressDraftFor("about:blank"))
+    }
+
+    @Test
+    fun statusStripIsThinWithoutTaskAndTallerWithTask() {
+        assertEquals(28, BrowserUiText.statusStripHeightDp(taskActive = false, stopped = false))
+        assertEquals(40, BrowserUiText.statusStripHeightDp(taskActive = true, stopped = false))
+        assertEquals(40, BrowserUiText.statusStripHeightDp(taskActive = false, stopped = true))
+    }
 }
