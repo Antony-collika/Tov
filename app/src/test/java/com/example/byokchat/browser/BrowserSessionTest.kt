@@ -583,6 +583,12 @@ class BrowserSessionTest {
     @Test
     fun `agent screenshot on a blank tab fails with the real cause`() = runBlocking {
         val session = newSession()
+        // No AI tab at all: explicit boundary, private tab not captured.
+        val boundary = runCatching { session.screenshotForAgent() }.exceptionOrNull()
+        assertNotNull(boundary)
+        assertTrue(boundary!!.message!!.contains("No AI tab is open"))
+        // Blank AI tab: says blank with the next step.
+        session.newTab(null)
         val error = runCatching { session.screenshotForAgent() }.exceptionOrNull()
         assertNotNull(error)
         assertTrue(error!!.message!!.contains("blank"))

@@ -584,7 +584,8 @@ class WebToolsTest {
     fun screenshotDescriptionSaysViewportAndWhenToUse() {
         val tool = tools().first { it.uid == "web.screenshot" }
         assertTrue(tool.defaultDescription.contains("visible part of the page"))
-        assertTrue(tool.defaultDescription.contains("only when the text snapshot is ambiguous"))
+        assertTrue(tool.defaultDescription.contains("call this directly"))
+        assertTrue(tool.defaultDescription.contains("text snapshot is ambiguous"))
         assertTrue(tool.defaultDescription.contains("Do not screenshot every step"))
     }
 
