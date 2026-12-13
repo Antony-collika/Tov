@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- Local test fixture for batch 3 perception/action accuracy.
+     Not shipped as user-facing UI; used by unit tests and manual
+     verification of duplicate cards, rich-text fill, dropdown,
+     form submit and delayed content. -->
+<html><head><title>Fixture</title></head><body>
+<h1>Fixture page</h1>
+
+<section class="card"><h2>Alpha card</h2>
+  <a href="/alpha">Open</a><button>Choose</button></section>
+<section class="card"><h2>Beta card</h2>
+  <a href="/beta">Open</a><button>Choose</button></section>
+
+<form id="search-form" action="/results">
+  <label for="q">Search</label>
+  <input id="q" name="q" type="text" value="preset">
+  <label><input id="agree" type="checkbox" checked> Agree</label>
+  <select id="colour">
+    <option value="red">Red</option>
+    <option value="green" selected>Green</option>
+    <option value="blue">Blue</option>
+  </select>
+  <button id="disabled-btn" disabled>Unavailable</button>
+  <button type="submit">Submit</button>
+</form>
+
+<div id="editor" contenteditable="true" aria-label="Rich editor">old text</div>
+
+<div id="delayed"></div>
+<script>
+  setTimeout(function () {
+    document.getElementById('delayed').innerHTML =
+      '<p>Delayed content arrived</p><button>Late button</button>';
+  }, 800);
+  var host = document.createElement('div');
+  host.id = 'shadow-host';
+  document.body.appendChild(host);
+  host.attachShadow({mode: 'open'}).innerHTML =
+    '<button>Shadow button</button>';
+</script>
+<iframe title="Embedded frame" srcdoc="<button>Frame button</button>"></iframe>
+</body></html>

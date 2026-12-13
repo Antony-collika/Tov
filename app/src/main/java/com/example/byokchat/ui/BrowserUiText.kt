@@ -4,6 +4,7 @@ import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.BrowserOwnership
 import com.example.byokchat.browser.SearchEngine
 import com.example.byokchat.browser.HandbackState
+import com.example.byokchat.browser.TabMode
 
 /**
  * Pure, unit-testable text helpers for the browser screen (wave 3,
@@ -71,10 +72,39 @@ object BrowserUiText {
      * first, then the selected content with the page it came from.
      * Content is capped so a long selection cannot flood the chat.
      */
-    fun briefMessage(brief: String, content: String, url: String): String {
+    /**
+     * Identity of the tab a brief was sent from (batch 3): title,
+     * domain and sharing state, so Main knows which page the user
+     * means and whether the agent may read that tab itself. This is
+     * metadata the user actively sent from the tab; the tab's
+     * content still never leaks on its own.
+     */
+    fun briefTabIdentity(title: String?, url: String, mode: TabMode): String {
+        val domain = AddressInput.hostOf(url).removePrefix("www.")
+        val name = title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: domain.ifBlank { "a blank tab" }
+        val sharing = when (mode) {
+            TabMode.AI_COLLAB -> "shared with AI (With AI on)"
+            TabMode.INCOGNITO -> "incognito, not shared with AI"
+            TabMode.USER -> "the user's own tab, not shared with AI"
+        }
+        val where = if (domain.isNotBlank() && name != domain) " · $domain" else ""
+        return "Sent from tab: \"$name\"$where · $sharing."
+    }
+
+    fun briefMessage(
+        brief: String,
+        content: String,
+        url: String,
+        tabIdentity: String = "",
+    ): String {
         val body = StringBuilder()
         val trimmedBrief = brief.trim()
         if (trimmedBrief.isNotEmpty()) body.append(trimmedBrief)
+        if (tabIdentity.isNotBlank()) {
+            if (body.isNotEmpty()) body.append("\n\n")
+            body.append(tabIdentity)
+        }
         val trimmedContent = content.trim().take(4000)
         if (trimmedContent.isNotEmpty()) {
             if (body.isNotEmpty()) body.append("\n\n")

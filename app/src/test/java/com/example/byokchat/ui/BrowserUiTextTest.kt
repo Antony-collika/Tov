@@ -262,4 +262,22 @@ class BrowserUiTextTest {
             0.01f,
         )
     }
+
+    @Test
+    fun briefCarriesTabIdentityAndSharingState() {
+        val identity = BrowserUiText.briefTabIdentity(
+            "Example", "https://www.example.com/x",
+            com.example.byokchat.browser.TabMode.USER,
+        )
+        assertTrue(identity.contains("\"Example\""))
+        assertTrue(identity.contains("example.com"))
+        assertTrue(identity.contains("not shared with AI"))
+        val msg = BrowserUiText.briefMessage("Look at this", "Price: \$12", "https://example.com/x", identity)
+        assertTrue(msg.contains("Sent from tab:"))
+        val shared = BrowserUiText.briefTabIdentity(
+            null, "https://example.com",
+            com.example.byokchat.browser.TabMode.AI_COLLAB,
+        )
+        assertTrue(shared.contains("shared with AI"))
+    }
 }

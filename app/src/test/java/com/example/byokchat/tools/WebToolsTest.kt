@@ -91,8 +91,9 @@ class WebToolsTest {
             return sensitiveAnswer
         }
 
-        override suspend fun endTask() {
+        override suspend fun endTask(): String {
             endTaskCalls++
+            return ""
         }
         override suspend fun fill(ref: Int, text: String): Snapshot {
             fillCalls += ref to text

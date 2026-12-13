@@ -42,7 +42,7 @@ class BrowserSessionGatewayAdapter(
         // user's own tabs, which the model must never see.
         val agentTabIds = session.agentTabs().map { it.id }.toSet()
         // Defence in depth (A13): a snapshot read from a tab that is
-        // not an AI tab of this chat never reaches the model — its
+        // not an AI tab never reaches the model — its
         // address, title and text are dropped, whatever produced it.
         val fromAgentTab = snapshot.tabId == null || snapshot.tabId in agentTabIds
         return Snapshot(
@@ -50,7 +50,7 @@ class BrowserSessionGatewayAdapter(
             url = if (fromAgentTab) snapshot.url else "",
             title = if (fromAgentTab) snapshot.title else "",
             error = snapshot.error ?: if (fromAgentTab) null else
-                "No AI tab is open for this chat, so no page was read. The user's own tabs are never read.",
+                "No AI tab is open, so no page was read. The user's own tabs are never read.",
             changed = snapshot.changed,
             text = if (fromAgentTab) snapshot.snapshotText else "",
             tabs = snapshot.tabs
@@ -79,8 +79,10 @@ class BrowserSessionGatewayAdapter(
     override suspend fun requestSensitiveApproval(actionLabel: String): Boolean =
         session.requestSensitiveApproval(actionLabel)
 
-    override suspend fun endTask() {
+    override suspend fun endTask(): String {
+        val note = session.doneLoadingNote() ?: ""
         session.endTask()
+        return note
     }
 
     override suspend fun readPage(): Snapshot =

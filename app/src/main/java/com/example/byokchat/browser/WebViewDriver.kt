@@ -1116,18 +1116,28 @@ class WebViewDriver(
     override suspend fun getElementText(selector: String): String =
         unquoteJsResult(
             evaluateJs(
-                "(function(){var el=document.querySelector(${jsString(selector)});" +
-                    "return el ? (el.innerText || '') : '';})()",
+                "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
+                    "return el ? (el.innerText || el.textContent || '') : '';})()",
             ),
         )
 
     override suspend fun clickElement(selector: String) {
         val result = evaluateJs(
-            "(function(){var el=document.querySelector(${jsString(selector)});" +
+            "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
                 "if(!el) return 'not-found';" +
-                "el.scrollIntoView({block:'center'}); el.click(); return 'ok';})()",
+                "if(el.disabled) return 'disabled';" +
+                "el.scrollIntoView({block:'center'});" +
+                "if(el.focus) el.focus();" +
+                "el.click(); return 'ok';})()",
         )
-        if (unquoteJsResult(result) != "ok") throw IllegalStateException("Element not found on the page.")
+        when (unquoteJsResult(result)) {
+            "ok" -> Unit
+            "disabled" -> throw IllegalStateException(
+                "That element is disabled, so it cannot be clicked. " +
+                    "Something else on the page must be done first.",
+            )
+            else -> throw IllegalStateException("Element not found on the page.")
+        }
     }
 
     /**
@@ -1231,25 +1241,49 @@ class WebViewDriver(
 
     override suspend fun fillField(selector: String, value: String) {
         val result = evaluateJs(
-            "(function(){var el=document.querySelector(${jsString(selector)});" +
+            "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
                 "if(!el) return 'not-found';" +
+                "if(el.disabled) return 'disabled';" +
                 "try {" +
-                "var setter=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;" +
-                "if (el.tagName==='TEXTAREA') setter=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;" +
+                "el.scrollIntoView({block:'center'}); if(el.focus) el.focus();" +
+                "if(el.isContentEditable){" +
+                "var sel=window.getSelection(); var range=document.createRange();" +
+                "range.selectNodeContents(el); sel.removeAllRanges(); sel.addRange(range);" +
+                "var done=false;" +
+                "try{done=document.execCommand('insertText',false,${jsString(value)});}catch(e){}" +
+                "if(!done){el.textContent=${jsString(value)};}" +
+                "el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:${jsString(value)}}));" +
+                "el.dispatchEvent(new Event('change',{bubbles:true}));" +
+                "return 'ok';}" +
+                "var win=el.ownerDocument.defaultView;" +
+                "var setter=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set;" +
+                "if (el.tagName==='TEXTAREA') setter=Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,'value').set;" +
                 "setter.call(el, ${jsString(value)});" +
                 "el.dispatchEvent(new Event('input',{bubbles:true}));" +
                 "el.dispatchEvent(new Event('change',{bubbles:true}));" +
-                "return 'ok';} catch(e) { return 'error'; }})()",
+                "return 'ok';} catch(e) { return 'error:'+(e.message||e); }})()",
         )
-        if (unquoteJsResult(result) != "ok") throw IllegalStateException("Could not fill the field on the page.")
+        when (val r = unquoteJsResult(result)) {
+            "ok" -> Unit
+            "disabled" -> throw IllegalStateException("That field is disabled, so it cannot be filled.")
+            "not-found" -> throw IllegalStateException("Field not found on the page.")
+            else -> throw IllegalStateException("Could not fill the field on the page ($r).")
+        }
     }
 
     override suspend fun selectOptions(selector: String, values: List<String>) {
         val valuesJson = values.joinToString(",", "[", "]") { jsString(it) }
         val result = evaluateJs(
-            "(function(){var el=document.querySelector(${jsString(selector)});" +
+            "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
                 "if(!el || !el.options) return 'not-found';" +
+                "if(el.disabled) return 'disabled';" +
                 "var want=$valuesJson;" +
+                "var valid=[]; for(var i=0;i<el.options.length;i++){" +
+                "valid.push(el.options[i].text||el.options[i].value);}" +
+                "var missing=want.filter(function(w){" +
+                "for(var i=0;i<el.options.length;i++){" +
+                "if(el.options[i].value===w||el.options[i].text===w) return false;} return true;});" +
+                "if(missing.length) return 'invalid:'+missing.join(', ')+'|'+valid.slice(0,30).join(', ');" +
                 "for(var i=0;i<el.options.length;i++){" +
                 "var o=el.options[i];" +
                 "o.selected = want.indexOf(o.value)!==-1 || want.indexOf(o.text)!==-1;}" +
@@ -1257,7 +1291,19 @@ class WebViewDriver(
                 "el.dispatchEvent(new Event('change',{bubbles:true}));" +
                 "return 'ok';})()",
         )
-        if (unquoteJsResult(result) != "ok") throw IllegalStateException("Element not found on the page.")
+        val r = unquoteJsResult(result)
+        when {
+            r == "ok" -> Unit
+            r == "disabled" -> throw IllegalStateException("That dropdown is disabled, so it cannot be changed.")
+            r.startsWith("invalid:") -> {
+                val parts = r.removePrefix("invalid:").split("|", limit = 2)
+                throw IllegalStateException(
+                    "Option \"${parts[0]}\" is not in this dropdown. " +
+                        "Valid options: ${parts.getOrElse(1) { "" }}.",
+                )
+            }
+            else -> throw IllegalStateException("Dropdown not found on the page.")
+        }
     }
 
     override suspend fun scroll(direction: String, amount: Int) {
@@ -1272,6 +1318,27 @@ class WebViewDriver(
     }
 
     override suspend fun pressKeys(keys: String) {
+        // Enter inside a form field submits the form (implicit
+        // submission): a synthetic key event alone does not, and the
+        // focused element is the one fill/click last focused.
+        if (keys.trim().equals("enter", ignoreCase = true)) {
+            val submitted = runCatching {
+                unquoteJsResult(
+                    evaluateJs(
+                        "(function(){var t=document.activeElement;" +
+                            "if(!t||t===document.body) return 'no-focus';" +
+                            "if(t.isContentEditable||t.tagName==='TEXTAREA') return 'multiline';" +
+                            "var form=t.form||(t.closest?t.closest('form'):null);" +
+                            "if(!form) return 'no-form';" +
+                            "['keydown','keypress','keyup'].forEach(function(type){" +
+                            "t.dispatchEvent(new KeyboardEvent(type,{key:'Enter',bubbles:true,cancelable:true}));});" +
+                            "if(form.requestSubmit){form.requestSubmit();}else{form.submit();}" +
+                            "return 'submitted';})()",
+                    ),
+                )
+            }.getOrNull()
+            if (submitted == "submitted") return
+        }
         val code = REAL_KEYS[keys.trim().lowercase()]
         if (code != null) {
             withContext(Dispatchers.Main) {
@@ -1329,18 +1396,17 @@ class WebViewDriver(
      * goes through here too, so it gets the same masking.
      */
     override suspend fun screenshotChecked(): DriverScreenshot {
+        // Batch 3: a tab that is not on screen still gets a real
+        // viewport (measured/layouted offscreen at display size) and
+        // is drawn from that, instead of refusing. The blank-white
+        // backstop below still refuses a capture that did not render.
+        ensureViewport()
         val bitmap = withContext(Dispatchers.Main) {
             val wv = getOrCreate()
-            // A tab that is not actually displayed draws as a blank
-            // white image (found 12/12/2026: white screenshot while
-            // the snapshot had 24 elements). Refuse with the cause
-            // instead of handing the model a blank image to misread.
-            if (!wv.isShown || wv.width <= 0 || wv.height <= 0 ||
-                wv.windowVisibility != View.VISIBLE
-            ) {
+            if (wv.width <= 0 || wv.height <= 0) {
                 throw IllegalStateException(
-                    "The page view has no size yet (the tab may not be on screen), so no screenshot could be taken. " +
-                        "Ask the user to open the browser tab, or read the page snapshot instead.",
+                    "The page view has no size even after giving it a viewport, so no screenshot could be taken. " +
+                        "Next step: ask the user to open the browser tab, or read the page snapshot instead.",
                 )
             }
             val bmp = Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888)
@@ -1470,6 +1536,34 @@ class WebViewDriver(
     """.trimIndent()
 
     private companion object {
+        /**
+         * Resolves a distiller selector: ' >>> ' segments cross open
+         * shadow roots / same-origin iframes, a trailing
+         * ::tov-nth(n) picks the nth identical selector (duplicate
+         * cards). Returns the element or null.
+         */
+        const val RESOLVE_JS = """
+            function __tovResolve(sel) {
+              var parts = sel.split(' >>> ');
+              var root = document;
+              var el = null;
+              for (var i = 0; i < parts.length; i++) {
+                var part = parts[i];
+                var nth = 0;
+                var m = part.match(/::tov-nth\((\d+)\)$/);
+                if (m) { nth = parseInt(m[1], 10); part = part.slice(0, m.index); }
+                var found = root.querySelectorAll(part);
+                el = found[nth] || null;
+                if (!el) return null;
+                if (i < parts.length - 1) {
+                  root = el.shadowRoot || el.contentDocument || null;
+                  if (!root) return null;
+                }
+              }
+              return el;
+            }
+        """
+
         /**
          * Viewport metrics + visible sensitive fields holding a value,
          * for screenshot masking (C2). Same sensitive detection as the

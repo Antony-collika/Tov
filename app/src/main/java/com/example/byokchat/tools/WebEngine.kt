@@ -58,6 +58,15 @@ data class DistilledElement(
      * channel/meta + duration), never a bare link like "36:50".
      */
     val compact: Boolean = false,
+    /** Current value of an ordinary (never locked) field, truncated. */
+    val value: String? = null,
+    val checked: Boolean? = null,
+    val selected: Boolean? = null,
+    val disabled: Boolean = false,
+    /** Link destination for links, so duplicate labels stay tellable apart. */
+    val href: String? = null,
+    /** Nearest card/section heading around the element, for duplicates. */
+    val context: String = "",
 )
 
 /**
@@ -190,6 +199,7 @@ data class BelowCandidate(
     val cardHeading: String = "",
     /** Short text fragments near the link (channel, views, duration...). */
     val cardMeta: List<String> = emptyList(),
+    val href: String? = null,
 )
 
 /**
@@ -240,6 +250,8 @@ object BelowFoldMerger {
                 type = main.role,
                 inView = false,
                 compact = true,
+                href = main.href,
+                context = title,
             )
         }
         return items to total
@@ -352,11 +364,54 @@ object StateLine {
         return when {
             tabVisible == false ->
                 "snapshot empty: the tab is not on screen yet (the viewport has no size), " +
-                    "so no elements could be seen.$belowNote"
+                    "so no elements could be seen. Next step: read the page again once " +
+                    "the browser tab is shown, or navigate to the page.$belowNote"
             !loaded ->
-                "snapshot empty: the page is still loading, so its elements are not ready yet.$belowNote"
+                "snapshot empty: the page is still loading, so its elements are not ready yet. " +
+                    "Next step: wait, then read the page again; do not report done from this.$belowNote"
             else ->
-                "snapshot empty: the page loaded but no elements were found in view.$belowNote"
+                "snapshot empty: the page loaded but no elements were found in view. " +
+                    "Next step: scroll, or take a screenshot to see what is actually shown.$belowNote"
+        }
+    }
+}
+
+/**
+ * Browser-status glance (Duy, 13/12/2026): the agent enters the
+ * browser like a person opening the app — one line per AI tab with
+ * title and domain only, no page content. Untitled tabs fall back
+ * to the domain, blank tabs say so; never empty parentheses.
+ */
+object BrowserGlance {
+    fun domainOf(url: String): String = try {
+        URI(url).host?.lowercase()?.removePrefix("www.") ?: ""
+    } catch (e: Exception) {
+        ""
+    }
+
+    fun isBlank(url: String): Boolean = url.isBlank() || url == "about:blank"
+
+    fun line(id: String, url: String, title: String, isActive: Boolean): String {
+        val active = if (isActive) " [active]" else ""
+        if (isBlank(url)) return "- Blank AI tab (no page open yet) [tab_id=$id]$active"
+        val name = title.trim().ifBlank { domainOf(url).ifBlank { "Untitled" } }
+        val domain = domainOf(url)
+        val where = if (domain.isNotBlank() && name != domain) " · $domain" else ""
+        return "- \"$name\"$where [tab_id=$id]$active"
+    }
+
+    fun render(tabs: List<Triple<String, String, String>>, activeId: String?): String {
+        // (id, url, title)
+        if (tabs.isEmpty()) {
+            return "No AI tabs are open. Tabs the user opened themselves are private " +
+                "and are never listed or read. Next step: web_navigate or web_new_tab " +
+                "to open an AI tab, or ask the user to enable With AI on their tab."
+        }
+        return buildString {
+            append("AI tabs (${tabs.size}):")
+            for ((id, url, title) in tabs) {
+                append("\n").append(line(id, url, title, id == activeId))
+            }
         }
     }
 }
@@ -492,7 +547,7 @@ object WebDomDistiller {
           function selPath(el) {
             var parts = [];
             var n = el;
-            while (n && n.nodeType === 1 && parts.length < 6) {
+            while (n && n.nodeType === 1 && parts.length < 12) {
               var tag = n.tagName.toLowerCase();
               if (n.id) { parts.unshift(tag + '#' + n.id); break; }
               var i = 1, sib = n.previousElementSibling;
@@ -524,6 +579,8 @@ object WebDomDistiller {
             if (tag === 'audio') return 'audio';
             if (tag === 'select') return 'combobox';
             if (tag === 'textarea') return 'textbox';
+            if (el.isContentEditable) return 'textbox';
+            if (tag === 'iframe') return 'iframe';
             if (tag === 'img') return 'img';
             if (/^h[1-6]$/.test(tag)) return 'heading';
             if (tag === 'input') {
@@ -538,15 +595,66 @@ object WebDomDistiller {
           }
           function labelOf(el, role) {
             var l = el.getAttribute('aria-label') || el.getAttribute('title') || '';
-            if (!l && el.tagName === 'INPUT') {
-              l = el.getAttribute('placeholder') || el.getAttribute('aria-labelledby') || '';
+            if (!l) {
+              var ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/);
+              var parts = [];
+              for (var i = 0; i < ids.length; i++) {
+                if (!ids[i]) continue;
+                var ref = (el.getRootNode && el.getRootNode().getElementById)
+                  ? el.getRootNode().getElementById(ids[i]) : document.getElementById(ids[i]);
+                if (ref) parts.push(ref.innerText || ref.textContent || '');
+              }
+              l = parts.join(' ');
+            }
+            if (!l && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) {
+              l = el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || '';
               if (!l && el.id) {
-                var lab = document.querySelector('label[for="' + el.id + '"]');
+                var root = el.getRootNode ? el.getRootNode() : document;
+                var lab = root.querySelector ? root.querySelector('label[for="' + el.id + '"]') : null;
                 if (lab) l = lab.textContent || '';
               }
+              if (!l) {
+                var wrap = el.closest ? el.closest('label') : null;
+                if (wrap) l = wrap.innerText || wrap.textContent || '';
+              }
             }
+            if (!l && el.tagName === 'INPUT') l = el.value || '';
+            if (!l) {
+              var img = el.querySelector ? el.querySelector('img[alt]') : null;
+              if (img) l = img.getAttribute('alt') || '';
+            }
+            if (!l && el.tagName === 'IFRAME') l = el.getAttribute('title') || el.src || 'embedded frame';
             if (!l) l = (el.innerText || el.textContent || '');
             return clean(l);
+          }
+          function fieldState(el, sens) {
+            var st = { value: null, checked: null, selected: null,
+              disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true',
+              href: (el.tagName === 'A' && el.href) ? el.href : null, context: '' };
+            if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
+              st.checked = !!el.checked;
+            }
+            if (el.getAttribute('aria-checked') !== null) st.checked = el.getAttribute('aria-checked') === 'true';
+            if (el.getAttribute('aria-selected') !== null) st.selected = el.getAttribute('aria-selected') === 'true';
+            if (!sens) {
+              if (el.tagName === 'SELECT') {
+                var opts = [];
+                for (var i = 0; i < el.options.length; i++) {
+                  if (el.options[i].selected) opts.push(el.options[i].text || el.options[i].value);
+                }
+                if (opts.length) { st.value = clean(opts.join(', ')); st.selected = true; }
+              } else if (el.tagName === 'TEXTAREA' || el.isContentEditable) {
+                var v = el.isContentEditable ? (el.innerText || '') : (el.value || '');
+                if (v) st.value = clean(v).slice(0, 120);
+              } else if (el.tagName === 'INPUT' && el.type !== 'checkbox' && el.type !== 'radio' && el.value) {
+                st.value = clean(el.value).slice(0, 120);
+              }
+            }
+            try {
+              var card = cardOf(el);
+              if (card && card !== el) st.context = cardContext(card).heading || '';
+            } catch (e) {}
+            return st;
           }
           var INTERACTIVE = 'a[href],button,input,select,textarea,[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="textbox"],[role="combobox"],[contenteditable="true"]';
           function depthOf(el) {
@@ -570,9 +678,47 @@ object WebDomDistiller {
           var below = [];
           var belowTotal = 0;
           var MAX_BELOW_RAW = 300;
-          var nodes = document.querySelectorAll(INTERACTIVE + ',h1,h2,h3,h4,h5,h6,img[alt],video,audio');
+          // Collect from the top document, open shadow roots and
+          // same-origin iframes. Selector prefixes use ' >>> ' so the
+          // driver can resolve through the same boundary. Closed
+          // shadow roots and cross-origin frames stay opaque; the
+          // frame element itself is listed so the agent knows it is
+          // there instead of seeing a silent gap.
+          var collected = [];
+          function collectFrom(root, prefix, depth) {
+            if (!root || depth > 4) return;
+            var found;
+            try {
+              found = root.querySelectorAll(INTERACTIVE + ',h1,h2,h3,h4,h5,h6,img[alt],video,audio,iframe');
+            } catch (e) { return; }
+            for (var j = 0; j < found.length; j++) {
+              collected.push({ el: found[j], prefix: prefix });
+              if (found[j].shadowRoot) {
+                collectFrom(found[j].shadowRoot, prefix + selPath(found[j]) + ' >>> ', depth + 1);
+              }
+              if (found[j].tagName === 'IFRAME') {
+                try {
+                  if (found[j].contentDocument) {
+                    collectFrom(found[j].contentDocument, prefix + selPath(found[j]) + ' >>> ', depth + 1);
+                  }
+                } catch (e) {}
+              }
+            }
+            // Shadow hosts that are not themselves interactive.
+            try {
+              var all = root.querySelectorAll('*');
+              for (var k = 0; k < all.length && k < 3000; k++) {
+                if (all[k].shadowRoot && found && Array.prototype.indexOf.call(found, all[k]) === -1) {
+                  collectFrom(all[k].shadowRoot, prefix + selPath(all[k]) + ' >>> ', depth + 1);
+                }
+              }
+            } catch (e) {}
+          }
+          collectFrom(document, '', 0);
+          var nodes = collected;
           for (var i = 0; i < nodes.length && out.length < MAX_ELEMENTS; i++) {
-            var el = nodes[i];
+            var el = nodes[i].el;
+            var selPrefix = nodes[i].prefix;
             if (el.closest('script,style,svg,noscript,template')) continue;
             var media = mediaStateOf(el);
             // Below the viewport: only actionable link/button items,
@@ -591,8 +737,9 @@ object WebDomDistiller {
                   var card = cardOf(el);
                   var ctx = cardContext(card);
                   below.push({
-                    selector: selPath(el), role: roleB, label: labelOf(el, roleB),
-                    cardKey: selPath(card), cardHeading: ctx.heading, cardMeta: ctx.meta
+                    selector: selPrefix + selPath(el), role: roleB, label: labelOf(el, roleB),
+                    cardKey: selPrefix + selPath(card), cardHeading: ctx.heading, cardMeta: ctx.meta,
+                    href: (el.tagName === 'A' && el.href) ? el.href : null
                   });
                 }
               }
@@ -603,8 +750,9 @@ object WebDomDistiller {
             var label = labelOf(el, role);
             if (!label && role !== 'textbox' && role !== 'checkbox' && role !== 'radio' && !media) continue;
             var r = el.getBoundingClientRect();
+            var fst = fieldState(el, sens);
             out.push({
-              selector: selPath(el), role: role, label: label,
+              selector: selPrefix + selPath(el), role: role, label: label,
               type: (el.tagName === 'INPUT') ? ((el.getAttribute('type') || 'text').toLowerCase()) : el.tagName.toLowerCase(),
               isPassword: sens === 'password', isLocked: sens !== null, sensitiveKind: sens,
               valuePresent: (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') ? !!el.value : false,
@@ -612,9 +760,25 @@ object WebDomDistiller {
               bounds: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
               mediaState: media ? media.state : null,
               mediaTimeSec: media ? media.time : null,
-              mediaDurationSec: media ? media.duration : null
+              mediaDurationSec: media ? media.duration : null,
+              value: fst.value, checked: fst.checked, selected: fst.selected,
+              disabled: fst.disabled, href: fst.href, context: fst.context
             });
           }
+          // Identical selector paths (duplicate cards beyond the
+          // path depth) get an occurrence marker the driver resolves
+          // with querySelectorAll, so a ref click hits its own card.
+          var selCounts = {};
+          function markDuplicates(list) {
+            for (var d = 0; d < list.length; d++) {
+              var s = list[d].selector;
+              var n = selCounts[s] || 0;
+              selCounts[s] = n + 1;
+              if (n > 0) list[d].selector = s + '::tov-nth(' + n + ')';
+            }
+          }
+          markDuplicates(out);
+          markDuplicates(below);
           var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
           var seenText = 0;
           while (walker.nextNode() && out.length < MAX_ELEMENTS && seenText < 500) {
@@ -761,8 +925,16 @@ class RefMap {
      * nhận ref tiếp theo. Trả về danh sách theo đúng thứ tự distiller.
      */
     fun snapshot(elements: List<DistilledElement>): List<RefEntry> {
+        // Duplicate elements (same selector path, role and label —
+        // identical cards) must still get distinct refs: the nth
+        // occurrence of a key in one snapshot is its own element,
+        // stable while the page order is stable.
+        val seen = mutableMapOf<String, Int>()
         val entries = elements.map { el ->
-            val key = keyOf(el)
+            val base = keyOf(el)
+            val occurrence = seen.getOrPut(base) { 0 }
+            seen[base] = occurrence + 1
+            val key = if (occurrence == 0) base else "$base#$occurrence"
             val ref = byKey.getOrPut(key) { nextRef++ }
             RefEntry(ref, el)
         }
@@ -872,11 +1044,26 @@ object SnapshotBuilder {
             return "$name [$state$times]"
         }
         val label = el.label.replace("\"", "'")
-        return if (label.isEmpty()) {
+        val base = if (label.isEmpty()) {
             "- ${el.role} [ref=$ref]"
         } else {
             """- ${el.role} "$label" [ref=$ref]"""
         }
+        val state = buildString {
+            if (el.context.isNotBlank() && el.context != el.label) {
+                append(" (in: ${el.context.replace("\"", "'").take(80)})")
+            }
+            el.value?.takeIf { it.isNotEmpty() }?.let {
+                append(" [value=\"${it.replace("\"", "'").take(80)}\"]")
+            }
+            el.checked?.let { append(if (it) " [checked]" else " [unchecked]") }
+            el.selected?.let { if (it) append(" [selected]") }
+            if (el.disabled) append(" [disabled]")
+            el.href?.takeIf { it.isNotBlank() }?.let {
+                append(" [href=${it.take(120)}]")
+            }
+        }
+        return base + state
     }
 }
 

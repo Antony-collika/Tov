@@ -156,7 +156,8 @@ interface BrowserSessionGateway {
      * task implicitly on the agent's first action, so there is no
      * matching start call here. Default no-op for test fakes.
      */
-    suspend fun endTask() {}
+    /** Ends the task; returns a note when the page was still loading. */
+    suspend fun endTask(): String = ""
 
     suspend fun readPage(): Snapshot
     suspend fun find(query: String): Snapshot
@@ -420,7 +421,9 @@ object WebTools {
             ) { _, _ -> renderSnapshot(session.stopLoading()) },
             webTool(
                 "web.read_page", Risk.READ,
-                "Read the current page again and return its elements with reference numbers. " +
+                "Read the current AI tab's page and return its elements with reference numbers. " +
+                    "The result states plainly when the tab is blank, still loading, or when no " +
+                    "AI tab is open (the user's own tab is never read). " +
                     "Every action already returns a fresh snapshot, so use that instead of re-reading; " +
                     "call this only when the last snapshot was empty, a reference is stale, or you " +
                     "suspect the page had not finished drawing. " + SNAPSHOT_GUIDE,
@@ -513,7 +516,9 @@ object WebTools {
             webTool(
                 "web.screenshot", Risk.READ,
                 "Take a screenshot of the visible part of the page (the viewport) and attach the image so you can see it. " +
-                    "Use it only when the text snapshot is ambiguous: layout, a popup covering the page, icon-only buttons, " +
+                    "When the user asks for a screenshot or an image of the page, call this directly — " +
+                    "do not probe with web_list_tabs or web_read_page first. Otherwise use it when the " +
+                    "text snapshot is ambiguous: layout, a popup covering the page, icon-only buttons, " +
                     "or whether a video is playing. Do not screenshot every step; the snapshot is cheaper. " +
                     "Positions in the image use a 0-1000 scale across its width and height.",
                 schema {},
@@ -538,8 +543,9 @@ object WebTools {
             },
             webTool(
                 "web.list_tabs", Risk.READ,
-                "List the AI tabs shared with you and their ids. Tabs the user opened " +
-                    "themselves are private and never listed here.",
+                "Glance over the AI tabs shared with you: title, domain, which is active, " +
+                    "which is blank. No page content. Tabs the user opened themselves are " +
+                    "private and never listed here, not even as a count.",
                 schema {},
             ) { _, _ -> executeListTabs(session) },
             webTool(
@@ -593,7 +599,11 @@ object WebTools {
 
     internal suspend fun executeListTabs(session: BrowserSessionGateway): String {
         val snap = session.listTabs()
-        return if (snap.ok) renderTabs(snap.tabs ?: emptyList()) else renderSnapshot(snap)
+        if (!snap.ok) return renderSnapshot(snap)
+        return buildString {
+            if (!snap.note.isNullOrBlank()) append(snap.note).append("\n")
+            append(renderTabs(snap.tabs ?: emptyList()))
+        }
     }
 
     internal suspend fun executeSwitchTab(session: BrowserSessionGateway, id: String): String =
@@ -630,15 +640,11 @@ object WebTools {
         }
     }
 
-    internal fun renderTabs(tabs: List<TabInfo>): String {
-        if (tabs.isEmpty()) {
-            return "No AI tabs are open. Tabs the user opened themselves are not shared with you."
-        }
-        return buildString {
-            append("AI tabs (${tabs.size}):")
-            for (t in tabs) append("\n- ${t.title} (${t.url}) [tab_id=${t.id}]" + if (t.isActive) " [active]" else "")
-        }
-    }
+    internal fun renderTabs(tabs: List<TabInfo>): String =
+        BrowserGlance.render(
+            tabs.map { Triple(it.id, it.url, it.title) },
+            tabs.firstOrNull { it.isActive }?.id,
+        )
 
     /** Brief §2: stale ref → readable error, never a crash. */
     internal fun staleRefMessage(ref: Int): String =
@@ -914,8 +920,8 @@ object WebTools {
         text: String,
         success: Boolean,
     ): String {
-        session.endTask()
-        return text
+        val note = session.endTask()
+        return if (note.isBlank()) text else "$text\n$note"
     }
 
     // ---------- web.script: the §4 gate, in order ----------

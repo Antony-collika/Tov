@@ -200,7 +200,12 @@ import java.util.UUID
  */
 private data class SelectedElement(val id: String, val tag: String, val label: String, val text: String)
 
-private data class BriefTarget(val preview: String, val imagePath: String?, val url: String)
+private data class BriefTarget(
+    val preview: String,
+    val imagePath: String?,
+    val url: String,
+    val tabIdentity: String = "",
+)
 
 /** The selection overlay's own JS — the UI's code, never model code. Runs through [BrowserSession.evaluateForUi]. */
 private const val SELECT_INSTALL_JS = """(function(){
@@ -820,7 +825,9 @@ fun BrowserScreen(
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
         scope.launch {
-            val cid = sendToMain(container, resolvedCid, trimmed)
+            val withIdentity = trimmed + "\n\n" +
+                BrowserUiText.briefTabIdentity(currentTitle, currentUrl, activeMode)
+            val cid = sendToMain(container, resolvedCid, withIdentity)
             if (cid != null) {
                 resolvedCid = cid
                 lastSentAt = System.currentTimeMillis()
@@ -901,6 +908,7 @@ fun BrowserScreen(
                 preview = "Screenshot of ${currentTitle ?: currentUrl}",
                 imagePath = path,
                 url = currentUrl,
+                tabIdentity = BrowserUiText.briefTabIdentity(currentTitle, currentUrl, activeMode),
             )
             briefInput = ""
         }
@@ -922,7 +930,10 @@ fun BrowserScreen(
     LaunchedEffect(selectedTextForAi) {
         val text = selectedTextForAi ?: return@LaunchedEffect
         session.consumeSelectedTextForAi()
-        briefTarget = BriefTarget(preview = text, imagePath = null, url = currentUrl)
+        briefTarget = BriefTarget(
+            preview = text, imagePath = null, url = currentUrl,
+            tabIdentity = BrowserUiText.briefTabIdentity(currentTitle, currentUrl, activeMode),
+        )
         briefInput = ""
     }
 
@@ -1533,7 +1544,10 @@ fun BrowserScreen(
                                         val label = el.label.ifBlank { el.tag }
                                         if (el.text.isNotBlank() && el.text != el.label) "$label\n${el.text}" else label
                                     }
-                                    briefTarget = BriefTarget(preview = preview, imagePath = null, url = currentUrl)
+                                    briefTarget = BriefTarget(
+                                        preview = preview, imagePath = null, url = currentUrl,
+                                        tabIdentity = BrowserUiText.briefTabIdentity(currentTitle, currentUrl, activeMode),
+                                    )
                                     briefInput = ""
                                     },
                                 ) { Text("Send ${selected.size} to Main", fontSize = 13.sp) }
@@ -2415,6 +2429,9 @@ fun BrowserScreen(
                                 preview = "Screenshot of ${currentTitle ?: currentUrl}",
                                 imagePath = path,
                                 url = currentUrl,
+                                tabIdentity = BrowserUiText.briefTabIdentity(
+                                    currentTitle, currentUrl, activeMode,
+                                ),
                             )
                             briefInput = ""
                         }
@@ -2449,7 +2466,10 @@ fun BrowserScreen(
                                 if (currentTitle != null) append(currentTitle).append("\n")
                                 if (pageText.isNotBlank()) append(pageText)
                             }.ifBlank { currentUrl }
-                            briefTarget = BriefTarget(preview = preview, imagePath = null, url = currentUrl)
+                            briefTarget = BriefTarget(
+                                        preview = preview, imagePath = null, url = currentUrl,
+                                        tabIdentity = BrowserUiText.briefTabIdentity(currentTitle, currentUrl, activeMode),
+                                    )
                             briefInput = ""
                         }
                     },
@@ -3081,7 +3101,7 @@ fun BrowserScreen(
                     TextButton(onClick = { briefTarget = null }) { Text("Back") }
                     Spacer(Modifier.weight(1f))
                     Button(onClick = {
-                        val text = BrowserUiText.briefMessage(briefInput, target.preview, target.url)
+                        val text = BrowserUiText.briefMessage(briefInput, target.preview, target.url, target.tabIdentity)
                         val imagePaths = target.imagePath?.let { listOf(it) } ?: emptyList()
                         briefTarget = null
                         selecting = false

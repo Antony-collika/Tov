@@ -629,4 +629,95 @@ class WebEngineTest {
         assertFalse(SnapshotReadiness.notReady(412, 915, 0))
         assertTrue(SnapshotReadiness.NOT_READY_ERROR.contains("not an empty page"))
     }
+
+    @Test
+    fun duplicateElementsGetDistinctStableRefs() {
+        val card = { href: String ->
+            DistilledElement(
+                selector = "section > a:nth-of-type(1)", role = "link",
+                label = "Open", type = "a", href = href,
+            )
+        }
+        val map = RefMap()
+        val first = map.snapshot(listOf(card("/alpha"), card("/beta")))
+        assertEquals(2, first.map { it.ref }.distinct().size)
+        val second = map.snapshot(listOf(card("/alpha"), card("/beta")))
+        assertEquals(first.map { it.ref }, second.map { it.ref })
+    }
+
+    @Test
+    fun snapshotLineShowsFieldStateAndLinkDestination() {
+        val line = SnapshotBuilder.renderLine(
+            7,
+            DistilledElement(
+                selector = "input#q", role = "textbox", label = "Search",
+                type = "text", value = "preset", context = "Alpha card",
+            ),
+        )
+        assertTrue(line.contains("[value=\"preset\"]"))
+        assertTrue(line.contains("(in: Alpha card)"))
+        val check = SnapshotBuilder.renderLine(
+            8,
+            DistilledElement(
+                selector = "input#agree", role = "checkbox", label = "Agree",
+                type = "checkbox", checked = true,
+            ),
+        )
+        assertTrue(check.contains("[checked]"))
+        val link = SnapshotBuilder.renderLine(
+            9,
+            DistilledElement(
+                selector = "a", role = "link", label = "Open", type = "a",
+                href = "https://example.com/beta", disabled = true,
+            ),
+        )
+        assertTrue(link.contains("[href=https://example.com/beta]"))
+        assertTrue(link.contains("[disabled]"))
+        // Locked fields never show a value.
+        val locked = SnapshotBuilder.renderLine(
+            10,
+            DistilledElement(
+                selector = "input#pw", role = "textbox", label = "Password",
+                type = "password", isLocked = true, sensitiveKind = "password",
+                value = "secret",
+            ),
+        )
+        assertFalse(locked.contains("secret"))
+    }
+
+    @Test
+    fun glanceFallsBackToDomainAndNamesBlankTabs() {
+        assertEquals(
+            "- \"Example\" · example.com [tab_id=t1] [active]",
+            BrowserGlance.line("t1", "https://www.example.com/x", "Example", true),
+        )
+        assertEquals(
+            "- \"example.com\" [tab_id=t2]",
+            BrowserGlance.line("t2", "https://example.com", "", false),
+        )
+        assertTrue(BrowserGlance.line("t3", "", "", false).contains("Blank AI tab"))
+        assertTrue(BrowserGlance.render(emptyList(), null).contains("web_navigate"))
+    }
+
+    @Test
+    fun distillerCoversRichTextShadowAndFrames() {
+        val js = WebDomDistiller.DISTILLER_JS
+        assertTrue(js.contains("isContentEditable"))
+        assertTrue(js.contains("shadowRoot"))
+        assertTrue(js.contains("contentDocument"))
+        assertTrue(js.contains("::tov-nth("))
+        assertTrue(js.contains("aria-labelledby"))
+    }
+
+    @Test
+    fun fixturePageCoversBatch3Cases() {
+        val html = javaClass.getResourceAsStream("/browser-fixture.html")!!
+            .bufferedReader().readText()
+        for (marker in listOf(
+            "Alpha card", "Beta card", "contenteditable", "<select",
+            "type=\"submit\"", "Delayed content", "attachShadow", "<iframe",
+        )) {
+            assertTrue("fixture missing $marker", html.contains(marker))
+        }
+    }
 }

@@ -1180,4 +1180,93 @@ class BrowserSessionTest {
         assertNull(session.jsDialogAsk.value)
         assertEquals(listOf("first-ok", "second-cancel"), answered)
     }
+
+    // ---------- Batch 3: origin rule + settle gate + glance ----------
+
+    @Test
+    fun `AI tab opened in one chat is readable from another chat`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.beginAgentRun("run-1", "chat-a")
+        session.startTask("browse")
+        session.navigate("https://example.com")
+        session.endAgentRun("run-1", AgentRunEnd.NORMAL)
+        // A later task from a different chat continues on the same
+        // AI tab (origin rule), it is not invisible or replaced.
+        session.beginAgentRun("run-2", "chat-b")
+        val read = session.readPage()
+        assertTrue(read.ok)
+        assertEquals("https://example.com", read.url)
+        assertEquals(1, session.agentTabs().size)
+    }
+
+    @Test
+    fun `reading with only a private tab returns the boundary and creates nothing`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        val tabsBefore = session.tabs.value.size
+        val read = session.readPage()
+        assertFalse(read.ok)
+        assertTrue(read.error!!.contains("private tab"))
+        assertTrue(read.error!!.contains("was not read"))
+        assertTrue(read.error!!.contains("web_navigate"))
+        assertEquals(tabsBefore, session.tabs.value.size)
+        assertTrue(session.agentTabs().isEmpty())
+        // list_tabs is a glance: no AI tabs, no private tab leaked.
+        val list = session.listTabs()
+        assertTrue(list.snapshotText.contains("No AI tabs are open"))
+        assertFalse(list.snapshotText.contains("example.com"))
+    }
+
+    @Test
+    fun `navigate creates an AI tab and says so, glance shows title and domain`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        val snap = session.navigate("https://example.com")
+        assertTrue(snap.ok)
+        assertTrue((snap.note ?: "").contains("new AI tab was created"))
+        val list = session.listTabs()
+        assertTrue(list.snapshotText.contains("\"Example\""))
+        assertTrue(list.snapshotText.contains("example.com"))
+        assertTrue(list.snapshotText.contains("[active]"))
+        assertFalse(list.snapshotText.contains("()"))
+    }
+
+    @Test
+    fun `blank AI tab result says blank with next step`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        val snap = session.newTab(null)
+        assertTrue(snap.ok)
+        assertTrue(snap.stateLine.contains("blank"))
+        assertTrue((snap.note ?: "").contains("web_navigate"))
+    }
+
+    @Test
+    fun `read waits for a loading page instead of returning empty ok`() = runBlocking {
+        val session = newSession(settleTimeoutMs = 2_000L)
+        approveExample(session)
+        var probes = 0
+        fakeDriver.probeHook = {
+            probes++
+            probeJson(if (probes < 4) "loading" else "complete", 5000)
+        }
+        session.startTask("browse")
+        session.navigate("https://example.com")
+        probes = 0
+        val read = session.readPage()
+        assertTrue(read.ok)
+        assertTrue("read must probe until settled, probes=$probes", probes >= 4)
+        assertTrue(read.stateLine.contains("loaded"))
+    }
+
+    @Test
+    fun `stop result states the page may be incomplete`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.startTask("browse")
+        session.navigate("https://example.com")
+        val stopped = session.stopLoading()
+        assertTrue((stopped.note ?: "").contains("may be incomplete"))
+    }
 }
