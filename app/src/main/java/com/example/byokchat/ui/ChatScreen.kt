@@ -759,6 +759,33 @@ fun ChatScreen(
             // Thanh mini-player (kế hoạch media player, Đợt 3): đầu vùng nội
             // dung chat, ngay dưới top bar; chỉ hiện khi đang có nhạc.
             MediaMiniPlayerHost(container)
+            // Browser agent waiting for the user (login / approval /
+            // page dialog): visible here in chat, not only as a dot
+            // on the browser icon (audit A07).
+            run {
+                val browserWaiting by container.browserSession.waitingForUser.collectAsState()
+                val waiting = browserWaiting?.takeIf {
+                    it.conversationId == null || it.conversationId == conversationId
+                }
+                if (waiting != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                waiting.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onOpenBrowser) { Text("Open browser") }
+                        }
+                    }
+                }
+            }
             // Banner playground — kiểm tra rồi mới báo (05/12/2026):
             // chưa chọn folder nào thì biết ngay từ playgroundUris (đọc
             // đồng bộ từ prefs) nên báo ngay; đã chọn mà accessible còn

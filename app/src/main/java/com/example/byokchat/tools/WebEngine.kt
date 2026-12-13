@@ -927,6 +927,22 @@ object ScriptCheckpoint {
     private val beaconCallNoLiteral = Regex("""sendBeacon\s*\(""")
     private val ajaxCall = Regex("""\$\s*\.\s*ajax\s*\(\s*(["'`])([^"'`]*)\1""")
     private val ajaxCallNoLiteral = Regex("""\$\s*\.\s*ajax\s*\(""")
+    private val eventSourceCall = Regex("""new\s+EventSource\s*\(\s*(["'`])([^"'`]*)\1""")
+    private val eventSourceNoLiteral = Regex("""new\s+EventSource\s*\(""")
+    // Navigation / submission / exfiltration bypasses (audit A09):
+    // a script the user approved to READ a page must not quietly
+    // leave it, submit a form, or smuggle data out in a URL.
+    private val navigation = Regex(
+        """\blocation\s*(\.\s*(href|assign|replace)\b|=)|\b(window|document|top|parent|self)\s*\.\s*location\b|\[\s*["']location["']\s*\]""",
+    )
+    private val windowOpen = Regex("""\bwindow\s*\.\s*open\s*\(|\[\s*["']open["']\s*\]\s*\(""")
+    private val formSubmit = Regex("""\.\s*(submit|requestSubmit)\s*\(""")
+    private val codeGen = Regex("""\beval\s*\(|new\s+Function\s*\(|\bimport\s*\(""")
+    private val htmlRead = Regex("""\.\s*(innerHTML|outerHTML)\b""")
+    private val srcAssign = Regex("""\.\s*src\s*=\s*(["'`])([^"'`]*)\1""")
+    private val srcAssignAny = Regex("""\.\s*src\s*=""")
+    private val actionAssign = Regex("""\.\s*action\s*=""")
+    private val imageCtor = Regex("""new\s+Image\s*\(""")
 
     fun check(code: String, pageOrigin: String): CheckpointResult {
         if (passwordSelector.containsMatchIn(code) || passwordNameInQuery.containsMatchIn(code)) {
@@ -937,6 +953,44 @@ object ScriptCheckpoint {
         if (storageRead.containsMatchIn(code)) {
             return CheckpointResult.Blocked(
                 "The code reads cookies or browser storage (document.cookie, localStorage or sessionStorage). That is not allowed.",
+            )
+        }
+        if (navigation.containsMatchIn(code)) {
+            return CheckpointResult.Blocked(
+                "The code tries to navigate the page away (location). Scripts may read and act on this page, not leave it — use the navigate tool instead.",
+            )
+        }
+        if (windowOpen.containsMatchIn(code)) {
+            return CheckpointResult.Blocked(
+                "The code tries to open a new window or tab (window.open). That is not allowed in a script.",
+            )
+        }
+        if (formSubmit.containsMatchIn(code) || actionAssign.containsMatchIn(code)) {
+            return CheckpointResult.Blocked(
+                "The code tries to submit a form or change where a form sends its data. Use the page tools so the user sees the step.",
+            )
+        }
+        if (codeGen.containsMatchIn(code)) {
+            return CheckpointResult.Blocked(
+                "The code generates or loads more code (eval, Function or import), which cannot be checked. Write the steps directly.",
+            )
+        }
+        if (htmlRead.containsMatchIn(code)) {
+            return CheckpointResult.Blocked(
+                "The code reads raw page HTML (innerHTML/outerHTML), which can carry hidden field values. Read visible text instead.",
+            )
+        }
+        if (imageCtor.containsMatchIn(code)) {
+            return CheckpointResult.Blocked(
+                "The code creates an image element, a classic way to send data out in a URL. That is not allowed in a script.",
+            )
+        }
+        for (m in srcAssign.findAll(code)) {
+            checkUrl(m.groupValues[2], pageOrigin)?.let { return it }
+        }
+        if (srcAssignAny.findAll(code).count() > srcAssign.findAll(code).count()) {
+            return CheckpointResult.Blocked(
+                "The code sets an element source (src) to a destination that cannot be verified. Use a plain same-site URL.",
             )
         }
         if (valueRead.containsMatchIn(code) && domQuery.containsMatchIn(code)) {
@@ -950,7 +1004,7 @@ object ScriptCheckpoint {
         for (m in fetchCall.findAll(code)) {
             checkUrl(m.groupValues[2], pageOrigin)?.let { return it }
         }
-        if (fetchCallNoLiteral.containsMatchIn(code) && fetchCall.find(code) == null) {
+        if (fetchCallNoLiteral.findAll(code).count() > fetchCall.findAll(code).count()) {
             return CheckpointResult.Blocked(
                 "The code calls fetch() with a destination that cannot be verified. Use a plain same-site URL.",
             )
@@ -958,7 +1012,7 @@ object ScriptCheckpoint {
         for (m in xhrOpen.findAll(code)) {
             checkUrl(m.groupValues[2], pageOrigin)?.let { return it }
         }
-        if (xhrCtor.containsMatchIn(code) && xhrOpen.find(code) == null) {
+        if (xhrCtor.findAll(code).count() > xhrOpen.findAll(code).count()) {
             return CheckpointResult.Blocked(
                 "The code opens a network request (XMLHttpRequest) with a destination that cannot be verified. Use a plain same-site URL.",
             )
@@ -966,7 +1020,7 @@ object ScriptCheckpoint {
         for (m in wsCall.findAll(code)) {
             checkUrl(m.groupValues[2], pageOrigin)?.let { return it }
         }
-        if (wsCallNoLiteral.containsMatchIn(code) && wsCall.find(code) == null) {
+        if (wsCallNoLiteral.findAll(code).count() > wsCall.findAll(code).count()) {
             return CheckpointResult.Blocked(
                 "The code opens a WebSocket with a destination that cannot be verified. Use a plain same-site URL.",
             )
@@ -974,7 +1028,7 @@ object ScriptCheckpoint {
         for (m in beaconCall.findAll(code)) {
             checkUrl(m.groupValues[2], pageOrigin)?.let { return it }
         }
-        if (beaconCallNoLiteral.containsMatchIn(code) && beaconCall.find(code) == null) {
+        if (beaconCallNoLiteral.findAll(code).count() > beaconCall.findAll(code).count()) {
             return CheckpointResult.Blocked(
                 "The code calls sendBeacon() with a destination that cannot be verified. Use a plain same-site URL.",
             )
@@ -982,9 +1036,17 @@ object ScriptCheckpoint {
         for (m in ajaxCall.findAll(code)) {
             checkUrl(m.groupValues[2], pageOrigin)?.let { return it }
         }
-        if (ajaxCallNoLiteral.containsMatchIn(code) && ajaxCall.find(code) == null) {
+        if (ajaxCallNoLiteral.findAll(code).count() > ajaxCall.findAll(code).count()) {
             return CheckpointResult.Blocked(
                 "The code calls \$.ajax() with a destination that cannot be verified. Use a plain same-site URL.",
+            )
+        }
+        for (m in eventSourceCall.findAll(code)) {
+            checkUrl(m.groupValues[2], pageOrigin)?.let { return it }
+        }
+        if (eventSourceNoLiteral.findAll(code).count() > eventSourceCall.findAll(code).count()) {
+            return CheckpointResult.Blocked(
+                "The code opens an EventSource stream with a destination that cannot be verified. Use a plain same-site URL.",
             )
         }
         return CheckpointResult.Allowed
@@ -996,6 +1058,11 @@ object ScriptCheckpoint {
      */
     private fun checkUrl(url: String, pageOrigin: String): CheckpointResult.Blocked? {
         val trimmed = url.trim()
+        if (trimmed.contains("\${") || trimmed.any { it.isWhitespace() } || trimmed.contains('\\')) {
+            return CheckpointResult.Blocked(
+                "The code contacts a destination built at runtime ($trimmed), which cannot be verified. Use a plain same-site URL.",
+            )
+        }
         if (trimmed.isEmpty() || trimmed.startsWith("/") && !trimmed.startsWith("//")) return null
         if (trimmed.startsWith("//")) {
             return CheckpointResult.Blocked(

@@ -116,7 +116,7 @@ interface BrowserSessionGateway {
      * same run retrying after Stop stays blocked. Default no-op
      * for test fakes.
      */
-    suspend fun beginAgentRun(runKey: String?) {}
+    suspend fun beginAgentRun(runKey: String?, conversationId: String? = null) {}
 
     suspend fun navigate(url: String): Snapshot
 
@@ -379,6 +379,7 @@ object WebTools {
                 // first web tool call of this run.
                 session.beginAgentRun(
                     currentRunKey() ?: currentTurnId()?.let { "main:$it" },
+                    currentConversationId(),
                 )
                 run(env, args)
             },

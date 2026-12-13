@@ -116,7 +116,7 @@ class WebToolsTest {
         var newTabError: String? = null
         var listTabsError: String? = null
         val beginRunKeys = mutableListOf<String?>()
-        override suspend fun beginAgentRun(runKey: String?) {
+        override suspend fun beginAgentRun(runKey: String?, conversationId: String?) {
             beginRunKeys += runKey
         }
         override suspend fun newTab(url: String?): Snapshot =

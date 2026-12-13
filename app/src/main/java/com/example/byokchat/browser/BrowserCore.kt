@@ -121,6 +121,8 @@ data class PersistedTab(
     val lastUsedAt: Long,
     val desktopSite: Boolean = false,
     val isActive: Boolean = false,
+    /** Chat that owns this AI-collab tab; null for user tabs / unclaimed AI tabs. */
+    val ownerConversationId: String? = null,
 )
 
 data class HistoryEntry(val url: String, val title: String, val visitedAt: Long)

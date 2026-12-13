@@ -497,6 +497,7 @@ fun BrowserScreen(
     val takeoverRemaining by session.takeoverSecondsRemaining.collectAsState()
     val takeoverExpired by session.takeoverExpired.collectAsState()
     val loginNeeded by session.loginNeeded.collectAsState()
+    val loginManualTyping by session.loginManualTyping.collectAsState()
     val pendingScript by session.pendingScriptApproval.collectAsState()
     val pendingSite by session.pendingSiteApproval.collectAsState()
     val pendingSensitive by session.pendingSensitiveApproval.collectAsState()
@@ -599,6 +600,9 @@ fun BrowserScreen(
     // Pending "allow" answers waiting on the Android runtime permission.
     var pendingPermissionRemember by remember { mutableStateOf<Boolean?>(null) }
     var pendingGeolocationRemember by remember { mutableStateOf<Boolean?>(null) }
+    var pendingPermissionAsk by remember { mutableStateOf<com.example.byokchat.browser.PermissionAsk?>(null) }
+    var pendingGeolocationAsk by remember { mutableStateOf<com.example.byokchat.browser.GeolocationAsk?>(null) }
+    var pendingFileChooserAsk by remember { mutableStateOf<com.example.byokchat.browser.FileChooserAsk?>(null) }
 
     // Throttled hint shown when the user tries to drive while the
     // agent is driving. Only the Take over / Hand back buttons switch
@@ -671,12 +675,14 @@ fun BrowserScreen(
         val allGranted = grants.values.all { it }
         pendingPermissionRemember?.let { remember ->
             pendingPermissionRemember = null
-            session.resolvePermissionAsk(remember = remember, allowed = allGranted)
+            session.resolvePermissionAsk(remember, allGranted, pendingPermissionAsk)
+            pendingPermissionAsk = null
             if (!allGranted) toast(context, "Permission not given, so the site can't use it.")
         }
         pendingGeolocationRemember?.let { remember ->
             pendingGeolocationRemember = null
-            session.resolveGeolocationAsk(remember = remember, allowed = allGranted)
+            session.resolveGeolocationAsk(remember, allGranted, pendingGeolocationAsk)
+            pendingGeolocationAsk = null
             if (!allGranted) toast(context, "Location permission not given.")
         }
     }
@@ -686,15 +692,18 @@ fun BrowserScreen(
     ) { uris ->
         session.resolveFileChooser(
             if (uris.isEmpty()) null else uris.toTypedArray(),
+            pendingFileChooserAsk,
         )
+        pendingFileChooserAsk = null
     }
 
     LaunchedEffect(fileChooserAsk) {
         val ask = fileChooserAsk ?: return@LaunchedEffect
+        pendingFileChooserAsk = ask
         val types = ask.acceptTypes.filter { it.isNotBlank() }
             .ifEmpty { listOf("*/*") }.toTypedArray()
         runCatching { fileChooserLauncher.launch(types) }
-            .onFailure { session.resolveFileChooser(null) }
+            .onFailure { session.resolveFileChooser(null, ask) }
     }
 
     LaunchedEffect(jsDialogAsk) {
@@ -780,9 +789,9 @@ fun BrowserScreen(
             return
         }
         scope.launch {
-            val bytes = session.screenshot()
-            if (bytes == null) {
-                toast(context, "Could not take a picture of the page.")
+            // User's own capture (B01): this exact tab, no agent task.
+            val bytes = runCatching { session.screenshotForUser() }.getOrElse { e ->
+                toast(context, e.message ?: "Could not take a picture of the page.")
                 capturing = false
                 return@launch
             }
@@ -1434,6 +1443,29 @@ fun BrowserScreen(
                                     horizontal = 8.dp, vertical = 0.dp,
                                 ),
                             ) { Text("Stop", fontSize = 13.sp) }
+                        }
+                    }
+                }
+                if (loginManualTyping && loginNeeded != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Finish signing in on the page, then tap Done. The agent is paused.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = {
+                                scope.launch { session.resolveLogin(LoginResolution.Skipped) }
+                            }) { Text("Skip") }
+                            Button(onClick = {
+                                scope.launch { session.resolveLogin(LoginResolution.Manual) }
+                            }) { Text("Done") }
                         }
                     }
                 }
@@ -2293,9 +2325,8 @@ fun BrowserScreen(
                     onClick = {
                         showFabSheet = false
                         scope.launch {
-                            val bytes = session.screenshot()
-                            if (bytes == null) {
-                                toast(context, "Could not take a picture of the page.")
+                            val bytes = runCatching { session.screenshotForUser() }.getOrElse { e ->
+                                toast(context, e.message ?: "Could not take a picture of the page.")
                                 return@launch
                             }
                             val file = File(context.cacheDir, "browser-shot-${System.currentTimeMillis()}.png")
@@ -2332,7 +2363,11 @@ fun BrowserScreen(
                             // Plain page text for the preview — never the
                             // ref-numbered snapshot (no technical text on
                             // phone screens, brief §7).
-                            val pageText = session.getText(null).snapshotText.take(2000)
+                            val pageText = runCatching { session.pageTextForUser() }
+                                .getOrElse { e ->
+                                    toast(context, e.message ?: "Could not read this page.")
+                                    ""
+                                }.take(2000)
                             val preview = buildString {
                                 if (currentTitle != null) append(currentTitle).append("\n")
                                 if (pageText.isNotBlank()) append(pageText)
@@ -3120,7 +3155,10 @@ fun BrowserScreen(
     }
 
     // ---------- Login sheet (brief §5): masked account only, never a password. ----------
-    loginNeeded?.let { event ->
+    // While the user types it themselves the sheet stays away and a
+    // slim banner (below) carries Done/Skip, so the page + keyboard
+    // are usable and the agent stays paused until Done (A06).
+    loginNeeded?.takeIf { !loginManualTyping }?.let { event ->
         ModalBottomSheet(
             onDismissRequest = {
                 scope.launch { session.resolveLogin(LoginResolution.Skipped) }
@@ -3155,7 +3193,7 @@ fun BrowserScreen(
                     ) { Text("Use saved login") }
                 }
                 OutlinedButton(
-                    onClick = { scope.launch { session.resolveLogin(LoginResolution.Manual) } },
+                    onClick = { session.beginManualLogin() },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("I'll type it myself") }
                 TextButton(
@@ -3994,6 +4032,7 @@ fun BrowserScreen(
                 session.resolvePermissionAsk(remember = remember, allowed = true)
             } else {
                 pendingPermissionRemember = remember
+                pendingPermissionAsk = ask
                 runCatching { runtimePermissionLauncher.launch(needed) }
                     .onFailure {
                         pendingPermissionRemember = null
@@ -4033,6 +4072,7 @@ fun BrowserScreen(
         val host = AddressInput.hostOf(ask.origin).ifBlank { ask.origin }
         fun allow(remember: Boolean) {
             pendingGeolocationRemember = remember
+            pendingGeolocationAsk = ask
             runCatching {
                 runtimePermissionLauncher.launch(
                     arrayOf(

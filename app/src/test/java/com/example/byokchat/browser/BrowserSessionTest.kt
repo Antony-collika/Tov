@@ -262,10 +262,9 @@ class BrowserSessionTest {
         session.endTask()
         assertEquals(BrowserOwnership.Paused, session.ownership.value)
         assertNull(session.taskBrief.value)
-        // Tabs are kept and handed to the user: the agent's tab
-        // loses its AI-collab label, content stays.
+        // Continuity: the chat keeps its AI tab for the next turn.
         assertEquals(2, session.tabs.value.size)
-        assertTrue(session.tabs.value.none { it.mode == TabMode.AI_COLLAB })
+        assertTrue(session.tabs.value.any { it.mode == TabMode.AI_COLLAB })
         assertTrue(session.tabs.value.any { it.url == "https://example.com" })
     }
 
@@ -395,7 +394,12 @@ class BrowserSessionTest {
         val job = launch { session.click(3) }
         delay(200)
         assertFalse("click must suspend while login is unresolved", job.isCompleted)
-        // ...and resumes once the user says they typed it manually.
+        // "I'll type it myself" alone must NOT resume the agent.
+        session.beginManualLogin()
+        delay(200)
+        assertFalse("manual typing must keep the gate shut", job.isCompleted)
+        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        // ...only Done (Manual resolution) resumes it.
         session.resolveLogin(LoginResolution.Manual)
         withTimeoutOrNull(2000) { job.join() }
         assertTrue("click must resume after login resolution", job.isCompleted)
@@ -525,11 +529,21 @@ class BrowserSessionTest {
     }
 
     @Test
-    fun `screenshot returns driver bytes`() = runBlocking {
+    fun `user screenshot captures the visible tab without starting an agent task`() = runBlocking {
         val session = newSession()
-        val bytes = session.screenshot()
-        assertNotNull(bytes)
-        assertEquals(3, bytes!!.size)
+        approveExample(session)
+        // User browsing their own tab.
+        session.navigate("https://example.com", agentDriven = false)
+        val tabsBefore = session.tabs.value.map { it.id to it.mode }
+        val bytes = session.screenshotForUser()
+        assertEquals(3, bytes.size)
+        // No tab jump, no new AI tab, no ownership change (B01).
+        assertEquals(tabsBefore, session.tabs.value.map { it.id to it.mode })
+        assertNull(session.taskBrief.value)
+        assertTrue(session.tabs.value.none { it.mode == TabMode.AI_COLLAB })
+        // Brief text likewise comes from the user's tab directly.
+        assertEquals("Welcome to the example page.", session.pageTextForUser())
+        assertEquals(tabsBefore, session.tabs.value.map { it.id to it.mode })
     }
 
     @Test
@@ -781,8 +795,8 @@ class BrowserSessionTest {
             assertEquals("kind=$kind", BrowserOwnership.Paused, session.ownership.value)
             assertNull("kind=$kind", session.taskBrief.value)
             assertTrue(
-                "kind=$kind tabs handed to user",
-                session.tabs.value.none { it.mode == TabMode.AI_COLLAB },
+                "kind=$kind chat keeps its AI tab for the next turn",
+                session.tabs.value.any { it.mode == TabMode.AI_COLLAB },
             )
         }
     }
@@ -821,5 +835,201 @@ class BrowserSessionTest {
         session.stop()
         assertEquals("sub:web:123", notified)
         assertEquals(BrowserOwnership.Paused, session.ownership.value)
+    }
+
+    // ---------- Audit batch 1: safety + driving (13/12/2026) ----------
+
+    @Test
+    fun `closing the last AI tab never reads the user tab next to it`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        // User's own private tab first, then the agent's tab.
+        session.navigate("https://example.com/private", agentDriven = false)
+        session.beginAgentRun("run-1", "chat-a")
+        val created = session.newTab("https://example.com")
+        assertTrue(created.ok)
+        val aiTabId = session.tabs.value.first { it.mode == TabMode.AI_COLLAB }.id
+        val closed = session.closeTab(aiTabId)
+        // A13: error naming the real situation, no user-tab content.
+        assertFalse(closed.ok)
+        assertTrue(closed.error!!.contains("last AI tab"))
+        assertFalse(closed.url.contains("private"))
+        assertFalse(closed.snapshotText.contains("Welcome"))
+        assertTrue(session.agentTabs().isEmpty())
+        // Model-facing state never borrows the user tab either.
+        assertEquals("", session.currentUrlNow())
+        assertTrue(session.currentRefs().isEmpty())
+        val stopped = session.stopLoading()
+        assertFalse(stopped.ok)
+        assertFalse(stopped.url.contains("private"))
+    }
+
+    @Test
+    fun `chat keeps its AI tab across turns and other chats get their own`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.beginAgentRun("run-1", "chat-a")
+        session.navigate("https://example.com/page1")
+        val tabA = session.tabs.value.first { it.mode == TabMode.AI_COLLAB }.id
+        val countAfterTurn1 = session.tabs.value.size
+        session.endAgentRun("run-1", AgentRunEnd.NORMAL)
+
+        // Turn 2 in the same chat continues on the same tab/page.
+        session.beginAgentRun("run-2", "chat-a")
+        val reread = session.readPage()
+        assertTrue(reread.ok)
+        assertEquals(countAfterTurn1, session.tabs.value.size)
+        assertEquals(tabA, session.tabs.value.first { it.isActive }.id)
+        assertEquals("https://example.com/page1", reread.url)
+        session.endAgentRun("run-2", AgentRunEnd.NORMAL)
+
+        // A different chat does not inherit or even see chat A's tab.
+        session.beginAgentRun("run-3", "chat-b")
+        session.navigate("https://example.com/other")
+        assertEquals(1, session.agentTabs().size)
+        assertEquals("https://example.com/other", session.agentTabs().first().url)
+        assertTrue(session.tabs.value.any { it.id == tabA })
+    }
+
+    @Test
+    fun `takeover survives run end until hand back, same tab resumes`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.beginAgentRun("run-1", "chat-a")
+        session.navigate("https://example.com/page1")
+        val tabA = session.tabs.value.first { it.mode == TabMode.AI_COLLAB }.id
+        session.takeOver()
+        session.endAgentRun("run-1", AgentRunEnd.NORMAL)
+        // Next turn must not steal the wheel back.
+        session.beginAgentRun("run-2", "chat-a")
+        val refused = session.navigate("https://example.com/page2")
+        assertFalse(refused.ok)
+        assertTrue(refused.error!!.contains("user is driving"))
+        val handback = session.handBack()
+        assertTrue(handback.samePage)
+        val resumed = session.navigate("https://example.com/page2")
+        assertTrue(resumed.ok)
+        assertEquals(tabA, session.tabs.value.first { it.isActive }.id)
+    }
+
+    @Test
+    fun `user screenshot still works after takeover`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.beginAgentRun("run-1", "chat-a")
+        session.navigate("https://example.com")
+        session.takeOver()
+        val activeBefore = session.tabs.value.first { it.isActive }.id
+        val bytes = session.screenshotForUser()
+        assertEquals(3, bytes.size)
+        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        assertEquals(activeBefore, session.tabs.value.first { it.isActive }.id)
+    }
+
+    @Test
+    fun `concurrent script approvals queue with their own content`() = runBlocking {
+        val session = newSession()
+        var first: Boolean? = null
+        var second: Boolean? = null
+        val job1 = launch {
+            first = session.requestScriptApproval("first", true, null, "document.title")
+        }
+        delay(150)
+        val job2 = launch {
+            second = session.requestScriptApproval("second", true, null, "document.body.innerText")
+        }
+        delay(150)
+        // Only the first dialog is showing; the second waits its turn.
+        assertEquals("document.title", session.pendingScriptApproval.value?.code)
+        session.resolveScriptApproval(true)
+        delay(200)
+        assertEquals(true, first)
+        assertNull("second must not inherit the first answer", second)
+        assertEquals("document.body.innerText", session.pendingScriptApproval.value?.code)
+        session.resolveScriptApproval(false)
+        withTimeoutOrNull(2000) { job1.join(); job2.join() }
+        assertEquals(false, second)
+    }
+
+    @Test
+    fun `concurrent sensitive approvals queue with their own label`() = runBlocking {
+        val session = newSession()
+        var first: Boolean? = null
+        var second: Boolean? = null
+        val job1 = launch { first = session.requestSensitiveApproval("Pay now") }
+        delay(150)
+        val job2 = launch { second = session.requestSensitiveApproval("Delete account") }
+        delay(150)
+        assertEquals("Pay now", session.pendingSensitiveApproval.value?.actionLabel)
+        session.resolveSensitiveApproval(true)
+        delay(200)
+        assertEquals(true, first)
+        assertNull(second)
+        assertEquals("Delete account", session.pendingSensitiveApproval.value?.actionLabel)
+        session.resolveSensitiveApproval(false)
+        withTimeoutOrNull(2000) { job1.join(); job2.join() }
+        assertEquals(false, second)
+    }
+
+    @Test
+    fun `login gate times out instead of hanging and action does not run`() = runBlocking {
+        val session = newSession(approvalTimeoutMs = 300L)
+        approveExample(session)
+        fakeDriver.pageElements = listOf(usernameEl(), passwordEl())
+        session.startTask("sign in")
+        session.navigate("https://example.com/login")
+        assertNotNull(session.loginNeeded.value)
+        // Waiting signal for the chat banner.
+        delay(150)
+        assertTrue(session.waitingForUser.value?.message?.contains("sign in") == true)
+        val started = System.currentTimeMillis()
+        val result = session.click(1)
+        assertTrue(System.currentTimeMillis() - started < 5_000)
+        assertFalse(result.ok)
+        assertTrue(result.error!!.contains("waited"))
+        assertTrue(fakeDriver.clicks.isEmpty())
+        assertNull(session.loginNeeded.value)
+    }
+
+    @Test
+    fun `stop during login wait does not unlock the action`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        fakeDriver.pageElements = listOf(
+            usernameEl(), passwordEl(),
+            DistilledElement(selector = "button:nth-of-type(1)", role = "button", label = "Sign in", type = "button"),
+        )
+        session.beginAgentRun("run-1", "chat-a")
+        session.startTask("sign in")
+        session.navigate("https://example.com/login")
+        var result: BrowserSnapshot? = null
+        val job = launch { result = session.click(3) }
+        delay(200)
+        assertFalse(job.isCompleted)
+        session.stop()
+        withTimeoutOrNull(2000) { job.join() }
+        assertTrue(job.isCompleted)
+        assertFalse(result!!.ok)
+        assertTrue(fakeDriver.clicks.isEmpty())
+    }
+
+    @Test
+    fun `js dialogs queue instead of overwriting and time out dismissed`() = runBlocking {
+        val session = newSession(approvalTimeoutMs = 250L)
+        val answered = mutableListOf<String>()
+        session.enqueueJsDialogAsk(
+            JsDialogAsk("alert", "first", null, { answered += "first-ok" }, { answered += "first-cancel" }),
+        )
+        session.enqueueJsDialogAsk(
+            JsDialogAsk("confirm", "second", null, { answered += "second-ok" }, { answered += "second-cancel" }),
+        )
+        assertEquals("first", session.jsDialogAsk.value?.message)
+        session.resolveJsDialog(true)
+        assertEquals(listOf("first-ok"), answered)
+        assertEquals("second", session.jsDialogAsk.value?.message)
+        // No answer: auto-dismissed after the timeout, never hangs.
+        delay(500)
+        assertNull(session.jsDialogAsk.value)
+        assertEquals(listOf("first-ok", "second-cancel"), answered)
     }
 }

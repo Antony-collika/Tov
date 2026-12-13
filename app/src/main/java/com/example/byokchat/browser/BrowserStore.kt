@@ -323,6 +323,7 @@ class BrowserStore(context: Context) {
                     lastUsedAt = o.optLong("lastUsedAt", 0L),
                     desktopSite = o.optBoolean("desktopSite", false),
                     isActive = o.optBoolean("isActive", false),
+                    ownerConversationId = o.optString("ownerConversationId").ifBlank { null },
                 )
             }.getOrNull() ?: continue
             result.add(tab)
@@ -344,6 +345,7 @@ class BrowserStore(context: Context) {
                     .put("lastUsedAt", tab.lastUsedAt)
                     .put("desktopSite", tab.desktopSite)
                     .put("isActive", tab.isActive)
+                    .put("ownerConversationId", tab.ownerConversationId ?: "")
             )
         }
         writeArray(KEY_SESSION_TABS, array)

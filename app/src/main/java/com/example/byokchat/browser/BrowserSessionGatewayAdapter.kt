@@ -41,13 +41,18 @@ class BrowserSessionGatewayAdapter(
         // Filter to AI-collab tabs only: the snapshot may include the
         // user's own tabs, which the model must never see.
         val agentTabIds = session.agentTabs().map { it.id }.toSet()
+        // Defence in depth (A13): a snapshot read from a tab that is
+        // not an AI tab of this chat never reaches the model — its
+        // address, title and text are dropped, whatever produced it.
+        val fromAgentTab = snapshot.tabId == null || snapshot.tabId in agentTabIds
         return Snapshot(
-            ok = snapshot.ok,
-            url = snapshot.url,
-            title = snapshot.title,
-            error = snapshot.error,
+            ok = snapshot.ok && fromAgentTab,
+            url = if (fromAgentTab) snapshot.url else "",
+            title = if (fromAgentTab) snapshot.title else "",
+            error = snapshot.error ?: if (fromAgentTab) null else
+                "No AI tab is open for this chat, so no page was read. The user's own tabs are never read.",
             changed = snapshot.changed,
-            text = snapshot.snapshotText,
+            text = if (fromAgentTab) snapshot.snapshotText else "",
             tabs = snapshot.tabs
                 .filter { it.id in agentTabIds }
                 .map { ToolsTabInfo(it.id, it.url, it.title, it.isActive) },
@@ -124,8 +129,8 @@ class BrowserSessionGatewayAdapter(
         )
     }
 
-    override suspend fun beginAgentRun(runKey: String?) {
-        session.beginAgentRun(runKey)
+    override suspend fun beginAgentRun(runKey: String?, conversationId: String?) {
+        session.beginAgentRun(runKey, conversationId)
     }
 
     // The action's own snapshot, error included (12/12/2026) — the
