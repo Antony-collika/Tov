@@ -465,11 +465,12 @@ object WebTools {
             webTool(
                 "web.click", Risk.READ,
                 "Click on the page. Give either ref or a point (x and y), not both. " +
-                    "Prefer ref: click an element by its reference number from the snapshot — that is the default way. " +
-                    "Use a point only as a visual fallback: when you can see the target in a screenshot but it has no " +
-                    "reference, or clicking by reference did not work. A point is a real tap at x,y on a 0-1000 scale " +
-                    "across the viewport width and height (the same scale as the screenshot image: x=0 left edge, " +
-                    "x=1000 right edge, y=0 top, y=1000 bottom), and it only lands while the browser tab is on screen. " +
+                    "Always try ref first. If a ref fails or is ambiguous, fall back to a " +
+                    "screenshot/wireframe for relative position, then tap by coordinates — " +
+                    "do not force yourself back to ref after falling back. Coordinates are " +
+                    "x,y on a 0-1000 scale across the viewport (same scale as the image) and " +
+                    "work while the AI tab is offscreen; never ask the user to open or " +
+                    "switch tabs for a coordinate tap. " +
                     "The snapshot shows whether a video or audio is playing or paused, so check that before tapping Play again. " +
                     POPUP_LINE,
                 schema {
@@ -536,11 +537,11 @@ object WebTools {
                     "judge real image/video content. A wireframe is not a screenshot: boxes show layout, " +
                     "number badges match snapshot refs, the text table gives names/states, and VIDEO/IMAGE/" +
                     "CANVAS placeholders show only where content sits — never infer what the content shows. " +
-                    "Prefer clicking by ref; ref clicks work while the AI tab is hidden. Never ask " +
-                    "the user to open or switch tabs just to screenshot — keep working autonomously " +
-                    "with the wireframe and refs. Only ask the user when real image content is " +
-                    "essential to the task and every autonomous path is exhausted, with the specific " +
-                    "cause. When the user asks for a screenshot, call this directly. " +
+                    "Use element refs first; if a ref fails or is ambiguous, use this image " +
+                    "for relative position and tap by coordinates. Never ask the user to open " +
+                    "or switch tabs just to screenshot. Only ask the user when real image " +
+                    "content is essential and every autonomous path is exhausted, with the " +
+                    "specific cause. When the user asks for a screenshot, call this directly. " +
                     "Positions use a 0-1000 scale across width and height.",
                 schema {
                     str("mode", "auto (default), wireframe, or image", enum = listOf("auto", "wireframe", "image"))
@@ -922,34 +923,29 @@ object WebTools {
             return "Could not take a screenshot: the image could not be attached to the tool result."
         }
         return buildString {
-            if (capture.captureMethod == "wireframe") {
-                append(
-                    "UI wireframe attached as an image in the next message. It is NOT a real " +
-                        "screenshot: use it for layout/positions, match number badges to the refs " +
-                        "below, prefer clicking by ref (ref clicks work while the tab is hidden), " +
-                        "do not infer video/image/canvas content from placeholders, and keep " +
-                        "working autonomously — do not ask the user to open or switch tabs. ",
-                )
-            } else {
-                append("Screenshot taken and attached as an image in the next message. ")
-            }
+            val wireframe = capture.captureMethod == "wireframe"
+            append(if (wireframe) "Wireframe attached (not a screenshot). " else "Screenshot attached. ")
             if (capture.viewportCssWidth > 0 && capture.viewportCssHeight > 0) {
-                append("The viewport is ${capture.viewportCssWidth}x${capture.viewportCssHeight} CSS pixels. ")
-            }
-            append("Positions in the image use a 0-1000 scale across its width and height. ")
-            if (capture.stateLine.isNotBlank()) {
-                append(capture.stateLine).append(". ")
+                append("Viewport ${capture.viewportCssWidth}x${capture.viewportCssHeight}; coordinates 0-1000. ")
             } else {
-                append("presentation: ${capture.presentation}; attempts: ${capture.attempts}. ")
+                append("Coordinates 0-1000. ")
+            }
+            append(
+                "Use element refs first; if a ref fails or is ambiguous, use this " +
+                    (if (wireframe) "wireframe" else "image") +
+                    " for relative position and tap by coordinates. ",
+            )
+            if (wireframe) append("Do not infer placeholder content. ")
+            if (capture.presentation != "full screen") {
+                append("The tab is offscreen; do not ask the user to open it.")
+            } else {
+                append("The tab is on screen.")
+            }
+            if (capture.maskedFieldCount > 0) {
+                append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
             }
             if (capture.snapshotText.isNotBlank()) {
                 append("\nRefs in the wireframe:\n").append(capture.snapshotText)
-            }
-            if (capture.maskedFieldCount > 0) {
-                append(
-                    " ${capture.maskedFieldCount} sensitive field(s) with a value were covered " +
-                        "with a black box before the image was taken, so their content is not in the image.",
-                )
             }
         }
     }

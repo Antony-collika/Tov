@@ -702,11 +702,11 @@ class BrowserSessionTest {
         assertFalse(outside.ok)
         assertTrue(outside.error!!.contains("0-1000"))
         fakeDriver.tapError = IllegalStateException(
-            "The browser tab is not on screen right now, so a real tap cannot land on it.",
+            "No element at that point on the page, so the coordinate tap was not sent.",
         )
         val notShown = session.clickPoint(500, 500)
         assertFalse(notShown.ok)
-        assertTrue(notShown.error!!.contains("not on screen"))
+        assertTrue(notShown.error!!.contains("No element at that point"))
         assertTrue(fakeDriver.taps.isEmpty())
     }
 

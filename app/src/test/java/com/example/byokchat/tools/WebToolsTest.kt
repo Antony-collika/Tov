@@ -587,10 +587,20 @@ class WebToolsTest {
         assertTrue(tool.defaultDescription.contains("mode=auto"))
         assertTrue(tool.defaultDescription.contains("UI wireframe"))
         assertTrue(tool.defaultDescription.contains("not a screenshot"))
-        assertTrue(tool.defaultDescription.contains("Prefer clicking by ref"))
+        assertTrue(tool.defaultDescription.contains("Use element refs first"))
+        assertTrue(tool.defaultDescription.contains("tap by coordinates"))
         assertTrue(tool.defaultDescription.contains("Never ask"))
         assertTrue(tool.defaultDescription.contains("open or switch tabs"))
         assertTrue(tool.defaultDescription.contains("call this directly"))
+    }
+
+    @Test
+    fun clickDescriptionStatesRefFirstThenCoordinateFallback() {
+        val tool = tools().first { it.uid == "web.click" }
+        assertTrue(tool.defaultDescription.contains("Always try ref first"))
+        assertTrue(tool.defaultDescription.contains("tap by coordinates"))
+        assertTrue(tool.defaultDescription.contains("work while the AI tab is offscreen"))
+        assertFalse(tool.defaultDescription.contains("only lands while"))
     }
 
     @Test
@@ -604,11 +614,14 @@ class WebToolsTest {
         val result = WebTools.executeScreenshot(
             gateway, saveImage = { "/tmp/w.jpg" }, attach = { true }, mode = "wireframe",
         )
-        assertTrue(result.contains("UI wireframe"))
-        assertTrue(result.contains("NOT a real screenshot"))
+        assertTrue(result.startsWith("Wireframe attached (not a screenshot). Viewport 392x708; coordinates 0-1000."))
+        assertTrue(result.contains("Use element refs first; if a ref fails or is ambiguous"))
+        assertTrue(result.contains("tap by coordinates"))
+        assertTrue(result.contains("The tab is offscreen; do not ask the user to open it."))
         assertTrue(result.contains("[ref=3]"))
-        assertTrue(result.contains("keep"))
-        assertTrue(result.contains("do not ask the user to open or switch tabs"))
+        // No routine diagnostics in a successful result.
+        assertFalse(result.contains("attempts"))
+        assertFalse(result.contains("presentation:"))
     }
 
     // ---------- web.done ----------

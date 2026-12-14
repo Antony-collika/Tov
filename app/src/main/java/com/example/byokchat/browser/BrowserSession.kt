@@ -1999,9 +1999,6 @@ class BrowserSession(
                     append("; snapshot may be incomplete, do not treat it as final")
                 }
             }
-            if (presentation == BrowserPresentation.OFFSCREEN_LAYOUT) {
-                append("\npoint tap unavailable while the AI tab is offscreen; ref clicks still work — use them and do not ask the user to open or switch tabs")
-            }
             if (scanned.url.isBlank() || scanned.url == "about:blank") {
                 append(
                     "\nThis AI tab is blank: no page is open in it yet. " +
@@ -3154,9 +3151,8 @@ class BrowserSession(
      * no ref or a ref click does not land. Goes through [act], so
      * ownership, the login gate, audit and the fresh snapshot all
      * apply exactly like a ref click; the tap itself is dispatched
-     * straight to the WebView and never triggers take-over. Only
-     * the displayed tab can be tapped; the driver refuses with the
-     * cause otherwise.
+     * straight to the WebView (simulated in-page while offscreen)
+     * and never triggers take-over or needs the tab on screen.
      */
     suspend fun clickPoint(x: Int, y: Int): BrowserSnapshot {
         if (!isValidRelativePoint(x, y)) {
@@ -3175,8 +3171,8 @@ class BrowserSession(
 
     /**
      * C4: what a relative-point tap would hit, for the tool layer's
-     * sensitive-action checkpoint. Throws with the cause when the
-     * tab is not on screen or the page cannot be checked.
+     * sensitive-action checkpoint. Works offscreen; throws with
+     * the cause when the page cannot be checked.
      */
     suspend fun tapTargetAt(x: Int, y: Int): TapTarget {
         agentBlockedReason()?.let { throw IllegalStateException(it) }
@@ -3355,9 +3351,6 @@ class BrowserSession(
                     if (settle != null) {
                         append(" · readiness: ${settle.reason}")
                         if (!settle.settled) append("; image may be incomplete")
-                    }
-                    if (shot.presentation == BrowserPresentation.OFFSCREEN_LAYOUT) {
-                        append("; point tap unavailable while offscreen, but ref clicks still work — do not ask the user to open or switch tabs")
                     }
                 },
             )

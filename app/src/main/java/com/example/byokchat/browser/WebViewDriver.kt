@@ -1212,8 +1212,10 @@ class WebViewDriver(
      * converted through CSS pixels with devicePixelRatio and the
      * visual-viewport scale, and a MotionEvent down/up pair is
      * dispatched straight to the WebView — bypassing the touch-lock
-     * overlay, so it never triggers take-over. Only a tab actually
-     * on screen can be tapped this way.
+     * overlay, so it never triggers take-over. When the AI tab is
+     * offscreen/detached, a simulated tap is dispatched in the page
+     * at the same viewport point instead, so the visual fallback
+     * works without asking the user to bring the tab on screen.
      */
     override suspend fun tapRelativePoint(x: Int, y: Int) {
         if (!isValidRelativePoint(x, y)) {
@@ -1221,7 +1223,7 @@ class WebViewDriver(
                 "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height.",
             )
         }
-        val view = shownWebViewOrThrow()
+        val view = sizedWebViewOrThrow()
         val metrics = try {
             org.json.JSONObject(unquoteJsResult(evaluateJs(VIEWPORT_METRICS_JS)))
         } catch (e: Exception) {
@@ -1236,11 +1238,35 @@ class WebViewDriver(
         }
         val dpr = metrics.optDouble("dpr", 1.0)
         val scale = metrics.optDouble("scale", 1.0)
+        val onScreen = withContext(Dispatchers.Main) {
+            view.isShown && view.isAttachedToWindow &&
+                view.windowVisibility == View.VISIBLE &&
+                view.width > 0 && view.height > 0
+        }
+        if (!onScreen) {
+            // Offscreen AI tab: simulated tap in the page at the
+            // same relative viewport point. The sensitive checkpoint
+            // (tapTargetAt) has already run in the tool layer.
+            val result = try {
+                unquoteJsResult(evaluateJs(tapPointJs(x, y)))
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "Could not tap that point while the AI tab is offscreen " +
+                        "(${e.message ?: e.javaClass.simpleName}). Click by ref instead; " +
+                        "do not ask the user to open or switch tabs.",
+                )
+            }
+            if (result != "ok") {
+                throw IllegalStateException(
+                    "No element at that point on the page, so the coordinate tap was not sent. " +
+                        "Re-read the page or use a fresh wireframe; do not ask the user to " +
+                        "open or switch tabs.",
+                )
+            }
+            return
+        }
         withContext(Dispatchers.Main) {
-            // The tab may have been hidden while metrics were read.
-            if (!view.isShown || view.width <= 0 || view.height <= 0 ||
-                view.windowVisibility != View.VISIBLE
-            ) throw notOnScreenError()
+            if (view.width <= 0 || view.height <= 0) throw noViewportSizeError()
             val px = relativePointToViewPx(x, innerWidth, dpr, scale)
                 .coerceIn(0.0, (view.width - 1).toDouble()).toFloat()
             val py = relativePointToViewPx(y, innerHeight, dpr, scale)
@@ -1267,8 +1293,8 @@ class WebViewDriver(
      * C4: label/locked state of what a relative-point tap would hit,
      * read fresh from the page. Only label text leaves the page —
      * never a field value (a submit button's own caption excepted,
-     * it is the label). Throws when the tab is not on screen or the
-     * page cannot be checked, so the checkpoint fails closed.
+     * it is the label). Works while the tab is offscreen; throws
+     * when the page cannot be checked, so the checkpoint fails closed.
      */
     override suspend fun tapTargetAt(x: Int, y: Int): TapTarget {
         if (!isValidRelativePoint(x, y)) {
@@ -1276,7 +1302,7 @@ class WebViewDriver(
                 "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height.",
             )
         }
-        shownWebViewOrThrow()
+        sizedWebViewOrThrow()
         val result = try {
             org.json.JSONObject(unquoteJsResult(evaluateJs(tapTargetJs(x, y))))
         } catch (e: Exception) {
@@ -1290,22 +1316,41 @@ class WebViewDriver(
         )
     }
 
-    private fun notOnScreenError() = IllegalStateException(
-        "Point tap unavailable: the AI tab is not on screen, so a real tap cannot land on it. " +
-            "Click by ref instead — ref clicks work while the tab is hidden. Do not ask the " +
-            "user to open or switch tabs for this.",
+    private fun noViewportSizeError() = IllegalStateException(
+        "The AI tab viewport has no size yet, so the coordinate tap was not sent. " +
+            "Click by ref instead; do not ask the user to open or switch tabs.",
     )
 
-    /** The tab's WebView when it is actually displayed; throws the specific cause otherwise. */
-    private suspend fun shownWebViewOrThrow(): WebView = withContext(Dispatchers.Main) {
-        val wv = webView
-        if (wv == null || !wv.isShown || wv.width <= 0 || wv.height <= 0 ||
-            wv.windowVisibility != View.VISIBLE
-        ) {
-            throw notOnScreenError()
+    /** The tab's WebView with a viewport size, on screen or offscreen. */
+    private suspend fun sizedWebViewOrThrow(): WebView {
+        ensureViewport()
+        return withContext(Dispatchers.Main) {
+            val wv = getOrCreate()
+            if (wv.width <= 0 || wv.height <= 0) throw noViewportSizeError()
+            wv
         }
-        wv
     }
+
+    /** Simulated tap at a relative viewport point for an offscreen AI tab. */
+    private fun tapPointJs(x: Int, y: Int): String = """
+        (function() {
+          var vv = window.visualViewport;
+          var scale = vv ? vv.scale : 1;
+          var px = $x / 1000 * (window.innerWidth / scale);
+          var py = $y / 1000 * (window.innerHeight / scale);
+          var el = document.elementFromPoint(px, py);
+          if (!el) return 'no-element';
+          var hit = el.closest('a,button,input,select,textarea,[role="button"],[role="link"],label') || el;
+          if (hit.focus) { try { hit.focus(); } catch (e) {} }
+          var opts = { bubbles: true, cancelable: true, clientX: px, clientY: py, view: window };
+          try { hit.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}
+          hit.dispatchEvent(new MouseEvent('mousedown', opts));
+          try { hit.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}
+          hit.dispatchEvent(new MouseEvent('mouseup', opts));
+          hit.dispatchEvent(new MouseEvent('click', opts));
+          return 'ok';
+        })()
+    """.trimIndent()
 
     override suspend fun fillField(selector: String, value: String) {
         val result = evaluateJs(
