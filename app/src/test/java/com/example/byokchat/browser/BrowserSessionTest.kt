@@ -1345,7 +1345,7 @@ class BrowserSessionTest {
         assertEquals(BrowserEffect.NO_EFFECT, third.effect)
         val fourth = session.click(1)
         assertFalse(fourth.ok)
-        assertTrue(fourth.error!!.contains("circuit breaker"))
+        assertTrue(fourth.error!!.contains("Circuit breaker"))
     }
 
     @Test
@@ -1359,7 +1359,7 @@ class BrowserSessionTest {
             assertTrue(error!!.message!!.contains("blank"))
         }
         val third = runCatching { session.screenshotForAgent() }.exceptionOrNull()
-        assertTrue(third!!.message!!.contains("circuit breaker"))
+        assertTrue(third!!.message!!.contains("Circuit breaker"))
     }
 
     @Test
