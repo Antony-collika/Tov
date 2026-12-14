@@ -2,7 +2,6 @@ package com.example.byokchat.ui
 
 import com.example.byokchat.ai.AiMessage
 import com.example.byokchat.ai.AiToolCall
-import com.example.byokchat.ai.MetadataParams
 import com.example.byokchat.ai.Role
 import com.example.byokchat.chat.AssembledMessage
 import com.example.byokchat.data.ProviderType
@@ -26,46 +25,49 @@ class RequestInspectorReasoningTest {
         reasoningReplay: String? = this.reasoningReplay,
         reasoningProvider: String? = "openai",
         toolCalls: List<AiToolCall> = emptyList(),
+        text: String = "hi",
+        thoughtSignature: String? = null,
+        reasoningCut: Boolean = false,
     ) = AiMessage(
         role = Role.ASSISTANT,
-        text = "hi",
+        text = text,
         toolCalls = toolCalls,
+        thoughtSignature = thoughtSignature,
         reasoningText = reasoningText,
         reasoningReplay = reasoningReplay,
         reasoningProvider = reasoningProvider,
+        reasoningCut = reasoningCut,
     )
 
     private fun status(
         m: AiMessage,
         sent: Boolean = true,
-        metadata: MetadataParams = MetadataParams(),
         type: ProviderType = ProviderType.OPENAI,
         toolsOffered: Boolean = true,
-    ) = reasoningSendStatus(AssembledMessage(m, sent), metadata, type, toolsOffered)
+    ) = reasoningSendStatus(AssembledMessage(m, sent), type, toolsOffered)
 
-    @Test fun openAiToggleOnSendsReasoning() {
+    @Test fun openAiIntactReasoningSendsAutomatically() {
         assertEquals(ReasoningSendStatus.SENT, status(msg()))
     }
 
-    @Test fun openAiToggleOffPlainTurnDoesNotSend() {
+    @Test fun openAiCutReasoningIsNotSent() {
         assertEquals(
-            ReasoningSendStatus.NOT_SENT_REASONING_OFF,
-            status(msg(), metadata = MetadataParams(replayReasoning = false)),
+            ReasoningSendStatus.NOT_SENT_CUT_AFTER_EDIT,
+            status(msg(reasoningCut = true)),
         )
     }
 
-    @Test fun openAiToggleOffToolCallTurnStillSends() {
-        val call = AiToolCall(id = "call_1", name = "get_time", argsJson = "{}")
+    @Test fun openAiReplayMismatchIsNotSent() {
         assertEquals(
-            ReasoningSendStatus.SENT,
-            status(msg(toolCalls = listOf(call)), metadata = MetadataParams(replayReasoning = false)),
+            ReasoningSendStatus.NOT_SENT_REPLAY_MISMATCH,
+            status(msg(text = "edited")),
         )
     }
 
-    @Test fun openAiToggleOffFunctionCallInReplayStillSends() {
+    @Test fun openAiFunctionCallReplaySends() {
         assertEquals(
             ReasoningSendStatus.SENT,
-            status(msg(reasoningReplay = toolCallReplay), metadata = MetadataParams(replayReasoning = false)),
+            status(msg(reasoningReplay = toolCallReplay, text = "")),
         )
     }
 
@@ -129,8 +131,30 @@ class RequestInspectorReasoningTest {
         )
     }
 
-    @Test fun geminiShowsNothing() {
-        assertNull(status(msg(), type = ProviderType.GEMINI))
+    @Test fun geminiWithoutSignatureShowsNothing() {
+        assertNull(status(msg(reasoningText = null, reasoningReplay = null, reasoningProvider = null), type = ProviderType.GEMINI))
+    }
+
+    @Test fun geminiSignatureSentWhenIntactAndCutAfterEdit() {
+        val signed = msg(
+            reasoningText = null, reasoningReplay = null, reasoningProvider = null,
+            thoughtSignature = "sig",
+        )
+        assertEquals(ReasoningSendStatus.SENT, status(signed, type = ProviderType.GEMINI))
+        assertEquals(
+            ReasoningSendStatus.NOT_SENT_CUT_AFTER_EDIT,
+            status(signed.copy(reasoningCut = true), type = ProviderType.GEMINI),
+        )
+    }
+
+    @Test fun customCutReasoningIsNotSent() {
+        assertEquals(
+            ReasoningSendStatus.NOT_SENT_CUT_AFTER_EDIT,
+            status(
+                msg(reasoningReplay = null, reasoningProvider = "custom", reasoningCut = true),
+                type = ProviderType.CUSTOM,
+            ),
+        )
     }
 
     @Test fun noReasoningShowsNothing() {
@@ -144,10 +168,10 @@ class RequestInspectorReasoningTest {
         )
     }
 
-    @Test fun notSentReasonMentionsToggle() {
+    @Test fun notSentReasonMentionsHistoryEdit() {
         assertEquals(
-            "Resend saved reasoning is off",
-            reasoningNotSentReason(ReasoningSendStatus.NOT_SENT_REASONING_OFF, null),
+            "cut after history edit",
+            reasoningNotSentReason(ReasoningSendStatus.NOT_SENT_CUT_AFTER_EDIT, null),
         )
     }
 

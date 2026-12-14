@@ -411,6 +411,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
     var pendingHistoryEdit by mutableStateOf(false)
         private set
     private var pendingHistoryEditAction: (() -> Unit)? = null
+    private var pendingHistoryEditCancel: (() -> Unit)? = null
 
     /** External history.md edit notice to show on re-entering the session. */
     var historyEditNotice by mutableStateOf<String?>(null)
@@ -420,12 +421,13 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
      * Gate an editing event behind the first-edit warning. Later edits
      * in the same session run at once; the long popup is not repeated.
      */
-    private suspend fun gateHistoryEdit(action: () -> Unit) {
+    private suspend fun gateHistoryEdit(action: () -> Unit, onCancel: () -> Unit = {}) {
         val warned = db.conversations().get(conversationId)?.historyEditWarningShown == true
         if (warned) {
             action()
         } else {
             pendingHistoryEditAction = action
+            pendingHistoryEditCancel = onCancel
             pendingHistoryEdit = true
         }
     }
@@ -433,13 +435,18 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
     fun confirmPendingHistoryEdit() {
         val action = pendingHistoryEditAction
         pendingHistoryEditAction = null
+        pendingHistoryEditCancel = null
         pendingHistoryEdit = false
         action?.invoke()
     }
 
     fun cancelPendingHistoryEdit() {
+        val onCancel = pendingHistoryEditCancel
         pendingHistoryEditAction = null
+        pendingHistoryEditCancel = null
         pendingHistoryEdit = false
+        // Restore the editor/ghost draft the user had typed.
+        onCancel?.invoke()
     }
 
     fun dismissHistoryEditNotice() {
@@ -670,7 +677,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
     // ---------- Menu tin nhắn ----------
 
     /** Edit message: chỉ lưu nội dung đã sửa, từ lần gửi sau dùng nội dung đó. */
-    fun saveEdit(messageId: String, text: String) {
+    fun saveEdit(messageId: String, text: String, onCancel: () -> Unit = {}) {
         if (app.engine.isActive(conversationId)) return
         viewModelScope.launch {
             // Tin có file đính kèm: editor chỉ hiện phần chữ, nên giữ
@@ -678,7 +685,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             val orig = db.messages().get(messageId) ?: return@launch
             val finalText = preserveFileBlocks(orig.text, text)
             if (finalText == orig.text) return@launch
-            gateHistoryEdit {
+            gateHistoryEdit(onCancel = onCancel) {
                 viewModelScope.launch {
                     app.ops.editMessage(messageId, finalText)
                     app.engine.exportHistory(conversationId)
@@ -688,11 +695,11 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
     }
 
     /** Add ghost turn: insert a user-written turn right after the given turn (08/12/2026, Duy). */
-    fun addGhostTurn(turnId: String, userText: String, assistantText: String) {
+    fun addGhostTurn(turnId: String, userText: String, assistantText: String, onCancel: () -> Unit = {}) {
         if (app.engine.isActive(conversationId)) return
         if (userText.isBlank() && assistantText.isBlank()) return
         viewModelScope.launch {
-            gateHistoryEdit {
+            gateHistoryEdit(onCancel = onCancel) {
                 viewModelScope.launch {
                     app.ops.insertGhostTurn(conversationId, turnId, userText.trim(), assistantText.trim())
                     app.engine.exportHistory(conversationId)
@@ -726,7 +733,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
     suspend fun laterTurnCount(turnId: String): Int = app.ops.laterTurnCount(conversationId, turnId)
 
     /** Tạo lại ngay trong cuộc hiện tại (các lượt phía sau, nếu có, bị xóa). */
-    fun regenerateHere(turnId: String, newUserText: String?) {
+    fun regenerateHere(turnId: String, newUserText: String?, onCancel: () -> Unit = {}) {
         if (app.engine.isActive(conversationId)) return
         viewModelScope.launch {
             // Đợt E: xung đột khi regenerate — file đổi ngoài app thì giữ bản
@@ -735,7 +742,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
                 _events.emit(ChatEvent.Error("History changed outside the app. The external edit was kept; the regeneration was cancelled."))
                 return@launch
             }
-            gateHistoryEdit {
+            gateHistoryEdit(onCancel = onCancel) {
                 viewModelScope.launch {
                     app.ops.prepareRegenerateHere(conversationId, turnId, newUserText)
                     // Fork history: bản cũ giữ trong file cũ, bản tạo lại sang file
@@ -748,7 +755,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
     }
 
     /** Tạo lại ở cuộc mới; cuộc gốc giữ nguyên. */
-    fun regenerateInBranch(turnId: String, newUserText: String?) {
+    fun regenerateInBranch(turnId: String, newUserText: String?, onCancel: () -> Unit = {}) {
         if (app.engine.isActive(conversationId)) return
         viewModelScope.launch {
             // Đợt E: xung đột khi regenerate — như regenerateHere.
@@ -772,7 +779,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             }
             // Plain branch copies intact/reset state; only an override
             // that changes the question is an editing event.
-            if (overrideChanges) gateHistoryEdit(create) else create()
+            if (overrideChanges) gateHistoryEdit(create, onCancel) else create()
         }
     }
 

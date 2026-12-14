@@ -80,7 +80,7 @@ import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
 
-private data class RegenPrompt(val turnId: String, val newText: String?, val later: Int)
+private data class RegenPrompt(val turnId: String, val newText: String?, val later: Int, val onCancel: () -> Unit = {})
 private data class Match(val messageId: String, val occurrence: Int)
 
 /**
@@ -405,10 +405,11 @@ fun ChatScreen(
     // Back closes the in-chat search first (otherwise the host opens the drawer)
     BackHandler(enabled = searchOpen) { searchOpen = false; query = "" }
 
-    fun requestRegen(turnId: String, newText: String?) {
+    fun requestRegen(turnId: String, newText: String?, onCancel: () -> Unit = {}) {
         scope.launch {
             val later = vm.laterTurnCount(turnId)
-            if (later > 0) regenPrompt = RegenPrompt(turnId, newText, later) else vm.regenerateHere(turnId, newText)
+            if (later > 0) regenPrompt = RegenPrompt(turnId, newText, later, onCancel)
+            else vm.regenerateHere(turnId, newText, onCancel)
         }
     }
 
@@ -996,7 +997,8 @@ fun ChatScreen(
             onChange = { t -> editing = editing?.copy(text = t) },
             onSave = { st ->
                 editing = null
-                if (st.regen) requestRegen(st.turnId, st.text) else vm.saveEdit(st.messageId, st.text)
+                if (st.regen) requestRegen(st.turnId, st.text) { editing = st }
+                else vm.saveEdit(st.messageId, st.text) { editing = st }
             },
             onCancel = { editing = null },
         )
@@ -1011,7 +1013,7 @@ fun ChatScreen(
             onAssistantChange = { t -> ghostTurn = ghostTurn?.copy(assistantText = t) },
             onSave = { st ->
                 ghostTurn = null
-                vm.addGhostTurn(st.turnId, st.userText, st.assistantText)
+                vm.addGhostTurn(st.turnId, st.userText, st.assistantText) { ghostTurn = st }
             },
             onCancel = { ghostTurn = null },
         )
@@ -1040,7 +1042,7 @@ fun ChatScreen(
     }
     regenPrompt?.let { rp ->
         AlertDialog(
-            onDismissRequest = { regenPrompt = null },
+            onDismissRequest = { regenPrompt = null; rp.onCancel() },
             title = { Text("Create another branch?") },
             text = {
                 Text(
@@ -1051,9 +1053,9 @@ fun ChatScreen(
             },
             confirmButton = {
                 Row {
-                    TextButton(onClick = { regenPrompt = null }) { Text("Cancel") }
-                    TextButton(onClick = { regenPrompt = null; vm.regenerateHere(rp.turnId, rp.newText) }) { Text("No") }
-                    TextButton(onClick = { regenPrompt = null; vm.regenerateInBranch(rp.turnId, rp.newText) }) { Text("Yes") }
+                    TextButton(onClick = { regenPrompt = null; rp.onCancel() }) { Text("Cancel") }
+                    TextButton(onClick = { regenPrompt = null; vm.regenerateHere(rp.turnId, rp.newText, rp.onCancel) }) { Text("No") }
+                    TextButton(onClick = { regenPrompt = null; vm.regenerateInBranch(rp.turnId, rp.newText, rp.onCancel) }) { Text("Yes") }
                 }
             },
         )

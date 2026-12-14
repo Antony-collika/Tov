@@ -47,10 +47,7 @@ class ErrorHintsTest {
         assertEquals(ErrorFix.PICK_MODEL, errorFix("x", ok, ""))
     }
 
-    // Đợt bỏ provider 12/11/2026 (sửa theo ý Duy): đoán nguyên nhân lỗi để
-    // giải thích user cần làm gì — bật lại công tắc rồi Retry gửi lại đủ,
-    // hoặc dữ liệu đã mất thì dùng nút Retry đã BỚT, ghi rõ. Không đoán
-    // được thì không giải thích thêm.
+    // Reasoning resend is automatic; stale data is cut, never resent.
 
     private val custom = ProviderConfig(id = "p", type = ProviderType.CUSTOM, name = "DeepSeek", apiKey = "sk-1")
     private val gemini = ProviderConfig(id = "p", type = ProviderType.GEMINI, name = "Gemini", apiKey = "k")
@@ -59,7 +56,7 @@ class ErrorHintsTest {
         val error = "The server returned an error.\n" +
             "Details: Error 400: reasoning_content must be fully passed back to the API in all subsequent requests."
         assertEquals(ApiErrorCause.MISSING_REASONING_CONTENT, apiErrorCause(error, custom))
-        val help = apiErrorHelp(error, custom, keepThoughtSignature = true)
+        val help = apiErrorHelp(error, custom)
         assertNotNull(help)
         assertTrue(help!!.explanation.contains("Retry without tools"))
         assertEquals(ReducedRetry.WITHOUT_TOOLS, help.reducedRetry)
@@ -68,41 +65,41 @@ class ErrorHintsTest {
     @Test fun reasoningContentKeywordOnOtherProviderIsNotMapped() {
         val error = "Details: Error 400: reasoning_content must be fully passed back."
         assertNull(apiErrorCause(error, ok))
-        assertNull(apiErrorHelp(error, ok, keepThoughtSignature = true))
+        assertNull(apiErrorHelp(error, ok))
         assertNull(apiErrorCause(error, gemini))
     }
 
-    @Test fun geminiThoughtSignatureErrorWithSignatureOnOffersReducedRetry() {
+    @Test fun geminiThoughtSignatureErrorOffersReducedRetry() {
         val error = "The server returned an error.\n" +
             "Details: Error 400: Function call with an invalid thought signature was found."
         assertEquals(ApiErrorCause.MISSING_THOUGHT_SIGNATURE, apiErrorCause(error, gemini))
-        val help = apiErrorHelp(error, gemini, keepThoughtSignature = true)
+        val help = apiErrorHelp(error, gemini)
         assertNotNull(help)
         assertTrue(help!!.explanation.contains("Retry without the last tool call"))
         assertEquals(ReducedRetry.WITHOUT_LAST_TOOL_CALL, help.reducedRetry)
     }
 
-    @Test fun geminiThoughtSignatureErrorWithSignatureOffTellsUserToTurnItBackOn() {
+    @Test fun geminiThoughtSignatureErrorExplainsAutomaticCut() {
         val error = "The server returned an error.\n" +
             "Details: Error 400: Function call with an invalid thought signature was found."
-        val help = apiErrorHelp(error, gemini, keepThoughtSignature = false)
+        val help = apiErrorHelp(error, gemini)
         assertNotNull(help)
-        assertTrue(help!!.explanation.contains("Keep thought signature"))
-        assertTrue(help.explanation.contains("Turn it back on"))
-        assertNull(help.reducedRetry)
+        assertTrue(help!!.explanation.contains("history was edited"))
+        assertTrue(help.explanation.contains("Stale signatures are never resent"))
+        assertEquals(ReducedRetry.WITHOUT_LAST_TOOL_CALL, help.reducedRetry)
     }
 
     @Test fun thoughtSignatureKeywordOnOtherProviderIsNotMapped() {
         val error = "Details: Error 400: invalid thought_signature."
         assertNull(apiErrorCause(error, custom))
-        assertNull(apiErrorHelp(error, custom, keepThoughtSignature = true))
+        assertNull(apiErrorHelp(error, custom))
     }
 
     @Test fun unmappedErrorExplainsNothing() {
         assertNull(apiErrorCause("The server returned an error.\nDetails: Error 500: boom.", custom))
-        assertNull(apiErrorHelp("The server returned an error.\nDetails: Error 500: boom.", custom, keepThoughtSignature = true))
+        assertNull(apiErrorHelp("The server returned an error.\nDetails: Error 500: boom.", custom))
         assertNull(apiErrorCause(null, custom))
-        assertNull(apiErrorHelp(null, custom, keepThoughtSignature = true))
+        assertNull(apiErrorHelp(null, custom))
     }
 
     @Test fun reducedRetryMapsToRepairModeAndLabel() {

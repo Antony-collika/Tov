@@ -11,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 /**
@@ -221,10 +222,9 @@ class ProviderBodyTest {
     }
 
     @Test
-    fun responsesReplayReasoningOffSkipsReasoningOnPlainTurns() {
-        // Công tắc "Resend saved reasoning" tắt + lượt thường (không tool
-        // call trong lịch sử — tools vẫn được offer): reasoning item bị bỏ,
-        // tin message vẫn gửi.
+    fun responsesLegacyReplaySwitchIsIgnoredOnPlainTurns() {
+        // Legacy stored switch value false must not control correctness:
+        // intact reasoning resends automatically.
         val replay = """[{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"abc"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"It is 09:00."}]}]"""
         val req = request(
             ProviderType.OPENAI,
@@ -237,15 +237,14 @@ class ProviderBodyTest {
             ),
         )
         val input = ResponsesProvider(cfg(ProviderType.OPENAI)).buildBody(req)["input"]!!.jsonArray
-        assertEquals(2, input.size)
+        assertEquals(3, input.size)
         assertEquals("user", input[0].jsonObject["role"]?.jsonPrimitive?.content)
-        assertEquals("message", input[1].jsonObject["type"]?.jsonPrimitive?.content)
+        assertEquals("reasoning", input[1].jsonObject["type"]?.jsonPrimitive?.content)
+        assertEquals("message", input[2].jsonObject["type"]?.jsonPrimitive?.content)
     }
 
     @Test
-    fun responsesReplayReasoningOffStillSendsReasoningForToolCallTurns() {
-        // Cùng công tắc tắt, nhưng lượt có tool call: reasoning vẫn gửi
-        // (OpenAI bắt buộc reasoning đi kèm kết quả tool call).
+    fun responsesLegacyReplaySwitchIsIgnoredForToolCallTurns() {
         val replay = """[{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"abc"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"It is 09:00."}]},{"id":"fc_1","type":"function_call","call_id":"call-1","name":"time_now","arguments":"{}"}]"""
         val req = request(
             ProviderType.OPENAI,
@@ -407,9 +406,7 @@ class ProviderBodyTest {
     }
 
     @Test
-    fun geminiTextThoughtSignatureSentWhenKept() {
-        // Chữ ký của phần chữ được gửi lại khi công tắc bật; tắt thì không.
-        // Chữ ký của lệnh gọi tool thì luôn gửi, không phụ thuộc công tắc.
+    fun geminiTextThoughtSignatureSentAndLegacySwitchIgnored() {
         val assistant = AiMessage(
             Role.ASSISTANT,
             text = "It is 09:00.",
@@ -435,7 +432,101 @@ class ProviderBodyTest {
                 req.copy(metadata = MetadataParams(keepThoughtSignature = false)),
             ),
         )
-        assertNull(offParts.first { it.containsKey("text") }["thoughtSignature"])
+        // Legacy stored switch is ignored for intact history.
+        assertEquals("sig-text", offParts.first { it.containsKey("text") }["thoughtSignature"]?.jsonPrimitive?.content)
         assertEquals("sig-call", offParts.first { it.containsKey("functionCall") }["thoughtSignature"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun openAiEditedTextWinsOverReplayA() {
+        val replay = """[{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"abc"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"A"}]},{"id":"fc_1","type":"function_call","call_id":"call-1","name":"time_now","arguments":"{}"}]"""
+        // Cut path (normal assembly) and mismatch path (defense in depth)
+        // both send edited B only: no reasoning, no A, no tool round.
+        for (cut in listOf(true, false)) {
+            val input = ResponsesProvider(cfg(ProviderType.OPENAI)).buildInput(
+                listOf(
+                    AiMessage(Role.USER, text = "Q"),
+                    AiMessage(
+                        Role.ASSISTANT, text = "B",
+                        toolCalls = listOf(AiToolCall("call-1", "time_now", "{}")),
+                        reasoningText = "about A", reasoningReplay = replay,
+                        reasoningProvider = "openai", reasoningCut = cut,
+                    ),
+                    AiMessage(Role.TOOL, text = "tool fact", toolCallId = "call-1", toolName = "time_now", reasoningCut = cut, modelVisible = !cut),
+                )
+            )
+            val rendered = input.toString()
+            assertTrue(rendered.contains("\"B\""))
+            assertFalse(rendered.contains("abc"))
+            assertFalse(rendered.contains("tool fact"))
+            assertFalse(rendered.contains("function_call"))
+        }
+    }
+
+    @Test
+    fun geminiCutSignatureAndToolCallAreNotSent() {
+        val req = AiRequest(
+            model = "test-model", system = "Be helpful",
+            messages = listOf(
+                AiMessage(Role.USER, text = "Q"),
+                AiMessage(
+                    Role.ASSISTANT, text = "B", thoughtSignature = "sig-text",
+                    toolCalls = listOf(AiToolCall("call-1", "time_now", "{}", signature = "sig-call")),
+                    reasoningCut = true,
+                ),
+                AiMessage(Role.TOOL, text = "tool fact", toolCallId = "call-1", toolName = "time_now", reasoningCut = true, modelVisible = false),
+            ),
+            tools = toolDefs(), maxOutputTokens = 8192, metadata = MetadataParams(),
+        )
+        val rendered = GeminiProvider(cfg(ProviderType.GEMINI)).buildBody(req).toString()
+        assertTrue(rendered.contains("B"))
+        assertFalse(rendered.contains("sig-text"))
+        assertFalse(rendered.contains("sig-call"))
+        assertFalse(rendered.contains("tool fact"))
+    }
+
+    @Test
+    fun customCutReasoningContentIsNotSent() {
+        val req = AiRequest(
+            model = "test-model", system = "Be helpful",
+            messages = listOf(
+                AiMessage(Role.USER, text = "Q"),
+                AiMessage(
+                    Role.ASSISTANT, text = "B", reasoningText = "about A",
+                    reasoningProvider = "custom", reasoningCut = true,
+                ),
+            ),
+            tools = toolDefs(), maxOutputTokens = 8192, metadata = MetadataParams(),
+        )
+        val body = OpenAiProvider(cfg(ProviderType.CUSTOM)).buildBody(req)
+        assertFalse(body.toString().contains("about A"))
+        assertNull(body["messages"]!!.jsonArray[2].jsonObject["reasoning_content"])
+    }
+
+    @Test
+    fun deepSeekCutReasoningWithToolsFailsHonestly() {
+        val deepSeekCfg = cfg(ProviderType.CUSTOM).copy(baseUrl = "https://api.deepseek.com")
+        val req = AiRequest(
+            model = "deepseek-chat", system = "Be helpful",
+            messages = listOf(
+                AiMessage(Role.USER, text = "Q"),
+                AiMessage(
+                    Role.ASSISTANT, text = "B", reasoningText = "about A",
+                    reasoningProvider = "custom", reasoningCut = true,
+                ),
+            ),
+            tools = toolDefs(), maxOutputTokens = 8192, metadata = MetadataParams(),
+        )
+        try {
+            OpenAiProvider(deepSeekCfg).buildBody(req)
+            fail("DeepSeek with tools must not silently omit cut reasoning_content")
+        } catch (e: AiException) {
+            assertTrue(e.message!!.contains("reasoning_content"))
+            assertTrue(e.message!!.contains("history was edited"))
+            assertFalse(e.message!!.contains("about A"))
+        }
+        // Without tools the edited Q&A can be sent.
+        val noTools = OpenAiProvider(deepSeekCfg).buildBody(req.copy(tools = emptyList()))
+        assertFalse(noTools.toString().contains("about A"))
     }
 }

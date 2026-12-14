@@ -208,7 +208,7 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
                         editing = editing,
                         onEditStart = { m -> editing = EditState(m.id, m.turnId, m.text, regen = false, allowBlank = true) },
                         onEditChange = { t -> editing = editing?.copy(text = t) },
-                        onEditSave = { st -> editing = null; vm.saveEdit(st.messageId, st.text) },
+                        onEditSave = { st -> editing = null; vm.saveEdit(st.messageId, st.text) { editing = st } },
                         onEditCancel = { editing = null },
                         onDeleteMessage = { m -> deleteMessage = m },
                         onDeleteTurn = { deleteTurn = turnId to n },
