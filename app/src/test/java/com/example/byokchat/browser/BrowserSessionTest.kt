@@ -865,6 +865,7 @@ class BrowserSessionTest {
         val session = newSession(settleTimeoutMs = 600L, settleUnknownMs = 200L)
         approveExample(session)
         fakeDriver.hangProbe = true
+        fakeDriver.scanReadyState = "loading"
         session.startTask("search")
         val started = System.currentTimeMillis()
         val snap = session.navigate("https://example.com")
