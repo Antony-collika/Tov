@@ -62,6 +62,14 @@ data class ConversationEntity(
     /** True after the first history-edit warning has been accepted in this conversation. */
     @ColumnInfo(defaultValue = "0") val historyEditWarningShown: Boolean = false,
     /**
+     * Per-conversation history-editing switch (14/12/2026). Default off:
+     * Edit, ghost turns and middle-history deletion stay locked until
+     * the user enables editing on the History screen and confirms the
+     * short explanation. Turning it off only locks later edits; it
+     * never restores reasoning already cut by an earlier edit.
+     */
+    @ColumnInfo(defaultValue = "0") val historyEditingEnabled: Boolean = false,
+    /**
      * True when an external history.md edit reset reasoning while the
      * user was outside the session; consumed as an in-app notice when
      * the session is re-entered.

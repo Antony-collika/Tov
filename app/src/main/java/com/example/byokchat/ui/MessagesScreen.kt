@@ -205,6 +205,8 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
                         turnNo = n,
                         rows = rows,
                         generating = generating,
+                        historyEditingEnabled = conv?.historyEditingEnabled == true,
+                        isTailTurn = turnId == turns.lastOrNull()?.key,
                         editing = editing,
                         onEditStart = { m -> editing = EditState(m.id, m.turnId, m.text, regen = false, allowBlank = true) },
                         onEditChange = { t -> editing = editing?.copy(text = t) },
@@ -229,14 +231,10 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
             onDismiss = { deleteTurn = null },
         )
     }
-    if (vm.pendingHistoryEdit) {
-        HistoryEditWarningDialog(
-            onConfirm = { vm.confirmPendingHistoryEdit() },
-            onDismiss = { vm.cancelPendingHistoryEdit() },
-        )
-    }
-    vm.historyEditNotice?.let { notice ->
-        HistoryEditNoticeDialog(notice) { vm.dismissHistoryEditNotice() }
+    LaunchedEffect(vm.historyEditNotice) {
+        val notice = vm.historyEditNotice ?: return@LaunchedEffect
+        Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
+        vm.dismissHistoryEditNotice()
     }
     deleteMessage?.let { m ->
         val n = numbers[m.turnId] ?: 0
@@ -333,6 +331,8 @@ private fun TurnCard(
     turnNo: Int,
     rows: List<MessageEntity>,
     generating: Boolean,
+    historyEditingEnabled: Boolean,
+    isTailTurn: Boolean,
     editing: EditState?,
     onEditStart: (MessageEntity) -> Unit,
     onEditChange: (String) -> Unit,
@@ -345,7 +345,10 @@ private fun TurnCard(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Turn T$turnNo", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                TextButton(enabled = !generating, onClick = onDeleteTurn) { Text("Delete turn") }
+                TextButton(
+                    enabled = !generating && (historyEditingEnabled || isTailTurn),
+                    onClick = onDeleteTurn,
+                ) { Text("Delete turn") }
             }
             rows.forEach { m ->
                 val label = when (m.role) {
@@ -358,10 +361,13 @@ private fun TurnCard(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
                         if (m.edited) Text("edited", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        IconButton(enabled = !generating, onClick = { onEditStart(m) }) {
+                        IconButton(enabled = !generating && historyEditingEnabled, onClick = { onEditStart(m) }) {
                             Icon(Icons.Default.Edit, contentDescription = "Edit message")
                         }
-                        IconButton(enabled = !generating, onClick = { onDeleteMessage(m) }) {
+                        IconButton(
+                            enabled = !generating && (historyEditingEnabled || isTailTurn),
+                            onClick = { onDeleteMessage(m) },
+                        ) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete turn")
                         }
                     }

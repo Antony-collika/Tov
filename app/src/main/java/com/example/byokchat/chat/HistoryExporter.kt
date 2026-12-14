@@ -75,6 +75,7 @@ data class HistoryMeta(
     /** Conversation reasoning epoch at meta write time. */
     val reasoning_epoch: Int = 0,
     val history_edit_warning_shown: Boolean = false,
+    val history_editing_enabled: Boolean = false,
     val pending_history_edit_notice: Boolean = false,
     val pending_history_edit_error: String? = null,
 )
@@ -103,6 +104,7 @@ data class HistoryMetaHeader(
     /** Conversation reasoning epoch at meta write time. */
     val reasoning_epoch: Int = 0,
     val history_edit_warning_shown: Boolean = false,
+    val history_editing_enabled: Boolean = false,
     val pending_history_edit_notice: Boolean = false,
     val pending_history_edit_error: String? = null,
 )
@@ -269,6 +271,7 @@ object HistoryExporter {
         session = conversation.id.take(8),
         reasoning_epoch = conversation.reasoningEpoch,
         history_edit_warning_shown = conversation.historyEditWarningShown,
+        history_editing_enabled = conversation.historyEditingEnabled,
         pending_history_edit_notice = conversation.pendingHistoryEditNotice,
         pending_history_edit_error = conversation.pendingHistoryEditError,
     )

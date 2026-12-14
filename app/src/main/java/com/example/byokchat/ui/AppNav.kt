@@ -210,6 +210,7 @@ fun AppNav() {
             ) { entry ->
                 CardEditScreen(
                     cardId = entry.arguments?.getString("cardId") ?: "",
+                    conversationId = entry.arguments?.getString("cid"),
                     onBack = { nav.popBackStack() },
                     // Đợt 4: chỉ thẻ History của một cuộc cụ thể mới mở được màn
                     // Messages (panel mở từ Settings thì không có cuộc nào).

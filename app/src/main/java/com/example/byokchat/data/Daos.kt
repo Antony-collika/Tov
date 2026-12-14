@@ -84,6 +84,10 @@ interface ConversationDao {
         pendingError: String?,
     )
 
+    /** Persist the per-conversation history-editing switch. */
+    @Query("UPDATE conversations SET historyEditingEnabled = :enabled WHERE id = :id")
+    suspend fun setHistoryEditingEnabled(id: String, enabled: Boolean)
+
     /** Consume the external-history-edit notice after it has been shown in-app. */
     @Query(
         "UPDATE conversations SET pendingHistoryEditNotice = 0, " +

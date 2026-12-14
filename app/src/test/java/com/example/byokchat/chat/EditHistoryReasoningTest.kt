@@ -147,6 +147,31 @@ class EditHistoryReasoningTest {
     }
 
     @Test
+    fun plainRegenerateRetryAndTailDeleteDoNotResetReasoning() {
+        // Plain regenerate and retry pass no replacement question.
+        assertFalse(HistoryEditPolicy.regenerateResetsReasoning("Q1", null))
+        // Edit & regenerate with unchanged text is plain regenerate.
+        assertFalse(HistoryEditPolicy.regenerateResetsReasoning("Q1", "Q1"))
+        // An actual question edit changes the remaining reality.
+        assertTrue(HistoryEditPolicy.regenerateResetsReasoning("Q1", "Q1 edited"))
+
+        // Deleting the tail only truncates; deleting before later rows
+        // changes the remaining history.
+        assertFalse(HistoryEditPolicy.deleteResetsReasoning(deletedTurnMaxSeq = 12, conversationMaxSeq = 12))
+        assertTrue(HistoryEditPolicy.deleteResetsReasoning(deletedTurnMaxSeq = 8, conversationMaxSeq = 12))
+    }
+
+    @Test
+    fun historyEditingSwitchDefaultsOff() {
+        val conv = ConversationEntity(
+            id = "conv-default", title = "Chat",
+            createdAt = 1, updatedAt = 1,
+            historyEditWarningShown = true,
+        )
+        assertFalse(conv.historyEditingEnabled)
+    }
+
+    @Test
     fun externalSemanticEditDetection() {
         val existing = rows(1..2, epoch = 0).filter { it.role != "tool" && it.text.isNotBlank() }
         fun parsed(messages: List<ParsedHistoryMessage>, title: String = "Chat") =
@@ -172,7 +197,7 @@ class EditHistoryReasoningTest {
         val conv = ConversationEntity(
             id = "conv-abcdefgh", title = "Chat",
             createdAt = 1_700_000_000_000, updatedAt = 1_700_000_000_000,
-            reasoningEpoch = 2, historyEditWarningShown = true,
+            reasoningEpoch = 2, historyEditWarningShown = true, historyEditingEnabled = true,
             pendingHistoryEditNotice = true,
             pendingHistoryEditError = "disk full",
         )
@@ -180,6 +205,7 @@ class EditHistoryReasoningTest {
         val parsed = HistoryMdParser.parseMeta(meta)
         assertEquals(2, parsed.reasoning_epoch)
         assertTrue(parsed.history_edit_warning_shown)
+        assertTrue(parsed.history_editing_enabled)
         assertTrue(parsed.pending_history_edit_notice)
         assertEquals("disk full", parsed.pending_history_edit_error)
         assertEquals(0, parsed.messages.getValue("a1").reasoning_epoch)

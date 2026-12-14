@@ -233,6 +233,7 @@ object HistoryMdParser {
             messages = messages,
             reasoning_epoch = header.reasoning_epoch,
             history_edit_warning_shown = header.history_edit_warning_shown,
+            history_editing_enabled = header.history_editing_enabled,
             pending_history_edit_notice = header.pending_history_edit_notice,
             pending_history_edit_error = header.pending_history_edit_error,
         )
