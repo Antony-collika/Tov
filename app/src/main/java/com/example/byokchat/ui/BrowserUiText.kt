@@ -216,22 +216,34 @@ object BrowserUiText {
         mode: TabMode,
         ownership: BrowserOwnership,
         takeoverExpired: Boolean,
+        taskActive: Boolean = false,
+        takeoverActive: Boolean = false,
+        isAgentTab: Boolean = true,
     ): StripDriveControl {
-        if (mode != TabMode.AI_COLLAB) return StripDriveControl.NONE
+        if (mode != TabMode.AI_COLLAB || !isAgentTab) return StripDriveControl.NONE
         return when (ownership) {
-            BrowserOwnership.AgentDriving -> StripDriveControl.TAKE_OVER
-            BrowserOwnership.UserDriving -> StripDriveControl.HAND_BACK
-            BrowserOwnership.Paused ->
-                if (takeoverExpired) StripDriveControl.HAND_BACK
+            BrowserOwnership.AgentDriving ->
+                if (taskActive) StripDriveControl.TAKE_OVER else StripDriveControl.NONE
+            BrowserOwnership.UserDriving ->
+                if (taskActive && takeoverActive) StripDriveControl.HAND_BACK
                 else StripDriveControl.NONE
+            BrowserOwnership.Paused ->
+                if (taskActive && takeoverActive && takeoverExpired) {
+                    StripDriveControl.HAND_BACK
+                } else StripDriveControl.NONE
             BrowserOwnership.Stopped -> StripDriveControl.REOPEN
             BrowserOwnership.CheckingChanges -> StripDriveControl.NONE
         }
     }
 
-    /** Stop shows only while the agent is driving an AI tab. */
-    fun stripStopVisible(mode: TabMode, ownership: BrowserOwnership): Boolean =
-        mode == TabMode.AI_COLLAB && ownership == BrowserOwnership.AgentDriving
+    fun stripStopVisible(
+        mode: TabMode,
+        ownership: BrowserOwnership,
+        taskActive: Boolean = false,
+        isAgentTab: Boolean = true,
+    ): Boolean =
+        mode == TabMode.AI_COLLAB && isAgentTab && taskActive &&
+            ownership == BrowserOwnership.AgentDriving
 
     /**
      * Menu split (re-layout v5): the top-bar overflow holds

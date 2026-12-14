@@ -39,6 +39,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.example.byokchat.tools.DistilledPage
 import com.example.byokchat.tools.WebDomDistiller
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -54,6 +55,8 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 const val LOAD_TIMEOUT_MS = 30_000L
+private const val SCREENSHOT_ATTEMPTS = 6
+private const val SCREENSHOT_RETRY_MS = 350L
 
 data class LoadResult(val url: String, val title: String, val ok: Boolean, val error: String?)
 
@@ -67,6 +70,10 @@ data class DriverScreenshot(
     val viewportCssWidth: Int,
     val viewportCssHeight: Int,
     val maskedFieldCount: Int,
+    val presentation: BrowserPresentation = BrowserPresentation.OFFSCREEN_LAYOUT,
+    val attempts: Int = 1,
+    val waitedMs: Long = 0,
+    val stateLine: String = "",
 )
 
 /** Real page events from the WebView — the session's source of truth for tab state. */
@@ -212,6 +219,9 @@ interface BrowserDriver {
      * WebView keeps its real size. Default no-op for test fakes.
      */
     suspend fun ensureViewport() {}
+
+    /** Real presentation of this tab's view; viewport size alone never implies on-screen. */
+    suspend fun presentation(): BrowserPresentation = BrowserPresentation.OFFSCREEN_LAYOUT
 
     /**
      * Background playback: send a media key (next/previous) to the
@@ -592,6 +602,16 @@ class WebViewDriver(
                 android.view.View.MeasureSpec.makeMeasureSpec(height, android.view.View.MeasureSpec.EXACTLY),
             )
             wv.layout(0, 0, width, height)
+        }
+    }
+
+    override suspend fun presentation(): BrowserPresentation = withContext(Dispatchers.Main) {
+        val wv = webView ?: return@withContext BrowserPresentation.DETACHED
+        when {
+            wv.isShown && wv.windowVisibility == View.VISIBLE && wv.width > 0 && wv.height > 0 ->
+                BrowserPresentation.FULL
+            wv.width > 0 && wv.height > 0 -> BrowserPresentation.OFFSCREEN_LAYOUT
+            else -> BrowserPresentation.DETACHED
         }
     }
 
@@ -1173,7 +1193,9 @@ class WebViewDriver(
         val scale = metrics.optDouble("scale", 1.0)
         withContext(Dispatchers.Main) {
             // The tab may have been hidden while metrics were read.
-            if (!view.isShown || view.width <= 0 || view.height <= 0) throw notOnScreenError()
+            if (!view.isShown || view.width <= 0 || view.height <= 0 ||
+                view.windowVisibility != View.VISIBLE
+            ) throw notOnScreenError()
             val px = relativePointToViewPx(x, innerWidth, dpr, scale)
                 .coerceIn(0.0, (view.width - 1).toDouble()).toFloat()
             val py = relativePointToViewPx(y, innerHeight, dpr, scale)
@@ -1224,8 +1246,9 @@ class WebViewDriver(
     }
 
     private fun notOnScreenError() = IllegalStateException(
-        "The browser tab is not on screen right now, so a real tap cannot land on it. " +
-            "Ask the user to open the browser tab, or click by reference instead.",
+        "Point tap unavailable: presentation is offscreen layout or detached, not full screen, " +
+            "so a real tap cannot land on it. Ask the user to open the AI tab full-screen, " +
+            "or click by reference instead.",
     )
 
     /** The tab's WebView when it is actually displayed; throws the specific cause otherwise. */
@@ -1396,93 +1419,165 @@ class WebViewDriver(
      * goes through here too, so it gets the same masking.
      */
     override suspend fun screenshotChecked(): DriverScreenshot {
-        // Batch 3: a tab that is not on screen still gets a real
-        // viewport (measured/layouted offscreen at display size) and
-        // is drawn from that, instead of refusing. The blank-white
-        // backstop below still refuses a capture that did not render.
         ensureViewport()
-        val bitmap = withContext(Dispatchers.Main) {
-            val wv = getOrCreate()
-            if (wv.width <= 0 || wv.height <= 0) {
-                throw IllegalStateException(
-                    "The page view has no size even after giving it a viewport, so no screenshot could be taken. " +
-                        "Next step: ask the user to open the browser tab, or read the page snapshot instead.",
-                )
-            }
-            val bmp = Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888)
-            wv.draw(Canvas(bmp))
-            // Backstop: an (almost) entirely white capture means the
-            // page did not render into the image, whatever the view
-            // state claimed. Say so instead of sending a blank.
-            if (isBlankWhite(bmp)) {
-                bmp.recycle()
-                throw IllegalStateException(
-                    "The screenshot came out blank (white), so the page is probably not rendered on screen yet. " +
-                        "No image was taken — ask the user to open the browser tab, or read the page snapshot instead.",
-                )
-            }
-            bmp
-        }
-        try {
+        val started = System.currentTimeMillis()
+        var lastCause = "the page had not rendered a complete frame"
+        // Wait longer inside the tool rather than return a partial
+        // image: visual-state callback + repaint + redraw, bounded.
+        for (attempt in 1..SCREENSHOT_ATTEMPTS) {
+            awaitVisualFrame()
+            val presentation = presentation()
             val metrics = try {
-                org.json.JSONObject(unquoteJsResult(evaluateJs(SCREENSHOT_METRICS_JS)))
+                org.json.JSONObject(unquoteJsResult(evaluateJs(SCREENSHOT_METRICS_JS, 2_000)))
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 throw IllegalStateException(
                     "Could not check the page for sensitive fields, so no screenshot was taken (${e.message ?: e.javaClass.simpleName}).",
                 )
             }
-            val cssWidth = metrics.optDouble("w", 0.0)
-            val cssHeight = metrics.optDouble("h", 0.0)
-            val dpr = metrics.optDouble("dpr", 1.0)
-            val scale = metrics.optDouble("scale", 1.0)
-            val rects = metrics.optJSONArray("rects")
-            var masked = 0
-            if (rects != null && rects.length() > 0) {
-                val canvas = Canvas(bitmap)
-                // Opaque black: a redaction box, not a UI colour.
-                val paint = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
-                for (i in 0 until rects.length()) {
-                    val r = rects.optJSONObject(i) ?: continue
-                    val left = cssToViewPx(r.optDouble("x", 0.0), dpr, scale).toFloat()
-                    val top = cssToViewPx(r.optDouble("y", 0.0), dpr, scale).toFloat()
-                    val right = left + cssToViewPx(r.optDouble("w", 0.0), dpr, scale).toFloat()
-                    val bottom = top + cssToViewPx(r.optDouble("h", 0.0), dpr, scale).toFloat()
-                    canvas.drawRect(RectF(left, top, right, bottom), paint)
-                    masked++
+            val bitmap = withContext(Dispatchers.Main) {
+                val wv = getOrCreate()
+                if (wv.width <= 0 || wv.height <= 0) {
+                    throw IllegalStateException(
+                        "The page view has no size even after giving it a viewport, so no screenshot could be taken. " +
+                            "Next step: navigate to the page or read the page snapshot instead.",
+                    )
+                }
+                Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888).also { bmp ->
+                    wv.draw(Canvas(bmp))
                 }
             }
-            val out = ByteArrayOutputStream()
-            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                throw IllegalStateException("The screenshot image could not be encoded.")
+            try {
+                val cause = ScreenshotFramePolicy.rejectionCause(frameStats(bitmap))
+                if (cause != null) {
+                    lastCause = cause
+                    if (attempt < SCREENSHOT_ATTEMPTS) {
+                        delay(SCREENSHOT_RETRY_MS * attempt)
+                        continue
+                    }
+                    throw IllegalStateException(
+                        "No trustworthy screenshot after $attempt attempts over " +
+                            "${System.currentTimeMillis() - started}ms: $lastCause. " +
+                            "The AI tab presentation is ${presentation.label}; the page may still be " +
+                            "rendering or its video/canvas layer may not draw offscreen. " +
+                            "Do not repeat screenshot unchanged; read the page snapshot, wait for the " +
+                            "page state to change, or ask the user to open the AI tab.",
+                    )
+                }
+                val cssWidth = metrics.optDouble("w", 0.0)
+                val cssHeight = metrics.optDouble("h", 0.0)
+                val dpr = metrics.optDouble("dpr", 1.0)
+                val scale = metrics.optDouble("scale", 1.0)
+                val rects = metrics.optJSONArray("rects")
+                var masked = 0
+                if (rects != null && rects.length() > 0) {
+                    val canvas = Canvas(bitmap)
+                    val paint = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
+                    for (i in 0 until rects.length()) {
+                        val r = rects.optJSONObject(i) ?: continue
+                        val left = cssToViewPx(r.optDouble("x", 0.0), dpr, scale).toFloat()
+                        val top = cssToViewPx(r.optDouble("y", 0.0), dpr, scale).toFloat()
+                        val right = left + cssToViewPx(r.optDouble("w", 0.0), dpr, scale).toFloat()
+                        val bottom = top + cssToViewPx(r.optDouble("h", 0.0), dpr, scale).toFloat()
+                        canvas.drawRect(RectF(left, top, right, bottom), paint)
+                        masked++
+                    }
+                }
+                val out = ByteArrayOutputStream()
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    throw IllegalStateException("The screenshot image could not be encoded.")
+                }
+                return DriverScreenshot(
+                    bytes = out.toByteArray(),
+                    viewportCssWidth = cssWidth.toInt(),
+                    viewportCssHeight = cssHeight.toInt(),
+                    maskedFieldCount = masked,
+                    presentation = presentation,
+                    attempts = attempt,
+                    waitedMs = System.currentTimeMillis() - started,
+                )
+            } finally {
+                bitmap.recycle()
             }
-            return DriverScreenshot(
-                bytes = out.toByteArray(),
-                viewportCssWidth = cssWidth.toInt(),
-                viewportCssHeight = cssHeight.toInt(),
-                maskedFieldCount = masked,
-            )
-        } finally {
-            bitmap.recycle()
+        }
+        throw IllegalStateException("No trustworthy screenshot: $lastCause.")
+    }
+
+    /**
+     * Waits for the next visual frame when the view is attached, and
+     * asks the page for two animation frames when it is not. Bounded:
+     * a page that never paints must not hang the tool.
+     */
+    private suspend fun awaitVisualFrame() {
+        withContext(Dispatchers.Main) {
+            val wv = getOrCreate()
+            wv.invalidate()
+            if (wv.isAttachedToWindow) {
+                withTimeoutOrNull(1_500) {
+                    suspendCancellableCoroutine<Unit> { cont ->
+                        wv.postVisualStateCallback(
+                            System.nanoTime(),
+                            object : WebView.VisualStateCallback() {
+                                override fun onComplete(requestId: Long) {
+                                    if (cont.isActive) cont.resume(Unit)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        runCatching {
+            withTimeoutOrNull(1_500) {
+                evaluateJs(
+                    "requestAnimationFrame(function(){requestAnimationFrame(function(){})}); 'scheduled'",
+                    1_500,
+                )
+                delay(150)
+            }
         }
     }
 
-    /** True when >=99.5% of sampled pixels are pure white (blank capture). */
-    private fun isBlankWhite(bitmap: Bitmap): Boolean {
-        val stepX = (bitmap.width / 40).coerceAtLeast(1)
-        val stepY = (bitmap.height / 40).coerceAtLeast(1)
+    private fun frameStats(bitmap: Bitmap): ScreenshotFrameStats {
+        val stepX = (bitmap.width / 48).coerceAtLeast(1)
+        val stepY = (bitmap.height / 64).coerceAtLeast(1)
         var total = 0
         var white = 0
+        var black = 0
+        var transparent = 0
+        val colors = HashSet<Int>()
+        var blankRows = 0
+        var rows = 0
         var y = 0
         while (y < bitmap.height) {
+            var rowTotal = 0
+            var rowBlank = 0
             var x = 0
             while (x < bitmap.width) {
+                val pixel = bitmap.getPixel(x, y)
                 total++
-                if (bitmap.getPixel(x, y) == Color.WHITE) white++
+                rowTotal++
+                if (colors.size < 512) colors += pixel
+                when {
+                    Color.alpha(pixel) < 16 -> { transparent++; rowBlank++ }
+                    pixel == Color.WHITE -> { white++; rowBlank++ }
+                    pixel == Color.BLACK -> { black++; rowBlank++ }
+                }
                 x += stepX
             }
+            rows++
+            if (rowTotal > 0 && rowBlank.toDouble() / rowTotal >= 0.98) blankRows++
             y += stepY
         }
-        return total > 0 && white.toDouble() / total >= 0.995
+        if (total == 0) return ScreenshotFrameStats(1.0, 0.0, 0.0, 0, 1.0)
+        return ScreenshotFrameStats(
+            whiteRatio = white.toDouble() / total,
+            blackRatio = black.toDouble() / total,
+            transparentRatio = transparent.toDouble() / total,
+            distinctColors = colors.size,
+            blankBandRatio = if (rows == 0) 1.0 else blankRows.toDouble() / rows,
+        )
     }
 
     override fun popupWebView(): WebView? =

@@ -472,6 +472,8 @@ fun BrowserScreen(
     val tabs by session.tabs.collectAsState()
     val activeTabId by session.activeTabId.collectAsState()
     val taskBrief by session.taskBrief.collectAsState()
+    val taskActive by session.taskActive.collectAsState()
+    val takeoverActive by session.takeoverActiveFlow.collectAsState()
     val takeoverRemaining by session.takeoverSecondsRemaining.collectAsState()
     val takeoverExpired by session.takeoverExpired.collectAsState()
     val loginNeeded by session.loginNeeded.collectAsState()
@@ -1388,7 +1390,7 @@ fun BrowserScreen(
                                 ownership ==
                                     BrowserOwnership.CheckingChanges ->
                                     "Checking what changed…"
-                                userDriving ->
+                                userDriving && takeoverActive ->
                                     "You're driving · " +
                                         BrowserUiText.formatCountdown(
                                             takeoverRemaining,
@@ -1409,7 +1411,7 @@ fun BrowserScreen(
                                 .height(32.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (BrowserUiText.stripStopVisible(activeMode, ownership)) {
+                            if (BrowserUiText.stripStopVisible(activeMode, ownership, taskActive, activeTab?.isAgentActive == true)) {
                                 TextButton(
                                     onClick = { showStopConfirm = true },
                                     colors = ButtonDefaults.textButtonColors(
@@ -1432,6 +1434,8 @@ fun BrowserScreen(
                         ) {
                             when (BrowserUiText.stripDriveControl(
                                 activeMode, ownership, takeoverExpired,
+                                taskActive, takeoverActive,
+                                activeTab?.isAgentActive == true,
                             )) {
                                 BrowserUiText.StripDriveControl.TAKE_OVER -> {
                                     Button(

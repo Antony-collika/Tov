@@ -266,7 +266,7 @@ data class PageStateInfo(
     val viewportHeight: Int,
 ) {
     val loaded: Boolean get() = readyState == "complete"
-    val tabVisible: Boolean get() = viewportWidth > 0 && viewportHeight > 0
+    val hasViewport: Boolean get() = viewportWidth > 0 && viewportHeight > 0
 }
 
 /**
@@ -335,7 +335,7 @@ object StateLine {
     fun build(
         loaded: Boolean,
         stillLoadingWaitedSec: Int? = null,
-        tabVisible: Boolean?,
+        presentation: String?,
         inViewCount: Int,
         belowTotal: Int,
     ): String {
@@ -344,28 +344,25 @@ object StateLine {
             stillLoadingWaitedSec != null -> "still loading after waiting ${stillLoadingWaitedSec}s"
             else -> "still loading"
         }
-        val visiblePart = when (tabVisible) {
-            true -> "tab visible"
-            false -> "tab not on screen"
-            null -> "tab visibility unknown"
-        }
-        return "state: $loadPart · $visiblePart · $inViewCount elements in view · $belowTotal more below"
+        val presentationPart = presentation?.let { "presentation: $it" }
+            ?: "presentation: unknown"
+        return "state: $loadPart · $presentationPart · $inViewCount elements in view · $belowTotal more below"
     }
 
     /** Why the in-view snapshot is empty; null when it is not empty. */
     fun emptyReason(
         loaded: Boolean,
-        tabVisible: Boolean?,
+        presentation: String?,
         inViewCount: Int,
         belowTotal: Int,
     ): String? {
         if (inViewCount > 0) return null
         val belowNote = if (belowTotal > 0) " $belowTotal item(s) below the viewport are listed." else ""
         return when {
-            tabVisible == false ->
-                "snapshot empty: the tab is not on screen yet (the viewport has no size), " +
-                    "so no elements could be seen. Next step: read the page again once " +
-                    "the browser tab is shown, or navigate to the page.$belowNote"
+            presentation == "detached" || presentation == "offscreen layout" ->
+                "snapshot empty: the AI tab is $presentation, so no elements could be seen " +
+                    "in the viewport. Next step: navigate to the page or read it again after " +
+                    "the page has had time to render.$belowNote"
             !loaded ->
                 "snapshot empty: the page is still loading, so its elements are not ready yet. " +
                     "Next step: wait, then read the page again; do not report done from this.$belowNote"
@@ -904,6 +901,55 @@ object WebDomDistiller {
 
 /** Một phần tử đã có ref do app gán — ref là thứ duy nhất model được thấy. */
 data class RefEntry(val ref: Int, val element: DistilledElement)
+
+/**
+ * Find matching over everything the snapshot already knows — label,
+ * nearby context, href and ordinary field value — ranked so an exact
+ * visible label beats a contextual mention. This fixes find missing
+ * text that get_text/read_page had just shown.
+ */
+object FindMatcher {
+    fun matches(entries: List<RefEntry>, query: String): List<RefEntry> {
+        val q = normalize(query)
+        if (q.isBlank()) return emptyList()
+        return entries.mapNotNull { entry ->
+            val score = score(entry.element, q)
+            if (score <= 0) null else entry to score
+        }.sortedWith(
+            compareByDescending<Pair<RefEntry, Int>> { it.second }
+                .thenBy { it.first.element.compact }
+                .thenBy { it.first.ref },
+        ).map { it.first }
+    }
+
+    fun isActionable(element: DistilledElement): Boolean =
+        !element.disabled && element.role.lowercase() in setOf(
+            "link", "button", "textbox", "checkbox", "radio", "combobox", "option",
+        )
+
+    private fun score(element: DistilledElement, query: String): Int {
+        val label = normalize(element.label)
+        val context = normalize(element.context)
+        val href = normalize(element.href.orEmpty())
+        val value = normalize(element.value.orEmpty())
+        var score = when {
+            label == query -> 100
+            label.startsWith(query) -> 90
+            label.contains(query) -> 80
+            context == query -> 70
+            context.contains(query) -> 60
+            value.contains(query) -> 50
+            href.contains(query) -> 40
+            else -> 0
+        }
+        if (score > 0 && isActionable(element)) score += 5
+        if (score > 0 && !element.compact) score += 2
+        return score
+    }
+
+    private fun normalize(text: String): String =
+        text.lowercase().replace(Regex("\\s+"), " ").trim()
+}
 
 /**
  * Gán ref số nguyên ổn định cho mỗi snapshot (theo Anthropic Browser Use

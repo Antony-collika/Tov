@@ -15,6 +15,7 @@ import com.example.byokchat.data.normalizeBrowserHost
 import com.example.byokchat.tools.BelowFoldMerger
 import com.example.byokchat.tools.BrowserAuditLog
 import com.example.byokchat.tools.CheckpointResult
+import com.example.byokchat.tools.FindMatcher
 import com.example.byokchat.tools.MediaStatusLine
 import com.example.byokchat.tools.SnapshotReadiness
 import com.example.byokchat.tools.PageStateInfo
@@ -201,6 +202,8 @@ data class TabInfo(
     val canGoForward: Boolean = false,
     val error: String? = null,
     val desktopSite: Boolean = false,
+    /** True for the tab the AI is working in, independent of the viewed tab. */
+    val isAgentActive: Boolean = false,
     /** Friendly display name: title, else host, else "New tab". Never a machine id. */
     val name: String = title.ifBlank { AddressInput.hostOf(url).ifBlank { "New tab" } },
 )
@@ -249,6 +252,10 @@ data class BrowserSnapshot(
     val note: String? = null,
     /** Tab this snapshot was read from; the gateway refuses non-AI tabs. */
     val tabId: String? = null,
+    val effect: BrowserEffect = if (error == null) BrowserEffect.READ else BrowserEffect.REFUSED,
+    val presentation: BrowserPresentation = BrowserPresentation.DETACHED,
+    /** Only tab-listing/switching results carry the tab inventory to the model. */
+    val includeTabs: Boolean = false,
 ) {
     val ok: Boolean get() = error == null
 }
@@ -335,8 +342,11 @@ private class TabState(val id: String, var mode: TabMode = TabMode.USER) {
     val refMap = RefMap()
     var lastEntries: List<RefEntry> = emptyList()
     var lastSnapshotText: String? = null
+    var lastDeliveredSnapshotText: String? = null
     var lastActionKey: Pair<String, Int?>? = null
     var noChangeCount: Int = 0
+    var failureKey: String? = null
+    var failureCount: Int = 0
     /** When a popup opened this tab by itself; null for user/agent-opened tabs. */
     var popupOpenedAtMs: Long? = null
     /** Tab that opened this popup (window.opener); closing returns there. */
@@ -409,6 +419,15 @@ class BrowserSession(
 
     private val _activeTabId = MutableStateFlow<String?>(null)
     val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
+
+    /** Tab the user is looking at in Browser. Kept separate from the AI's tab. */
+    val viewedTabId: StateFlow<String?> = _activeTabId.asStateFlow()
+    private val _agentTabId = MutableStateFlow<String?>(null)
+    val agentTabId: StateFlow<String?> = _agentTabId.asStateFlow()
+    private val _taskActive = MutableStateFlow(false)
+    val taskActive: StateFlow<Boolean> = _taskActive.asStateFlow()
+    private val _takeoverActiveFlow = MutableStateFlow(false)
+    val takeoverActiveFlow: StateFlow<Boolean> = _takeoverActiveFlow.asStateFlow()
 
     private val _webViewGeneration = MutableStateFlow(0)
     /**
@@ -540,7 +559,8 @@ class BrowserSession(
     private val geolocationQueue = ArrayDeque<GeolocationAsk>()
     private val fileChooserQueue = ArrayDeque<FileChooserAsk>()
     private var dialogTimeoutJob: Job? = null
-    private var activeTabIdInternal: String? = null
+    private var viewedTabIdInternal: String? = null
+    private var agentTabIdInternal: String? = null
 
     private var stepCounter = 0
 
@@ -561,6 +581,10 @@ class BrowserSession(
     private var agentTabNotice: String? = null
     /** User took over and has not handed back: agent stays paused even across runs. */
     private var takeoverActive = false
+    /** A22: one browser task owner (conversation/run) + serialized operations. */
+    private var browserOwnerKey: String? = null
+    private var browserOwnerRunKey: String? = null
+    val operationMutex = Mutex()
     /** Bumped when a task starts/ends so queued approvals for a dead task never publish. */
     @Volatile private var taskGeneration = 0
     /** One approval dialog at a time; later requests queue with their own content. */
@@ -621,7 +645,7 @@ class BrowserSession(
         if (restored.isEmpty()) {
             val tab = TabState(newTabId())
             tabsMap[tab.id] = tab
-            activeTabIdInternal = tab.id
+            viewedTabIdInternal = tab.id
         } else {
             restored.sortedBy { it.order }.forEach { p ->
                 val tab = TabState(p.id, p.mode)
@@ -633,7 +657,10 @@ class BrowserSession(
                 tab.pendingRestoreUrl = p.url.takeIf { it.isNotBlank() && it != "about:blank" }
                 tabsMap[tab.id] = tab
             }
-            activeTabIdInternal = restored.firstOrNull { it.isActive }?.id ?: tabsMap.keys.first()
+            viewedTabIdInternal = restored.firstOrNull { it.isActive }?.id ?: tabsMap.keys.first()
+            agentTabIdInternal = tabsMap.values
+                .filter { it.mode == TabMode.AI_COLLAB }
+                .maxByOrNull { it.lastUsedAt }?.id
         }
         updateTabsFlow()
         // One waiting signal for chat + browser: login, approvals and
@@ -763,7 +790,7 @@ class BrowserSession(
                 PersistedTab(
                     id = tab.id, url = tab.url, title = tab.title, mode = tab.mode,
                     order = index, lastUsedAt = tab.lastUsedAt,
-                    desktopSite = tab.desktopSite, isActive = tab.id == activeTabIdInternal,
+                    desktopSite = tab.desktopSite, isActive = tab.id == viewedTabIdInternal,
                     ownerConversationId = tab.ownerConversationId,
                 )
             },
@@ -774,7 +801,7 @@ class BrowserSession(
 
     private fun newTabId(): String = UUID.randomUUID().toString().take(8)
 
-    private fun activeTab(): TabState? = activeTabIdInternal?.let { tabsMap[it] }
+    private fun viewedTab(): TabState? = viewedTabIdInternal?.let { tabsMap[it] }
 
     private fun driverFor(tab: TabState): BrowserDriver =
         drivers.getOrPut(tab.id) {
@@ -858,7 +885,7 @@ class BrowserSession(
         if (expected != null && expected != ask) return
         permissionQueue.remove(ask)
         publishDialogHeads()
-        val tab = activeTab()
+        val tab = viewedTab()
         if (remember && tab != null) {
             val host = AddressInput.hostOf(ask.origin)
             ask.resources.mapNotNull { resourceKind(it) }.forEach { kind ->
@@ -882,7 +909,7 @@ class BrowserSession(
         if (expected != null && expected != ask) return
         geolocationQueue.remove(ask)
         publishDialogHeads()
-        val tab = activeTab()
+        val tab = viewedTab()
         if (remember && tab != null) {
             store?.setSitePermission(
                 SitePermissionEntry(AddressInput.hostOf(ask.origin), SitePermissionKind.LOCATION, allowed, profileKey(tab)),
@@ -1071,7 +1098,7 @@ class BrowserSession(
                         // of him, like Chrome — never silently behind.
                         tabsMap[newTabId]?.let { newTab ->
                             newTab.popupOpenedAtMs = null
-                            activeTabIdInternal = newTab.id
+                            viewedTabIdInternal = newTab.id
                             newTab.lastUsedAt = System.currentTimeMillis()
                             _webViewGeneration.value++
                             scope.launch { activateTab(newTab, agentDriven = false) }
@@ -1091,7 +1118,7 @@ class BrowserSession(
                 scope.launch {
                     closeTabInternal(tabId, agentDriven = false)
                     val opener = openerId?.let { tabsMap[it] }
-                    if (opener != null && activeTabIdInternal != opener.id) {
+                    if (opener != null && viewedTabIdInternal != opener.id) {
                         activateTab(opener, agentDriven = false)
                     }
                     _webViewGeneration.value++
@@ -1461,15 +1488,25 @@ class BrowserSession(
     }
 
     private fun TabState.toInfo(): TabInfo = TabInfo(
-        id = id, url = url, title = title, isActive = id == activeTabIdInternal,
+        id = id, url = url, title = title, isActive = id == viewedTabIdInternal,
         mode = mode, loading = loading, progress = progress,
         canGoBack = canGoBack, canGoForward = canGoForward, error = error,
         desktopSite = desktopSite,
+        isAgentActive = id == agentTabIdInternal,
     )
 
     private fun updateTabsFlow() {
         _tabs.value = tabsMap.values.map { it.toInfo() }
-        _activeTabId.value = activeTabIdInternal
+        _activeTabId.value = viewedTabIdInternal
+        _agentTabId.value = agentTabIdInternal
+        _taskActive.value = _taskBrief.value != null
+        _takeoverActiveFlow.value = takeoverActive
+    }
+
+    private fun setAgentTab(tab: TabState?) {
+        agentTabIdInternal = tab?.takeIf { isAgentVisible(it) }?.id
+        tab?.lastUsedAt = System.currentTimeMillis()
+        updateTabsFlow()
     }
 
     /**
@@ -1487,13 +1524,15 @@ class BrowserSession(
 
     /** The AI tab the agent operates on, or null. Never a user/incognito tab. */
     private fun agentTab(): TabState? =
-        activeTab()?.takeIf { isAgentVisible(it) }
-            ?: tabsMap.values.filter { isAgentVisible(it) }.maxByOrNull { it.lastUsedAt }
+        agentTabIdInternal?.let { tabsMap[it] }?.takeIf { isAgentVisible(it) }
+            ?: tabsMap.values.filter { isAgentVisible(it) }
+                .maxByOrNull { it.lastUsedAt }
+                ?.also { agentTabIdInternal = it.id }
 
     /** Compact glance of the AI tabs (title/domain only, no content). */
     fun browserGlance(): String = com.example.byokchat.tools.BrowserGlance.render(
         agentTabs().map { Triple(it.id, it.url, it.title) },
-        activeTabIdInternal,
+        agentTab()?.id,
     )
 
     private fun appendNotice(text: String) {
@@ -1508,7 +1547,7 @@ class BrowserSession(
      * and no blank AI tab was silently created instead.
      */
     private fun noAiTabSnapshot(): BrowserSnapshot {
-        val active = activeTab()
+        val active = viewedTab()
         val error = when {
             active != null && active.mode == TabMode.INCOGNITO ->
                 "No AI tab is open, and the tab on screen is incognito, so it was not read. " +
@@ -1524,14 +1563,14 @@ class BrowserSession(
         return errorSnapshot(error)
     }
 
-    fun activeTabInfo(): TabInfo? = activeTab()?.toInfo()
+    fun activeTabInfo(): TabInfo? = viewedTab()?.toInfo()
 
     fun activeFavicon(): android.graphics.Bitmap? =
-        activeTab()?.let { (drivers[it.id] as? WebViewDriver)?.favicon }
+        viewedTab()?.let { (drivers[it.id] as? WebViewDriver)?.favicon }
 
     /** The active tab's WebView for the UI wave to show with AndroidView, or null before first use / with a non-WebView driver (tests). */
     suspend fun activeWebView(): WebView? {
-        val tab = activeTab() ?: return null
+        val tab = viewedTab() ?: return null
         val driver = driverFor(tab)
         val wv = if (driver is WebViewDriver) driver.ensureCreated() else null
         val pending = tab.pendingRestoreUrl
@@ -1550,7 +1589,7 @@ class BrowserSession(
      * Returns "null" when there is no tab or the run fails.
      */
     suspend fun evaluateForUi(js: String): String {
-        val tab = activeTab() ?: return "null"
+        val tab = viewedTab() ?: return "null"
         return runCatching { unquoteJsResult(driverFor(tab).evaluateJs(js)) }.getOrDefault("null")
     }
 
@@ -1569,13 +1608,13 @@ class BrowserSession(
         // tab to describe the agent's situation. When no AI tab is
         // active the state line says so, instead of reporting the
         // user tab as "loaded" next to an empty AI tab list.
-        val tab = activeTab()?.takeIf { it.mode == TabMode.AI_COLLAB }
+        val tab = agentTab()
         val stateLine = if (tab != null) {
             StateLine.build(
                 loaded = !tab.loading,
-                tabVisible = null,
-                inViewCount = tab.lastEntries.count { it.element.inView },
-                belowTotal = tab.lastEntries.count { it.element.compact },
+                presentation = null,
+                inViewCount = 0,
+                belowTotal = 0,
             ) + if (_ownership.value == BrowserOwnership.Stopped || stopGuardActive()) {
                 " \u00b7 browsing task stopped"
             } else {
@@ -1585,8 +1624,8 @@ class BrowserSession(
             val aiTabs = tabsMap.values.count { it.mode == TabMode.AI_COLLAB }
             buildString {
                 append(
-                    if (aiTabs == 0) "state: no AI tab open"
-                    else "state: no AI tab is active ($aiTabs AI tab(s) open)",
+                    if (aiTabs == 0) "state: no AI tab open · presentation: not shared"
+                    else "state: AI tab not selected ($aiTabs AI tab(s) open) · presentation: not shared",
                 )
                 when {
                     _ownership.value == BrowserOwnership.Stopped || stopGuardActive() ->
@@ -1600,6 +1639,9 @@ class BrowserSession(
         return BrowserSnapshot(
             tab?.url ?: "", tab?.title ?: "", "", changed, error, tabs.value,
             stateLine = stateLine, note = consumeNotice(), tabId = tab?.id,
+            effect = BrowserEffect.REFUSED,
+            presentation = if (tab == null) BrowserPresentation.NOT_SHARED
+            else BrowserPresentation.DETACHED,
         )
     }
 
@@ -1635,6 +1677,7 @@ class BrowserSession(
         val overlayCoverage: Double = 0.0,
         val overlayVideo: Boolean = false,
         val mediaLine: String? = null,
+        val presentation: BrowserPresentation = BrowserPresentation.OFFSCREEN_LAYOUT,
     ) {
         val allEntries: List<RefEntry> get() = entries + belowEntries
     }
@@ -1647,6 +1690,7 @@ class BrowserSession(
         /** Loaded but the DOM never went quiet (ads/timers): accepted
          *  after the accept window, and the state line says so. */
         val stillUpdating: Boolean = false,
+        val reason: String = if (settled) "settled" else "still loading",
     )
 
     /**
@@ -1659,11 +1703,13 @@ class BrowserSession(
         // Hard privacy guard (A13): the agent scan only ever reads an
         // AI-collab tab of this chat. If the active tab is the user's
         // own, there is nothing to scan — never fall through to it.
-        val tab = activeTab()?.takeIf { isAgentVisible(it) } ?: return null
+        val tab = agentTab() ?: return null
         val driver = driverFor(tab)
         // Agent tab driven from chat has no window: give it a real
         // viewport before scanning, or the scan sees nothing.
         runCatching { driver.ensureViewport() }
+        val presentation = runCatching { driver.presentation() }
+            .getOrDefault(BrowserPresentation.DETACHED)
         val page = try {
             withTimeoutOrNull(SCAN_TIMEOUT_MS) { driver.scanPage() }
                 ?: throw BrowserActionError(
@@ -1703,6 +1749,7 @@ class BrowserSession(
             overlayCoverage = page.overlayCoverage,
             overlayVideo = page.overlayVideo,
             mediaLine = MediaStatusLine.line(page),
+            presentation = presentation,
         )
     }
 
@@ -1735,6 +1782,13 @@ class BrowserSession(
      * still-loading and the caller returns the result with that
      * state — never an acknowledgement then silence.
      */
+    private fun settleReason(state: PageStateInfo?): String = when {
+        state == null -> "page state could not be read"
+        !state.loaded -> "still loading (readyState=${state.readyState})"
+        !state.hasViewport -> "loaded but viewport has no size"
+        else -> "loaded but DOM did not go quiet"
+    }
+
     private suspend fun awaitSettled(
         tab: TabState,
         deadlineMs: Long? = null,
@@ -1748,7 +1802,7 @@ class BrowserSession(
             val now = System.currentTimeMillis()
             val remaining = deadline - now
             if (remaining <= 0) {
-                return SettleOutcome(false, now - start, lastState)
+                return SettleOutcome(false, now - start, lastState, reason = settleReason(lastState))
             }
             val state = probePageState(
                 tab,
@@ -1759,7 +1813,7 @@ class BrowserSession(
             if (state == null) {
                 val since = unknownSince ?: after.also { unknownSince = it }
                 if (after - since >= settleUnknownMs || after >= deadline) {
-                    return SettleOutcome(false, waited, lastState)
+                    return SettleOutcome(false, waited, lastState, reason = "page state could not be read")
                 }
                 delay(minOf(settlePollMs, (deadline - after).coerceAtLeast(1)))
                 continue
@@ -1772,17 +1826,17 @@ class BrowserSession(
                     state.viewportWidth, state.viewportHeight,
                 )
             ) {
-                return SettleOutcome(true, waited, state)
+                return SettleOutcome(true, waited, state, reason = "loaded and DOM quiet")
             }
             if (quietSinceAction && SnapshotReadiness.loadedAcceptable(
                     state.loaded, waited, settleLoadedAcceptMs,
                     state.viewportWidth, state.viewportHeight,
                 )
             ) {
-                return SettleOutcome(true, waited, state, stillUpdating = true)
+                return SettleOutcome(true, waited, state, stillUpdating = true, reason = "loaded but DOM still updating")
             }
             if (after >= deadline) {
-                return SettleOutcome(false, waited, state)
+                return SettleOutcome(false, waited, state, reason = settleReason(state))
             }
             delay(minOf(settlePollMs, (deadline - after).coerceAtLeast(1)))
         }
@@ -1810,7 +1864,7 @@ class BrowserSession(
                 withTimeoutOrNull(settleTimeoutMs) { driverFor(tab).loadUrl(pending) }
             }.getOrNull()
             if (loaded == null) {
-                val outcome = SettleOutcome(false, settleTimeoutMs, probePageState(tab))
+                val outcome = SettleOutcome(false, settleTimeoutMs, probePageState(tab), reason = "restored page did not finish loading")
                 handleUnsettled(tab, outcome)
                 return outcome
             }
@@ -1837,59 +1891,93 @@ class BrowserSession(
         actionKey: Pair<String, Int?>?,
         settle: SettleOutcome? = null,
         note: String? = null,
+        forceFull: Boolean = false,
+        effectHint: BrowserEffect? = null,
     ): BrowserSnapshot {
+        val tabBefore = agentTab() ?: return noAiTabSnapshot()
+        val previousUrl = tabBefore.url
+        val previousDelivered = tabBefore.lastDeliveredSnapshotText
         val scanned = try {
             scanEntries()
         } catch (e: BrowserActionError) {
             return errorSnapshot(e.message ?: "Could not read the page.")
         } ?: return noAiTabSnapshot()
-        val tab = activeTab()?.takeIf { isAgentVisible(it) }
-            ?: return noAiTabSnapshot()
-        val effectiveNote = listOfNotNull(consumeNotice(), note).joinToString("\n")
-            .ifBlank { null }
-        val text = SnapshotBuilder.build(
+        val tab = agentTab() ?: return noAiTabSnapshot()
+        val fullText = SnapshotBuilder.build(
             scanned.url, scanned.title, scanned.entries,
             belowEntries = scanned.belowEntries, belowTotal = scanned.belowTotal,
         )
-        val changed = computeChanged(tab, actionKey, text)
+        val delivery = SnapshotDelta.deliver(previousDelivered, fullText, forceFull)
+        val changed = delivery.changed
+        computeChanged(tab, actionKey, fullText)
+        tab.lastDeliveredSnapshotText = fullText
         val pageState = scanned.pageState ?: settle?.pageState
-        // A04: settled must never manufacture "loaded" — only the
-        // page's own readyState (freshest first) says that.
         val loaded = pageState?.loaded ?: !tab.loading
-        val tabVisible = pageState?.tabVisible
+        val presentation = scanned.presentation
+        val effect = effectHint ?: when {
+            actionKey == null -> BrowserEffect.READ
+            scanned.url.isNotBlank() && previousUrl.isNotBlank() && scanned.url != previousUrl ->
+                BrowserEffect.NAVIGATED
+            changed -> BrowserEffect.PAGE_CHANGED
+            actionKey.first in setOf("fill", "select", "key") -> BrowserEffect.UNVERIFIED
+            actionKey.first in setOf("click", "click_point", "scroll") -> BrowserEffect.NO_EFFECT
+            else -> BrowserEffect.READ
+        }
+        val effectiveNote = listOfNotNull(
+            consumeNotice(),
+            note,
+            when (effect) {
+                BrowserEffect.NO_EFFECT ->
+                    "effect: no observable page change. Do not repeat this action unchanged; " +
+                        "choose a different element/action or report the blocker."
+                BrowserEffect.UNVERIFIED ->
+                    "effect: dispatched, but no page change verified it. Check the resulting " +
+                        "field/page state before repeating it."
+                BrowserEffect.PAGE_CHANGED -> "effect: page changed."
+                BrowserEffect.NAVIGATED -> "effect: navigated."
+                else -> null
+            },
+        ).joinToString("\n").ifBlank { null }
         if (pageState != null && SnapshotReadiness.notReady(
                 pageState.viewportWidth, pageState.viewportHeight, scanned.entries.size,
             )
         ) {
-            // Loaded but sizeless: not an empty page, not ok.
             return BrowserSnapshot(
-                scanned.url, scanned.title, text, changed,
+                scanned.url, scanned.title, delivery.text, changed,
                 SnapshotReadiness.NOT_READY_ERROR, tabs.value,
                 stateLine = buildString {
                     append(
-                        "state: not ready · tab not on screen (viewport has no size) · " +
-                            "0 elements in view · ${scanned.belowTotal} more below",
+                        "state: not ready · presentation: ${presentation.label} " +
+                            "(viewport has no size) · 0 elements in view · " +
+                            "${scanned.belowTotal} more below",
                     )
                     scanned.mediaLine?.let { append("\n").append(it) }
                     popupEvents.drainLines().forEach { append("\n").append(it) }
                 },
                 note = effectiveNote, tabId = tab.id,
+                effect = BrowserEffect.REFUSED, presentation = presentation,
             )
         }
         val stateLine = buildString {
             append(
                 StateLine.build(
                     loaded = loaded,
-                    stillLoadingWaitedSec = if (!loaded && settle != null && !settle.settled) {
+                    stillLoadingWaitedSec = if (settle != null && !settle.settled) {
                         (settle.waitedMs / 1000).toInt().coerceAtLeast(1)
                     } else null,
-                    tabVisible = tabVisible,
+                    presentation = presentation.label,
                     inViewCount = scanned.entries.size,
                     belowTotal = scanned.belowTotal,
                 ),
             )
-            if (settle?.stillUpdating == true) {
-                append("\npage still updating (loaded, but content keeps changing)")
+            if (settle != null) {
+                append(" · readiness: ${settle.reason}")
+                if (!settle.settled) {
+                    append("; snapshot may be incomplete, do not treat it as final")
+                }
+            }
+            if (presentation == BrowserPresentation.OFFSCREEN_LAYOUT) {
+                append("\npoint tap unavailable while the AI tab is offscreen; click by ref instead")
             }
             if (scanned.url.isBlank() || scanned.url == "about:blank") {
                 append(
@@ -1898,7 +1986,7 @@ class BrowserSession(
                 )
             }
             scanned.mediaLine?.let { append("\n").append(it) }
-            StateLine.emptyReason(loaded, tabVisible, scanned.entries.size, scanned.belowTotal)
+            StateLine.emptyReason(loaded, presentation.label, scanned.entries.size, scanned.belowTotal)
                 ?.let { append("\n").append(it) }
             OverlayDetector.line(scanned.overlayCoverage, scanned.overlayVideo)
                 ?.let { append("\n").append(it) }
@@ -1906,8 +1994,6 @@ class BrowserSession(
                 append("\n").append(it)
                 tab.pendingRedirectLine = null
             }
-            // Popups since the last result, reported once, right
-            // after the state line and before the elements.
             popupEvents.drainLines().forEach { append("\n").append(it) }
             synchronized(downloadLines) {
                 while (downloadLines.isNotEmpty()) {
@@ -1916,8 +2002,9 @@ class BrowserSession(
             }
         }
         val snap = BrowserSnapshot(
-            scanned.url, scanned.title, text, changed, null, tabs.value,
+            scanned.url, scanned.title, delivery.text, changed, null, tabs.value,
             stateLine = stateLine, note = effectiveNote, tabId = tab.id,
+            effect = effect, presentation = presentation,
         )
         _currentSnapshot.value = snap
         updateTabsFlow()
@@ -1925,29 +2012,32 @@ class BrowserSession(
         return snap
     }
 
-    /**
-     * Same (action, ref) + identical snapshot text → `changed = false`
-     * and the no-change counter grows (brief §6). Any other action, or
-     * any text change, resets the counter.
-     */
     private fun computeChanged(tab: TabState, actionKey: Pair<String, Int?>?, text: String): Boolean {
         val sameText = tab.lastSnapshotText == text
-        val changed = if (actionKey != null) {
-            if (tab.lastActionKey == actionKey && sameText) {
-                tab.noChangeCount++
-                _noChangeRepeatCount.value = tab.noChangeCount
-                false
-            } else {
-                tab.noChangeCount = 0
-                _noChangeRepeatCount.value = 0
-                !sameText
-            }
+        if (actionKey != null && tab.lastActionKey == actionKey && sameText) {
+            tab.noChangeCount++
+            _noChangeRepeatCount.value = tab.noChangeCount
         } else {
-            !sameText
+            tab.noChangeCount = 0
+            _noChangeRepeatCount.value = 0
         }
         tab.lastActionKey = actionKey ?: tab.lastActionKey
         tab.lastSnapshotText = text
-        return changed
+        return !sameText
+    }
+
+    private fun recordFailure(tab: TabState, key: String) {
+        if (tab.failureKey == key) tab.failureCount++ else {
+            tab.failureKey = key
+            tab.failureCount = 1
+        }
+    }
+
+    private fun clearFailure(tab: TabState, key: String) {
+        if (tab.failureKey == key) {
+            tab.failureKey = null
+            tab.failureCount = 0
+        }
     }
 
     // ---------- Login detection + gate ----------
@@ -2010,7 +2100,7 @@ class BrowserSession(
      * not as expected (caller falls back to asking the user).
      */
     private suspend fun fillLoginHarness(login: BrowserLogin, entries: List<RefEntry>): Boolean {
-        val tab = activeTab() ?: return false
+        val tab = agentTab() ?: return false
         val driver = driverFor(tab)
         val passwordEl = entries.firstOrNull {
             it.element.isPassword || (it.element.isLocked && it.element.sensitiveKind == "password")
@@ -2057,7 +2147,7 @@ class BrowserSession(
         loginGate = null
         _loginManualTyping.value = false
         if (url != null) {
-            val kind = activeTab()?.lastEntries
+            val kind = agentTab()?.lastEntries
                 ?.firstOrNull { it.element.isLocked || it.element.isPassword }
                 ?.element?.sensitiveKind ?: "password"
             // Session-only memory (A06): the same form does not
@@ -2096,7 +2186,7 @@ class BrowserSession(
         val event = _loginNeeded.value ?: return _currentSnapshot.value ?: blankSnapshot()
         val login = vault.getLogin(event.host)
             ?: return errorSnapshot("No saved login for ${event.host}.")
-        val tab = activeTab() ?: return errorSnapshot("No tab is open.")
+        val tab = agentTab() ?: return errorSnapshot("No AI tab is open.")
         if (!fillLoginHarness(login, tab.lastEntries)) {
             return errorSnapshot("Could not fill the sign-in form on this page.")
         }
@@ -2111,7 +2201,7 @@ class BrowserSession(
 
     /** Resolves the login pause: Filled (user filled it another way), Manual (user typed it in the page), or Skipped (continue without signing in). */
     suspend fun resolveLogin(resolution: LoginResolution): BrowserSnapshot {
-        val url = agentTab()?.url ?: activeTab()?.takeIf { isAgentVisible(it) }?.url
+        val url = agentTab()?.url
         completeLoginGate(resolution, url)
         auditLog.log(sessionId, "login_resolved", mapOf("resolution" to resolution.name))
         if (_ownership.value == BrowserOwnership.UserDriving && _taskBrief.value != null) {
@@ -2238,7 +2328,7 @@ class BrowserSession(
 
     /** Ad/tracker requests blocked on the active tab's current page. */
     fun blockedCountOnActivePage(): Int {
-        val tab = activeTab() ?: return 0
+        val tab = viewedTab() ?: return 0
         return (drivers[tab.id] as? WebViewDriver)?.blockedCountOnPage() ?: 0
     }
 
@@ -2348,15 +2438,39 @@ class BrowserSession(
      * it must not lock every later task. The same run retrying after
      * Stop stays blocked (see [STOPPED_MESSAGE]).
      */
-    suspend fun beginAgentRun(runKey: String?, conversationId: String? = null) {
+    suspend fun beginAgentRun(runKey: String?, conversationId: String? = null): String? {
+        val ownerKey = conversationId?.let { "conversation:$it" } ?: runKey
+        if (browserOwnerKey != null && ownerKey != null &&
+            browserOwnerKey != ownerKey && _taskBrief.value != null
+        ) {
+            return "Another agent task is already driving this browser session, so this " +
+                "web action was not run. Do not retry in a loop; wait for that task to finish, " +
+                "or report that the browser is busy."
+        }
+        val previousRunKey = lastAgentRunKey
         if (runKey != null) lastAgentRunKey = runKey
         if (conversationId != null) currentConversationId = conversationId
-        if (runKey != null && runKey != stoppedForRunKey) {
-            // A new run is never locked by an earlier run's Stop.
+        if (ownerKey != null) {
+            browserOwnerKey = ownerKey
+            browserOwnerRunKey = runKey
+        }
+        val isNewRun = runKey != null && runKey != previousRunKey
+        if (isNewRun && runKey != stoppedForRunKey) {
             val wasStopped = _ownership.value == BrowserOwnership.Stopped
             stoppedForRunKey = null
+            // A new Main turn is the user's explicit command: it takes
+            // driving rights back even after a takeover. A delegated
+            // sub-agent run is not a user command and stays paused.
+            if (runKey.startsWith("main:") && takeoverActive) {
+                takeoverActive = false
+                timerJob?.cancel()
+                _takeoverExpired.value = false
+                _ownership.value = BrowserOwnership.AgentDriving
+                updateTabsFlow()
+            }
             if (wasStopped) startTask("Browsing task")
         }
+        return null
     }
 
     /** UI "Reopen session" after Stop: back to idle, user driving. */
@@ -2374,51 +2488,40 @@ class BrowserSession(
      * works in an AI-collab tab — never hijacking a user/incognito tab.
      */
     private fun ensureAgentTask(createTabIfMissing: Boolean = true) {
-        // Only Take over / Hand back switch driving (Duy,
-        // 14/12/2026): while the user holds the wheel after a
-        // takeover, a new run must not flip ownership back to the
-        // agent. Acting tools refuse earlier via agentBlockedReason;
-        // this guard keeps every other path honest too.
-        if (_ownership.value == BrowserOwnership.UserDriving && takeoverActive) return
-        if (_taskBrief.value == null) {
+        if (_ownership.value == BrowserOwnership.UserDriving && takeoverActive &&
+            _taskBrief.value != null
+        ) return
+        val startingTask = _taskBrief.value == null
+        if (startingTask) {
             _taskBrief.value = "Browsing task"
             sessionId = auditLog.startSession()
             auditLog.log(sessionId, "task_start", mapOf("implicit" to "true"))
-            // Run-start glance: titles/domains of the AI tabs only,
-            // like a person opening the browser app (batch 3).
             appendNotice(browserGlance())
+            // A brief sent from an AI tab targets that viewed AI tab.
+            viewedTab()?.takeIf { isAgentVisible(it) }?.let { setAgentTab(it) }
         }
         if (_ownership.value != BrowserOwnership.AgentDriving) {
             _ownership.value = BrowserOwnership.AgentDriving
         }
-        val active = activeTab()
-        if (active != null && isAgentVisible(active)) return
-        // Origin rule: continue on an existing AI tab (whoever opened
-        // it, whichever chat) instead of creating a blank one, and
-        // say so — the switch away from the user's private tab is
-        // never silent.
         val existing = agentTab()
         if (existing != null) {
-            activeTabIdInternal = existing.id
-            existing.lastUsedAt = System.currentTimeMillis()
-            if (active != null) {
+            setAgentTab(existing)
+            if (viewedTab()?.mode != TabMode.AI_COLLAB) {
                 appendNotice(
-                    "The tab on screen is the user's own private tab and was not read; " +
-                        "continuing on the AI tab instead.",
+                    "Continuing on the AI tab in the background; the tab on screen " +
+                        "was not read or switched.",
                 )
             }
             updateTabsFlow()
-            persistSession()
             return
         }
         if (createTabIfMissing) {
             val tab = TabState(newTabId(), TabMode.AI_COLLAB)
             tab.ownerConversationId = currentConversationId
             tabsMap[tab.id] = tab
-            activeTabIdInternal = tab.id
+            setAgentTab(tab)
             appendNotice(
-                "A new AI tab was created for this task" +
-                    if (active != null) "; the user's own tab was left untouched." else ".",
+                "A new AI tab was created for this task; the tab on screen was left untouched.",
             )
             updateTabsFlow()
             persistSession()
@@ -2445,8 +2548,19 @@ class BrowserSession(
         // Stop / takeover during the login wait must not unlock the
         // action (A14): re-check who drives before touching the page.
         agentBlockedReason()?.let { return errorSnapshot(it) }
-        val tab = activeTab()?.takeIf { isAgentVisible(it) }
+        val tab = agentTab()
             ?: return noAiTabSnapshot()
+        val failureKey = "$action:${ref ?: ""}:${tab.url}"
+        if (tab.failureKey == failureKey &&
+            BrowserCircuitBreaker.shouldRefuse(tab.failureCount)
+        ) {
+            return errorSnapshot(
+                BrowserCircuitBreaker.refusal(
+                    if (ref != null) "$action ref=$ref" else action,
+                    "the page state did not change",
+                ),
+            )
+        }
         tab.redirects.reset()
         tab.redirects.record(tab.url)
         val hostBefore = hostOf(tab.url)
@@ -2455,10 +2569,12 @@ class BrowserSession(
         try {
             withTimeout(ACTION_TIMEOUT_MS) { block(tab) }
         } catch (e: TimeoutCancellationException) {
+            recordFailure(tab, failureKey)
             return errorSnapshot("Timed out after 30 seconds while trying to $action.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            recordFailure(tab, failureKey)
             return errorSnapshot(e.message ?: "Could not $action.")
         }
         stepCounter++
@@ -2483,14 +2599,20 @@ class BrowserSession(
                 else -> Unit
             }
         }
-        val note = if (reportNavigation) {
-            if (urlAfterAction.isNotBlank() && urlAfterAction != urlBefore) {
-                "navigated: $urlBefore -> $urlAfterAction"
-            } else {
-                "no navigation, page unchanged"
-            }
+        val note = if (reportNavigation &&
+            urlAfterAction.isNotBlank() && urlAfterAction != urlBefore
+        ) {
+            "navigated: $urlBefore -> $urlAfterAction"
         } else null
-        return scanCurrentTab(action to ref, settle = settleOutcome, note = note)
+        val snapshot = scanCurrentTab(action to ref, settle = settleOutcome, note = note)
+        if (snapshot.effect == BrowserEffect.NO_EFFECT ||
+            snapshot.effect == BrowserEffect.UNVERIFIED
+        ) {
+            recordFailure(tab, failureKey)
+        } else if (snapshot.ok) {
+            clearFailure(tab, failureKey)
+        }
+        return snapshot
     }
 
     private fun resolveRef(tab: TabState, ref: Int): RefEntry =
@@ -2518,10 +2640,10 @@ class BrowserSession(
             agentBlockedReason()?.let { return errorSnapshot(it) }
         }
         val tab = if (agentDriven) {
-            activeTab()?.takeIf { isAgentVisible(it) }
+            agentTab()
                 ?: return noAiTabSnapshot()
         } else {
-            activeTab() ?: return errorSnapshot("No tab is open.")
+            viewedTab() ?: return errorSnapshot("No tab is open.")
         }
         val driver = driverFor(tab)
         if (raw.equals("back", ignoreCase = true)) return back(agentDriven)
@@ -2556,6 +2678,7 @@ class BrowserSession(
         tab.redirects.record(previousUrl)
         tab.refMap.reset()
         tab.lastSnapshotText = null
+        tab.lastDeliveredSnapshotText = null
         tab.lastActionKey = null
         tab.noChangeCount = 0
         _noChangeRepeatCount.value = 0
@@ -2623,14 +2746,14 @@ class BrowserSession(
             return BrowserSnapshot(tab.url, tab.title, "", false, null, tabs.value)
         }
         val settle = if (stillLoading) {
-            SettleOutcome(false, settleTimeoutMs, probePageState(tab))
+            SettleOutcome(false, settleTimeoutMs, probePageState(tab), reason = "navigation still loading")
         } else {
             awaitSettled(tab, deadlineMs = settleDeadline, actionStartMs = settleDeadline - settleTimeoutMs)
         }
         handleUnsettled(tab, settle)
         tab.loading = !settle.settled && settle.pageState?.loaded != true
         updateTabsFlow()
-        return scanCurrentTab("navigate" to null, settle = settle)
+        return scanCurrentTab("navigate" to null, settle = settle, forceFull = true, effectHint = BrowserEffect.NAVIGATED)
     }
 
     suspend fun back(agentDriven: Boolean = true): BrowserSnapshot {
@@ -2638,7 +2761,7 @@ class BrowserSession(
             agentBlockedReason()?.let { return errorSnapshot(it) }
             ensureAgentTask(createTabIfMissing = false)
         }
-        val tab = (if (agentDriven) activeTab()?.takeIf { isAgentVisible(it) } else activeTab())
+        val tab = (if (agentDriven) agentTab() else viewedTab())
             ?: return if (agentDriven) noAiTabSnapshot() else errorSnapshot("No tab is open.")
         val driver = driverFor(tab)
         if (!driverCanGoBack(driver)) return errorSnapshot("Nothing to go back to.")
@@ -2650,7 +2773,7 @@ class BrowserSession(
             agentBlockedReason()?.let { return errorSnapshot(it) }
             ensureAgentTask(createTabIfMissing = false)
         }
-        val tab = (if (agentDriven) activeTab()?.takeIf { isAgentVisible(it) } else activeTab())
+        val tab = (if (agentDriven) agentTab() else viewedTab())
             ?: return if (agentDriven) noAiTabSnapshot() else errorSnapshot("No tab is open.")
         val driver = driverFor(tab)
         if (!driverCanGoForward(driver)) return errorSnapshot("Nothing to go forward to.")
@@ -2662,7 +2785,7 @@ class BrowserSession(
             agentBlockedReason()?.let { return errorSnapshot(it) }
             ensureAgentTask(createTabIfMissing = false)
         }
-        val tab = (if (agentDriven) activeTab()?.takeIf { isAgentVisible(it) } else activeTab())
+        val tab = (if (agentDriven) agentTab() else viewedTab())
             ?: return if (agentDriven) noAiTabSnapshot() else errorSnapshot("No tab is open.")
         val driver = driverFor(tab)
         val pending = tab.pendingRestoreUrl
@@ -2701,19 +2824,27 @@ class BrowserSession(
         tab.title = runCatching { driver.currentTitle() }.getOrDefault(tab.title)
         updateTabsFlow()
         persistSession()
-        if (!ok && tab.url.isBlank()) return errorSnapshot("Could not reload the page.")
+        if (!ok) return errorSnapshot(
+            "Could not reload the page: the reload did not complete. " +
+                "Next step: read the page to check its state, or navigate again.",
+        )
         if (!agentDriven) {
             return BrowserSnapshot(tab.url, tab.title, "", false, tab.error, tabs.value)
         }
         val settle = if (stillLoading) {
-            SettleOutcome(false, settleTimeoutMs, probePageState(tab))
+            SettleOutcome(false, settleTimeoutMs, probePageState(tab), reason = "navigation still loading")
         } else {
             awaitSettled(tab, deadlineMs = settleDeadline, actionStartMs = settleDeadline - settleTimeoutMs)
         }
         handleUnsettled(tab, settle)
         tab.loading = !settle.settled && settle.pageState?.loaded != true
         updateTabsFlow()
-        return scanCurrentTab("navigate" to null, settle = settle)
+        tab.lastDeliveredSnapshotText = null
+        return scanCurrentTab(
+            "navigate" to null, settle = settle, forceFull = true,
+            effectHint = BrowserEffect.PAGE_CHANGED,
+            note = if (stillLoading) "Reload is still loading; snapshot may be incomplete." else "Page reloaded.",
+        )
     }
 
     suspend fun stopLoading(agentDriven: Boolean = true): BrowserSnapshot {
@@ -2725,20 +2856,22 @@ class BrowserSession(
                     "No AI tab is open, so there is no agent page load to stop. " +
                         "The user's own tabs are never touched.",
                 )
-            if (activeTabIdInternal != tab.id) {
-                activeTabIdInternal = tab.id
-                updateTabsFlow()
-            }
+            val wasLoading = tab.loading
             runCatching { driverFor(tab).stopLoading() }
             tab.loading = false
             updateTabsFlow()
             return scanCurrentTab(
                 null,
-                note = "Loading was stopped; the page below may be incomplete. " +
-                    "Next step: web_reload to load it fully, or work with what is shown.",
+                note = if (wasLoading) {
+                    "Loading was stopped; the page may be incomplete. " +
+                        "Next step: web_reload to load it fully, or work with what is shown."
+                } else {
+                    "The AI tab was not loading, so stopping had no effect."
+                },
+                effectHint = if (wasLoading) BrowserEffect.PAGE_CHANGED else BrowserEffect.NO_EFFECT,
             )
         }
-        val tab = activeTab() ?: return errorSnapshot("No tab is open.")
+        val tab = viewedTab() ?: return errorSnapshot("No tab is open.")
         runCatching { driverFor(tab).stopLoading() }
         tab.loading = false
         updateTabsFlow()
@@ -2746,7 +2879,7 @@ class BrowserSession(
     }
 
     suspend fun findInPage(query: String) {
-        val tab = activeTab() ?: return
+        val tab = viewedTab() ?: return
         if (query.isBlank()) {
             _findResult.value = null
             runCatching { driverFor(tab).clearFind() }
@@ -2756,13 +2889,13 @@ class BrowserSession(
     }
 
     suspend fun findNext(forward: Boolean) {
-        val tab = activeTab() ?: return
+        val tab = viewedTab() ?: return
         runCatching { driverFor(tab).findNext(forward) }
     }
 
     suspend fun clearFind() {
         _findResult.value = null
-        val tab = activeTab() ?: return
+        val tab = viewedTab() ?: return
         runCatching { driverFor(tab).clearFind() }
     }
 
@@ -2777,18 +2910,20 @@ class BrowserSession(
         tab.redirects.record(tab.url)
         tab.refMap.reset()
         tab.lastSnapshotText = null
+        tab.lastDeliveredSnapshotText = null
         tab.lastActionKey = null
         tab.noChangeCount = 0
         _noChangeRepeatCount.value = 0
         val settleDeadline = System.currentTimeMillis() + settleTimeoutMs
         var stillLoading = false
+        var moved = true
         try {
             if (agentDriven) {
-                withTimeoutOrNull(settleTimeoutMs) {
+                moved = withTimeoutOrNull(settleTimeoutMs) {
                     if (action == "back") driver.goBack() else driver.goForward()
-                } ?: run { stillLoading = true }
+                } ?: run { stillLoading = true; true }
             } else {
-                withTimeout(ACTION_TIMEOUT_MS) {
+                moved = withTimeout(ACTION_TIMEOUT_MS) {
                     if (action == "back") driver.goBack() else driver.goForward()
                 }
             }
@@ -2802,6 +2937,10 @@ class BrowserSession(
         tab.url = runCatching { driver.currentUrl() }.getOrDefault(tab.url)
         tab.title = runCatching { driver.currentTitle() }.getOrDefault(tab.title)
         tab.loading = stillLoading
+        if (!moved) return errorSnapshot(
+            "Could not go $action: browser history did not move. " +
+                "Next step: read the page or navigate directly.",
+        )
         stepCounter++
         _stepIndex.value = stepCounter
         auditLog.log(sessionId, action, emptyMap())
@@ -2811,21 +2950,24 @@ class BrowserSession(
             return BrowserSnapshot(tab.url, tab.title, "", false, null, tabs.value)
         }
         val settle = if (stillLoading) {
-            SettleOutcome(false, settleTimeoutMs, probePageState(tab))
+            SettleOutcome(false, settleTimeoutMs, probePageState(tab), reason = "navigation still loading")
         } else {
             awaitSettled(tab, deadlineMs = settleDeadline, actionStartMs = settleDeadline - settleTimeoutMs)
         }
         handleUnsettled(tab, settle)
         tab.loading = !settle.settled && settle.pageState?.loaded != true
         updateTabsFlow()
-        return scanCurrentTab("navigate" to null, settle = settle)
+        return scanCurrentTab(
+            "navigate" to null, settle = settle, forceFull = true,
+            effectHint = BrowserEffect.NAVIGATED,
+        )
     }
 
-    /** Fresh full snapshot of the current page (read-only: never gated by the login pause). */
+    /** Fresh snapshot of the current page (read-only: never gated by the login pause). */
     suspend fun readPage(): BrowserSnapshot {
         agentBlockedReason()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
-        val tab = activeTab()?.takeIf { isAgentVisible(it) } ?: return noAiTabSnapshot()
+        val tab = agentTab() ?: return noAiTabSnapshot()
         val settle = settleForRead(tab)
         return scanCurrentTab(null, settle = settle)
     }
@@ -2834,18 +2976,21 @@ class BrowserSession(
     suspend fun find(query: String): BrowserSnapshot {
         agentBlockedReason()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
-        val tab = activeTab()?.takeIf { isAgentVisible(it) } ?: return noAiTabSnapshot()
+        val tab = agentTab() ?: return noAiTabSnapshot()
         val settle = settleForRead(tab)
         val scanned = try {
             scanEntries()
         } catch (e: BrowserActionError) {
             return errorSnapshot(e.message ?: "Could not read the page.")
         } ?: return noAiTabSnapshot()
-        val matches = scanned.allEntries.filter { it.element.label.contains(query, ignoreCase = true) }
+        val matches = FindMatcher.match(scanned.allEntries, query)
         val matchInView = matches.filter { !it.element.compact }
         val matchBelow = matches.filter { it.element.compact }
+        val failureKey = "find:${query.lowercase()}:${scanned.url}"
+        if (matches.isEmpty()) recordFailure(tab, failureKey) else clearFailure(tab, failureKey)
         val text = if (matches.isEmpty()) {
-            "No matches for \"$query\" on this page."
+            "No matches for \"$query\" in element labels, nearby text, field values or links on this page. " +
+                "Do not repeat the same find unchanged; read the page text or try different words."
         } else {
             SnapshotBuilder.build(
                 scanned.url, scanned.title, matchInView,
@@ -2860,21 +3005,31 @@ class BrowserSession(
                     stillLoadingWaitedSec = if (settle != null && !settle.settled) {
                         (settle.waitedMs / 1000).toInt().coerceAtLeast(1)
                     } else null,
-                    tabVisible = pageState?.tabVisible,
+                    presentation = scanned.presentation.label,
                     inViewCount = scanned.entries.size,
                     belowTotal = scanned.belowTotal,
                 ),
             )
+            if (settle != null) append(" · readiness: ${settle.reason}")
             scanned.mediaLine?.let { append("\n").append(it) }
             OverlayDetector.line(scanned.overlayCoverage, scanned.overlayVideo)
                 ?.let { append("\n").append(it) }
             popupEvents.drainLines().forEach { append("\n").append(it) }
         }
+        val actionable = matches.count { FindMatcher.isActionable(it.element) }
         return BrowserSnapshot(
             scanned.url, scanned.title, text, false, null, tabs.value,
             stateLine = stateLine,
-            note = consumeNotice(),
+            note = listOfNotNull(
+                consumeNotice(),
+                if (matches.isNotEmpty()) {
+                    "${matches.size} match(es): $actionable actionable, " +
+                        "${matches.size - actionable} text/context only."
+                } else null,
+            ).joinToString("\n").ifBlank { null },
             tabId = tab.id,
+            effect = BrowserEffect.READ,
+            presentation = scanned.presentation,
         )
     }
 
@@ -2882,7 +3037,7 @@ class BrowserSession(
     suspend fun getText(ref: Int?): BrowserSnapshot {
         agentBlockedReason()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
-        val tab = activeTab()?.takeIf { isAgentVisible(it) }
+        val tab = agentTab()
             ?: return noAiTabSnapshot()
         val settle = settleForRead(tab)
         val driver = driverFor(tab)
@@ -2908,9 +3063,26 @@ class BrowserSession(
                     else -> null
                 },
             ).joinToString("\n").ifBlank { null }
+            val presentation = runCatching { driver.presentation() }
+                .getOrDefault(BrowserPresentation.DETACHED)
             return BrowserSnapshot(
-                tab.url, tab.title, text, false, null, tabs.value,
+                tab.url, tab.title, text.ifBlank { "(no readable text)" },
+                false, null, tabs.value,
+                stateLine = buildString {
+                    append(
+                        StateLine.build(
+                            loaded = settle?.pageState?.loaded ?: !tab.loading,
+                            stillLoadingWaitedSec = if (settle != null && !settle.settled) {
+                                (settle.waitedMs / 1000).toInt().coerceAtLeast(1)
+                            } else null,
+                            presentation = presentation.label,
+                            inViewCount = 0, belowTotal = 0,
+                        ),
+                    )
+                    if (settle != null) append(" · readiness: ${settle.reason}")
+                },
                 note = note, tabId = tab.id,
+                effect = BrowserEffect.READ, presentation = presentation,
             )
         }
         val scanned = try {
@@ -2930,7 +3102,13 @@ class BrowserSession(
         } catch (e: Exception) {
             return errorSnapshot("Could not read that element: ${e.message ?: e.javaClass.simpleName}")
         }
-        return BrowserSnapshot(tab.url, tab.title, text, false, null, tabs.value, tabId = tab.id)
+        return BrowserSnapshot(
+            tab.url, tab.title, text.ifBlank { "(that element has no readable text)" },
+            false, null, tabs.value, tabId = tab.id,
+            stateLine = "state: element text · presentation: ${scanned.presentation.label}",
+            note = consumeNotice(),
+            effect = BrowserEffect.READ, presentation = scanned.presentation,
+        )
     }
 
     suspend fun click(ref: Int): BrowserSnapshot {
@@ -2980,7 +3158,7 @@ class BrowserSession(
     suspend fun tapTargetAt(x: Int, y: Int): TapTarget {
         agentBlockedReason()?.let { throw IllegalStateException(it) }
         ensureAgentTask(createTabIfMissing = false)
-        val tab = activeTab()?.takeIf { isAgentVisible(it) }
+        val tab = agentTab()
             ?: throw IllegalStateException(
                 "No AI tab is open, so there is no page to tap. " +
                     "Next step: web_navigate or web_new_tab to open an AI tab.",
@@ -3038,7 +3216,7 @@ class BrowserSession(
     suspend fun wait(seconds: Int): BrowserSnapshot {
         agentBlockedReason()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
-        val tab = activeTab()?.takeIf { isAgentVisible(it) } ?: return noAiTabSnapshot()
+        val tab = agentTab() ?: return noAiTabSnapshot()
         if (!awaitLoginGateIfNeeded()) return errorSnapshot(loginTimeoutMessage())
         agentBlockedReason()?.let { return errorSnapshot(it) }
         val secs = seconds.coerceIn(0, 30)
@@ -3047,7 +3225,11 @@ class BrowserSession(
         _stepIndex.value = stepCounter
         auditLog.log(sessionId, "wait", mapOf("seconds" to secs.toString()))
         val settle = settleForRead(tab)
-        return scanCurrentTab("wait" to null, settle = settle)
+        return scanCurrentTab(
+            "wait" to null, settle = settle,
+            note = if (secs != seconds) "Wait was clamped to $secs second(s) (allowed 0-30)." else null,
+            effectHint = BrowserEffect.READ,
+        )
     }
 
     /**
@@ -3059,7 +3241,7 @@ class BrowserSession(
      * cause when no image could be taken.
      */
     suspend fun screenshotForUser(): ByteArray {
-        val tab = activeTab()
+        val tab = viewedTab()
             ?: throw IllegalStateException("No tab is open, so there is no page to screenshot.")
         if (tab.url.isBlank() || tab.url == "about:blank") {
             throw IllegalStateException("This tab is blank, so there is nothing to screenshot yet. Open a page first.")
@@ -3073,7 +3255,7 @@ class BrowserSession(
      * cannot jump tabs or lock touch. Throws with the real cause.
      */
     suspend fun pageTextForUser(): String {
-        val tab = activeTab()
+        val tab = viewedTab()
             ?: throw IllegalStateException("No tab is open, so there is no page text to send.")
         return try {
             driverFor(tab).getPageText()
@@ -3095,7 +3277,7 @@ class BrowserSession(
     suspend fun screenshotForAgent(): DriverScreenshot {
         agentBlockedReason()?.let { throw IllegalStateException(it) }
         ensureAgentTask(createTabIfMissing = false)
-        val tab = activeTab()?.takeIf { isAgentVisible(it) }
+        val tab = agentTab()
             ?: throw IllegalStateException(
                 "No AI tab is open, so there is no page to screenshot; the user's own " +
                     "tab was not captured. Next step: web_navigate or web_new_tab to " +
@@ -3107,8 +3289,42 @@ class BrowserSession(
                     "to screenshot. Next step: web_navigate to open a page.",
             )
         }
-        settleForRead(tab)
-        return driverFor(tab).screenshotChecked()
+        val failureKey = "screenshot:${tab.url}"
+        if (tab.failureKey == failureKey &&
+            BrowserCircuitBreaker.shouldRefuse(tab.failureCount)
+        ) {
+            throw IllegalStateException(
+                BrowserCircuitBreaker.refusal(
+                    "screenshot",
+                    "the redrawn image stayed blank or incomplete",
+                ),
+            )
+        }
+        val settle = settleForRead(tab)
+        return try {
+            val shot = driverFor(tab).screenshotChecked()
+            clearFailure(tab, failureKey)
+            shot.copy(
+                stateLine = buildString {
+                    append("presentation: ${shot.presentation.label}")
+                    append(" · attempts: ${shot.attempts}")
+                    append(" · visual wait: ${shot.waitedMs}ms")
+                    if (settle != null) {
+                        append(" · readiness: ${settle.reason}")
+                        if (!settle.settled) append("; image may be incomplete")
+                    }
+                    if (shot.presentation == BrowserPresentation.OFFSCREEN_LAYOUT) {
+                        append("; point tap unavailable until the AI tab is shown full-screen")
+                    }
+                },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            recordFailure(tab, failureKey)
+            val settleText = settle?.let { " Readiness: ${it.reason}." } ?: ""
+            throw IllegalStateException("${e.message ?: "Screenshot failed."}$settleText", e)
+        }
     }
 
     /** Agent opens a tab: always AI-collab. */
@@ -3148,7 +3364,7 @@ class BrowserSession(
         val foreground = userGesture && source.mode != TabMode.AI_COLLAB
         if (foreground) {
             tab.popupOpenedAtMs = null
-            activeTabIdInternal = tab.id
+            viewedTabIdInternal = tab.id
             tab.lastUsedAt = System.currentTimeMillis()
             _webViewGeneration.value++
         } else {
@@ -3203,7 +3419,7 @@ class BrowserSession(
                 delay(POPUP_WATCH_POLL_MS)
                 val tab = tabsMap[tabId] ?: return@launch
                 val openedAt = tab.popupOpenedAtMs ?: return@launch
-                if (tabId == activeTabIdInternal) return@launch
+                if (tabId == viewedTabIdInternal || tabId == agentTabIdInternal) return@launch
                 val close = RedirectVerdict.shouldClosePopupTab(
                     isPopupTab = true,
                     isActiveTab = false,
@@ -3253,7 +3469,7 @@ class BrowserSession(
         tab.desktopSite = browserSettings().desktopDefault
         tabsMap[tab.id] = tab
         if (activate) {
-            activeTabIdInternal = tab.id
+            if (agentDriven) setAgentTab(tab) else viewedTabIdInternal = tab.id
             tab.lastUsedAt = System.currentTimeMillis()
         }
         updateTabsFlow()
@@ -3264,8 +3480,8 @@ class BrowserSession(
             if (home.isBlank()) {
                 if (!agentDriven) return BrowserSnapshot("", "", "", false, null, tabs.value)
                 return BrowserSnapshot(
-                    "", "", browserGlance(), false, null, tabs.value,
-                    stateLine = "state: blank AI tab, no page open yet",
+                    "", "", "Blank AI tab.", false, null, tabs.value,
+                    stateLine = "state: blank AI tab, no page open yet · presentation: offscreen layout",
                     note = listOfNotNull(
                         consumeNotice(),
                         "A new blank AI tab was created. Next step: web_navigate to open a page.",
@@ -3291,15 +3507,14 @@ class BrowserSession(
     suspend fun listTabs(): BrowserSnapshot {
         agentBlockedReason()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
-        // Glance only: titles/domains, no page scan (batch 3).
-        val glance = browserGlance()
-        val active = activeTab()?.takeIf { isAgentVisible(it) }
+        val active = agentTab()
         return BrowserSnapshot(
-            active?.url ?: "", active?.title ?: "", glance, false, null, tabs.value,
+            active?.url ?: "", active?.title ?: "", "", false, null, tabs.value,
             stateLine = if (agentTabs().isEmpty()) "state: no AI tab open"
             else "state: ${agentTabs().size} AI tab(s) open",
             note = consumeNotice(),
             tabId = active?.id,
+            includeTabs = true,
         )
     }
 
@@ -3329,7 +3544,7 @@ class BrowserSession(
         // no longer applies to this tab, ever.
         tab.popupOpenedAtMs = null
         tab.redirects.reset()
-        activeTabIdInternal = tab.id
+        if (agentDriven) setAgentTab(tab) else viewedTabIdInternal = tab.id
         tab.lastUsedAt = System.currentTimeMillis()
         updateTabsFlow()
         persistSession()
@@ -3361,7 +3576,7 @@ class BrowserSession(
             return BrowserSnapshot(tab.url, tab.title, "", false, tab.error, tabs.value)
         }
         val settle = if (stillLoading) {
-            SettleOutcome(false, settleTimeoutMs, probePageState(tab))
+            SettleOutcome(false, settleTimeoutMs, probePageState(tab), reason = "navigation still loading")
         } else {
             awaitSettled(tab, deadlineMs = settleDeadline, actionStartMs = settleDeadline - settleTimeoutMs)
         }
@@ -3396,7 +3611,7 @@ class BrowserSession(
             )
             while (closedTabs.size > 10) closedTabs.removeFirst()
         }
-        val wasActive = id == activeTabIdInternal
+        val wasActive = id == viewedTabIdInternal
         val ids = tabsMap.keys.toList()
         val index = ids.indexOf(id)
         tabsMap.remove(id)
@@ -3404,13 +3619,17 @@ class BrowserSession(
         if (tabsMap.isEmpty()) {
             val fresh = TabState(newTabId())
             tabsMap[fresh.id] = fresh
-            activeTabIdInternal = fresh.id
+            viewedTabIdInternal = fresh.id
         } else if (wasActive) {
             // Neighbour tab, predictable: next, else previous.
             val neighbour = ids.getOrNull(index + 1)?.takeIf { it in tabsMap }
                 ?: ids.getOrNull(index - 1)?.takeIf { it in tabsMap }
                 ?: tabsMap.keys.first()
-            activeTabIdInternal = neighbour
+            viewedTabIdInternal = neighbour
+        }
+        if (agentTabIdInternal == id) {
+            agentTabIdInternal = tabsMap.values.filter { isAgentVisible(it) }
+                .maxByOrNull { it.lastUsedAt }?.id
         }
         wipeIncognitoIfUnused()
         updateTabsFlow()
@@ -3421,23 +3640,22 @@ class BrowserSession(
             // AI tab of this chat. If none remains, say so — never
             // scan the neighbouring user/incognito tab that became
             // active on screen.
-            val nextAi = tabsMap.values.firstOrNull { isAgentVisible(it) }
+            if (agentTabIdInternal == id) agentTabIdInternal = null
+            val nextAi = tabsMap.values.filter { isAgentVisible(it) }
+                .maxByOrNull { it.lastUsedAt }
                 ?: return BrowserSnapshot(
                     "", "", "", true, null, tabs.value,
-                    stateLine = "state: no AI tab open",
+                    stateLine = "state: no AI tab open · presentation: not shared",
                     note = "Closed the last AI tab. No AI tab is open now; " +
                         "open a new tab or navigate to continue. The user's own tabs are never read.",
+                    includeTabs = true,
                 )
-            if (activeTabIdInternal != nextAi.id) {
-                activeTabIdInternal = nextAi.id
-                updateTabsFlow()
-                persistSession()
-            }
+            setAgentTab(nextAi)
             if (nextAi.pendingRestoreUrl != null) return activateTab(nextAi, agentDriven = true)
             val settle = settleForRead(nextAi)
             return scanCurrentTab(null, settle = settle)
         }
-        val active = activeTab()
+        val active = viewedTab()
         if (active != null && active.pendingRestoreUrl != null) {
             return activateTab(active, agentDriven)
         }
@@ -3471,7 +3689,15 @@ class BrowserSession(
         }
         val profileChanges = (tab.mode == TabMode.INCOGNITO) != (mode == TabMode.INCOGNITO)
         tab.mode = mode
-        if (mode != TabMode.AI_COLLAB) tab.ownerConversationId = null
+        if (mode != TabMode.AI_COLLAB) {
+            tab.ownerConversationId = null
+            if (agentTabIdInternal == id) {
+                agentTabIdInternal = tabsMap.values.filter { isAgentVisible(it) }
+                    .maxByOrNull { it.lastUsedAt }?.id
+            }
+        } else if (agentTabIdInternal == null) {
+            agentTabIdInternal = id
+        }
         // C1: a mode change applies the matching media rule at once,
         // before the next load (the profile-change reload below and
         // every later navigate go through driverFor, which re-applies).
@@ -3485,10 +3711,11 @@ class BrowserSession(
             tab.refMap.reset()
             tab.lastEntries = emptyList()
             tab.lastSnapshotText = null
+            tab.lastDeliveredSnapshotText = null
             wipeIncognitoIfUnused()
             updateTabsFlow()
             persistSession()
-            if (id == activeTabIdInternal && url.isNotBlank() && url != "about:blank") {
+            if (id == viewedTabIdInternal && url.isNotBlank() && url != "about:blank") {
                 return navigate(url, agentDriven = false)
             }
             tab.pendingRestoreUrl = url.takeIf { it.isNotBlank() }
@@ -3578,7 +3805,7 @@ class BrowserSession(
         ensureAgentTask(createTabIfMissing = false)
         if (!awaitLoginGateIfNeeded()) return "Could not run the script: ${loginTimeoutMessage()}"
         agentBlockedReason()?.let { return "Could not run the script: $it" }
-        val tab = activeTab()?.takeIf { isAgentVisible(it) }
+        val tab = agentTab()
             ?: return "Could not run the script: no AI tab is open. " +
                 "Next step: web_navigate or web_new_tab to open an AI tab."
         val checkpoint = ScriptCheckpoint.check(code, originOf(tab.url))
@@ -3597,13 +3824,16 @@ class BrowserSession(
         }
         // The script may have triggered loading; settle before the
         // fresh snapshot the tool layer reads next.
-        settleForRead(tab)
+        val settle = settleForRead(tab)
         auditLog.log(
             sessionId,
             "script_run",
             mapOf("result_chars" to result.length.toString(), "checkpoint" to "allowed"),
         )
-        return unquoteJsResult(result)
+        val text = unquoteJsResult(result)
+        return if (settle != null && !settle.settled) {
+            text + "\n[readiness: ${settle.reason}; page may still be changing]"
+        } else text
     }
 
     suspend fun currentUrl(): String {
@@ -3645,12 +3875,13 @@ class BrowserSession(
      * compatibility; login state always survives now.
      */
     suspend fun startTask(taskBrief: String, keepLogin: Boolean = false) {
-        // A new task never steals the wheel (Duy, 14/12/2026): if
-        // the user took over and has not handed back, ownership
-        // stays UserDriving and web tools return the explicit
-        // waiting-for-hand-back result. A new chat message does not
-        // count as handing back; only the Hand back button does.
-        if (_ownership.value == BrowserOwnership.UserDriving && takeoverActive) return
+        // During a live takeover, only Hand back or a new explicit
+        // user message (new Main run, handled in beginAgentRun)
+        // returns driving rights to the agent.
+        if (_ownership.value == BrowserOwnership.UserDriving && takeoverActive &&
+            _taskBrief.value != null
+        ) return
+        takeoverActive = false
         taskGeneration++
         loginGate?.complete(LoginResolution.Skipped)
         loginGate = null
@@ -3672,14 +3903,18 @@ class BrowserSession(
             tab.refMap.reset()
             tab.lastEntries = emptyList()
             tab.lastSnapshotText = null
+            tab.lastDeliveredSnapshotText = null
             tab.lastActionKey = null
             tab.noChangeCount = 0
+            tab.failureKey = null
+            tab.failureCount = 0
         }
         sessionId = auditLog.startSession()
         _taskBrief.value = taskBrief
         _ownership.value = BrowserOwnership.AgentDriving
         appendNotice(browserGlance())
         ensureAgentTask()
+        updateTabsFlow()
         auditLog.log(sessionId, "task_start", mapOf("keep_login" to keepLogin.toString()))
     }
 
@@ -3707,7 +3942,13 @@ class BrowserSession(
      * cap/timeout/error.
      */
     fun endAgentRun(runKey: String?, kind: AgentRunEnd) {
-        if (runKey != null && lastAgentRunKey != null && runKey != lastAgentRunKey) return
+        // A different run ending must not close another agent's task.
+        if (runKey != null && browserOwnerRunKey != null && runKey != browserOwnerRunKey &&
+            _taskBrief.value != null
+        ) return
+        if (runKey != null && lastAgentRunKey != null && runKey != lastAgentRunKey &&
+            browserOwnerRunKey == null
+        ) return
         if (_taskBrief.value == null && _ownership.value != BrowserOwnership.AgentDriving &&
             _ownership.value != BrowserOwnership.Stopped
         ) {
@@ -3730,14 +3971,14 @@ class BrowserSession(
         _pendingSiteApproval.value = null
         _pendingSensitiveApproval.value?.result?.complete(false)
         _pendingSensitiveApproval.value = null
-        // If the run ends while the user holds the wheel, the
-        // takeover countdown keeps running (expiry still applies)
-        // and Hand back stays available on the AI tab — cancelling
-        // the timer here was half of the takeover lock.
-        if (_ownership.value != BrowserOwnership.UserDriving) {
-            timerJob?.cancel()
-            _takeoverExpired.value = false
-        }
+        // Agent stopped for any reason: takeover ends with the task.
+        // There is no Hand back when nobody is working; the next
+        // explicit user message gives driving rights to the agent.
+        timerJob?.cancel()
+        _takeoverExpired.value = false
+        takeoverActive = false
+        browserOwnerKey = null
+        browserOwnerRunKey = null
         _taskBrief.value = null
         stepCounter = 0
         _stepIndex.value = 0
@@ -3756,14 +3997,8 @@ class BrowserSession(
             updateTabsFlow()
             persistSession()
         }
-        _ownership.value = if (AgentRunEndPolicy.keepsUserDriving(
-                _ownership.value == BrowserOwnership.UserDriving,
-            )
-        ) {
-            BrowserOwnership.UserDriving
-        } else {
-            BrowserOwnership.Paused
-        }
+        _ownership.value = BrowserOwnership.Paused
+        updateTabsFlow()
         if (AgentRunEndPolicy.stopsMedia(kind)) {
             // User pressed stop somewhere: media stops too.
             val tabIds = aiTabs.map { it.id }
@@ -3784,7 +4019,7 @@ class BrowserSession(
      * driving or stopped.
      */
     fun takeOver() {
-        if (_ownership.value == BrowserOwnership.UserDriving ||
+        if (_taskBrief.value == null || _ownership.value == BrowserOwnership.UserDriving ||
             _ownership.value == BrowserOwnership.Stopped
         ) return
         pausedStepIndex = stepCounter
@@ -3794,6 +4029,7 @@ class BrowserSession(
         _takeoverSecondsRemaining.value = TAKEOVER_SECONDS
         _takeoverExpired.value = false
         _ownership.value = BrowserOwnership.UserDriving
+        updateTabsFlow()
         auditLog.log(sessionId, "takeover", mapOf("step" to pausedStepIndex.toString()))
         timerJob?.cancel()
         if (autoTickTimer) {
@@ -3838,8 +4074,9 @@ class BrowserSession(
     suspend fun handBack(): HandbackState {
         val beforeUrl = pausedUrl
         val beforeTitle = pausedTitle
-        val wasDriving = _ownership.value == BrowserOwnership.UserDriving ||
-            (_ownership.value == BrowserOwnership.Paused && _takeoverExpired.value)
+        val wasDriving = _taskBrief.value != null && takeoverActive &&
+            (_ownership.value == BrowserOwnership.UserDriving ||
+                (_ownership.value == BrowserOwnership.Paused && _takeoverExpired.value))
         if (!wasDriving) {
             val snap = runCatching { scanCurrentTab(null) }.getOrNull()
             return HandbackState(
@@ -3850,21 +4087,14 @@ class BrowserSession(
                 samePage = sameUrl(snap?.url ?: "", beforeUrl),
                 loginDetected = snap?.snapshotText?.contains("[locked]") == true,
                 resumedStepIndex = stepCounter,
-                summary = "The browser was not in user control.",
+                summary = "No live agent task is waiting, so there is nothing to hand back.",
             )
         }
         timerJob?.cancel()
         _takeoverExpired.value = false
         takeoverActive = false
-        // Resume on the chat's AI tab even if the user wandered to
-        // their own tab while driving — that tab is never scanned.
-        agentTab()?.let { tab ->
-            if (activeTabIdInternal != tab.id) {
-                activeTabIdInternal = tab.id
-                updateTabsFlow()
-                persistSession()
-            }
-        }
+        // Resume on the agent tab without switching the viewed tab.
+        agentTab()?.let { setAgentTab(it) }
         _ownership.value = BrowserOwnership.CheckingChanges
         val snap = scanCurrentTab(null)
         val same = sameUrl(snap.url, beforeUrl)
@@ -3883,11 +4113,8 @@ class BrowserSession(
         // handing back after the run already ended returns to idle
         // (Paused) instead of AgentDriving with no task — that
         // would touch-lock the page with nobody working.
-        _ownership.value = if (_taskBrief.value != null) {
-            BrowserOwnership.AgentDriving
-        } else {
-            BrowserOwnership.Paused
-        }
+        _ownership.value = BrowserOwnership.AgentDriving
+        updateTabsFlow()
         auditLog.log(sessionId, "handback", mapOf("same_page" to same.toString(), "step" to pausedStepIndex.toString()))
         return HandbackState(
             urlBefore = beforeUrl,
@@ -3916,8 +4143,11 @@ class BrowserSession(
         _noChangeRepeatCount.value = 0
         tabsMap.values.forEach { tab ->
             tab.lastSnapshotText = null
+            tab.lastDeliveredSnapshotText = null
             tab.lastActionKey = null
             tab.noChangeCount = 0
+            tab.failureKey = null
+            tab.failureCount = 0
         }
         auditLog.log(sessionId, "task_stopped", emptyMap())
         onUserStopBrowser?.invoke(runKey)

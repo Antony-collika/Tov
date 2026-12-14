@@ -117,8 +117,9 @@ class WebToolsTest {
         var newTabError: String? = null
         var listTabsError: String? = null
         val beginRunKeys = mutableListOf<String?>()
-        override suspend fun beginAgentRun(runKey: String?, conversationId: String?) {
+        override suspend fun beginAgentRun(runKey: String?, conversationId: String?): String? {
             beginRunKeys += runKey
+            return null
         }
         override suspend fun newTab(url: String?): Snapshot =
             if (newTabError != null) snap(ok = false, error = newTabError)
@@ -594,8 +595,8 @@ class WebToolsTest {
     @Test
     fun doneEndsTaskAndReturnsText() = runBlocking {
         val gateway = FakeGateway()
-        assertEquals("The price is \$12.", WebTools.executeDone(gateway, "The price is \$12.", true))
-        assertEquals("Could not find the price.", WebTools.executeDone(gateway, "Could not find the price.", false))
+        assertEquals("Task completed successfully. The price is \$12.", WebTools.executeDone(gateway, "The price is \$12.", true))
+        assertEquals("Task ended without success. Could not find the price.", WebTools.executeDone(gateway, "Could not find the price.", false))
         assertEquals(2, gateway.endTaskCalls)
     }
 
@@ -607,13 +608,13 @@ class WebToolsTest {
             Snapshot(
                 ok = true, url = "https://example.com", title = "Example",
                 error = null, changed = false, text = "- button \"Search\" [ref=1]",
-                stateLine = "state: loaded · tab visible · 5 elements in view · 20 more below",
-                note = "no navigation, page unchanged",
+                stateLine = "state: loaded · presentation: offscreen layout · 5 elements in view · 20 more below",
+                note = "effect: no observable page change",
             ),
         )
-        assertTrue(rendered.startsWith("ok=true url=https://example.com"))
-        assertTrue(rendered.contains("\nno navigation, page unchanged\n"))
-        assertTrue(rendered.contains("state: loaded · tab visible · 5 elements in view · 20 more below"))
+        assertTrue(rendered.startsWith("ok=true effect=read presentation=detached url=https://example.com"))
+        assertTrue(rendered.contains("\neffect: no observable page change\n"))
+        assertTrue(rendered.contains("state: loaded · presentation: offscreen layout · 5 elements in view · 20 more below"))
     }
 
     @Test
@@ -651,6 +652,9 @@ class WebToolsTest {
             WebTools.renderTabs(listOf(TabInfo("t1", "https://example.com", "Example")))
                 .startsWith("AI tabs (1):"),
         )
+        gateway.listTabsError = null
+        val listed = WebTools.executeListTabs(gateway)
+        assertEquals(1, listed.split("AI tabs").size - 1)
     }
 
     @Test

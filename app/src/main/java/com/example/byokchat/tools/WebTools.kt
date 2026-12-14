@@ -65,6 +65,8 @@ data class Snapshot(
     val stateLine: String = "",
     /** What the action actually did (e.g. click navigation), when worth saying. */
     val note: String? = null,
+    val effect: String = "read",
+    val presentation: String = "detached",
 )
 
 /**
@@ -77,6 +79,10 @@ data class ScreenshotCapture(
     val viewportCssWidth: Int,
     val viewportCssHeight: Int,
     val maskedFieldCount: Int,
+    val presentation: String = "detached",
+    val attempts: Int = 1,
+    val waitedMs: Long = 0,
+    val stateLine: String = "",
 )
 
 /** One open tab, as the harness reports it. */
@@ -116,7 +122,10 @@ interface BrowserSessionGateway {
      * same run retrying after Stop stays blocked. Default no-op
      * for test fakes.
      */
-    suspend fun beginAgentRun(runKey: String?, conversationId: String? = null) {}
+    suspend fun beginAgentRun(runKey: String?, conversationId: String? = null): String? = null
+
+    /** Serializes web operations so two agents cannot drive at once. */
+    suspend fun <T> withBrowserOperation(block: suspend () -> T): T = block()
 
     suspend fun navigate(url: String): Snapshot
 
@@ -380,11 +389,13 @@ object WebTools {
                 // New run, fresh session (12/12/2026): a Stopped
                 // session from an earlier run restarts here, on the
                 // first web tool call of this run.
-                session.beginAgentRun(
-                    currentRunKey() ?: currentTurnId()?.let { "main:$it" },
-                    currentConversationId(),
-                )
-                run(env, args)
+                session.withBrowserOperation {
+                    val blocked = session.beginAgentRun(
+                        currentRunKey() ?: currentTurnId()?.let { "main:$it" },
+                        currentConversationId(),
+                    )
+                    if (blocked != null) blocked else run(env, args)
+                }
             },
         )
 
@@ -599,8 +610,10 @@ object WebTools {
         val snap = session.listTabs()
         if (!snap.ok) return renderSnapshot(snap)
         return buildString {
-            if (!snap.note.isNullOrBlank()) append(snap.note).append("\n")
-            append(renderTabs(snap.tabs ?: emptyList()))
+            append("ok=true effect=read presentation=${snap.presentation} url=${snap.url} title=\"${snap.title}\" changed=false")
+            if (!snap.note.isNullOrBlank()) append("\n").append(snap.note)
+            if (snap.stateLine.isNotBlank()) append("\n").append(snap.stateLine)
+            append("\n").append(renderTabs(snap.tabs ?: emptyList()))
         }
     }
 
@@ -622,7 +635,10 @@ object WebTools {
     internal fun renderSnapshot(snapshot: Snapshot, tabs: List<TabInfo>? = null): String {
         val effectiveTabs = tabs ?: snapshot.tabs
         return buildString {
-            append("ok=${snapshot.ok}")
+            val effectiveOk = snapshot.ok && snapshot.effect !in setOf("no_effect", "refused")
+            append("ok=$effectiveOk")
+            append(" effect=${snapshot.effect}")
+            append(" presentation=${snapshot.presentation}")
             append(" url=${snapshot.url}")
             append(" title=\"${snapshot.title}\"")
             if (snapshot.error != null) append(" error=\"${snapshot.error}\"")
@@ -894,7 +910,12 @@ object WebTools {
             if (capture.viewportCssWidth > 0 && capture.viewportCssHeight > 0) {
                 append("The viewport is ${capture.viewportCssWidth}x${capture.viewportCssHeight} CSS pixels. ")
             }
-            append("Positions in the image use a 0-1000 scale across its width and height.")
+            append("Positions in the image use a 0-1000 scale across its width and height. ")
+            if (capture.stateLine.isNotBlank()) {
+                append(capture.stateLine).append(". ")
+            } else {
+                append("presentation: ${capture.presentation}; attempts: ${capture.attempts}. ")
+            }
             if (capture.maskedFieldCount > 0) {
                 append(
                     " ${capture.maskedFieldCount} sensitive field(s) with a value were covered " +
@@ -919,7 +940,12 @@ object WebTools {
         success: Boolean,
     ): String {
         val note = session.endTask()
-        return if (note.isBlank()) text else "$text\n$note"
+        val result = if (success) {
+            "Task completed successfully. $text"
+        } else {
+            "Task ended without success. $text"
+        }
+        return if (note.isBlank()) result else "$result\n$note"
     }
 
     // ---------- web.script: the §4 gate, in order ----------

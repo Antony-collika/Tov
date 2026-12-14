@@ -5,6 +5,7 @@ import com.example.byokchat.tools.RefEntry
 import com.example.byokchat.tools.ScreenshotCapture
 import com.example.byokchat.tools.Snapshot
 import com.example.byokchat.tools.TabInfo as ToolsTabInfo
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Adapts [BrowserSession] to the tools wave's [BrowserSessionGateway]
@@ -53,11 +54,15 @@ class BrowserSessionGatewayAdapter(
                 "No AI tab is open, so no page was read. The user's own tabs are never read.",
             changed = snapshot.changed,
             text = if (fromAgentTab) snapshot.snapshotText else "",
-            tabs = snapshot.tabs
-                .filter { it.id in agentTabIds }
-                .map { ToolsTabInfo(it.id, it.url, it.title, it.isActive) },
+            tabs = if (snapshot.includeTabs) {
+                snapshot.tabs
+                    .filter { it.id in agentTabIds }
+                    .map { ToolsTabInfo(it.id, it.url, it.title, it.isAgentActive) }
+            } else null,
             stateLine = snapshot.stateLine,
             note = snapshot.note,
+            effect = snapshot.effect.name.lowercase(),
+            presentation = snapshot.presentation.label,
         )
     }
 
@@ -93,8 +98,12 @@ class BrowserSessionGatewayAdapter(
 
     override suspend fun getText(ref: Int?): String {
         val snapshot = session.getText(ref)
-        return if (snapshot.ok) snapshot.snapshotText
-        else snapshot.error ?: "Could not read the text."
+        if (!snapshot.ok) return snapshot.error ?: "Could not read the text."
+        return listOfNotNull(
+            snapshot.stateLine.takeIf { it.isNotBlank() },
+            snapshot.note,
+            snapshot.snapshotText,
+        ).joinToString("\n")
     }
 
     override suspend fun readDownload(id: String): String =
@@ -131,12 +140,18 @@ class BrowserSessionGatewayAdapter(
             viewportCssWidth = shot.viewportCssWidth,
             viewportCssHeight = shot.viewportCssHeight,
             maskedFieldCount = shot.maskedFieldCount,
+            presentation = shot.presentation.label,
+            attempts = shot.attempts,
+            waitedMs = shot.waitedMs,
+            stateLine = shot.stateLine,
         )
     }
 
-    override suspend fun beginAgentRun(runKey: String?, conversationId: String?) {
+    override suspend fun beginAgentRun(runKey: String?, conversationId: String?): String? =
         session.beginAgentRun(runKey, conversationId)
-    }
+
+    override suspend fun <T> withBrowserOperation(block: suspend () -> T): T =
+        session.operationMutex.withLock { block() }
 
     // The action's own snapshot, error included (12/12/2026) — the
     // old TabInfo return swallowed newTab's error entirely.

@@ -412,14 +412,14 @@ class WebEngineTest {
     @Test
     fun stateLineSaysLoadedVisibleAndCounts() {
         assertEquals(
-            "state: loaded · tab visible · 5 elements in view · 20 more below",
-            StateLine.build(loaded = true, tabVisible = true, inViewCount = 5, belowTotal = 20),
+            "state: loaded · presentation: full screen · 5 elements in view · 20 more below",
+            StateLine.build(loaded = true, presentation = "full screen", inViewCount = 5, belowTotal = 20),
         )
         assertEquals(
-            "state: still loading after waiting 10s · tab not on screen · 0 elements in view · 0 more below",
+            "state: still loading after waiting 10s · presentation: offscreen layout · 0 elements in view · 0 more below",
             StateLine.build(
                 loaded = false, stillLoadingWaitedSec = 10,
-                tabVisible = false, inViewCount = 0, belowTotal = 0,
+                presentation = "offscreen layout", inViewCount = 0, belowTotal = 0,
             ),
         )
     }
@@ -427,18 +427,18 @@ class WebEngineTest {
     @Test
     fun emptySnapshotAlwaysCarriesItsReason() {
         assertTrue(
-            StateLine.emptyReason(loaded = true, tabVisible = false, inViewCount = 0, belowTotal = 0)!!
-                .contains("not on screen"),
+            StateLine.emptyReason(loaded = true, presentation = "detached", inViewCount = 0, belowTotal = 0)!!
+                .contains("detached"),
         )
         assertTrue(
-            StateLine.emptyReason(loaded = false, tabVisible = true, inViewCount = 0, belowTotal = 3)!!
+            StateLine.emptyReason(loaded = false, presentation = "full screen", inViewCount = 0, belowTotal = 3)!!
                 .contains("still loading"),
         )
         assertTrue(
-            StateLine.emptyReason(loaded = true, tabVisible = true, inViewCount = 0, belowTotal = 0)!!
+            StateLine.emptyReason(loaded = true, presentation = "full screen", inViewCount = 0, belowTotal = 0)!!
                 .contains("no elements were found"),
         )
-        assertNull(StateLine.emptyReason(loaded = true, tabVisible = true, inViewCount = 2, belowTotal = 0))
+        assertNull(StateLine.emptyReason(loaded = true, presentation = "full screen", inViewCount = 2, belowTotal = 0))
     }
 
     @Test
@@ -501,7 +501,7 @@ class WebEngineTest {
         )
         assertNotNull(state)
         assertTrue(state!!.loaded)
-        assertTrue(state.tabVisible)
+        assertTrue(state.hasViewport)
         assertEquals(1200L, state.quietMs)
         assertNull(PageStateProbe.parse("null"))
         assertNull(PageStateProbe.parse(""))
@@ -509,7 +509,19 @@ class WebEngineTest {
         val hidden = PageStateProbe.parse("{\"ready\":\"loading\",\"quietMs\":0,\"w\":0,\"h\":0}")
         assertNotNull(hidden)
         assertFalse(hidden!!.loaded)
-        assertFalse(hidden.tabVisible)
+        assertFalse(hidden.hasViewport)
+    }
+
+    @Test
+    fun findMatchesContextAndHrefNotOnlyLabel() {
+        val entries = listOf(
+            RefEntry(1, DistilledElement("a.watch", "link", "Dragon Ball", "a", context = "Xem ngay", href = "/watch")),
+            RefEntry(2, DistilledElement("p", "text", "Xem ngay", "p")),
+        )
+        val matches = FindMatcher.match(entries, "Xem ngay")
+        assertEquals(listOf(2, 1), matches.map { it.ref })
+        assertTrue(FindMatcher.isActionable(entries[0].element))
+        assertFalse(FindMatcher.isActionable(entries[1].element))
     }
 
     // ---------- Media status line (12/12/2026) ----------

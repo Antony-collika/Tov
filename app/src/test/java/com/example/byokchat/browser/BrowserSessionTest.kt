@@ -333,44 +333,29 @@ class BrowserSessionTest {
     }
 
     @Test
-    fun `run ending during takeover keeps handback path and new run cannot steal the wheel`() = runBlocking {
-        // Duy, 14/12/2026: take over, a tool result stops the AI,
-        // the run ends — Hand back must still work, and a new run
-        // must not auto-flip ownership out of UserDriving.
+    fun `agent stopping ends takeover and new main message drives again`() = runBlocking {
         val session = newSession()
         approveExample(session)
+        session.beginAgentRun("main:1", "chat-a")
         session.startTask("browse")
         session.navigate("https://example.com")
         session.takeOver()
         assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        assertTrue(session.takeoverActiveFlow.value)
 
         session.endTask()
         assertNull(session.taskBrief.value)
-        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
-
-        // A new run/task does not steal the wheel; tools refuse with
-        // the waiting-for-hand-back result.
-        session.beginAgentRun("run-2", null)
-        session.startTask("another task")
-        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
-        val refused = session.navigate("https://example.com")
-        assertFalse(refused.ok)
-        assertTrue(refused.error!!.contains("user is driving"))
-        assertFalse(session.readPage().ok)
-
-        // Hand back after the run ended returns to idle, not
-        // AgentDriving with no task (which would touch-lock).
-        session.handBack()
+        assertFalse(session.taskActive.value)
+        assertFalse(session.takeoverActiveFlow.value)
         assertEquals(BrowserOwnership.Paused, session.ownership.value)
+        val handback = session.handBack()
+        assertTrue(handback.summary.contains("nothing to hand back"))
 
-        // Now a new task may drive again.
-        session.startTask("another task")
-        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+        // New explicit user message = new Main run: AI drives again.
+        session.beginAgentRun("main:2", "chat-a")
         assertTrue(session.navigate("https://example.com").ok)
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
     }
-
-    // ---------- Same (action, ref), no change ----------
-
     @Test
     fun `repeating the same click with no page change reports changed false and counts`() = runBlocking {
         val session = newSession()
@@ -588,9 +573,9 @@ class BrowserSessionTest {
         assertTrue(created.ok)
         // User tab + agent AI-collab tab.
         assertEquals(2, session.tabs.value.size)
-        val secondId = session.tabs.value.first { it.isActive }.id
+        val secondId = session.tabs.value.first { it.isAgentActive }.id
         // The agent cannot switch into the user's tab.
-        val refused = session.switchTab(session.tabs.value.first { !it.isActive }.id)
+        val refused = session.switchTab(session.tabs.value.first { it.mode != TabMode.AI_COLLAB }.id)
         assertFalse(refused.ok)
         val closed = session.closeTab(secondId)
         assertTrue(closed.ok)
@@ -748,8 +733,8 @@ class BrowserSessionTest {
         session.navigate("https://example.com")
         val snap = session.click(1)
         assertTrue(snap.ok)
-        assertEquals("no navigation, page unchanged", snap.note)
-        assertTrue(snap.stateLine.startsWith("state: loaded · tab visible · 3 elements in view"))
+        assertTrue((snap.note ?: "").contains("effect: page changed"))
+        assertTrue(snap.stateLine.startsWith("state: loaded · presentation: offscreen layout · 3 elements in view"))
     }
 
     @Test
@@ -766,7 +751,7 @@ class BrowserSessionTest {
         assertTrue("settle must respect its cap, took ${elapsed}ms", elapsed < 5_000)
         assertTrue(snap.ok)
         assertTrue(snap.stateLine.contains("still loading"))
-        assertTrue(snap.stateLine.contains("tab not on screen"))
+        assertTrue(snap.stateLine.contains("presentation:"))
     }
 
     private fun probeJson(ready: String, quietMs: Long): String =
@@ -1070,7 +1055,7 @@ class BrowserSessionTest {
         val reread = session.readPage()
         assertTrue(reread.ok)
         assertEquals(countAfterTurn1, session.tabs.value.size)
-        assertEquals(tabA, session.tabs.value.first { it.isActive }.id)
+        assertEquals(tabA, session.tabs.value.first { it.isAgentActive }.id)
         assertEquals("https://example.com/page1", reread.url)
         session.endAgentRun("run-2", AgentRunEnd.NORMAL)
 
@@ -1083,26 +1068,20 @@ class BrowserSessionTest {
     }
 
     @Test
-    fun `takeover survives run end until hand back, same tab resumes`() = runBlocking {
+    fun `takeover ends with run and next explicit task resumes same agent tab`() = runBlocking {
         val session = newSession()
         approveExample(session)
-        session.beginAgentRun("run-1", "chat-a")
+        session.beginAgentRun("main:1", "chat-a")
         session.navigate("https://example.com/page1")
         val tabA = session.tabs.value.first { it.mode == TabMode.AI_COLLAB }.id
         session.takeOver()
-        session.endAgentRun("run-1", AgentRunEnd.NORMAL)
-        // Next turn must not steal the wheel back.
-        session.beginAgentRun("run-2", "chat-a")
-        val refused = session.navigate("https://example.com/page2")
-        assertFalse(refused.ok)
-        assertTrue(refused.error!!.contains("user is driving"))
-        val handback = session.handBack()
-        assertTrue(handback.samePage)
+        session.endAgentRun("main:1", AgentRunEnd.NORMAL)
+        assertFalse(session.takeoverActiveFlow.value)
+        session.beginAgentRun("main:2", "chat-a")
         val resumed = session.navigate("https://example.com/page2")
         assertTrue(resumed.ok)
-        assertEquals(tabA, session.tabs.value.first { it.isActive }.id)
+        assertEquals(tabA, session.tabs.value.first { it.isAgentActive }.id)
     }
-
     @Test
     fun `user screenshot still works after takeover`() = runBlocking {
         val session = newSession()
@@ -1257,7 +1236,8 @@ class BrowserSessionTest {
         assertTrue(session.agentTabs().isEmpty())
         // list_tabs is a glance: no AI tabs, no private tab leaked.
         val list = session.listTabs()
-        assertTrue(list.snapshotText.contains("No AI tabs are open"))
+        assertTrue(list.includeTabs)
+        assertTrue(list.tabs.none { it.mode == TabMode.AI_COLLAB })
         assertFalse(list.snapshotText.contains("example.com"))
     }
 
@@ -1269,10 +1249,9 @@ class BrowserSessionTest {
         assertTrue(snap.ok)
         assertTrue((snap.note ?: "").contains("new AI tab was created"))
         val list = session.listTabs()
-        assertTrue(list.snapshotText.contains("\"Example\""))
-        assertTrue(list.snapshotText.contains("example.com"))
-        assertTrue(list.snapshotText.contains("[active]"))
-        assertFalse(list.snapshotText.contains("()"))
+        assertTrue(list.includeTabs)
+        assertEquals("", list.snapshotText)
+        assertTrue(list.tabs.any { it.isAgentActive && it.url.contains("example.com") })
     }
 
     @Test
@@ -1311,5 +1290,98 @@ class BrowserSessionTest {
         session.navigate("https://example.com")
         val stopped = session.stopLoading()
         assertTrue((stopped.note ?: "").contains("may be incomplete"))
+    }
+
+    @Test
+    fun `viewed tab and agent tab stay separate`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com/private", agentDriven = false)
+        val viewedId = session.viewedTabId.value
+        session.beginAgentRun("main:1", "chat-a")
+        session.navigate("https://example.com/agent")
+        assertEquals(viewedId, session.viewedTabId.value)
+        assertTrue(session.agentTabId.value != viewedId)
+        val agentId = session.agentTabId.value
+        session.switchTabByUser(viewedId!!)
+        assertEquals(agentId, session.agentTabId.value)
+        session.switchTab(agentId!!)
+        assertEquals(viewedId, session.viewedTabId.value)
+    }
+
+    @Test
+    fun `find Xem ngay through context and get text blank explains itself`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        fakeDriver.pageElements = listOf(
+            DistilledElement(
+                selector = "a.watch", role = "link", label = "Dragon Ball",
+                type = "a", context = "Xem ngay", href = "/watch",
+            ),
+        )
+        session.navigate("https://example.com")
+        val found = session.find("Xem ngay")
+        assertTrue(found.ok)
+        assertTrue(found.snapshotText.contains("Dragon Ball"))
+        assertTrue((found.note ?: "").contains("1 actionable"))
+        fakeDriver.pageText = ""
+        val text = session.getText(null)
+        assertTrue(text.snapshotText.contains("no readable text"))
+        assertTrue((text.note ?: "").contains("no readable text"))
+        assertTrue(text.stateLine.contains("presentation:"))
+    }
+
+    @Test
+    fun `click no change is no effect and third identical click is refused`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        assertTrue(session.click(1).changed)
+        val second = session.click(1)
+        assertEquals(BrowserEffect.NO_EFFECT, second.effect)
+        assertFalse(second.changed)
+        val third = session.click(1)
+        assertEquals(BrowserEffect.NO_EFFECT, third.effect)
+        val fourth = session.click(1)
+        assertFalse(fourth.ok)
+        assertTrue(fourth.error!!.contains("circuit breaker"))
+    }
+
+    @Test
+    fun `repeated blank screenshot failures circuit break`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        fakeDriver.screenshotBytes = null
+        repeat(2) {
+            val error = runCatching { session.screenshotForAgent() }.exceptionOrNull()
+            assertTrue(error!!.message!!.contains("blank"))
+        }
+        val third = runCatching { session.screenshotForAgent() }.exceptionOrNull()
+        assertTrue(third!!.message!!.contains("circuit breaker"))
+    }
+
+    @Test
+    fun `another conversation cannot drive while browser task is owned`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        assertNull(session.beginAgentRun("main:1", "chat-a"))
+        session.navigate("https://example.com")
+        val blocked = session.beginAgentRun("sub:web:2", "chat-b")
+        assertTrue(blocked!!.contains("Another agent task"))
+        session.endAgentRun("main:1", AgentRunEnd.NORMAL)
+        assertNull(session.beginAgentRun("sub:web:2", "chat-b"))
+    }
+
+    @Test
+    fun `unchanged read returns short no change result`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        val reread = session.readPage()
+        assertTrue(reread.ok)
+        assertFalse(reread.changed)
+        assertTrue(reread.snapshotText.startsWith("No change since the previous snapshot"))
+        assertFalse(reread.includeTabs)
     }
 }

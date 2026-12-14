@@ -219,11 +219,12 @@ class BrowserUiTextTest {
         val ai = com.example.byokchat.browser.TabMode.AI_COLLAB
         val user = com.example.byokchat.browser.TabMode.USER
         val incognito = com.example.byokchat.browser.TabMode.INCOGNITO
-        // AI tab + user driving: Hand back always, task or no task.
+        // AI tab + live task + takeover: Hand back.
         assertEquals(
             BrowserUiText.StripDriveControl.HAND_BACK,
             BrowserUiText.stripDriveControl(
                 ai, BrowserOwnership.UserDriving, takeoverExpired = false,
+                taskActive = true, takeoverActive = true,
             ),
         )
         // AI tab + agent driving: Take over, with Stop alongside.
@@ -231,9 +232,10 @@ class BrowserUiTextTest {
             BrowserUiText.StripDriveControl.TAKE_OVER,
             BrowserUiText.stripDriveControl(
                 ai, BrowserOwnership.AgentDriving, takeoverExpired = false,
+                taskActive = true,
             ),
         )
-        assertEquals(true, BrowserUiText.stripStopVisible(ai, BrowserOwnership.AgentDriving))
+        assertEquals(true, BrowserUiText.stripStopVisible(ai, BrowserOwnership.AgentDriving, taskActive = true))
         // User driving: no Stop.
         assertEquals(false, BrowserUiText.stripStopVisible(ai, BrowserOwnership.UserDriving))
         // Takeover expired: Hand back still offered.
@@ -241,6 +243,7 @@ class BrowserUiTextTest {
             BrowserUiText.StripDriveControl.HAND_BACK,
             BrowserUiText.stripDriveControl(
                 ai, BrowserOwnership.Paused, takeoverExpired = true,
+                taskActive = true, takeoverActive = true,
             ),
         )
         // Idle AI tab: no driving control.
@@ -248,6 +251,13 @@ class BrowserUiTextTest {
             BrowserUiText.StripDriveControl.NONE,
             BrowserUiText.stripDriveControl(
                 ai, BrowserOwnership.Paused, takeoverExpired = false,
+            ),
+        )
+        assertEquals(
+            BrowserUiText.StripDriveControl.NONE,
+            BrowserUiText.stripDriveControl(
+                ai, BrowserOwnership.UserDriving, takeoverExpired = false,
+                taskActive = false, takeoverActive = false,
             ),
         )
         // User/incognito tabs: never any driving control or Stop,
