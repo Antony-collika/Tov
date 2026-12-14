@@ -615,7 +615,8 @@ class WebToolsTest {
             gateway, saveImage = { "/tmp/w.jpg" }, attach = { true }, mode = "wireframe",
         )
         assertTrue(result.startsWith("Wireframe attached (not a screenshot). Viewport 392x708; coordinates 0-1000."))
-        assertTrue(result.contains("Use element refs first; if a ref fails or is ambiguous"))
+        assertTrue(result.contains("If a ref click failed or the ref is ambiguous"))
+        assertFalse(result.contains("Use element refs first"))
         assertTrue(result.contains("tap by coordinates"))
         assertTrue(result.contains("The tab is offscreen; do not ask the user to open it."))
         assertTrue(result.contains("[ref=3]"))

@@ -930,16 +930,16 @@ object WebTools {
             } else {
                 append("Coordinates 0-1000. ")
             }
+            // Conditional fallback only: repeating ref-first here
+            // would send the model back to re-read/retry refs.
             append(
-                "Use element refs first; if a ref fails or is ambiguous, use this " +
+                "If a ref click failed or the ref is ambiguous, use this " +
                     (if (wireframe) "wireframe" else "image") +
-                    " for relative position and tap by coordinates. ",
+                    " for relative position and tap by coordinates.",
             )
-            if (wireframe) append("Do not infer placeholder content. ")
+            if (wireframe) append(" Do not infer placeholder content.")
             if (capture.presentation != "full screen") {
-                append("The tab is offscreen; do not ask the user to open it.")
-            } else {
-                append("The tab is on screen.")
+                append(" The tab is offscreen; do not ask the user to open it.")
             }
             if (capture.maskedFieldCount > 0) {
                 append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
