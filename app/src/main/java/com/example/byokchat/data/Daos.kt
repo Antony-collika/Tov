@@ -69,6 +69,28 @@ interface ConversationDao {
     @Query("UPDATE conversations SET historyBranch = :branch WHERE id = :id")
     suspend fun setHistoryBranch(id: String, branch: Int)
 
+    /** Persist a history-edit reasoning reset (epoch + warning/notice state). */
+    @Query(
+        "UPDATE conversations SET reasoningEpoch = :epoch, " +
+            "historyEditWarningShown = :warningShown, " +
+            "pendingHistoryEditNotice = :pendingNotice, " +
+            "pendingHistoryEditError = :pendingError WHERE id = :id"
+    )
+    suspend fun setReasoningState(
+        id: String,
+        epoch: Int,
+        warningShown: Boolean,
+        pendingNotice: Boolean,
+        pendingError: String?,
+    )
+
+    /** Consume the external-history-edit notice after it has been shown in-app. */
+    @Query(
+        "UPDATE conversations SET pendingHistoryEditNotice = 0, " +
+            "pendingHistoryEditError = NULL WHERE id = :id"
+    )
+    suspend fun clearPendingHistoryEditNotice(id: String)
+
     @Query("DELETE FROM conversations WHERE id = :id")
     suspend fun delete(id: String)
 }

@@ -17,6 +17,11 @@ object TokenEstimator {
         return Math.ceil(t).toInt()
     }
 
-    fun message(m: AiMessage): Int =
-        6 + text(m.text) + m.imagePaths.size * 1100 + m.toolCalls.sumOf { text(it.name) + text(it.argsJson) + 8 }
+    fun message(m: AiMessage): Int {
+        // Cut reasoning/tool rounds and retained-but-not-sent tool rows
+        // cost no request tokens (edit-history reset).
+        val sent = m.forRequest() ?: return 0
+        return 6 + text(sent.text) + sent.imagePaths.size * 1100 +
+            sent.toolCalls.sumOf { text(it.name) + text(it.argsJson) + 8 }
+    }
 }

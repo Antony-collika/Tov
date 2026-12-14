@@ -184,7 +184,7 @@ fun ChatScreen(
     val sessionStorageUri by container.settings.sessionStorageUri.collectAsState()
     val toolPrefs by container.toolPrefs.prefs.collectAsState()
     // Đợt bỏ provider 12/11/2026 (sửa theo ý Duy): cài đặt Metadata hiện tại
-    // — bong bóng lỗi cần biết "Keep thought signature" đang bật hay tắt để
+    // — bong bóng lỗi cần biết provider để giải thích lỗi chữ ký suy luận
     // giải thích đúng (bật lại công tắc, hay dữ liệu đã mất).
     val metadata by container.settings.metadata.collectAsState()
     // Current app theme (Ocean/Forest draw background art behind the chat).
@@ -905,7 +905,7 @@ fun ChatScreen(
                             )
                         } else {
                             val fix = if (m.status == "error") errorFix(m.error, provider, modelName) else null
-                            val help = if (m.status == "error") apiErrorHelp(m.error, provider, metadata.keepThoughtSignature) else null
+                            val help = if (m.status == "error") apiErrorHelp(m.error, provider) else null
                             // Telegram style (18/11/2026): no header row
                             // above the message — the name lives inside
                             // the text bubble and the avatar at its left
@@ -1028,6 +1028,15 @@ fun ChatScreen(
             onLimitChange = { vm.setContextWindowLimit(it) },
             onLimitChangeFinished = { scope.launch { memoryStats = vm.computeTokenStats() } },
         )
+    }
+    if (vm.pendingHistoryEdit) {
+        HistoryEditWarningDialog(
+            onConfirm = { vm.confirmPendingHistoryEdit() },
+            onDismiss = { vm.cancelPendingHistoryEdit() },
+        )
+    }
+    vm.historyEditNotice?.let { notice ->
+        HistoryEditNoticeDialog(notice) { vm.dismissHistoryEditNotice() }
     }
     regenPrompt?.let { rp ->
         AlertDialog(

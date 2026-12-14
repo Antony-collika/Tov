@@ -167,8 +167,6 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
     val currentModel = container.settings.currentModel.value
     var effort by remember(cardId) { mutableStateOf(savedMetadata.effort) }
     var stopText by remember(cardId) { mutableStateOf(savedMetadata.stopSequences.joinToString("\n")) }
-    var keepSignature by remember(cardId) { mutableStateOf(savedMetadata.keepThoughtSignature) }
-    var replayReasoning by remember(cardId) { mutableStateOf(savedMetadata.replayReasoning) }
     // Đặt tên + icon tự động (28/11/2026): option toàn app, mặc định tắt,
     // lưu ở SettingsRepository (không phải trong thẻ — thẻ chỉ là chỗ mở màn).
     var autoName by remember(cardId) { mutableStateOf(container.settings.autoNameConversations.value) }
@@ -245,8 +243,6 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
             file.trim() != (card.file ?: "") ||
             selectedUids != initialSelectedUids ||
             effort != savedMetadata.effort || stopText != savedMetadata.stopSequences.joinToString("\n") ||
-            keepSignature != savedMetadata.keepThoughtSignature ||
-            replayReasoning != savedMetadata.replayReasoning ||
             autoName != container.settings.autoNameConversations.value ||
             namingModel != container.settings.namingModel.value ||
             (currentProvider != null && maxTokens != currentProvider.maxOutputTokens.toString())
@@ -305,8 +301,8 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                 MetadataParams(
                     effort = effort,
                     stopSequences = stopLines.take(4),
-                    keepThoughtSignature = keepSignature,
-                    replayReasoning = replayReasoning,
+                    // Legacy reasoning switches are ignored; automatic
+                    // history-integrity policy decides resend/cut.
                 )
             )
             container.settings.setAutoNameConversations(autoName)
@@ -469,22 +465,13 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                                 onClick = { openMetadataSheet = MetadataSheet.STOP_PHRASES },
                             )
                             MetadataDivider()
-                            SwitchRow(
-                                title = "Keep thought signature",
-                                desc = "Sends Gemini's thought signature back with the reply, so the model keeps its train of thought. Tool signatures are always kept.",
-                                checked = keepSignature,
-                                onChange = { keepSignature = it },
-                                bottomPadding = 10.dp,
+                            MetadataRow(
+                                title = "Reasoning",
+                                value = "Automatic",
+                                sub = "Cut after history edits; see Preview",
+                                onClick = null,
                             )
-                            if (providerType == ProviderType.OPENAI) {
-                                SwitchRow(
-                                    title = "Resend saved reasoning",
-                                    desc = "Sends the saved reasoning back with the next request. Off: plain turns leave it out, but turns with tool calls still send it — OpenAI requires reasoning with tool results.",
-                                    checked = replayReasoning,
-                                    onChange = { replayReasoning = it },
-                                    bottomPadding = 10.dp,
-                                )
-                            }
+                            MetadataDivider()
                             SwitchRow(
                                 title = "Auto-name new chats",
                                 desc = null,

@@ -229,6 +229,15 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
             onDismiss = { deleteTurn = null },
         )
     }
+    if (vm.pendingHistoryEdit) {
+        HistoryEditWarningDialog(
+            onConfirm = { vm.confirmPendingHistoryEdit() },
+            onDismiss = { vm.cancelPendingHistoryEdit() },
+        )
+    }
+    vm.historyEditNotice?.let { notice ->
+        HistoryEditNoticeDialog(notice) { vm.dismissHistoryEditNotice() }
+    }
     deleteMessage?.let { m ->
         val n = numbers[m.turnId] ?: 0
         ConfirmDialog(

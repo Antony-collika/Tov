@@ -99,8 +99,7 @@ internal fun shorten(text: String, max: Int = 100): String {
 }
 
 internal fun metadataSummary(m: MetadataParams): String =
-    "effort=${m.effort}, stop=${m.stopSequences.size}, " +
-        "keepSignature=${m.keepThoughtSignature}, replay=${m.replayReasoning}"
+    "effort=${m.effort}, stop=${m.stopSequences.size}, reasoning=automatic"
 
 internal fun providerSummary(p: ProviderConfig): String = "${p.name} (${p.type.label})"
 

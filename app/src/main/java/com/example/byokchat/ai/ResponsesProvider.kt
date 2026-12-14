@@ -150,7 +150,7 @@ class ResponsesProvider(
             put("effort", effort)
             if (effort != "none") put("summary", "auto")
         })
-        put("input", buildInput(request.messages, request.metadata.replayReasoning))
+        put("input", buildInput(request.messages))
         val tools = request.tools
         if (tools.isNotEmpty()) {
             put("tools", buildJsonArray {
@@ -174,28 +174,38 @@ class ResponsesProvider(
      * - Tin assistant có response items đã lưu (hãng openai): gửi lại
      *   nguyên vẹn — reasoning + message + function_call. Function_call
      *   chỉ giữ khi có function_call_output tương ứng sau đó (tránh gửi
-     *   lệnh gọi lẻ — API từ chối). Reasoning item chỉ giữ khi công tắc
-     *   [MetadataParams.replayReasoning] bật, hoặc lượt đó có tool call
-     *   (OpenAI bắt buộc reasoning đi kèm kết quả tool call).
+     *   lệnh gọi lẻ — API từ chối). Reasoning resend is automatic by
+     *   history integrity: intact/future-epoch replay resends, pre-edit
+     *   replay is stripped before here, and replay whose message text
+     *   no longer matches the current (edited) text is never replayed.
      * - Tin assistant không có response items (tin cũ / nhập từ file):
      *   dựng lại từ chữ + tool calls (message item + function_call item).
      * - Tin tool: {type: "function_call_output", call_id, output} — chỉ
      *   khi call_id đó thật sự đã được gọi trước đó.
      */
-    internal fun buildInput(msgs: List<AiMessage>, replayReasoning: Boolean = true): JsonArray {
-        val outputIds = msgs.filter { it.role == Role.TOOL }.mapNotNull { it.toolCallId }.toSet()
-        val calledIds = msgs.filter { it.role == Role.ASSISTANT }.flatMap { m ->
-            m.toolCalls.map { it.id } +
-                (m.reasoningReplay?.let { runCatching { Json.parseToJsonElement(it).jsonArray }.getOrNull() }
-                    ?.mapNotNull { el ->
+    internal fun buildInput(msgs: List<AiMessage>): JsonArray {
+        // Defense in depth: cut reasoning/tool rounds are stripped and
+        // retained-but-not-sent rows skipped even if assembly was bypassed.
+        val sentMsgs = msgs.mapNotNull { it.forRequest() }
+        val outputIds = sentMsgs.filter { it.role == Role.TOOL }.mapNotNull { it.toolCallId }.toSet()
+        val calledIds = sentMsgs.filter { it.role == Role.ASSISTANT }.flatMap { m ->
+            val replayed = replayItems(m)
+            if (replayed != null && !replayMatchesCurrentText(replayed, m.text)) {
+                // Edited text wins; stale replay tool calls must not
+                // validate their old tool outputs either.
+                emptyList()
+            } else {
+                m.toolCalls.map { it.id } +
+                    replayed?.mapNotNull { el ->
                         val o = el as? JsonObject ?: return@mapNotNull null
                         if (o["type"]?.jsonPrimitive?.contentOrNull == "function_call") {
                             o["call_id"]?.jsonPrimitive?.contentOrNull
                         } else null
-                    }.orEmpty())
+                    }.orEmpty()
+            }
         }.toSet()
         return buildJsonArray {
-            for (m in msgs) {
+            for (m in sentMsgs) {
                 when (m.role) {
                     Role.USER -> {
                         val images = m.imagePaths.mapNotNull { imageBase64(it) }
@@ -219,24 +229,21 @@ class ResponsesProvider(
                         }
                     }
                     Role.ASSISTANT -> {
-                        val replayed = m.reasoningReplay
-                            ?.takeIf { m.reasoningProvider == "openai" }
-                            ?.let { runCatching { Json.parseToJsonElement(it).jsonArray }.getOrNull() }
-                        if (replayed != null) {
-                            // Gửi lại nguyên vẹn, trừ function_call lẻ (không
-                            // có kết quả tool đi kèm trong lịch sử này).
-                            // Công tắc replayReasoning (12/11/2026, chỉ
-                            // OpenAI): tắt thì lượt thường bỏ reasoning item
-                            // (giữ lại message + function_call); lượt có tool
-                            // call thì reasoning bắt buộc đi kèm kết quả tool
-                            // nên luôn gửi.
-                            val hasToolCall = m.toolCalls.isNotEmpty() ||
-                                replayed.any { (it as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull == "function_call" }
-                            val sendReasoning = replayReasoning || hasToolCall
+                        val replayed = replayItems(m)
+                        if (replayed != null && !replayMatchesCurrentText(replayed, m.text)) {
+                            // The visible text was edited after this
+                            // replay was stored. Edited Q&A is the only
+                            // reality sent: no stale reasoning, message
+                            // item, function calls or tool outputs.
+                            if (m.text.isNotBlank()) {
+                                add(buildJsonObject { put("role", "assistant"); put("content", m.text) })
+                            }
+                        } else if (replayed != null) {
+                            // Intact/future-epoch replay resends verbatim,
+                            // except orphan function calls with no output.
                             replayed.forEach { el ->
                                 val o = el as? JsonObject ?: return@forEach
                                 val type = o["type"]?.jsonPrimitive?.contentOrNull
-                                if (type == "reasoning" && !sendReasoning) return@forEach
                                 if (type == "function_call") {
                                     val callId = o["call_id"]?.jsonPrimitive?.contentOrNull
                                     if (callId !in outputIds) return@forEach
@@ -274,6 +281,32 @@ class ResponsesProvider(
                 }
             }
         }
+    }
+
+    /** Stored OpenAI output items for [m], or null when absent/unparseable/other-provider. */
+    private fun replayItems(m: AiMessage): JsonArray? =
+        m.reasoningReplay
+            ?.takeIf { m.reasoningProvider == "openai" }
+            ?.let { runCatching { Json.parseToJsonElement(it).jsonArray }.getOrNull() }
+
+    /**
+     * True only when replay still describes the current assistant text.
+     * A tool-call round has no message item and blank current text.
+     * Any mismatch means the text was edited (or replay is foreign), so
+     * replay must not override the edited reality.
+     */
+    private fun replayMatchesCurrentText(replayed: JsonArray, currentText: String): Boolean {
+        val messageTexts = replayed.mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            if (o["type"]?.jsonPrimitive?.contentOrNull != "message") return@mapNotNull null
+            val content = o["content"] as? JsonArray ?: return@mapNotNull ""
+            content.joinToString("") { part ->
+                val po = part as? JsonObject ?: return@joinToString ""
+                po["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            }
+        }
+        return if (messageTexts.isEmpty()) currentText.isBlank()
+        else messageTexts.joinToString("") == currentText
     }
 
     override suspend fun listModels(): List<String> {

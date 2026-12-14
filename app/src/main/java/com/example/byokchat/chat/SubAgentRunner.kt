@@ -412,6 +412,11 @@ class SubAgentRunner(
         // The sub's messages belong to Main's turn (same turnId), so deleting
         // or regenerating the turn takes them along.
         val turnNo = msgDao.getTurn(conversationId, turnId).firstOrNull { it.role == "user" }?.turnNo ?: 0
+        // Epoch captured at run start. If the user edits history while
+        // this loop is unfinished, the loop keeps its reasoning until
+        // it finishes (provider requirement); rows written here keep
+        // the old epoch and are cut from later requests.
+        val runReasoningEpoch = db.conversations().get(conversationId)?.reasoningEpoch ?: 0
         var rounds = 0
         // Consecutive-error block (24/11/2026): one blocker per run —
         // a tool that fails 3 times in a row (default) is switched off
@@ -500,7 +505,7 @@ class SubAgentRunner(
                 if (agent.historyVisibility == HistoryVisibility.SEES_HISTORY) {
                     subMessages += historyForSub(conversationId, turnId)
                 }
-                subMessages += AiMessage(Role.USER, text = brief)
+                subMessages += AiMessage(Role.USER, text = brief, reasoningEpoch = runReasoningEpoch)
                 val reasoningProvider = when (cfg.type) {
                     ProviderType.OPENAI -> "openai"
                     ProviderType.CUSTOM -> "custom"
@@ -601,6 +606,7 @@ class SubAgentRunner(
                         reasoningText = reasoning.toString().takeIf { it.isNotBlank() },
                         reasoningReplay = replayJson,
                         reasoningProvider = if (reasoning.isNotBlank() || replayJson != null) reasoningProvider else null,
+                        reasoningEpoch = runReasoningEpoch,
                     )
                     // The sub's real tool calls are shown in the chat as
                     // tool cards under the sub's header, like Main's
@@ -626,7 +632,7 @@ class SubAgentRunner(
                         // — đổi tên tool cũng không lọt qua tools.execute.
                         val callUid = call.uid ?: tools.uidForName(call.name, exposed)
                         val outcome = if (call.name == SEND_TOOL_NAME || callUid == SEND_TOOL_UID) {
-                            handleSend(call, agent, key, title, conversationId, turnId, turnNo, mainOutbox, sentToUser)
+                            handleSend(call, agent, key, title, conversationId, turnId, turnNo, mainOutbox, sentToUser, runReasoningEpoch)
                         } else {
                             workCallRecords += SubRunToolCall(call.name, call.argsJson)
                             // Written lazily at the first work call, not
@@ -642,6 +648,7 @@ class SubAgentRunner(
                                     writeSubToolCalls(
                                         conversationId, turnId, turnNo, agent, workCalls,
                                         reasoningText = reasoning.toString().takeIf { it.isNotBlank() },
+                                        reasoningEpoch = runReasoningEpoch,
                                     )
                                 }
                                 toolRowWritten = true
@@ -658,7 +665,7 @@ class SubAgentRunner(
                                 tools.execute(call, turnId, exposed, conversationId)
                             }.also { errorBlocker.recordOutcome(toolUid, it.isError, it.resultText) }
                             runCatching {
-                                writeSubToolResult(conversationId, turnId, turnNo, call, result)
+                                writeSubToolResult(conversationId, turnId, turnNo, call, result, runReasoningEpoch)
                             }
                             // Per-step result for the stored record
                             // (25/11/2026): the call's returned text, cut
@@ -683,6 +690,7 @@ class SubAgentRunner(
                         subMessages += AiMessage(
                             Role.TOOL, text = outcome.resultText,
                             toolCallId = call.id, toolName = call.name, isError = outcome.isError,
+                            reasoningEpoch = runReasoningEpoch,
                         )
                         if (outcome.imagePaths.isNotEmpty()) {
                             screenshotFollowUps += AiMessage(
@@ -691,6 +699,7 @@ class SubAgentRunner(
                                 imagePaths = outcome.imagePaths,
                                 toolCallId = call.id,
                                 isToolScreenshot = true,
+                                reasoningEpoch = runReasoningEpoch,
                             )
                         }
                     }
@@ -766,7 +775,7 @@ class SubAgentRunner(
         // plain finish); a write failure never hides the original outcome
         // (finishOrFallback always returns a result).
         val result = withContext(NonCancellable) {
-            finishOrFallback(agent, title, brief, conversationId, turnId, turnNo, startedAt, status, error, finalText, rounds, tokensUsed, toolCalls, mainOutbox, sentToUser, allReasoning.toString(), workCallRecords, interruptedByMain = stopSource == SubStopSource.MAIN, startedBy = startedBy, startedByName = startedByName)
+            finishOrFallback(agent, title, brief, conversationId, turnId, turnNo, startedAt, status, error, finalText, rounds, tokensUsed, toolCalls, mainOutbox, sentToUser, allReasoning.toString(), workCallRecords, interruptedByMain = stopSource == SubStopSource.MAIN, startedBy = startedBy, startedByName = startedByName, reasoningEpoch = runReasoningEpoch)
         }
         // A stop asked while finish() was writing (the loop was already
         // over, so it had nothing to stop) must not linger into the next
@@ -806,6 +815,7 @@ class SubAgentRunner(
         turnNo: Int,
         mainOutbox: MutableList<String>,
         sentToUser: MutableList<String>,
+        reasoningEpoch: Int,
     ): ToolOutcome {
         val args: JsonObject = try {
             if (call.argsJson.isBlank()) JsonObject(emptyMap())
@@ -828,10 +838,10 @@ class SubAgentRunner(
                 // carrying the task title as its anchor.
                 if (sentToUser.isEmpty()) {
                     awaitGreetingTurn(key)
-                    writeSubMessage(conversationId, turnId, turnNo, agent, text)
+                    writeSubMessage(conversationId, turnId, turnNo, agent, text, reasoningEpoch = reasoningEpoch)
                     advanceGreetingGate(key)
                 } else {
-                    deliverSubMessage(key, agent, title, text)
+                    deliverSubMessage(key, agent, title, text, reasoningEpoch)
                 }
                 sentToUser += text
                 ToolOutcome(SEND_TOOL_UID, "Sent to the user.", false)
@@ -853,14 +863,14 @@ class SubAgentRunner(
      * "đang chờ [tên] nói xong" while it waits); the wait is bounded and
      * the message is written anyway rather than lost.
      */
-    private suspend fun deliverSubMessage(key: SubRunKey, agent: SubAgentConfig, title: String, text: String) {
+    private suspend fun deliverSubMessage(key: SubRunKey, agent: SubAgentConfig, title: String, text: String, reasoningEpoch: Int) {
         waitForFreeChannel(key)
         // The write itself is NonCancellable: a stop that lands while the
         // channel frees must not lose the brief.
         withContext(NonCancellable) {
             val msgDao = db.messages()
             val turnNo = (msgDao.maxTurnNo(key.conversationId) ?: 0) + 1
-            writeSubMessage(key.conversationId, UUID.randomUUID().toString(), turnNo, agent, text, taskTitle = title)
+            writeSubMessage(key.conversationId, UUID.randomUUID().toString(), turnNo, agent, text, taskTitle = title, reasoningEpoch = reasoningEpoch)
         }
     }
 
@@ -938,10 +948,12 @@ class SubAgentRunner(
             .map { m ->
                 val text = m.text.take(HISTORY_MESSAGE_CHARS)
                 when (m.role) {
-                    "user" -> AiMessage(Role.USER, text = text)
+                    "user" -> AiMessage(Role.USER, text = text, reasoningEpoch = m.reasoningEpoch)
                     else -> {
                         val prefix = m.sender?.let { "[${SubAgentStore.snapshot.displayName(it)}] " }.orEmpty()
-                        AiMessage(Role.ASSISTANT, text = prefix + text)
+                        // Text only: no reasoning/tool rounds are
+                        // resent to a sub from history, edited or not.
+                        AiMessage(Role.ASSISTANT, text = prefix + text, reasoningEpoch = m.reasoningEpoch)
                     }
                 }
             }
@@ -972,9 +984,10 @@ class SubAgentRunner(
         interruptedByMain: Boolean = false,
         startedBy: String = "main",
         startedByName: String = "Main",
+        reasoningEpoch: Int = 0,
     ): SubRunResult {
         return try {
-            finish(agent, title, brief, conversationId, turnId, turnNo, startedAt, status, error, finalText, rounds, tokensUsed, toolCalls, mainOutbox, sentToUser, reasoning, workCallRecords, interruptedByMain, startedBy, startedByName)
+            finish(agent, title, brief, conversationId, turnId, turnNo, startedAt, status, error, finalText, rounds, tokensUsed, toolCalls, mainOutbox, sentToUser, reasoning, workCallRecords, interruptedByMain, startedBy, startedByName, reasoningEpoch)
         } catch (e: Exception) {
             SubRunResult(
                 agentId = agent.id, agentName = agent.name,
@@ -1020,6 +1033,7 @@ class SubAgentRunner(
         interruptedByMain: Boolean = false,
         startedBy: String = "main",
         startedByName: String = "Main",
+        reasoningEpoch: Int = 0,
     ): SubRunResult {
         val finishedAt = System.currentTimeMillis()
         val detail = finalText.trim()
@@ -1065,7 +1079,7 @@ class SubAgentRunner(
         if (!alreadySent && userBrief.isNotBlank()) {
             // The brief arrives as a new message at the bottom (Phase 4),
             // never inserted into the run's old turn.
-            deliverSubMessage(SubRunKey(conversationId, agent.id), agent, title, userBrief)
+            deliverSubMessage(SubRunKey(conversationId, agent.id), agent, title, userBrief, reasoningEpoch)
         }
         // The stored run record and the journal file are written together,
         // so they cannot drift apart: the table is what reads use (the
@@ -1137,6 +1151,7 @@ class SubAgentRunner(
         agent: SubAgentConfig,
         workCalls: List<AiToolCall>,
         reasoningText: String? = null,
+        reasoningEpoch: Int = 0,
     ) {
         writeMutex(conversationId).withLock {
             val msgDao = db.messages()
@@ -1154,6 +1169,7 @@ class SubAgentRunner(
                     reasoningText = reasoningText,
                     status = "done",
                     createdAt = System.currentTimeMillis(),
+                    reasoningEpoch = reasoningEpoch,
                 ),
             )
         }
@@ -1166,6 +1182,7 @@ class SubAgentRunner(
         turnNo: Int,
         call: AiToolCall,
         outcome: ToolOutcome,
+        reasoningEpoch: Int = 0,
     ) {
         writeMutex(conversationId).withLock {
             val msgDao = db.messages()
@@ -1188,6 +1205,7 @@ class SubAgentRunner(
                     toolIsError = outcome.isError,
                     approvalWaitMs = outcome.approvalWaitMs,
                     createdAt = System.currentTimeMillis(),
+                    reasoningEpoch = reasoningEpoch,
                 ),
             )
         }
@@ -1201,6 +1219,7 @@ class SubAgentRunner(
         agent: SubAgentConfig,
         text: String,
         taskTitle: String? = null,
+        reasoningEpoch: Int = 0,
     ) {
         writeMutex(conversationId).withLock {
             val msgDao = db.messages()
@@ -1217,6 +1236,7 @@ class SubAgentRunner(
                     taskTitle = taskTitle,
                     status = "done",
                     createdAt = System.currentTimeMillis(),
+                    reasoningEpoch = reasoningEpoch,
                 ),
             )
         }

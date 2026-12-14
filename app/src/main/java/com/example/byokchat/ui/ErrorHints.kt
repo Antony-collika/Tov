@@ -71,38 +71,29 @@ internal fun apiErrorCause(error: String?, provider: ProviderConfig?): ApiErrorC
 /**
  * Help for a guessed provider error (null = nothing more to add — the
  * friendly sentence from the HTTP status in the error itself is enough).
- * [keepThoughtSignature] is the CURRENT "Keep thought signature" setting
- * (Metadata card): a Gemini signature error while it is OFF most likely
- * means the signatures were not sent — the user can fix it by turning the
- * switch back on and pressing Retry; while it is ON, the signature itself
- * is genuinely lost.
+ * Reasoning resend is automatic by history integrity, so a signature /
+ * reasoning_content error means the stored data was cut after a history
+ * edit, lost, or no longer matches — there is no switch to turn back on.
  */
-internal fun apiErrorHelp(error: String?, provider: ProviderConfig?, keepThoughtSignature: Boolean): ApiErrorHelp? =
+internal fun apiErrorHelp(error: String?, provider: ProviderConfig?): ApiErrorHelp? =
     when (apiErrorCause(error, provider)) {
         ApiErrorCause.MISSING_REASONING_CONTENT ->
             ApiErrorHelp(
-                explanation = "The server needs the earlier reasoning sent back with the tool calls, but it is gone — " +
-                    "it was lost when an earlier answer was edited or deleted, and it cannot be restored. " +
+                explanation = "The server needs the earlier reasoning sent back with the tool calls, but Tov cut it " +
+                    "because the history was edited, or it was lost when an earlier answer was deleted. " +
+                    "Stale reasoning is never resent, and it cannot be restored for the edited history. " +
                     "Retry sends the full request again, but the server will likely refuse it again for the same reason. " +
                     "Use \"Retry without tools\" instead: the server accepts a request without tools even without that reasoning.",
                 reducedRetry = ReducedRetry.WITHOUT_TOOLS,
             )
         ApiErrorCause.MISSING_THOUGHT_SIGNATURE ->
-            if (!keepThoughtSignature) {
-                ApiErrorHelp(
-                    explanation = "Gemini needs the thinking signature from an earlier reply sent back, but " +
-                        "\"Keep thought signature\" is off in the Metadata card, so the signatures were not sent. " +
-                        "Turn it back on, then press Retry to send the full request again.",
-                )
-            } else {
-                ApiErrorHelp(
-                    explanation = "Gemini needs the thinking signature from an earlier tool call sent back, but it is gone " +
-                        "or no longer matches — it was lost when an earlier answer was edited or deleted, and it cannot be restored. " +
-                        "Retry sends the full request again, but Gemini will likely refuse it again for the same reason. " +
-                        "Use \"Retry without the last tool call\" instead: Gemini can answer from the text alone without that tool call.",
-                    reducedRetry = ReducedRetry.WITHOUT_LAST_TOOL_CALL,
-                )
-            }
+            ApiErrorHelp(
+                explanation = "Gemini needs the thinking signature from an earlier tool call sent back, but it was cut " +
+                    "because the history was edited, is gone, or no longer matches. Stale signatures are never resent. " +
+                    "Retry sends the full request again, but Gemini will likely refuse it again for the same reason. " +
+                    "Use \"Retry without the last tool call\" instead: Gemini can answer from the text alone without that tool call.",
+                reducedRetry = ReducedRetry.WITHOUT_LAST_TOOL_CALL,
+            )
         null -> null
     }
 
