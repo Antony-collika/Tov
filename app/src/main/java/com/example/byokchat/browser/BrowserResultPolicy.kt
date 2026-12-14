@@ -109,7 +109,7 @@ object ScreenshotFramePolicy {
             "the drawn frame was blank white"
         stats.blackRatio >= 0.98 ->
             "the drawn frame was almost entirely black"
-        stats.blankBandRatio >= 0.45 && stats.distinctColors > 8 ->
+        stats.blankBandRatio >= 0.38 && stats.distinctColors > 8 ->
             "the drawn frame had a large blank band, so part of the page had not rendered"
         else -> null
     }

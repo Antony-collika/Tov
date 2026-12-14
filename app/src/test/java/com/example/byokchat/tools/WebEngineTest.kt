@@ -518,7 +518,7 @@ class WebEngineTest {
             RefEntry(1, DistilledElement("a.watch", "link", "Dragon Ball", "a", context = "Xem ngay", href = "/watch")),
             RefEntry(2, DistilledElement("p", "text", "Xem ngay", "p")),
         )
-        val matches = FindMatcher.match(entries, "Xem ngay")
+        val matches = FindMatcher.matches(entries, "Xem ngay")
         assertEquals(listOf(2, 1), matches.map { it.ref })
         assertTrue(FindMatcher.isActionable(entries[0].element))
         assertFalse(FindMatcher.isActionable(entries[1].element))

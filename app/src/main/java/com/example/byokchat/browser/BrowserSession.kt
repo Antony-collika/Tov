@@ -2506,7 +2506,7 @@ class BrowserSession(
         val existing = agentTab()
         if (existing != null) {
             setAgentTab(existing)
-            if (viewedTab()?.mode != TabMode.AI_COLLAB) {
+            if (startingTask && viewedTab()?.mode != TabMode.AI_COLLAB) {
                 appendNotice(
                     "Continuing on the AI tab in the background; the tab on screen " +
                         "was not read or switched.",
@@ -2983,7 +2983,7 @@ class BrowserSession(
         } catch (e: BrowserActionError) {
             return errorSnapshot(e.message ?: "Could not read the page.")
         } ?: return noAiTabSnapshot()
-        val matches = FindMatcher.match(scanned.allEntries, query)
+        val matches = FindMatcher.matches(scanned.allEntries, query)
         val matchInView = matches.filter { !it.element.compact }
         val matchBelow = matches.filter { it.element.compact }
         val failureKey = "find:${query.lowercase()}:${scanned.url}"

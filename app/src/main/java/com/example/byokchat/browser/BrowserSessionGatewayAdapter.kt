@@ -150,8 +150,19 @@ class BrowserSessionGatewayAdapter(
     override suspend fun beginAgentRun(runKey: String?, conversationId: String?): String? =
         session.beginAgentRun(runKey, conversationId)
 
-    override suspend fun <T> withBrowserOperation(block: suspend () -> T): T =
-        session.operationMutex.withLock { block() }
+    override suspend fun <T> withBrowserOperation(block: suspend () -> T): T {
+        if (!session.operationMutex.tryLock()) {
+            throw IllegalStateException(
+                "Another agent is already driving this browser session, so this web action " +
+                    "was not run. Do not retry in a loop; wait for that task to finish.",
+            )
+        }
+        try {
+            return block()
+        } finally {
+            session.operationMutex.unlock()
+        }
+    }
 
     // The action's own snapshot, error included (12/12/2026) — the
     // old TabInfo return swallowed newTab's error entirely.

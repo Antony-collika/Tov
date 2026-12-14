@@ -389,12 +389,16 @@ object WebTools {
                 // New run, fresh session (12/12/2026): a Stopped
                 // session from an earlier run restarts here, on the
                 // first web tool call of this run.
-                session.withBrowserOperation {
-                    val blocked = session.beginAgentRun(
-                        currentRunKey() ?: currentTurnId()?.let { "main:$it" },
-                        currentConversationId(),
-                    )
-                    if (blocked != null) blocked else run(env, args)
+                try {
+                    session.withBrowserOperation {
+                        val blocked = session.beginAgentRun(
+                            currentRunKey() ?: currentTurnId()?.let { "main:$it" },
+                            currentConversationId(),
+                        )
+                        if (blocked != null) blocked else run(env, args)
+                    }
+                } catch (e: IllegalStateException) {
+                    e.message ?: "The browser is busy with another agent task."
                 }
             },
         )
