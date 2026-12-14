@@ -93,6 +93,7 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
     val workspaceOk by container.fs.accessible.collectAsState()
     val playgroundUris by container.settings.playgroundUris.collectAsState()
     val conv by vm.conversation.collectAsState()
+    val historyEditingEnabled by container.settings.historyEditingEnabled.collectAsState()
     // Đợt fix 11/11/2026 (E1): file history.md của session này — chỉ có sau
     // lần gửi đầu (và chỉ khi đã chọn data storage). Chưa có file thì ẩn
     // nút, không tự trỏ sang chỗ khác.
@@ -205,7 +206,7 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
                         turnNo = n,
                         rows = rows,
                         generating = generating,
-                        historyEditingEnabled = conv?.historyEditingEnabled == true,
+                        historyEditingEnabled = historyEditingEnabled,
                         isTailTurn = turnId == turns.lastOrNull()?.key,
                         editing = editing,
                         onEditStart = { m -> editing = EditState(m.id, m.turnId, m.text, regen = false, allowBlank = true) },

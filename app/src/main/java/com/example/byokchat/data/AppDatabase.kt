@@ -278,9 +278,10 @@ abstract class AppDatabase : RoomDatabase() {
         }
 
         /**
-         * v19 -> v20 (history-edit switch, 14/12/2026): per-conversation
-         * editing switch, default off for every existing conversation.
-         * Seeing the old warning does not enable editing.
+         * v19 -> v20 (history-edit switch, 14/12/2026): legacy
+         * per-conversation editing flag, default off. The switch later
+         * became app-wide in SettingsRepository; this column remains as
+         * dormant seed data so v20 installs need no table rebuild.
          */
         private val MIGRATION_19_20 = object : Migration(19, 20) {
             override fun migrate(db: SupportSQLiteDatabase) {

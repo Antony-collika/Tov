@@ -411,11 +411,11 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
     var historyEditNotice by mutableStateOf<String?>(null)
         private set
 
-    private suspend fun historyEditingEnabled(): Boolean =
-        db.conversations().get(conversationId)?.historyEditingEnabled == true
+    private fun historyEditingEnabled(): Boolean =
+        app.settings.historyEditingEnabled.value
 
     private suspend fun historyEditingBlocked(onCancel: () -> Unit = {}) {
-        _events.emit(ChatEvent.Error("History editing is off for this chat. Turn on Edit history in History settings."))
+        _events.emit(ChatEvent.Error("History editing is off. Turn on Edit history in History settings."))
         onCancel()
     }
 

@@ -159,7 +159,7 @@ fun ChatScreen(
     }
     val conv by vm.conversation.collectAsState()
     val messages by vm.messages.collectAsState()
-    val historyEditingEnabled = conv?.historyEditingEnabled == true
+    val historyEditingEnabled by container.settings.historyEditingEnabled.collectAsState()
     val tailTurnId = remember(messages) { messages.maxByOrNull { it.seq }?.turnId }
     // Round 2 (02/12/2026): true once messages have loaded from the DB.
     // The empty state waits for it, so opening an existing chat never

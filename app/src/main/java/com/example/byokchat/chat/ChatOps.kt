@@ -193,9 +193,9 @@ class ChatOps(private val db: AppDatabase) {
                 parentId = conv.id, pinned = false, historyBranch = 0,
                 reasoningEpoch = conv.reasoningEpoch + if (overrideChangesText) 1 else 0,
                 historyEditWarningShown = conv.historyEditWarningShown || overrideChangesText,
-                // Plain branch copies the switch. An override branch was
-                // explicitly edited, so editing is enabled there too.
-                historyEditingEnabled = conv.historyEditingEnabled || overrideChangesText,
+                // Edit history is app-wide; branches carry no switch
+                // state. Keep the dormant legacy column cleared.
+                historyEditingEnabled = false,
                 pendingHistoryEditNotice = false,
                 pendingHistoryEditError = null,
             )

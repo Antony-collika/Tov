@@ -81,7 +81,6 @@ import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -146,11 +145,8 @@ fun CardEditScreen(
     var compact by remember(cardId) { mutableStateOf(card?.compactToolResults ?: false) }
     var turnTags by remember(cardId) { mutableStateOf(card?.turnTags ?: false) }
     var includeErrors by remember(cardId) { mutableStateOf(card?.includeErrorTurns ?: false) }
-    val historyConversationFlow = remember(conversationId) {
-        if (conversationId != null) container.db.conversations().observe(conversationId) else flowOf(null)
-    }
-    val historyConversation by historyConversationFlow.collectAsState(initial = null)
-    var confirmHistoryEditing by remember(cardId, conversationId) { mutableStateOf(false) }
+    val historyEditingEnabled by container.settings.historyEditingEnabled.collectAsState()
+    var confirmHistoryEditing by remember(cardId) { mutableStateOf(false) }
     // Đợt D: file mà thẻ trỏ tới (trống = không trỏ file).
     var file by remember(cardId) { mutableStateOf(card?.file.orEmpty()) }
     var fileError by remember(cardId) { mutableStateOf<String?>(null) }
@@ -674,23 +670,18 @@ fun CardEditScreen(
                             checked = includeErrors,
                             onChange = { includeErrors = it },
                         )
-                        if (conversationId != null && historyConversation != null) {
-                            SwitchRow(
-                                title = "Edit history",
-                                desc = null,
-                                checked = historyConversation?.historyEditingEnabled == true,
-                                onChange = { enabled ->
-                                    if (enabled) {
-                                        confirmHistoryEditing = true
-                                    } else {
-                                        scope.launch {
-                                            container.db.conversations()
-                                                .setHistoryEditingEnabled(conversationId, false)
-                                        }
-                                    }
-                                },
-                            )
-                        }
+                        SwitchRow(
+                            title = "Edit history",
+                            desc = null,
+                            checked = historyEditingEnabled,
+                            onChange = { enabled ->
+                                if (enabled) {
+                                    confirmHistoryEditing = true
+                                } else {
+                                    container.settings.setHistoryEditingEnabled(false)
+                                }
+                            },
+                        )
                         // Đợt 4: đường vào màn Messages — quản lý từng lượt của cuộc này.
                         if (onOpenMessages != null) {
                             Text("Messages of this chat", style = MaterialTheme.typography.labelLarge)
@@ -815,14 +806,11 @@ fun CardEditScreen(
             )
         }
 
-        if (confirmHistoryEditing && conversationId != null && historyConversation != null) {
+        if (confirmHistoryEditing) {
             HistoryEditWarningDialog(
                 onConfirm = {
                     confirmHistoryEditing = false
-                    scope.launch {
-                        container.db.conversations()
-                            .setHistoryEditingEnabled(conversationId, true)
-                    }
+                    container.settings.setHistoryEditingEnabled(true)
                 },
                 onDismiss = { confirmHistoryEditing = false },
             )

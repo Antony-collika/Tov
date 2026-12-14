@@ -62,11 +62,11 @@ data class ConversationEntity(
     /** True after the first history-edit warning has been accepted in this conversation. */
     @ColumnInfo(defaultValue = "0") val historyEditWarningShown: Boolean = false,
     /**
-     * Per-conversation history-editing switch (14/12/2026). Default off:
-     * Edit, ghost turns and middle-history deletion stay locked until
-     * the user enables editing on the History screen and confirms the
-     * short explanation. Turning it off only locks later edits; it
-     * never restores reasoning already cut by an earlier edit.
+     * Legacy per-conversation Edit history flag from the first PR build.
+     * The switch is app-wide now (SettingsRepository); this column is
+     * kept only so installs on DB v20 open without a table rebuild. It
+     * seeds the global switch once, then is cleared and never read as
+     * a source of truth again.
      */
     @ColumnInfo(defaultValue = "0") val historyEditingEnabled: Boolean = false,
     /**

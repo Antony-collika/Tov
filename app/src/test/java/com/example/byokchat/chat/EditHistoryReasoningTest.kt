@@ -4,6 +4,7 @@ import com.example.byokchat.ai.AiToolCall
 import com.example.byokchat.ai.Role
 import com.example.byokchat.data.ConversationEntity
 import com.example.byokchat.data.MessageEntity
+import com.example.byokchat.data.resolveGlobalHistoryEditing
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -162,13 +163,17 @@ class EditHistoryReasoningTest {
     }
 
     @Test
-    fun historyEditingSwitchDefaultsOff() {
-        val conv = ConversationEntity(
-            id = "conv-default", title = "Chat",
-            createdAt = 1, updatedAt = 1,
-            historyEditWarningShown = true,
-        )
-        assertFalse(conv.historyEditingEnabled)
+    fun historyEditingSwitchIsGlobalAndDefaultsOff() {
+        // No configured global value and no legacy per-conversation
+        // enablement: off for every conversation.
+        assertFalse(resolveGlobalHistoryEditing(null, legacyAnyConversationEnabled = false))
+        // Legacy PR build enabled editing in at least one conversation:
+        // that seeds the one global switch on.
+        assertTrue(resolveGlobalHistoryEditing(null, legacyAnyConversationEnabled = true))
+        // Once configured, the global value wins over stale legacy flags
+        // in either direction, so toggling it applies app-wide.
+        assertFalse(resolveGlobalHistoryEditing(false, legacyAnyConversationEnabled = true))
+        assertTrue(resolveGlobalHistoryEditing(true, legacyAnyConversationEnabled = false))
     }
 
     @Test
@@ -197,7 +202,7 @@ class EditHistoryReasoningTest {
         val conv = ConversationEntity(
             id = "conv-abcdefgh", title = "Chat",
             createdAt = 1_700_000_000_000, updatedAt = 1_700_000_000_000,
-            reasoningEpoch = 2, historyEditWarningShown = true, historyEditingEnabled = true,
+            reasoningEpoch = 2, historyEditWarningShown = true,
             pendingHistoryEditNotice = true,
             pendingHistoryEditError = "disk full",
         )
@@ -205,7 +210,6 @@ class EditHistoryReasoningTest {
         val parsed = HistoryMdParser.parseMeta(meta)
         assertEquals(2, parsed.reasoning_epoch)
         assertTrue(parsed.history_edit_warning_shown)
-        assertTrue(parsed.history_editing_enabled)
         assertTrue(parsed.pending_history_edit_notice)
         assertEquals("disk full", parsed.pending_history_edit_error)
         assertEquals(0, parsed.messages.getValue("a1").reasoning_epoch)
@@ -214,5 +218,14 @@ class EditHistoryReasoningTest {
         assertEquals("sig-call-1", round.signature)
         assertEquals("tool fact 1", round.result)
         assertEquals(0, round.reasoning_epoch)
+        // The app-wide switch is not mirrored per session. Meta written
+        // by the short-lived per-conversation build still parses, with
+        // its stale switch field ignored.
+        assertFalse(meta.contains("history_editing_enabled"))
+        val legacyMeta = meta.replaceFirst(
+            "\"history_edit_warning_shown\":true",
+            "\"history_edit_warning_shown\":true,\"history_editing_enabled\":true",
+        )
+        assertEquals(2, HistoryMdParser.parseMeta(legacyMeta).reasoning_epoch)
     }
 }
