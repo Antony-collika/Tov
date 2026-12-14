@@ -405,8 +405,8 @@ class WebToolsTest {
     @Test
     fun clickDescriptionExplainsRefDefaultAndPointFallback() {
         val tool = tools().first { it.uid == "web.click" }
-        assertTrue(tool.defaultDescription.contains("Prefer ref"))
-        assertTrue(tool.defaultDescription.contains("visual fallback"))
+        assertTrue(tool.defaultDescription.contains("Always try ref first"))
+        assertTrue(tool.defaultDescription.contains("screenshot/wireframe for relative position"))
         assertTrue(tool.defaultDescription.contains("0-1000"))
         assertTrue(tool.defaultDescription.contains("playing or paused"))
     }
@@ -560,10 +560,10 @@ class WebToolsTest {
         )
         assertTrue(savedBytes!!.contentEquals(byteArrayOf(9, 9)))
         assertEquals("/tmp/shot.jpg", attachedPath)
-        assertTrue(result.contains("attached as an image"))
+        assertTrue(result.startsWith("Screenshot attached. Viewport 360x640; coordinates 0-1000."))
         assertTrue(result.contains("360x640"))
         assertTrue(result.contains("0-1000"))
-        assertTrue(result.contains("black box"))
+        assertTrue(result.contains("sensitive field(s) were covered"))
     }
 
     @Test

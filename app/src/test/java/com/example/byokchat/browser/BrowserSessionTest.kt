@@ -77,7 +77,9 @@ private class FakeDriver : BrowserDriver {
     var probeCalls = 0
     var hangProbe = false
     var hangScan = false
-    var scanReadyState = ""
+    var scanReadyState = "complete"
+    var scanViewportWidth = 392
+    var scanViewportHeight = 708
     val selects = mutableListOf<Pair<String, List<String>>>()
     val scrolls = mutableListOf<Pair<String, Int>>()
     val keysPressed = mutableListOf<String>()
@@ -122,7 +124,7 @@ private class FakeDriver : BrowserDriver {
 
     override suspend fun scanPage(): DistilledPage {
         if (hangScan) delay(Long.MAX_VALUE)
-        return DistilledPage(pageElements, viewportWidth = 392, viewportHeight = 708, readyState = scanReadyState)
+        return DistilledPage(pageElements, viewportWidth = scanViewportWidth, viewportHeight = scanViewportHeight, readyState = scanReadyState)
     }
     override suspend fun getPageText(): String = pageText
 
@@ -887,6 +889,8 @@ class BrowserSessionTest {
         val session = newSession(settleTimeoutMs = 300L)
         approveExample(session)
         fakeDriver.pageElements = emptyList()
+        fakeDriver.scanViewportWidth = 0
+        fakeDriver.scanViewportHeight = 0
         fakeDriver.evaluateResult =
             "\"{\\\"ready\\\":\\\"complete\\\",\\\"quietMs\\\":5000,\\\"w\\\":0,\\\"h\\\":0}\""
         session.startTask("look")
