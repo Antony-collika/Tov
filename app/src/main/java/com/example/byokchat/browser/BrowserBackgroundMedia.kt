@@ -236,6 +236,24 @@ internal fun mediaControlJs(control: MediaControl, seekSec: Double? = null): Str
 """.trimIndent()
 }
 
+/**
+ * Page-side media signal: capture-phase listeners report the moment
+ * playback actually begins, so keep-visible can arm immediately
+ * instead of waiting for the next poll. The payload is only an enum
+ * word — no title, URL or page data crosses the bridge.
+ */
+internal const val MEDIA_SIGNAL_JS = """
+(function(){
+  if(window.__tovMediaSignal) return;
+  window.__tovMediaSignal=true;
+  var send=function(v){try{if(window.tovMedia)window.tovMedia.postMessage(v);}catch(e){}};
+  document.addEventListener('playing',function(){send('playing');},true);
+  document.addEventListener('play',function(){send('playing');},true);
+  document.addEventListener('pause',function(){send('stopped');},true);
+  document.addEventListener('ended',function(){send('stopped');},true);
+})()
+"""
+
 private const val POLL_MS = 2_000L
 
 /**
@@ -258,6 +276,10 @@ class BrowserBackgroundMedia(
 
     private var dismissedTabId: String? = null
     private var fakeVisibilityTabId: String? = null
+    /** Tabs armed immediately on a page playing signal, before a poll confirms them. */
+    private val provisionalArmedTabIds = mutableSetOf<String>()
+    private var pollRunning = false
+    private var pollQueued = false
     private var serviceRunning = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var mediaSession: MediaSession? = null
@@ -278,6 +300,37 @@ class BrowserBackgroundMedia(
         }
     }
 
+    /**
+     * A page reported playback starting/stopping. The session arms
+     * keep-visible synchronously for [playing]; here we remember the
+     * provisional arm (so a poll that picks another/no target clears
+     * it) and reconcile at once instead of waiting for the poll tick.
+     */
+    fun onPlaybackSignal(tabId: String, playing: Boolean) {
+        if (playing) provisionalArmedTabIds += tabId
+        requestPoll()
+    }
+
+    /** Coalesced immediate poll: overlapping requests collapse into one extra run. */
+    fun requestPoll() {
+        if (pollRunning) {
+            pollQueued = true
+            return
+        }
+        pollRunning = true
+        scope.launch {
+            try {
+                do {
+                    pollQueued = false
+                    runCatching { pollOnce() }
+                        .onFailure { Log.w("Tov", "Background media probe failed: ${it.message}") }
+                } while (pollQueued)
+            } finally {
+                pollRunning = false
+            }
+        }
+    }
+
     private suspend fun pollOnce() {
         val enabled = isEnabled()
         val probed = if (enabled) probeTabs() else emptyList()
@@ -292,6 +345,16 @@ class BrowserBackgroundMedia(
         val target = decision.target
         // Fake visibility follows the playing target only.
         val wantFakeTab = target?.takeIf { it.playing }?.tabId
+        // Clear provisional arms the poll did not confirm (spoofed
+        // signal, another tab won, setting off): keep-visible must
+        // never leak onto a tab that is not the playing target.
+        val staleProvisional = provisionalArmedTabIds.filter { it != wantFakeTab }
+        provisionalArmedTabIds.clear()
+        staleProvisional.forEach { tabId ->
+            if (tabId != fakeVisibilityTabId) {
+                runCatching { setFakeVisibility(tabId, false) }
+            }
+        }
         if (wantFakeTab != fakeVisibilityTabId) {
             fakeVisibilityTabId?.let { runCatching { setFakeVisibility(it, false) } }
             fakeVisibilityTabId = wantFakeTab

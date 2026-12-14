@@ -579,6 +579,7 @@ object WebDomDistiller {
             if (el.isContentEditable) return 'textbox';
             if (tag === 'iframe') return 'iframe';
             if (tag === 'img') return 'img';
+            if (tag === 'canvas') return 'canvas';
             if (/^h[1-6]$/.test(tag)) return 'heading';
             if (tag === 'input') {
               var t = (el.getAttribute('type') || 'text').toLowerCase();
@@ -686,7 +687,7 @@ object WebDomDistiller {
             if (!root || depth > 4) return;
             var found;
             try {
-              found = root.querySelectorAll(INTERACTIVE + ',h1,h2,h3,h4,h5,h6,img[alt],video,audio,iframe');
+              found = root.querySelectorAll(INTERACTIVE + ',h1,h2,h3,h4,h5,h6,img,video,audio,iframe,canvas');
             } catch (e) { return; }
             for (var j = 0; j < found.length; j++) {
               collected.push({ el: found[j], prefix: prefix });
@@ -745,7 +746,7 @@ object WebDomDistiller {
             var sens = sensitive(el);
             var role = roleOf(el);
             var label = labelOf(el, role);
-            if (!label && role !== 'textbox' && role !== 'checkbox' && role !== 'radio' && !media) continue;
+            if (!label && role !== 'textbox' && role !== 'checkbox' && role !== 'radio' && role !== 'img' && role !== 'canvas' && role !== 'iframe' && !media) continue;
             var r = el.getBoundingClientRect();
             var fst = fieldState(el, sens);
             out.push({

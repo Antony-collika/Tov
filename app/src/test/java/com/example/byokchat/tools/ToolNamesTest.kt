@@ -46,7 +46,7 @@ class ToolNamesTest {
         override suspend fun scroll(direction: String, amount: Int?) = snap()
         override suspend fun key(keys: String) = snap()
         override suspend fun wait(seconds: Int) = snap()
-        override suspend fun screenshot(): ScreenshotCapture =
+        override suspend fun screenshot(mode: String): ScreenshotCapture =
             ScreenshotCapture(byteArrayOf(1), 360, 640, 0)
         override suspend fun newTab(url: String?) = snap()
         override suspend fun listTabs() = snap().copy(tabs = listOf(TabInfo("t1", "https://example.com", "Example")))

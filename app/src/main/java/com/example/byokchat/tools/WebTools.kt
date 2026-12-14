@@ -83,6 +83,8 @@ data class ScreenshotCapture(
     val attempts: Int = 1,
     val waitedMs: Long = 0,
     val stateLine: String = "",
+    val captureMethod: String = "redraw",
+    val snapshotText: String = "",
 )
 
 /** One open tab, as the harness reports it. */
@@ -200,7 +202,7 @@ interface BrowserSessionGateway {
      * plain-language cause when no image could be taken — never a
      * silent null the model cannot act on.
      */
-    suspend fun screenshot(): ScreenshotCapture
+    suspend fun screenshot(mode: String = "auto"): ScreenshotCapture
     suspend fun newTab(url: String?): Snapshot
     suspend fun listTabs(): Snapshot
     suspend fun switchTab(id: String): Snapshot
@@ -528,16 +530,21 @@ object WebTools {
             ) { _, a -> renderSnapshot(session.wait(a.int("seconds") ?: throw ToolException("Missing parameter 'seconds'."))) },
             webTool(
                 "web.screenshot", Risk.READ,
-                "Take a screenshot of the visible part of the page (the viewport) and attach the image so you can see it. " +
-                    "When the user asks for a screenshot or an image of the page, call this directly — " +
-                    "do not probe with web_list_tabs or web_read_page first. Otherwise use it when the " +
-                    "text snapshot is ambiguous: layout, a popup covering the page, icon-only buttons, " +
-                    "or whether a video is playing. Do not screenshot every step; the snapshot is cheaper. " +
-                    "Positions in the image use a 0-1000 scale across its width and height.",
-                schema {},
-            ) { env, _ ->
+                "See the page layout as an attached image. Default mode=auto: real pixels when the AI tab " +
+                    "is on screen, otherwise a light UI wireframe drawn from the page structure. " +
+                    "Use mode=wireframe for layout and element positions; mode=image only when you must " +
+                    "judge real image/video content. A wireframe is not a screenshot: boxes show layout, " +
+                    "number badges match snapshot refs, the text table gives names/states, and VIDEO/IMAGE/" +
+                    "CANVAS placeholders show only where content sits — never infer what the content shows. " +
+                    "Prefer clicking by ref. When the user asks for a screenshot, call this directly. " +
+                    "Positions use a 0-1000 scale across width and height.",
+                schema {
+                    str("mode", "auto (default), wireframe, or image", enum = listOf("auto", "wireframe", "image"))
+                },
+            ) { env, a ->
                 executeScreenshot(
                     session,
+                    mode = a.str("mode") ?: "auto",
                     saveImage = { bytes -> com.example.byokchat.ai.ImageStore.importBytes(env.app, bytes) },
                     attach = { path -> attachToolImage(path) },
                 )
@@ -893,9 +900,10 @@ object WebTools {
         session: BrowserSessionGateway,
         saveImage: suspend (ByteArray) -> String?,
         attach: suspend (String) -> Boolean,
+        mode: String = "auto",
     ): String {
         val capture = try {
-            session.screenshot()
+            session.screenshot(mode)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -910,7 +918,16 @@ object WebTools {
             return "Could not take a screenshot: the image could not be attached to the tool result."
         }
         return buildString {
-            append("Screenshot taken and attached as an image in the next message. ")
+            if (capture.captureMethod == "wireframe") {
+                append(
+                    "UI wireframe attached as an image in the next message. It is NOT a real " +
+                        "screenshot: use it for layout/positions, match number badges to the refs " +
+                        "below, prefer clicking by ref, and do not infer video/image/canvas content " +
+                        "from placeholders. ",
+                )
+            } else {
+                append("Screenshot taken and attached as an image in the next message. ")
+            }
             if (capture.viewportCssWidth > 0 && capture.viewportCssHeight > 0) {
                 append("The viewport is ${capture.viewportCssWidth}x${capture.viewportCssHeight} CSS pixels. ")
             }
@@ -919,6 +936,9 @@ object WebTools {
                 append(capture.stateLine).append(". ")
             } else {
                 append("presentation: ${capture.presentation}; attempts: ${capture.attempts}. ")
+            }
+            if (capture.snapshotText.isNotBlank()) {
+                append("\nRefs in the wireframe:\n").append(capture.snapshotText)
             }
             if (capture.maskedFieldCount > 0) {
                 append(

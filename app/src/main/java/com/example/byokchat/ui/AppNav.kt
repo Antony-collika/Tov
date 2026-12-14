@@ -314,4 +314,7 @@ fun AppNav() {
     }
     ConfirmationHost()
     AskUserHost()
+    // Agent web approvals live at the root so they can be answered
+    // from chat; rendered once, never duplicated in Browser.
+    BrowserApprovalHost()
 }

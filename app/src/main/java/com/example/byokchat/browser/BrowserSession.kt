@@ -383,6 +383,9 @@ class BrowserSession(
     private val settleQuietMs: Long = SETTLE_QUIET_MS,
     private val settlePollMs: Long = SETTLE_POLL_MS,
     private val settleLoadedAcceptMs: Long = SETTLE_LOADED_ACCEPT_MS,
+    /** Wireframe bitmap seam so unit tests avoid Android graphics stubs. */
+    private val wireframeRenderer: (List<RefEntry>, Int, Int) -> ByteArray =
+        { entries, w, h -> WireframeRenderer.renderPng(entries, w, h) },
     /** How long an unreadable probe may stay unknown before the
      *  result returns as still-loading (A04: unknown is not settled). */
     private val settleUnknownMs: Long = SETTLE_UNKNOWN_MS,
@@ -426,6 +429,9 @@ class BrowserSession(
     val agentTabId: StateFlow<String?> = _agentTabId.asStateFlow()
     private val _taskActive = MutableStateFlow(false)
     val taskActive: StateFlow<Boolean> = _taskActive.asStateFlow()
+    /** When the last browser task finished normally; drives the topbar globe check. */
+    private val _lastTaskFinishedAt = MutableStateFlow<Long?>(null)
+    val lastTaskFinishedAt: StateFlow<Long?> = _lastTaskFinishedAt.asStateFlow()
     private val _takeoverActiveFlow = MutableStateFlow(false)
     val takeoverActiveFlow: StateFlow<Boolean> = _takeoverActiveFlow.asStateFlow()
 
@@ -755,6 +761,20 @@ class BrowserSession(
         return results
     }
 
+    /**
+     * Page media just started/stopped. On start, arm keep-visible
+     * synchronously — before any Browser->chat detach can reach
+     * Chromium — then let the controller reconcile (fake visibility,
+     * service, wake lock) with an immediate poll. On stop, only
+     * reconcile: the decision path disarms, so seek/track changes
+     * do not flicker.
+     */
+    private fun onMediaPlaybackSignal(tab: TabState, playing: Boolean) {
+        if (!browserSettings().backgroundPlayback) return
+        if (playing) drivers[tab.id]?.setBackgroundPlaybackKeepVisible(true)
+        backgroundMedia?.onPlaybackSignal(tab.id, playing)
+    }
+
     /** Notification / lock-screen control into the page. */
     private suspend fun controlPageMedia(tabId: String, control: MediaControl, seekSec: Double?) {
         val driver = drivers[tabId] ?: return
@@ -835,6 +855,9 @@ class BrowserSession(
                 driver.onJsDialogAsk = { ask -> enqueueJsDialogAsk(ask) }
                 driver.onConsoleMessage = { level, message, source, line ->
                     onPageConsole(tab, level, message, source, line)
+                }
+                driver.onMediaPlaybackSignal = { playing ->
+                    onMediaPlaybackSignal(tab, playing)
                 }
             }
         }
@@ -3269,12 +3292,22 @@ class BrowserSession(
     }
 
     /**
-     * C2: viewport screenshot for the agent, sensitive fields masked
-     * by the driver. Unlike [screenshot] this never fails silently:
-     * every refusal throws with the real cause, so the tool result
-     * can tell the model exactly why there is no image.
+     * Agent page image. Modes:
+     * - auto: PixelCopy when the AI tab is on screen; UI wireframe
+     *   when it is hidden (light, reliable for layout/refs).
+     * - wireframe: always the DOM wireframe.
+     * - image: real pixels only — PixelCopy visible, WebView redraw
+     *   hidden as last resort; circuit breaker applies here.
+     * A failed real capture in auto mode falls back to wireframe
+     * with the cause stated, never a blank/mangled image as success.
      */
-    suspend fun screenshotForAgent(): DriverScreenshot {
+    suspend fun screenshotForAgent(mode: String = "auto"): DriverScreenshot {
+        val normalized = mode.lowercase().trim().ifBlank { "auto" }
+        if (normalized !in setOf("auto", "wireframe", "image")) {
+            throw IllegalStateException(
+                "Screenshot mode must be auto, wireframe or image; got '$mode'.",
+            )
+        }
         agentBlockedReason()?.let { throw IllegalStateException(it) }
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab()
@@ -3289,8 +3322,16 @@ class BrowserSession(
                     "to screenshot. Next step: web_navigate to open a page.",
             )
         }
+        val settle = settleForRead(tab)
+        val presentation = runCatching { driverFor(tab).presentation() }
+            .getOrDefault(BrowserPresentation.DETACHED)
+        if (normalized == "wireframe" ||
+            (normalized == "auto" && presentation != BrowserPresentation.FULL)
+        ) {
+            return wireframeForAgent(tab, settle, presentation, reason = null)
+        }
         val failureKey = "screenshot:${tab.url}"
-        if (tab.failureKey == failureKey &&
+        if (normalized == "image" && tab.failureKey == failureKey &&
             BrowserCircuitBreaker.shouldRefuse(tab.failureCount)
         ) {
             throw IllegalStateException(
@@ -3300,13 +3341,13 @@ class BrowserSession(
                 ),
             )
         }
-        val settle = settleForRead(tab)
         return try {
             val shot = driverFor(tab).screenshotChecked()
             clearFailure(tab, failureKey)
             shot.copy(
                 stateLine = buildString {
-                    append("presentation: ${shot.presentation.label}")
+                    append("capture: ${shot.captureMethod}")
+                    append(" · presentation: ${shot.presentation.label}")
                     append(" · attempts: ${shot.attempts}")
                     append(" · visual wait: ${shot.waitedMs}ms")
                     if (settle != null) {
@@ -3321,10 +3362,63 @@ class BrowserSession(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (normalized == "auto") {
+                return wireframeForAgent(
+                    tab, settle, presentation,
+                    reason = e.message ?: e.javaClass.simpleName,
+                )
+            }
             recordFailure(tab, failureKey)
             val settleText = settle?.let { " Readiness: ${it.reason}." } ?: ""
             throw IllegalStateException("${e.message ?: "Screenshot failed."}$settleText", e)
         }
+    }
+
+    /** DOM wireframe from a fresh scan; refs match the snapshot table returned with it. */
+    private suspend fun wireframeForAgent(
+        tab: TabState,
+        settle: SettleOutcome?,
+        presentation: BrowserPresentation,
+        reason: String?,
+    ): DriverScreenshot {
+        val started = System.currentTimeMillis()
+        val scan = scanEntries()
+            ?: throw IllegalStateException(
+                "Could not draw a UI wireframe: the AI tab could not be read. " +
+                    "Next step: web_read_page, or web_navigate to open a page.",
+            )
+        val vw = scan.pageState?.viewportWidth ?: 0
+        val vh = scan.pageState?.viewportHeight ?: 0
+        if (vw <= 0 || vh <= 0) {
+            throw IllegalStateException(
+                "Could not draw a UI wireframe: the page viewport has no size " +
+                    "(${vw}x$vh). Next step: web_read_page after the page loads.",
+            )
+        }
+        val boxes = WireframePlanner.plan(scan.entries, vw, vh)
+        val drawnRefs = boxes.map { it.ref }.toSet()
+        val bytes = wireframeRenderer(scan.entries, vw, vh)
+        val snapshotText = scan.entries
+            .filter { it.ref in drawnRefs }
+            .joinToString("\n") { SnapshotBuilder.renderLine(it.ref, it.element) }
+        return DriverScreenshot(
+            bytes = bytes,
+            viewportCssWidth = vw,
+            viewportCssHeight = vh,
+            maskedFieldCount = 0,
+            presentation = presentation,
+            attempts = 1,
+            waitedMs = System.currentTimeMillis() - started,
+            stateLine = buildString {
+                append("capture: wireframe (not a real screenshot)")
+                append(" · presentation: ${presentation.label}")
+                append(" · boxes: ${boxes.size}")
+                if (settle != null) append(" · readiness: ${settle.reason}")
+                if (reason != null) append(" · real capture failed: $reason")
+            },
+            captureMethod = "wireframe",
+            snapshotText = snapshotText,
+        )
     }
 
     /** Agent opens a tab: always AI-collab. */
@@ -3960,6 +4054,10 @@ class BrowserSession(
     }
 
     private fun closeBrowserTask(kind: AgentRunEnd) {
+        // Only a normal finish earns the brief green check; stop,
+        // cap, timeout and error go straight back to idle.
+        _lastTaskFinishedAt.value =
+            if (kind == AgentRunEnd.NORMAL) System.currentTimeMillis() else null
         taskGeneration++
         loginGate?.complete(LoginResolution.Skipped)
         loginGate = null

@@ -1,20 +1,26 @@
 package com.example.byokchat.browser
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Message
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.ActionMode
 import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
@@ -74,6 +80,10 @@ data class DriverScreenshot(
     val attempts: Int = 1,
     val waitedMs: Long = 0,
     val stateLine: String = "",
+    /** pixelcopy | redraw | wireframe — never present one as another. */
+    val captureMethod: String = "redraw",
+    /** Snapshot lines matching a wireframe's ref badges; empty for real images. */
+    val snapshotText: String = "",
 )
 
 /** Real page events from the WebView — the session's source of truth for tab state. */
@@ -394,6 +404,9 @@ class WebViewDriver(
     /** Page console line: level, message, source file, source line. */
     var onConsoleMessage: ((level: String, message: String, source: String, line: Int) -> Unit)? = null
 
+    /** Page media started/stopped (playing=true on play/playing). Arms background playback at once. */
+    var onMediaPlaybackSignal: ((playing: Boolean) -> Unit)? = null
+
     /** C1: true only on AI-collab tabs; see [mediaPlaybackRequiresUserGesture]. */
     var mediaAutoplayAllowed: Boolean = false
         private set
@@ -439,6 +452,7 @@ class WebViewDriver(
     var hideNotices: Boolean = true
 
     private var cosmeticHandler: ScriptHandler? = null
+    private var mediaSignalHandler: ScriptHandler? = null
     private var cosmeticKey: String? = null
 
     /** Host of the page currently loaded; read by the request filter. */
@@ -493,6 +507,32 @@ class WebViewDriver(
             runCatching { cosmeticHandler?.remove() }
             cosmeticHandler = null
             cosmeticKey = null
+        }
+    }
+
+    /**
+     * Media playing/stopped signal bridge: document-start script +
+     * web-message listener carrying only an enum word. Where the
+     * platform lacks either feature the 2s poll remains the path.
+     */
+    private fun applyMediaSignal(wv: WebView) {
+        if (runCatching {
+                WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+            }.getOrDefault(false)
+        ) {
+            runCatching {
+                WebViewCompat.addWebMessageListener(wv, "tovMedia", setOf("*")) { _, message, _, _, _ ->
+                    when (message.data) {
+                        "playing" -> onMediaPlaybackSignal?.invoke(true)
+                        "stopped" -> onMediaPlaybackSignal?.invoke(false)
+                    }
+                }
+            }
+        }
+        if (documentStartSupported && mediaSignalHandler == null) {
+            mediaSignalHandler = runCatching {
+                WebViewCompat.addDocumentStartJavaScript(wv, MEDIA_SIGNAL_JS, setOf("*"))
+            }.getOrNull()
         }
     }
 
@@ -672,6 +712,7 @@ class WebViewDriver(
         applyDisplaySettings(wv)
         applyYouTubeAdBlock(wv)
         applyAdBlock(wv)
+        applyMediaSignal(wv)
         runCatching {
             CookieManager.getInstance().setAcceptThirdPartyCookies(wv, thirdPartyCookies)
         }
@@ -696,6 +737,9 @@ class WebViewDriver(
                     runCatching { view.evaluateJavascript(cosmeticScript(), null) }
                 }
                 applyHostNoticeRules(view, url)
+                if (!documentStartSupported) {
+                    runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
+                }
                 emit(DriverEvent.Started(url))
             }
 
@@ -725,6 +769,7 @@ class WebViewDriver(
                 // state through the console path, so a page that
                 // breaks silently still leaves a diagnosable trace.
                 runCatching { view.evaluateJavascript(PageProbe.SCRIPT, null) }
+                runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
                 emit(DriverEvent.Finished(url, view.title ?: ""))
                 pendingLoad.getAndSet(null)?.complete(LoadResult(url, view.title ?: "", true, null))
             }
@@ -1436,20 +1481,13 @@ class WebViewDriver(
                     "Could not check the page for sensitive fields, so no screenshot was taken (${e.message ?: e.javaClass.simpleName}).",
                 )
             }
-            val bitmap = withContext(Dispatchers.Main) {
-                val wv = getOrCreate()
-                if (wv.width <= 0 || wv.height <= 0) {
-                    throw IllegalStateException(
-                        "The page view has no size even after giving it a viewport, so no screenshot could be taken. " +
-                            "Next step: navigate to the page or read the page snapshot instead.",
-                    )
-                }
-                Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888).also { bmp ->
-                    wv.draw(Canvas(bmp))
-                }
-            }
+            val (bitmap, captureMethod) = captureViewportBitmap(presentation)
             try {
-                val cause = ScreenshotFramePolicy.rejectionCause(frameStats(bitmap))
+                // PixelCopy is the real composited frame: a truly
+                // blank page is truthful there. Only redrawn frames
+                // need the blank/incomplete rejection.
+                val cause = if (captureMethod == "pixelcopy") null
+                else ScreenshotFramePolicy.rejectionCause(frameStats(bitmap))
                 if (cause != null) {
                     lastCause = cause
                     if (attempt < SCREENSHOT_ATTEMPTS) {
@@ -1496,12 +1534,69 @@ class WebViewDriver(
                     presentation = presentation,
                     attempts = attempt,
                     waitedMs = System.currentTimeMillis() - started,
+                    captureMethod = captureMethod,
                 )
             } finally {
                 bitmap.recycle()
             }
         }
         throw IllegalStateException("No trustworthy screenshot: $lastCause.")
+    }
+
+    /**
+     * Visible tab: PixelCopy the real composited window region the
+     * WebView occupies. Hidden tab: WebView redraw as last-resort
+     * fallback only. Returns bitmap + honest capture method.
+     */
+    private suspend fun captureViewportBitmap(
+        presentation: BrowserPresentation,
+    ): Pair<Bitmap, String> {
+        val wv = withContext(Dispatchers.Main) { getOrCreate() }
+        if (wv.width <= 0 || wv.height <= 0) {
+            throw IllegalStateException(
+                "The page view has no size even after giving it a viewport, so no screenshot could be taken. " +
+                    "Next step: navigate to the page or read the page snapshot instead.",
+            )
+        }
+        if (presentation == BrowserPresentation.FULL) {
+            pixelCopyViewport(wv)?.let { return it to "pixelcopy" }
+        }
+        val bitmap = withContext(Dispatchers.Main) {
+            Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888).also { bmp ->
+                wv.draw(Canvas(bmp))
+            }
+        }
+        return bitmap to "redraw"
+    }
+
+    private suspend fun pixelCopyViewport(wv: WebView): Bitmap? {
+        val setup = withContext(Dispatchers.Main) {
+            if (!wv.isShown || wv.windowVisibility != View.VISIBLE) return@withContext null
+            var ctx: Context? = wv.context
+            var activity: Activity? = null
+            while (ctx != null) {
+                if (ctx is Activity) { activity = ctx; break }
+                ctx = (ctx as? ContextWrapper)?.baseContext
+            }
+            val window = activity?.window ?: return@withContext null
+            val loc = IntArray(2)
+            wv.getLocationInWindow(loc)
+            val src = Rect(loc[0], loc[1], loc[0] + wv.width, loc[1] + wv.height)
+            Triple(window, src, Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888))
+        } ?: return null
+        val (window, src, bitmap) = setup
+        val result = withTimeoutOrNull(2_000) {
+            suspendCancellableCoroutine<Int> { cont ->
+                PixelCopy.request(window, src, bitmap, { copyResult ->
+                    if (cont.isActive) cont.resume(copyResult)
+                }, Handler(Looper.getMainLooper()))
+            }
+        }
+        if (result != PixelCopy.SUCCESS) {
+            bitmap.recycle()
+            return null
+        }
+        return bitmap
     }
 
     /**

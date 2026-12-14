@@ -110,7 +110,7 @@ class WebToolsTest {
             ScreenshotCapture(byteArrayOf(1, 2, 3), viewportCssWidth = 360, viewportCssHeight = 640, maskedFieldCount = 0)
         var screenshotError: Exception? = null
         override suspend fun wait(seconds: Int): Snapshot = snap()
-        override suspend fun screenshot(): ScreenshotCapture {
+        override suspend fun screenshot(mode: String): ScreenshotCapture {
             screenshotError?.let { throw it }
             return screenshotCapture
         }
@@ -584,10 +584,27 @@ class WebToolsTest {
     @Test
     fun screenshotDescriptionSaysViewportAndWhenToUse() {
         val tool = tools().first { it.uid == "web.screenshot" }
-        assertTrue(tool.defaultDescription.contains("visible part of the page"))
+        assertTrue(tool.defaultDescription.contains("mode=auto"))
+        assertTrue(tool.defaultDescription.contains("UI wireframe"))
+        assertTrue(tool.defaultDescription.contains("not a screenshot"))
+        assertTrue(tool.defaultDescription.contains("Prefer clicking by ref"))
         assertTrue(tool.defaultDescription.contains("call this directly"))
-        assertTrue(tool.defaultDescription.contains("text snapshot is ambiguous"))
-        assertTrue(tool.defaultDescription.contains("Do not screenshot every step"))
+    }
+
+    @Test
+    fun wireframeResultIsLabelledAndCarriesRefs() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.screenshotCapture = ScreenshotCapture(
+            byteArrayOf(1), viewportCssWidth = 392, viewportCssHeight = 708,
+            maskedFieldCount = 0, captureMethod = "wireframe",
+            snapshotText = "- button \"Search\" [ref=3]",
+        )
+        val result = WebTools.executeScreenshot(
+            gateway, saveImage = { "/tmp/w.jpg" }, attach = { true }, mode = "wireframe",
+        )
+        assertTrue(result.contains("UI wireframe"))
+        assertTrue(result.contains("NOT a real screenshot"))
+        assertTrue(result.contains("[ref=3]"))
     }
 
     // ---------- web.done ----------

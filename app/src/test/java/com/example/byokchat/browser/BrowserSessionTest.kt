@@ -57,8 +57,14 @@ private class FakeHostPolicy : BrowserHostPolicy {
 
 private class FakeDriver : BrowserDriver {
     var pageElements: List<DistilledElement> = listOf(
-        DistilledElement(selector = "button:nth-of-type(1)", role = "button", label = "Search", type = "button"),
-        DistilledElement(selector = "h1:nth-of-type(1)", role = "heading", label = "Welcome", type = "h1"),
+        DistilledElement(
+            selector = "button:nth-of-type(1)", role = "button", label = "Search", type = "button",
+            bounds = com.example.byokchat.tools.DistilledBounds(10, 10, 120, 44),
+        ),
+        DistilledElement(
+            selector = "h1:nth-of-type(1)", role = "heading", label = "Welcome", type = "h1",
+            bounds = com.example.byokchat.tools.DistilledBounds(10, 70, 300, 40),
+        ),
     )
     var pageUrl = "https://example.com"
     var pageTitle = "Example"
@@ -116,7 +122,7 @@ private class FakeDriver : BrowserDriver {
 
     override suspend fun scanPage(): DistilledPage {
         if (hangScan) delay(Long.MAX_VALUE)
-        return DistilledPage(pageElements, readyState = scanReadyState)
+        return DistilledPage(pageElements, viewportWidth = 392, viewportHeight = 708, readyState = scanReadyState)
     }
     override suspend fun getPageText(): String = pageText
 
@@ -207,6 +213,7 @@ class BrowserSessionTest {
             settleQuietMs = settleQuietMs,
             settleUnknownMs = settleUnknownMs,
             settleLoadedAcceptMs = settleLoadedAcceptMs,
+            wireframeRenderer = { _, _, _ -> byteArrayOf(7, 7, 7) },
         )
     }
 
@@ -621,8 +628,14 @@ class BrowserSessionTest {
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com")
+        // Hidden AI tab in auto mode: wireframe, not a redrawn image.
         val shot = session.screenshotForAgent()
         assertEquals(3, shot.bytes.size)
+        assertEquals("wireframe", shot.captureMethod)
+        assertTrue(shot.snapshotText.contains("[ref="))
+        // Explicit image mode still returns the driver's capture.
+        val image = session.screenshotForAgent("image")
+        assertEquals(3, image.bytes.size)
     }
 
     // ---------- C1: media plays on AI-collab tabs ----------
@@ -1355,11 +1368,14 @@ class BrowserSessionTest {
         session.navigate("https://example.com")
         fakeDriver.screenshotBytes = null
         repeat(2) {
-            val error = runCatching { session.screenshotForAgent() }.exceptionOrNull()
+            val error = runCatching { session.screenshotForAgent("image") }.exceptionOrNull()
             assertTrue(error!!.message!!.contains("blank"))
         }
-        val third = runCatching { session.screenshotForAgent() }.exceptionOrNull()
+        val third = runCatching { session.screenshotForAgent("image") }.exceptionOrNull()
         assertTrue(third!!.message!!.contains("Circuit breaker"))
+        // Wireframe is not blocked by the screenshot circuit breaker.
+        val wireframe = session.screenshotForAgent("wireframe")
+        assertEquals("wireframe", wireframe.captureMethod)
     }
 
     @Test

@@ -573,7 +573,6 @@ fun BrowserScreen(
     var webAreaSize by remember { mutableStateOf(IntSize.Zero) }
     var briefTarget by remember { mutableStateOf<BriefTarget?>(null) }
     var briefInput by rememberSaveable { mutableStateOf("") }
-    var showScriptDetails by remember { mutableStateOf(false) }
     var clipboardText by remember { mutableStateOf<String?>(null) }
     var showHistorySheet by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
@@ -584,7 +583,6 @@ fun BrowserScreen(
     var findQuery by rememberSaveable { mutableStateOf("") }
     var libraryTick by remember { mutableStateOf(0) }
     var longPressLink by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
-    var includeSubdomains by remember { mutableStateOf(false) }
     var jsPromptValue by remember { mutableStateOf("") }
     // Pending "allow" answers waiting on the Android runtime permission.
     var pendingPermissionRemember by remember { mutableStateOf<Boolean?>(null) }
@@ -757,8 +755,6 @@ fun BrowserScreen(
         jsPromptValue = jsDialogAsk?.defaultValue ?: ""
     }
 
-    LaunchedEffect(pendingSite) { includeSubdomains = false }
-
     // Long-press on a link or image offers a small menu. Only link /
     // image hits are handled, so normal text selection still works.
     LaunchedEffect(webView) {
@@ -838,6 +834,9 @@ fun BrowserScreen(
             return
         }
         scope.launch {
+            // Let the selection rectangle leave the composited frame
+            // before PixelCopy, so it is not baked into the crop.
+            delay(80)
             // User's own capture (B01): this exact tab, no agent task.
             val bytes = runCatching { session.screenshotForUser() }.getOrElse { e ->
                 toast(context, e.message ?: "Could not take a picture of the page.")
@@ -943,9 +942,6 @@ fun BrowserScreen(
             delay(400)
         }
     }
-
-    // A new script request starts with its details collapsed.
-    LaunchedEffect(pendingScript) { showScriptDetails = false }
 
     Scaffold(
         topBar = {
@@ -2363,6 +2359,9 @@ fun BrowserScreen(
                     onClick = {
                         showFabSheet = false
                         scope.launch {
+                            // Let the sheet leave the composited frame
+                            // before PixelCopy captures the page region.
+                            delay(400)
                             val bytes = runCatching { session.screenshotForUser() }.getOrElse { e ->
                                 toast(context, e.message ?: "Could not take a picture of the page.")
                                 return@launch
@@ -3065,137 +3064,6 @@ fun BrowserScreen(
                 }
             }
         }
-    }
-
-    // ---------- Script approval dialog (brief §4) ----------
-    pendingScript?.let { req ->
-        AlertDialog(
-            onDismissRequest = { /* the user must choose Run or Skip */ },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    // Unverified fallback (tools wave, 11/12/2026): a blank
-                    // explanation shows the reason instead, so this is
-                    // never empty.
-                    Text(BrowserUiText.scriptDialogText(req.explanation, req.reason))
-                    if (!req.verdictClean) {
-                        Text(
-                            "Checked independently — this step looks risky, so it can't run.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    } else {
-                        Text(
-                            "Checked independently — nothing looks harmful.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(
-                        Modifier.clickable { showScriptDetails = !showScriptDetails },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "See technical details",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    if (showScriptDetails) {
-                        Text(
-                            req.code,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.fillMaxWidth()
-                                .height(160.dp)
-                                .verticalScroll(rememberScrollState()),
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                // A flagged verdict is blocked: only Skip is offered.
-                if (BrowserUiText.isScriptRunAllowed(req.verdictClean)) {
-                    Button(onClick = {
-                        showScriptDetails = false
-                        session.resolveScriptApproval(true)
-                    }) { Text("Run it") }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showScriptDetails = false
-                    session.resolveScriptApproval(false)
-                }) { Text("Skip this step") }
-            },
-        )
-    }
-
-    // ---------- Site approval dialog (brief §5 layer 5) ----------
-    pendingSite?.let { req ->
-        AlertDialog(
-            onDismissRequest = {
-                session.resolveSiteApproval(SiteApproval.Denied, includeSubdomains)
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Let the web agent use ${req.host}?")
-                    if (req.isLookalike) {
-                        Text(
-                            "This address looks very similar to a site you already trust. Double-check it before allowing it.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable { includeSubdomains = !includeSubdomains },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(
-                            checked = includeSubdomains,
-                            onCheckedChange = { includeSubdomains = it },
-                        )
-                        Text(
-                            "Also allow subdomains of this site",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    Column(
-                        Modifier.fillMaxWidth().padding(top = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Button(
-                            onClick = {
-                                session.resolveSiteApproval(
-                                    SiteApproval.ApprovedOnce,
-                                    includeSubdomains,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Approve once") }
-                        Button(
-                            onClick = {
-                                session.resolveSiteApproval(
-                                    SiteApproval.ApprovedAlways,
-                                    includeSubdomains,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Always allow") }
-                        TextButton(
-                            onClick = {
-                                session.resolveSiteApproval(
-                                    SiteApproval.Denied,
-                                    includeSubdomains,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Don't allow") }
-                    }
-                }
-            },
-            confirmButton = {},
-        )
     }
 
     // ---------- Login sheet (brief §5): masked account only, never a password. ----------
@@ -4146,25 +4014,6 @@ fun BrowserScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearDataDialog = false }) { Text("Cancel") }
-            },
-        )
-    }
-
-    // ---------- Sensitive action approval ----------
-    pendingSensitive?.let { req ->
-        AlertDialog(
-            onDismissRequest = { session.resolveSensitiveApproval(false) },
-            title = { Text("Allow this step?") },
-            text = { Text(req.actionLabel) },
-            confirmButton = {
-                Button(onClick = { session.resolveSensitiveApproval(true) }) {
-                    Text("Allow")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { session.resolveSensitiveApproval(false) }) {
-                    Text("Don't allow")
-                }
             },
         )
     }

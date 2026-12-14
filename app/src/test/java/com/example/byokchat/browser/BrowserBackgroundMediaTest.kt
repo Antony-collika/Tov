@@ -167,6 +167,18 @@ class BrowserBackgroundMediaTest {
     }
 
     @Test
+    fun mediaSignalScriptReportsPlayingAndStoppedOncePerDocument() {
+        assertTrue(MEDIA_SIGNAL_JS.contains("__tovMediaSignal"))
+        assertTrue(MEDIA_SIGNAL_JS.contains("addEventListener('playing'"))
+        assertTrue(MEDIA_SIGNAL_JS.contains("addEventListener('pause'"))
+        assertTrue(MEDIA_SIGNAL_JS.contains("addEventListener('ended'"))
+        assertTrue(MEDIA_SIGNAL_JS.contains("postMessage"))
+        // Enum only: no page data crosses the bridge.
+        assertFalse(MEDIA_SIGNAL_JS.contains("document.title"))
+        assertFalse(MEDIA_SIGNAL_JS.contains("location"))
+    }
+
+    @Test
     fun playControlCapturesPromiseRejection() {
         val js = mediaControlJs(MediaControl.PLAY)
         assertTrue(js.contains("el.play()"))
