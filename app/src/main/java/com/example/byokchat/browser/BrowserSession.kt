@@ -3053,7 +3053,7 @@ class BrowserSession(
                 consumeNotice(),
                 when {
                     text.isBlank() && settle != null && !settle.settled ->
-                        "The page is still loading, so its text is not ready yet. " +
+                        "The page is still loading and has no readable text yet. " +
                             "Next step: wait, then read again."
                     text.isBlank() && (tab.url.isBlank() || tab.url == "about:blank") ->
                         "This AI tab is blank: no page is open in it yet. " +

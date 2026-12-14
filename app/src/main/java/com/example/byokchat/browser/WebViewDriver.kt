@@ -189,7 +189,7 @@ interface BrowserDriver {
      */
     suspend fun screenshotChecked(): DriverScreenshot {
         val bytes = screenshot()
-            ?: throw IllegalStateException("The page view could not be captured (it may not be on screen yet).")
+            ?: throw IllegalStateException("The drawn screenshot was blank or incomplete, so no image was sent.")
         return DriverScreenshot(bytes, 0, 0, 0)
     }
 

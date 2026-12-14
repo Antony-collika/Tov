@@ -1088,6 +1088,7 @@ class BrowserSessionTest {
         approveExample(session)
         session.beginAgentRun("run-1", "chat-a")
         session.navigate("https://example.com")
+        session.switchTabByUser(session.agentTabId.value!!)
         session.takeOver()
         val activeBefore = session.tabs.value.first { it.isActive }.id
         val bytes = session.screenshotForUser()

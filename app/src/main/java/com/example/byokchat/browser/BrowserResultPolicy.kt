@@ -79,7 +79,7 @@ object BrowserCircuitBreaker {
         previousIdenticalFailures >= MAX_IDENTICAL_ATTEMPTS
 
     fun refusal(action: String, cause: String): String =
-        "Stopped repeating $action: it already failed or had no effect " +
+        "Circuit breaker: stopped repeating $action: it already failed or had no effect " +
             "$MAX_IDENTICAL_ATTEMPTS times with the same result ($cause). " +
             "Do not retry it unchanged. Choose a different element/action, read the page once " +
             "if its state may have changed, or report this blocker to the user."

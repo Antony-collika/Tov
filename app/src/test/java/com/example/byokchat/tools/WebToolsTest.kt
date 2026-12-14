@@ -217,7 +217,7 @@ class WebToolsTest {
         val rendered = WebTools.renderSnapshot(
             Snapshot(ok = true, url = "https://example.com", title = "Example", changed = true, text = "- button \"Search\" [ref=1]"),
         )
-        assertTrue(rendered.startsWith("ok=true url=https://example.com title=\"Example\" changed=true\n"))
+        assertTrue(rendered.startsWith("ok=true effect=read presentation=detached url=https://example.com title=\"Example\" changed=true\n"))
         assertTrue(rendered.contains("- button \"Search\" [ref=1]"))
     }
 
@@ -253,7 +253,7 @@ class WebToolsTest {
         val gateway = FakeGateway()
         val result = WebTools.executeNavigate(gateway, "example.com")
         assertEquals(listOf("https://example.com"), gateway.navigateCalls)
-        assertTrue(result.startsWith("ok=true url=https://example.com"))
+        assertTrue(result.startsWith("ok=true effect=read presentation=detached url=https://example.com"))
     }
 
     // ---------- web.fill / web.get_text ----------
@@ -489,7 +489,7 @@ class WebToolsTest {
         assertTrue(gateway.approvalCalls.single().verdictClean)
         assertEquals(listOf("document.querySelector('button').textContent"), gateway.scriptCalls)
         assertTrue(result.startsWith("Script result: 42\n"))
-        assertTrue(result.contains("ok=true url=https://example.com"))
+        assertTrue(result.contains("ok=true effect=read presentation=detached url=https://example.com"))
         assertTrue(logFile.readText().contains("\"event\":\"script.approved\""))
     }
 
