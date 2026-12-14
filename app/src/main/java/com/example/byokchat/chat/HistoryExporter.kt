@@ -37,6 +37,16 @@ data class HistoryToolRound(
     /** kết quả tool (văn bản đầy đủ). */
     val result: String = "",
     val is_error: Boolean = false,
+    /** Gemini thought signature for this tool call, retained for UI/audit and intact resend. */
+    val signature: String? = null,
+    /** Screenshot/image paths carried by the tool-result row. */
+    val result_attachments: List<String> = emptyList(),
+    /** Approval waiting recorded on the tool-result row. */
+    val approval_wait_ms: Long = 0,
+    /** Reasoning epoch of the tool-result row. */
+    val reasoning_epoch: Int = 0,
+    /** Creation time of the tool-result row (0 in old meta files). */
+    val created_at: Long = 0,
 )
 
 /** Một tin nhắn trong history.meta.json, keyed theo UUID của tin. */
@@ -52,6 +62,8 @@ data class HistoryMetaMessage(
      */
     val extra_content: JsonElement? = null,
     val tool_rounds: List<HistoryToolRound> = emptyList(),
+    /** Reasoning epoch when this message was created. */
+    val reasoning_epoch: Int = 0,
 )
 
 /** history.meta.json: cầu nối giữa history.md và Room (id từng tin + vòng tool). */
@@ -60,6 +72,11 @@ data class HistoryMeta(
     val version: Int = 1,
     val session: String,
     val messages: Map<String, HistoryMetaMessage>,
+    /** Conversation reasoning epoch at meta write time. */
+    val reasoning_epoch: Int = 0,
+    val history_edit_warning_shown: Boolean = false,
+    val pending_history_edit_notice: Boolean = false,
+    val pending_history_edit_error: String? = null,
 )
 
 /**
@@ -74,6 +91,8 @@ data class HistoryMetaEntry(
     val createdAt: Long,
     val extra_content: JsonElement? = null,
     val tool_rounds: List<HistoryToolRound> = emptyList(),
+    /** Reasoning epoch when this message was created. */
+    val reasoning_epoch: Int = 0,
 )
 
 /** Dòng đầu của history.meta.json dạng JSONL. */
@@ -81,6 +100,11 @@ data class HistoryMetaEntry(
 data class HistoryMetaHeader(
     val version: Int = 2,
     val session: String,
+    /** Conversation reasoning epoch at meta write time. */
+    val reasoning_epoch: Int = 0,
+    val history_edit_warning_shown: Boolean = false,
+    val pending_history_edit_notice: Boolean = false,
+    val pending_history_edit_error: String? = null,
 )
 
 /**
@@ -235,10 +259,22 @@ object HistoryExporter {
      */
     fun renderMeta(conversation: ConversationEntity, rows: List<MessageEntity>): String {
         return buildString {
-            appendLine(metaLineJson.encodeToString(HistoryMetaHeader(session = conversation.id.take(8))))
+            appendLine(metaLineJson.encodeToString(metaHeader(conversation)))
             metaEntries(rows).forEach { appendLine(metaLineJson.encodeToString(it)) }
         }
     }
+
+    /** Header line reflecting current reset/epoch state. */
+    fun metaHeader(conversation: ConversationEntity): HistoryMetaHeader = HistoryMetaHeader(
+        session = conversation.id.take(8),
+        reasoning_epoch = conversation.reasoningEpoch,
+        history_edit_warning_shown = conversation.historyEditWarningShown,
+        pending_history_edit_notice = conversation.pendingHistoryEditNotice,
+        pending_history_edit_error = conversation.pendingHistoryEditError,
+    )
+
+    fun renderMetaHeaderLine(conversation: ConversationEntity): String =
+        metaLineJson.encodeToString(metaHeader(conversation))
 
     /** Các dòng meta của các tin đã xuất trong [rows] (dùng chung cho ghi đủ và append). */
     private fun metaEntries(rows: List<MessageEntity>): List<HistoryMetaEntry> {
@@ -260,6 +296,7 @@ object HistoryExporter {
                 createdAt = m.createdAt,
                 extra_content = buildExtraContent(m),
                 tool_rounds = rounds,
+                reasoning_epoch = m.reasoningEpoch,
             )
         }
     }
@@ -351,6 +388,11 @@ object HistoryExporter {
                 args = call.argsJson,
                 result = result?.text.orEmpty(),
                 is_error = result?.toolIsError ?: false,
+                signature = call.signature,
+                result_attachments = result?.images().orEmpty(),
+                approval_wait_ms = result?.approvalWaitMs ?: 0,
+                reasoning_epoch = result?.reasoningEpoch ?: assistant.reasoningEpoch,
+                created_at = result?.createdAt ?: 0,
             )
         }
         // Kết quả tool không gắn được với lệnh gọi nào (vd lượt bị ngắt giữa chừng).
@@ -364,6 +406,10 @@ object HistoryExporter {
                 args = "{}",
                 result = m.text,
                 is_error = m.toolIsError,
+                result_attachments = m.images(),
+                approval_wait_ms = m.approvalWaitMs,
+                reasoning_epoch = m.reasoningEpoch,
+                created_at = m.createdAt,
             )
         }
         return rounds + unmatched

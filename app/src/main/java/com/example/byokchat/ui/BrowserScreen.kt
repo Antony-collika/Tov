@@ -443,6 +443,7 @@ private suspend fun sendToMain(
             text = text,
             imagePaths = encodeImages(imagePaths),
             createdAt = System.currentTimeMillis(),
+            reasoningEpoch = container.db.conversations().get(cid)?.reasoningEpoch ?: 0,
         ),
     )
     val conv = container.db.conversations().get(cid)

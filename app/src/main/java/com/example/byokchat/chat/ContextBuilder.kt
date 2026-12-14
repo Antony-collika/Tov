@@ -67,6 +67,19 @@ object ContextBuilder {
          * kết quả) cũng bị loại theo ở [sanitize]. null = không bỏ gì.
          */
         dropToolTurnId: String? = null,
+        /**
+         * Current conversation reasoning epoch (edit-history reset).
+         * Rows created in an older epoch keep Q&A text in the request
+         * but their reasoning and finished tool rounds are marked cut.
+         */
+        currentReasoningEpoch: Int = 0,
+        /**
+         * Turn whose tool loop is still unfinished. Its reasoning is
+         * never cut mid-loop, even if an edit reset happened while a
+         * sub-agent loop was running; after it finishes, later
+         * assembly without this exemption cuts it as pre-reset work.
+         */
+        activeTurnId: String? = null,
     ): ContextPlan {
         // Bỏ lượt tool cần loại TRƯỚC khi chia lượt: sanitize sẽ loại luôn
         // lệnh gọi lẻ của tin assistant cùng lượt (và cả tin đó nếu chỉ còn
@@ -78,7 +91,14 @@ object ContextBuilder {
         // Đợt 4: số lượt ổn định cho ghi chú rút gọn (không đếm theo vị trí).
         val turnNumbers = TurnNumbers.effectiveTurnNumbers(effectiveRows)
         val converted = turns.entries
-            .map { (turnId, rs) -> turnId to sanitize(rs.flatMap { r -> toAiList(r, nameForUid, includeErrorTurns) }) }
+            .map { (turnId, rs) ->
+                turnId to sanitize(rs.flatMap { r ->
+                    toAiList(
+                        r, nameForUid, includeErrorTurns,
+                        reasoningCut = r.reasoningEpoch < currentReasoningEpoch && turnId != activeTurnId,
+                    )
+                })
+            }
             .filter { it.second.isNotEmpty() }
         // C2: only the newest tool screenshot keeps its image; older
         // ones become a one-line note, so screenshots are not re-sent
@@ -87,7 +107,7 @@ object ContextBuilder {
         val compacted = if (!compactToolResults) screenshotCompacted else screenshotCompacted.mapIndexed { index, (turnId, msgs) ->
             val turnNo = turnNumbers[turnId] ?: index + 1
             turnId to msgs.map { m ->
-                if (m.role == Role.TOOL && m.text.length > COMPACT_TOOL_RESULT_CHARS) {
+                if (m.modelVisible && m.role == Role.TOOL && m.text.length > COMPACT_TOOL_RESULT_CHARS) {
                     m.copy(text = ModelFacingText.compactedToolResult(m.toolName ?: "tool", m.text.length, turnNo))
                 } else m
             }
@@ -128,8 +148,13 @@ object ContextBuilder {
      * tool call id so [sanitize] can drop it with an orphan result
      * (a sub-agent's screenshot must not leak into Main's request).
      */
-    private fun toAiList(m: MessageEntity, nameForUid: (String) -> String?, includeErrorTurns: Boolean = false): List<AiMessage> {
-        val base = toAi(m, nameForUid, includeErrorTurns) ?: return emptyList()
+    private fun toAiList(
+        m: MessageEntity,
+        nameForUid: (String) -> String?,
+        includeErrorTurns: Boolean = false,
+        reasoningCut: Boolean = false,
+    ): List<AiMessage> {
+        val base = toAi(m, nameForUid, includeErrorTurns, reasoningCut) ?: return emptyList()
         val images = if (m.role == "tool") m.images() else emptyList()
         if (images.isEmpty()) return listOf(base)
         return listOf(
@@ -140,6 +165,9 @@ object ContextBuilder {
                 imagePaths = images,
                 toolCallId = m.toolCallId,
                 isToolScreenshot = true,
+                reasoningEpoch = m.reasoningEpoch,
+                reasoningCut = reasoningCut,
+                modelVisible = !reasoningCut,
             ),
         )
     }
@@ -151,10 +179,10 @@ object ContextBuilder {
      * Pure, so the sub-agent runner applies the same rule in memory.
      */
     fun compactOldScreenshots(messages: List<AiMessage>): List<AiMessage> {
-        val last = messages.indexOfLast { it.isToolScreenshot && it.imagePaths.isNotEmpty() }
+        val last = messages.indexOfLast { it.modelVisible && it.isToolScreenshot && it.imagePaths.isNotEmpty() }
         if (last < 0) return messages
         return messages.mapIndexed { index, m ->
-            if (index < last && m.isToolScreenshot && m.imagePaths.isNotEmpty()) {
+            if (index < last && m.modelVisible && m.isToolScreenshot && m.imagePaths.isNotEmpty()) {
                 m.copy(text = ModelFacingText.SCREENSHOT_COMPACTED, imagePaths = emptyList())
             } else m
         }
@@ -172,8 +200,18 @@ object ContextBuilder {
         }
     }
 
-    private fun toAi(m: MessageEntity, nameForUid: (String) -> String?, includeErrorTurns: Boolean = false): AiMessage? = when (m.role) {
-        "user" -> AiMessage(Role.USER, text = m.text, imagePaths = m.images())
+    private fun toAi(
+        m: MessageEntity,
+        nameForUid: (String) -> String?,
+        includeErrorTurns: Boolean = false,
+        reasoningCut: Boolean = false,
+    ): AiMessage? = when (m.role) {
+        // Edited Q&A always reaches the model, whatever epoch it was
+        // created in; only reasoning/tool rounds are cut.
+        "user" -> AiMessage(
+            Role.USER, text = m.text, imagePaths = m.images(),
+            reasoningEpoch = m.reasoningEpoch,
+        )
         "assistant" -> {
             // A sub-agent's own message (sender = agent id, written by
             // SubAgentRunner.writeSubMessage): shown in the chat from the
@@ -188,7 +226,10 @@ object ContextBuilder {
             // go through here, so a sub still sees earlier sub messages.
             if (m.sender != null) null
             else if (m.status == "error" && includeErrorTurns) {
-                AiMessage(Role.ASSISTANT, text = m.text.ifBlank { m.error ?: "" })
+                AiMessage(
+                    Role.ASSISTANT, text = m.text.ifBlank { m.error ?: "" },
+                    reasoningEpoch = m.reasoningEpoch, reasoningCut = reasoningCut,
+                )
             } else if (m.status != "done") null
             else {
                 val calls = m.toolCallsJson
@@ -202,9 +243,20 @@ object ContextBuilder {
                 // khối "Suy luận" ở màn chat vẫn đọc trực tiếp từ DB nên
                 // user vẫn xem được chữ suy luận đã lưu.
                 val reasoningProvider = m.reasoningProvider?.takeIf { it != "anthropic" }
-                AiMessage(Role.ASSISTANT, text = m.text, toolCalls = calls, thoughtSignature = m.thoughtSignature,
+                AiMessage(
+                    Role.ASSISTANT, text = m.text, toolCalls = calls,
+                    thoughtSignature = m.thoughtSignature,
                     reasoningText = if (reasoningProvider == null) null else m.reasoningText,
-                    reasoningReplay = if (reasoningProvider == null) null else m.reasoningReplay, reasoningProvider = reasoningProvider)
+                    reasoningReplay = if (reasoningProvider == null) null else m.reasoningReplay,
+                    reasoningProvider = reasoningProvider,
+                    reasoningEpoch = m.reasoningEpoch,
+                    reasoningCut = reasoningCut,
+                    // A blank pre-reset tool-round row has no Q&A text
+                    // to send; retain it for Preview only. A pre-reset
+                    // answer with text stays visible, stripped by
+                    // AiMessage.forRequest().
+                    modelVisible = !(reasoningCut && m.text.isBlank()),
+                )
             }
         }
         "tool" -> AiMessage(
@@ -213,6 +265,9 @@ object ContextBuilder {
             toolCallId = m.toolCallId,
             toolName = m.toolUid?.takeIf { it.isNotEmpty() }?.let(nameForUid) ?: m.toolName,
             isError = m.toolIsError,
+            reasoningEpoch = m.reasoningEpoch,
+            reasoningCut = reasoningCut,
+            modelVisible = !reasoningCut,
         )
         else -> null
     }
@@ -225,7 +280,9 @@ object ContextBuilder {
             else {
                 val c = m.toolCalls.filter { it.id in resultIds }
                 val fixed = m.copy(toolCalls = c)
-                if (fixed.text.isBlank() && c.isEmpty()) null else fixed
+                // Retain a cut blank tool-round row for Preview even
+                // if its result row is gone; it is not model-visible.
+                if (fixed.text.isBlank() && c.isEmpty() && !fixed.reasoningCut) null else fixed
             }
         }
         val callIds = withCalls.flatMap { it.toolCalls }.map { it.id }.toSet()

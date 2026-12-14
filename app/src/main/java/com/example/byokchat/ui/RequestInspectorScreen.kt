@@ -194,14 +194,17 @@ private fun InspectorContent(a: AssembledRequest, ready: PreviewResult.Ready, mo
     var userIndex = 0
     var current = 0
     val numbered = a.messages.map { m ->
-        if (m.message.role == Role.USER) {
+        if (m.message.role == Role.USER && m.message.modelVisible) {
             current = a.turnNumbers.getOrNull(userIndex)?.takeIf { it > 0 } ?: (userIndex + 1)
             userIndex++
         }
         current to m
     }
     val sentGroups = numbered.filter { it.second.sent }.groupBy({ it.first }, { it.second })
-    val droppedGroups = numbered.filter { !it.second.sent }.groupBy({ it.first }, { it.second })
+    val droppedGroups = numbered.filter { !it.second.sent && !it.second.message.reasoningCut }
+        .groupBy({ it.first }, { it.second })
+    val cutGroups = numbered.filter { !it.second.sent && it.second.message.reasoningCut }
+        .groupBy({ it.first }, { it.second })
     // Hub (06/12/2026, Duy): màn hình chỉ còn thẻ Summary + thẻ Sections;
     // từng mục mở ra bottom sheet riêng. Tool không còn nằm trong
     // Messages — có khu vực Toolbox riêng.
@@ -223,6 +226,11 @@ private fun InspectorContent(a: AssembledRequest, ready: PreviewResult.Ready, mo
         add("Stream" to "On")
         add("Stop sequences" to if (metadata.stopSequences.isEmpty()) "None" else metadata.stopSequences.joinToString(", "))
         if (type == ProviderType.OPENAI) add("Request format" to "Responses API")
+        add("Reasoning" to "Automatic by history integrity")
+        add(
+            "Earlier reasoning cut" to
+                if (a.messages.any { it.message.reasoningCut }) "Yes — after history edit" else "No"
+        )
         add("Tools offered" to "${a.toolDefs.size} tools")
     }
     val systemValue = if (a.systemParts.isEmpty()) "No prompt"
@@ -332,7 +340,7 @@ private fun InspectorContent(a: AssembledRequest, ready: PreviewResult.Ready, mo
                                     val visible = msgs.filter { it.message.role != Role.TOOL }
                                     if (visible.isNotEmpty()) {
                                         item { Text("Turn T$t", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
-                                        items(visible) { m -> MessageCard(t, m, metadata, type, a.toolDefs.isNotEmpty()) }
+                                        items(visible) { m -> MessageCard(t, m, type, a.toolDefs.isNotEmpty()) }
                                     }
                                 }
                                 item {
@@ -357,8 +365,22 @@ private fun InspectorContent(a: AssembledRequest, ready: PreviewResult.Ready, mo
                                     val visible = msgs.filter { it.message.role != Role.TOOL }
                                     if (visible.isNotEmpty()) {
                                         item { Text("Turn T$t (not sent)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
-                                        items(visible) { m -> MessageCard(t, m, metadata, type, a.toolDefs.isNotEmpty()) }
+                                        items(visible) { m -> MessageCard(t, m, type, a.toolDefs.isNotEmpty()) }
                                     }
+                                }
+                            }
+                            if (cutGroups.isNotEmpty()) {
+                                item {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("Cut after history edit", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Retained in the app and logs, but not sent to the model. Edited questions and answers above are sent.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                cutGroups.forEach { (t, msgs) ->
+                                    item { Text("Turn T$t (reasoning/tool rounds cut)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp)) }
+                                    items(msgs) { m -> MessageCard(t, m, type, a.toolDefs.isNotEmpty()) }
                                 }
                             }
                         }
@@ -418,14 +440,14 @@ private fun InspectorContent(a: AssembledRequest, ready: PreviewResult.Ready, mo
  * 12/11/2026): suy luận của một lượt chỉ được coi là "sẽ gửi" khi hãng
  * thật sự gửi lại nó — cùng luật với code gửi (ResponsesProvider cho
  * OpenAI, OpenAiProvider cho Custom). Trả null khi lượt này không có suy
- * luận để hiện. Gemini không lưu suy luận vào reasoningText/reasoningReplay
- * (ContextBuilder bỏ) nên không bao giờ vào đây; chữ ký suy luận của
- * Gemini là trường riêng (thoughtSignature), Preview không hiện nó.
+ * luận để hiện. Gemini thought signatures are shown as sent/cut too.
  */
 internal enum class ReasoningSendStatus {
     SENT,
-    /** OpenAI: công tắc "Resend saved reasoning" tắt và đây là lượt thường. */
-    NOT_SENT_REASONING_OFF,
+    /** Pre-edit reasoning/tool rounds cut by history-integrity policy. */
+    NOT_SENT_CUT_AFTER_EDIT,
+    /** OpenAI replay no longer matches current assistant text. */
+    NOT_SENT_REPLAY_MISMATCH,
     /** Custom: request không có tools nên reasoning_content không được gửi. */
     NOT_SENT_NO_TOOLS,
     /** Suy luận đã lưu là của hãng khác, hãng này không gửi lại được. */
@@ -443,38 +465,60 @@ private fun replayHasItemType(replay: String?, itemType: String): Boolean {
     return items.any { (it as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull == itemType }
 }
 
+/** Message text inside stored OpenAI replay, or null when replay has no message item. */
+private fun replayMessageText(replay: String?): String? {
+    if (replay == null) return null
+    val items = runCatching { Json.parseToJsonElement(replay).jsonArray }.getOrNull() ?: return null
+    val texts = items.mapNotNull { el ->
+        val o = el as? JsonObject ?: return@mapNotNull null
+        if (o["type"]?.jsonPrimitive?.contentOrNull != "message") return@mapNotNull null
+        val content = o["content"] as? kotlinx.serialization.json.JsonArray ?: return@mapNotNull ""
+        content.joinToString("") { part ->
+            (part as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
+        }
+    }
+    return if (texts.isEmpty()) null else texts.joinToString("")
+}
+
 /**
  * Suy luận của tin này có được gửi ở lần gửi tiếp theo không — cùng luật
  * với code gửi, để Preview không nói sai:
- * - OpenAI (Responses): gửi lại item reasoning khi công tắc
- *   [MetadataParams.replayReasoning] bật, hoặc lượt này có tool call
- *   (OpenAI bắt buộc reasoning đi kèm kết quả tool call). Chỉ item của
+ * - OpenAI (Responses): intact/future-epoch reasoning items resend
+ *   automatically; pre-edit items are cut. Chỉ item của
  *   hãng openai mới dùng được. Replay JSON được ghi cho mọi câu trả lời
  *   (kể cả khi không suy luận) nên phải kiểm tra trong đó thật sự có item
  *   reasoning thì mới coi là "đã suy luận".
  * - Custom (Chat Completions): gửi reasoningText làm reasoning_content chỉ
  *   khi request có tools và suy luận là của hãng tương thích. Custom không
  *   dùng replay JSON.
- * - Gemini: không có suy luận ở đây (xem trên).
+ * - Gemini: thought signature resends when intact/future-epoch, cut after edit.
  */
 internal fun reasoningSendStatus(
     m: AssembledMessage,
-    metadata: MetadataParams,
     type: ProviderType,
     toolsOffered: Boolean,
 ): ReasoningSendStatus? {
     val msg = m.message
     val hasText = !msg.reasoningText.isNullOrBlank()
     val replayHasReasoning = replayHasItemType(msg.reasoningReplay, "reasoning")
-    if (!hasText && !replayHasReasoning) return null
+    val hasGeminiSignature = !msg.thoughtSignature.isNullOrBlank() ||
+        msg.toolCalls.any { !it.signature.isNullOrBlank() }
+    if (!hasText && !replayHasReasoning && !hasGeminiSignature) return null
+    if (msg.reasoningCut) return ReasoningSendStatus.NOT_SENT_CUT_AFTER_EDIT
     if (!m.sent) return ReasoningSendStatus.NOT_SENT_MESSAGE_DROPPED
     return when (type) {
         ProviderType.OPENAI -> {
+            if (!hasText && !replayHasReasoning) return null
             if (msg.reasoningProvider != "openai") return ReasoningSendStatus.NOT_SENT_OTHER_PROVIDER
+            val replayText = replayMessageText(msg.reasoningReplay)
+            if (replayText != null && replayText != msg.text) {
+                return ReasoningSendStatus.NOT_SENT_REPLAY_MISMATCH
+            }
+            if (replayText == null && msg.text.isNotBlank() && msg.reasoningReplay != null) {
+                return ReasoningSendStatus.NOT_SENT_REPLAY_MISMATCH
+            }
             if (!replayHasReasoning) return ReasoningSendStatus.NOT_SENT_NO_REPLAY
-            val hasToolCall = msg.toolCalls.isNotEmpty() || replayHasItemType(msg.reasoningReplay, "function_call")
-            if (metadata.replayReasoning || hasToolCall) ReasoningSendStatus.SENT
-            else ReasoningSendStatus.NOT_SENT_REASONING_OFF
+            ReasoningSendStatus.SENT
         }
         ProviderType.CUSTOM -> {
             if (!hasText) return null // Custom không dùng replay JSON.
@@ -482,14 +526,15 @@ internal fun reasoningSendStatus(
             if (!toolsOffered) return ReasoningSendStatus.NOT_SENT_NO_TOOLS
             ReasoningSendStatus.SENT
         }
-        ProviderType.GEMINI -> null
+        ProviderType.GEMINI -> if (hasGeminiSignature) ReasoningSendStatus.SENT else null
     }
 }
 
 /** Lý do suy luận không được gửi, để hiện trong Preview (chỉ gọi khi không gửi). */
 internal fun reasoningNotSentReason(status: ReasoningSendStatus, dropReason: String?): String = when (status) {
     ReasoningSendStatus.SENT -> "" // Không dùng — chỉ gọi khi status != SENT.
-    ReasoningSendStatus.NOT_SENT_REASONING_OFF -> "Resend saved reasoning is off"
+    ReasoningSendStatus.NOT_SENT_CUT_AFTER_EDIT -> "cut after history edit"
+    ReasoningSendStatus.NOT_SENT_REPLAY_MISMATCH -> "saved replay does not match the current text"
     ReasoningSendStatus.NOT_SENT_NO_TOOLS -> "no tools offered, so reasoning isn't sent back"
     ReasoningSendStatus.NOT_SENT_OTHER_PROVIDER -> "saved reasoning is from another provider"
     ReasoningSendStatus.NOT_SENT_NO_REPLAY -> "no saved reasoning to send back"
@@ -497,7 +542,7 @@ internal fun reasoningNotSentReason(status: ReasoningSendStatus, dropReason: Str
 }
 
 @Composable
-private fun MessageCard(turn: Int, m: AssembledMessage, metadata: MetadataParams, type: ProviderType, toolsOffered: Boolean) {
+private fun MessageCard(turn: Int, m: AssembledMessage, type: ProviderType, toolsOffered: Boolean) {
     val msg = m.message
     val label = when (msg.role) {
         Role.USER -> "user"
@@ -519,7 +564,7 @@ private fun MessageCard(turn: Int, m: AssembledMessage, metadata: MetadataParams
             // Suy luận của lượt này — chỉ hiện là "được gửi" khi lần gửi tiếp
             // theo thật sự gửi lại nó (xem reasoningSendStatus). Không được
             // gửi thì ghi rõ lý do thay vì im lặng bỏ qua hay nói sai là đã gửi.
-            when (val status = reasoningSendStatus(m, metadata, type, toolsOffered)) {
+            when (val status = reasoningSendStatus(m, type, toolsOffered)) {
                 null -> Unit
                 ReasoningSendStatus.SENT -> {
                     if (!msg.reasoningText.isNullOrBlank()) {
@@ -527,7 +572,7 @@ private fun MessageCard(turn: Int, m: AssembledMessage, metadata: MetadataParams
                         ExpandableText(msg.reasoningText)
                     } else {
                         Text(
-                            "Thinking was used in this turn — sent back to the provider, no readable summary.",
+                            if (type == ProviderType.GEMINI) "Thought signature — sent back to Gemini." else "Thinking was used in this turn — sent back to the provider, no readable summary.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -539,7 +584,7 @@ private fun MessageCard(turn: Int, m: AssembledMessage, metadata: MetadataParams
                         ExpandableText(msg.reasoningText)
                     } else {
                         Text(
-                            "Thinking was used in this turn — not sent: $reason.",
+                            if (type == ProviderType.GEMINI) "Thought signature — not sent: $reason." else "Thinking was used in this turn — not sent: $reason.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -609,6 +654,8 @@ private fun inspectorMarkdown(a: AssembledRequest, ready: PreviewResult.Ready): 
     appendLine("Stream: on (always on)")
     appendLine(stopLine(metadata, type))
     if (type == ProviderType.OPENAI) appendLine("Request format: Responses API — reasoning, messages and tool calls are sent as items in order")
+    appendLine("Reasoning: automatic by history integrity")
+    appendLine("Earlier reasoning cut: " + if (a.messages.any { it.message.reasoningCut }) "yes — after history edit" else "no")
     appendLine("Tools: ${a.toolDefs.size} tool(s) offered")
     appendLine()
     appendLine("## System")
@@ -624,8 +671,8 @@ private fun inspectorMarkdown(a: AssembledRequest, ready: PreviewResult.Ready): 
     // Tool không nằm trong Messages nữa (06/12/2026, Duy) — xem mục Tools.
     var userIndex = 0
     var current = 0
-    a.messages.filter { it.message.role != Role.TOOL }.forEach { m ->
-        if (m.message.role == Role.USER) {
+    a.messages.filter { it.message.role != Role.TOOL && it.sent }.forEach { m ->
+        if (m.message.role == Role.USER && m.message.modelVisible) {
             current = a.turnNumbers.getOrNull(userIndex)?.takeIf { it > 0 } ?: (userIndex + 1)
             userIndex++
         }
@@ -640,14 +687,14 @@ private fun inspectorMarkdown(a: AssembledRequest, ready: PreviewResult.Ready): 
         // Suy luận của lượt này — cùng luật hiển thị với màn hình (xem
         // reasoningSendStatus): chỉ ghi "sent back" khi lần gửi tiếp theo
         // thật sự gửi lại nó, không được gửi thì ghi rõ lý do.
-        when (val status = reasoningSendStatus(m, metadata, type, a.toolDefs.isNotEmpty())) {
+        when (val status = reasoningSendStatus(m, type, a.toolDefs.isNotEmpty())) {
             null -> Unit
             ReasoningSendStatus.SENT -> {
                 if (!m.message.reasoningText.isNullOrBlank()) {
                     appendLine("Suy luận:")
                     appendLine(m.message.reasoningText)
                 } else {
-                    appendLine("(Thinking was used in this turn — sent back to the provider, no readable summary.)")
+                    appendLine(if (type == ProviderType.GEMINI) "(Thought signature — sent back to Gemini.)" else "(Thinking was used in this turn — sent back to the provider, no readable summary.)")
                 }
             }
             else -> {
@@ -656,8 +703,24 @@ private fun inspectorMarkdown(a: AssembledRequest, ready: PreviewResult.Ready): 
                     appendLine("Suy luận — not sent: $reason")
                     appendLine(m.message.reasoningText)
                 } else {
-                    appendLine("(Thinking was used in this turn — not sent: $reason.)")
+                    appendLine(if (type == ProviderType.GEMINI) "(Thought signature — not sent: $reason.)" else "(Thinking was used in this turn — not sent: $reason.)")
                 }
+            }
+        }
+    }
+    val cut = a.messages.filter { !it.sent && it.message.reasoningCut }
+    if (cut.isNotEmpty()) {
+        appendLine()
+        appendLine("## Cut after history edit (retained in app/logs, not sent)")
+        cut.forEach { m ->
+            appendLine("### ${m.message.role.name.lowercase()}" + (m.message.toolName?.let { " · $it" } ?: ""))
+            if (m.message.toolCalls.isNotEmpty()) {
+                m.message.toolCalls.forEach { tc -> appendLine("${tc.name}(${tc.argsJson})") }
+            }
+            if (m.message.text.isNotBlank()) appendLine(m.message.text)
+            if (!m.message.reasoningText.isNullOrBlank()) {
+                appendLine("Reasoning — not sent: cut after history edit")
+                appendLine(m.message.reasoningText)
             }
         }
     }

@@ -224,9 +224,18 @@ object HistoryMdParser {
                 createdAt = entry.createdAt,
                 extra_content = entry.extra_content,
                 tool_rounds = entry.tool_rounds,
+                reasoning_epoch = entry.reasoning_epoch,
             )
         }
-        return HistoryMeta(version = 2, session = header.session, messages = messages)
+        return HistoryMeta(
+            version = 2,
+            session = header.session,
+            messages = messages,
+            reasoning_epoch = header.reasoning_epoch,
+            history_edit_warning_shown = header.history_edit_warning_shown,
+            pending_history_edit_notice = header.pending_history_edit_notice,
+            pending_history_edit_error = header.pending_history_edit_error,
+        )
     }
 
     /** Title trong frontmatter ghi dạng chuỗi JSON có ngoặc kép; file cũ không có ngoặc thì lấy thô. */

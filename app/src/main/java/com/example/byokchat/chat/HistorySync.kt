@@ -21,6 +21,48 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.security.MessageDigest
 import java.util.UUID
 
+
+/** Whitespace-only history.md changes are not semantic edits. */
+internal fun normalizeHistoryText(text: String): String =
+    text.replace("\r\n", "\n").replace('\r', '\n')
+        .lines().joinToString("\n") { it.trimEnd() }
+        .replace(Regex("\n{3,}"), "\n\n")
+        .trim()
+
+/**
+ * True when parsed history.md changes the intact history state:
+ * message text/role/turn/error/sender/task/ghost changed, a message
+ * was added, or a previously synced message was deleted. Title-only
+ * and whitespace-only changes return false.
+ */
+internal fun isSemanticHistoryEdit(
+    rows: List<MessageEntity>,
+    parsed: ParsedHistory,
+    syncedIds: Set<String>?,
+    senderIdFor: (String?) -> String?,
+): Boolean {
+    val byId = rows.associateBy { it.id }
+    val parsedIds = parsed.messages.map { it.id }.toSet()
+    val knownTurns = (1 until parsed.nextTurn).toSet()
+    for (pm in parsed.messages) {
+        val existing = byId[pm.id] ?: return true
+        if (existing.role != pm.role || existing.turnNo != pm.turnNo ||
+            normalizeHistoryText(existing.text) != normalizeHistoryText(pm.text) ||
+            existing.error != pm.error ||
+            existing.sender != senderIdFor(pm.sender) ||
+            existing.taskTitle != pm.taskTitle ||
+            existing.ghost != pm.ghost
+        ) return true
+    }
+    for (row in rows) {
+        if (row.role != "user" && row.role != "assistant") continue
+        if (row.turnNo <= 0 || row.status == "streaming") continue
+        val known = if (syncedIds != null) row.id in syncedIds else row.turnNo in knownTurns
+        if (known && row.id !in parsedIds) return true
+    }
+    return false
+}
+
 /**
  * Đồng bộ hai chiều history.md (Đợt E, phần cốt yếu của Glassbox-RCP).
  * Room vẫn là nguồn sự thật; file là "bản chiếu" có thể nhập lại.
@@ -181,6 +223,43 @@ class HistorySync(
             )
         }
         val applied = applyParsed(conversationId, parsed, meta)
+        if (applied.semanticEdit) {
+            // Write a new meta reflecting the reset. Room already holds
+            // the reset; if this write fails, keep Room reset and record
+            // the specific cause for the re-entry notice. Never restore
+            // stale reasoning because the sidecar write failed.
+            val metaError = runCatching {
+                val convAfter = db.conversations().get(conversationId)
+                    ?: throw IllegalStateException("conversation no longer exists")
+                val rowsAfter = db.messages().getAll(conversationId)
+                val newMeta = withContext(Dispatchers.IO) {
+                    HistoryExporter.renderMeta(convAfter, rowsAfter)
+                }
+                withContext(Dispatchers.IO) {
+                    fs.writeSessionText(HistoryExporter.metaPath(convAfter), newMeta)
+                    val back = HistoryMdParser.parseMeta(
+                        fs.readSessionText(HistoryExporter.metaPath(convAfter))
+                    )
+                    if (back.reasoning_epoch != convAfter.reasoningEpoch) {
+                        throw IllegalStateException(
+                            "history.meta.json verification failed: epoch ${back.reasoning_epoch} != ${convAfter.reasoningEpoch}."
+                        )
+                    }
+                }
+            }.exceptionOrNull()
+            if (metaError != null) {
+                val convAfter = db.conversations().get(conversationId)
+                if (convAfter != null) {
+                    db.conversations().setReasoningState(
+                        id = conversationId,
+                        epoch = convAfter.reasoningEpoch,
+                        warningShown = true,
+                        pendingNotice = true,
+                        pendingError = metaError.message ?: metaError.javaClass.simpleName,
+                    )
+                }
+            }
+        }
         storeHash(conversationId, currentHash)
         // Ghi nhớ tập id có trong file sau lần đồng bộ này — lần sau dùng làm
         // baseline để biết tin nào bị user xóa khỏi file.
@@ -189,7 +268,7 @@ class HistorySync(
         else SyncResult.Imported(applied.changed, applied.deleted)
     }
 
-    private data class AppliedCounts(val changed: Int, val deleted: Int)
+    private data class AppliedCounts(val changed: Int, val deleted: Int, val semanticEdit: Boolean = false)
 
     /** Chữ ký suy luận của Gemini trong extra_content ({"google": {"thought_signature": ...}}). */
     private fun thoughtSignatureOf(entry: HistoryMetaMessage): String? =
@@ -246,8 +325,14 @@ class HistorySync(
         // Tập id đã đồng bộ lần cuối (đọc TRƯỚC transaction — dùng làm
         // baseline để biết tin nào bị user xóa khỏi file). null = chưa từng lưu.
         val syncedIds = storedSyncedIds(conversationId)
+        var semanticEdit = false
         db.withTransaction {
+            val convBefore = db.conversations().get(conversationId)
+            val epochBefore = convBefore?.reasoningEpoch ?: 0
             val rows = db.messages().getAll(conversationId)
+            semanticEdit = isSemanticHistoryEdit(rows, parsed, syncedIds) { senderName ->
+                senderName?.let { SubAgentStore.snapshot.byName(it)?.id ?: it }
+            }
             val byId = rows.associateBy { it.id }
             val parsedById = parsed.messages.associateBy { it.id }
             val knownTurns = (1 until parsed.nextTurn).toSet()
@@ -262,7 +347,7 @@ class HistorySync(
             for (pm in parsed.messages) {
                 val entry = meta.messages.getValue(pm.id)
                 val callsJson = if (pm.role == "assistant" && entry.tool_rounds.isNotEmpty()) {
-                    json.encodeToString(callsSer, entry.tool_rounds.map { AiToolCall(it.id, it.name, it.args) })
+                    json.encodeToString(callsSer, entry.tool_rounds.map { AiToolCall(it.id, it.name, it.args, signature = it.signature) })
                 } else {
                     null
                 }
@@ -271,12 +356,17 @@ class HistorySync(
                 // nguyên chuỗi đó làm sender (UI vẫn hiện được tên).
                 val senderId = pm.sender?.let { SubAgentStore.snapshot.byName(it)?.id ?: it }
                 val existing = byId[pm.id]
+                // Whitespace-only external change: keep Room text, do
+                // not mark edited, do not reset reasoning.
+                val effectiveText = if (existing != null &&
+                    normalizeHistoryText(existing.text) == normalizeHistoryText(pm.text)
+                ) existing.text else pm.text
                 if (existing != null) {
                     val newStatus = if (pm.error != null) "error" else "done"
                     val newImages = if (pm.role == "user") encodeImages(entry.attachments) else existing.imagePaths
                     val newSig = thoughtSignatureOf(entry)
                     val (newRText, newRReplay, newRProvider) = reasoningOf(entry) ?: Triple(null, null, null)
-                    if (existing.text != pm.text || existing.turnNo != pm.turnNo ||
+                    if (existing.text != effectiveText || existing.turnNo != pm.turnNo ||
                         existing.status != newStatus || existing.error != pm.error ||
                         existing.toolCallsJson != callsJson || existing.imagePaths != newImages ||
                         existing.thoughtSignature != newSig ||
@@ -288,7 +378,7 @@ class HistorySync(
                     ) {
                         db.messages().upsert(
                             existing.copy(
-                                text = pm.text,
+                                text = effectiveText,
                                 turnNo = pm.turnNo,
                                 status = newStatus,
                                 error = pm.error,
@@ -301,7 +391,7 @@ class HistorySync(
                                 sender = senderId,
                                 taskTitle = pm.taskTitle,
                                 ghost = pm.ghost,
-                                edited = if (existing.text != pm.text) true else existing.edited,
+                                edited = if (existing.text != effectiveText) true else existing.edited,
                             ),
                         )
                         changed++
@@ -331,6 +421,10 @@ class HistorySync(
                             reasoningText = rText,
                             reasoningReplay = rReplay,
                             reasoningProvider = rProvider,
+                            // A message appearing from outside is
+                            // pre-reset history, whatever epoch its
+                            // meta entry claims.
+                            reasoningEpoch = minOf(entry.reasoning_epoch, epochBefore),
                         ),
                     )
                     changed++
@@ -346,6 +440,8 @@ class HistorySync(
                     // Vòng tool thuộc về lượt thật (tin ghost không có vòng
                     // tool) — tra theo (số lượt, ghost=false).
                     val turnId = turnIds[turnNo to false] ?: continue
+                    val assistantEpoch = byId[pm.id]?.reasoningEpoch
+                        ?: minOf(entry.reasoning_epoch, epochBefore)
                     for (round in entry.tool_rounds) {
                         maxSeq++
                         db.messages().upsert(
@@ -357,11 +453,15 @@ class HistorySync(
                                 seq = maxSeq,
                                 role = "tool",
                                 text = round.result,
+                                imagePaths = encodeImages(round.result_attachments),
                                 toolCallId = round.id,
                                 toolUid = round.uid,
                                 toolName = round.name,
                                 toolIsError = round.is_error,
-                                createdAt = System.currentTimeMillis(),
+                                approvalWaitMs = round.approval_wait_ms,
+                                createdAt = round.created_at.takeIf { it > 0 }
+                                    ?: System.currentTimeMillis(),
+                                reasoningEpoch = assistantEpoch,
                             ),
                         )
                     }
@@ -399,13 +499,27 @@ class HistorySync(
                 }
             }
 
+            if (semanticEdit) {
+                // Reset in Room first. Existing/imported rows keep
+                // pre-reset epochs; artifacts stay for UI/log/audit.
+                db.conversations().setReasoningState(
+                    id = conversationId,
+                    epoch = epochBefore + 1,
+                    warningShown = true,
+                    pendingNotice = true,
+                    pendingError = convBefore?.pendingHistoryEditError,
+                )
+            }
             val conv = db.conversations().get(conversationId)
-            if (conv != null && parsed.title.isNotBlank() && parsed.title != conv.title) {
-                db.conversations().rename(conversationId, parsed.title)
+            // Title-only / title-whitespace changes never reset.
+            if (conv != null && parsed.title.isNotBlank() &&
+                parsed.title.trim() != conv.title.trim()
+            ) {
+                db.conversations().rename(conversationId, parsed.title.trim())
                 changed++
             }
         }
-        return AppliedCounts(changed, deleted)
+        return AppliedCounts(changed, deleted, semanticEdit)
     }
 
     /**
@@ -480,6 +594,13 @@ class HistorySync(
                 if (maxTurnIn(currentMd) >= turnNo) return@withContext null
                 val currentMeta = fs.readSessionText(metaPath)
                 if (!isJsonlMeta(currentMeta)) return@withContext null
+                // Append cannot rewrite the header. If epoch/warning/
+                // notice state changed, fall back to full export so the
+                // meta header reflects the reset.
+                val headerLine = currentMeta.lines().firstOrNull { it.isNotBlank() }
+                if (headerLine != HistoryExporter.renderMetaHeaderLine(conv)) {
+                    return@withContext null
+                }
                 val mdAppend = if (currentMd.endsWith("\n")) mdSection else "\n$mdSection"
                 val metaAppend = (if (currentMeta.endsWith("\n") || currentMeta.isEmpty()) "" else "\n") +
                     lines.joinToString("\n", postfix = "\n")

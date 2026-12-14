@@ -45,8 +45,13 @@ data class AssembledRequest(
     /** Token ước lượng của phần lịch sử giữ lại. */
     val historyTokens: Int,
 ) {
-    /** Chỉ các tin thật sự gửi đi, theo thứ tự gửi. */
-    val sentMessages: List<AiMessage> get() = messages.filter { it.sent }.map { it.message }
+    /**
+     * Chỉ các tin thật sự gửi đi, theo thứ tự gửi. Cut reasoning/tool
+     * rounds are stripped here (and again in provider adapters), so
+     * Preview's retained artifacts can never leak into the request.
+     */
+    val sentMessages: List<AiMessage>
+        get() = messages.filter { it.sent }.mapNotNull { it.message.forRequest() }
 }
 
 /**
@@ -72,6 +77,8 @@ object RequestAssembler {
         budget: Int,
         nameForUid: (String) -> String?,
         dropToolTurnId: String? = null,
+        currentReasoningEpoch: Int = 0,
+        activeTurnId: String? = null,
     ): AssembledRequest = assemble(
         layout = RequestLayout.defaultLayout(systemPrompt),
         rows = rows,
@@ -80,6 +87,8 @@ object RequestAssembler {
         nameForUid = nameForUid,
         vars = emptyMap(),
         dropToolTurnId = dropToolTurnId,
+        currentReasoningEpoch = currentReasoningEpoch,
+        activeTurnId = activeTurnId,
     )
 
     fun assemble(
@@ -95,6 +104,10 @@ object RequestAssembler {
          * thì bỏ, model trả lời từ chữ trong lịch sử). null = không bỏ gì.
          */
         dropToolTurnId: String? = null,
+        /** Current reasoning epoch; older rows' reasoning/tool rounds are cut from the request. */
+        currentReasoningEpoch: Int = 0,
+        /** Unfinished tool-loop turn exempt from cutting until it finishes. */
+        activeTurnId: String? = null,
     ): AssembledRequest {
         val historyCard = layout.historyCard()
             ?: RequestCard(RequestLayout.HISTORY_ID, CardKind.HISTORY)
@@ -116,6 +129,8 @@ object RequestAssembler {
                 lastTurnRows, Int.MAX_VALUE, nameForUid,
                 includeErrorTurns = historyCard.includeErrorTurns,
                 dropToolTurnId = dropToolTurnId,
+                currentReasoningEpoch = currentReasoningEpoch,
+                activeTurnId = activeTurnId,
             )
         } else {
             ContextBuilder.plan(emptyList(), 0, nameForUid)
@@ -132,6 +147,8 @@ object RequestAssembler {
                 dropReason = "outside last ${historyCard.lastTurns.coerceAtLeast(1)} turns",
                 keepNewest = false,
                 dropToolTurnId = dropToolTurnId,
+                currentReasoningEpoch = currentReasoningEpoch,
+                activeTurnId = activeTurnId,
             )
             HistoryPolicy.NO_CUT -> ContextBuilder.plan(
                 historyRows, Int.MAX_VALUE, nameForUid,
@@ -139,6 +156,8 @@ object RequestAssembler {
                 includeErrorTurns = historyCard.includeErrorTurns,
                 keepNewest = false,
                 dropToolTurnId = dropToolTurnId,
+                currentReasoningEpoch = currentReasoningEpoch,
+                activeTurnId = activeTurnId,
             )
             HistoryPolicy.BUDGET -> ContextBuilder.plan(
                 historyRows, historyBudget, nameForUid,
@@ -146,6 +165,8 @@ object RequestAssembler {
                 includeErrorTurns = historyCard.includeErrorTurns,
                 keepNewest = false,
                 dropToolTurnId = dropToolTurnId,
+                currentReasoningEpoch = currentReasoningEpoch,
+                activeTurnId = activeTurnId,
             )
         }
 
@@ -165,13 +186,13 @@ object RequestAssembler {
                     historyPlan.droppedMessages.forEach {
                         messages += AssembledMessage(it, sent = false, dropReason = historyPlan.dropReason)
                     }
-                    historyPlan.messages.forEach { messages += AssembledMessage(it, sent = true) }
+                    historyPlan.messages.forEach { messages += assembled(it) }
                 }
                 CardKind.LAST_TURN -> {
                     lastPlan.droppedMessages.forEach {
                         messages += AssembledMessage(it, sent = false, dropReason = lastPlan.dropReason)
                     }
-                    lastPlan.messages.forEach { messages += AssembledMessage(it, sent = true) }
+                    lastPlan.messages.forEach { messages += assembled(it) }
                 }
                 CardKind.FREE -> {
                     if (card.role == FreeRole.USER && card.text.isNotBlank()) {
@@ -193,7 +214,7 @@ object RequestAssembler {
         val tagged = if (historyCard.turnTags) {
             var turn = 0
             messages.map { am ->
-                if (am.message.role == Role.USER) {
+                if (am.message.role == Role.USER && am.message.modelVisible) {
                     val n = turnNumbers.getOrNull(turn) ?: (turn + 1)
                     turn++
                     if (am.sent) am.copy(message = am.message.copy(text = "[T$n] ${am.message.text}")) else am
@@ -217,4 +238,13 @@ object RequestAssembler {
             historyTokens = historyTokens,
         )
     }
+
+    /** Retained pre-reset tool rows are shown in Preview but never sent. */
+    private fun assembled(message: AiMessage): AssembledMessage =
+        if (message.modelVisible) AssembledMessage(message, sent = true)
+        else AssembledMessage(
+            message,
+            sent = false,
+            dropReason = "reasoning and finished tool rounds cut after history edit",
+        )
 }

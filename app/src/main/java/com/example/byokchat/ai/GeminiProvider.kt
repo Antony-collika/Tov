@@ -97,7 +97,7 @@ class GeminiProvider(private val cfg: ProviderConfig, private val log: RequestLo
                 put("parts", buildJsonArray { add(buildJsonObject { put("text", request.system) }) })
             })
         }
-        put("contents", buildContents(request.messages, request.metadata.keepThoughtSignature))
+        put("contents", buildContents(request.messages))
         if (request.tools.isNotEmpty()) {
             put("tools", buildJsonArray {
                 add(buildJsonObject {
@@ -136,14 +136,17 @@ class GeminiProvider(private val cfg: ProviderConfig, private val log: RequestLo
     private fun parseObject(s: String): JsonElement =
         runCatching { Json.parseToJsonElement(s) }.getOrNull()?.takeIf { it is JsonObject } ?: JsonObject(emptyMap())
 
-    private fun buildContents(msgs: List<AiMessage>, keepThoughtSignature: Boolean = true): JsonArray {
+    private fun buildContents(msgs: List<AiMessage>): JsonArray {
         class Content(val role: String, val parts: MutableList<JsonElement>)
 
         val out = mutableListOf<Content>()
         fun add(role: String, part: JsonElement) {
             if (out.lastOrNull()?.role == role) out.last().parts.add(part) else out.add(Content(role, mutableListOf(part)))
         }
-        for (m in msgs) {
+        // Defense in depth: retained-but-cut rows never reach Gemini,
+        // and cut signatures/tool calls are stripped even if a caller
+        // bypassed request assembly.
+        for (m in msgs.mapNotNull { it.forRequest() }) {
             when (m.role) {
                 Role.USER -> {
                     m.imagePaths.mapNotNull { imageBase64(it) }.forEach { b64 ->
@@ -159,14 +162,10 @@ class GeminiProvider(private val cfg: ProviderConfig, private val log: RequestLo
                 Role.ASSISTANT -> {
                     if (m.text.isNotBlank()) add("model", buildJsonObject {
                         put("text", m.text)
-                        // Đợt fix 12/11/2026 (K): gửi lại chữ ký suy luận của
-                        // phần chữ khi công tắc "Keep thought signature" bật.
-                        // Chữ ký của lệnh gọi tool thì LUÔN gửi lại (Gemini
-                        // bắt buộc, thiếu là lỗi 400) — không phụ thuộc công
-                        // tắc này.
-                        if (keepThoughtSignature) {
-                            m.thoughtSignature?.let { put("thoughtSignature", it) }
-                        }
+                        // Automatic integrity policy: intact/future
+                        // signatures resend; pre-edit signatures were
+                        // stripped by forRequest() above.
+                        m.thoughtSignature?.let { put("thoughtSignature", it) }
                     })
                     m.toolCalls.forEach { tc ->
                         add("model", buildJsonObject {

@@ -27,8 +27,8 @@ data class AiMessage(
     val isError: Boolean = false,
     /**
      * Chữ ký suy luận của Gemini cho phần chữ của tin assistant này (Đợt fix
-     * 12/11/2026) — gửi lại nguyên vẹn ở request sau khi công tắc
-     * [MetadataParams.keepThoughtSignature] bật. Chỉ Gemini dùng.
+     * 12/11/2026) — gửi lại nguyên vẹn khi lịch sử còn toàn vẹn / thuộc
+     * epoch hiện tại; bị cắt sau khi sửa lịch sử. Chỉ Gemini dùng.
      */
     val thoughtSignature: String? = null,
     /**
@@ -62,7 +62,40 @@ data class AiMessage(
      * dropped by that rule.
      */
     val isToolScreenshot: Boolean = false,
-)
+    /** Reasoning epoch this message was created in (see ConversationEntity.reasoningEpoch). */
+    val reasoningEpoch: Int = 0,
+    /**
+     * True when a later history edit cut this message's reasoning and
+     * finished tool rounds from model requests. Q&A [text] still goes
+     * to the model; reasoning artifacts stay on the object only so
+     * Preview/UI can show what was retained but not sent. Provider
+     * adapters must strip them (defense in depth).
+     */
+    val reasoningCut: Boolean = false,
+    /**
+     * False for retained-but-not-sent rows (pre-reset tool results and
+     * their screenshot follow-ups). Request assembly marks them dropped
+     * and provider adapters skip them if one ever reaches them.
+     */
+    val modelVisible: Boolean = true,
+) {
+    /** The exact form a provider may send: null when not model-visible, reasoning/tool rounds stripped when cut. */
+    fun forRequest(): AiMessage? = when {
+        !modelVisible -> null
+        reasoningCut -> copy(
+            toolCalls = emptyList(),
+            thoughtSignature = null,
+            reasoningText = null,
+            reasoningReplay = null,
+            // Keep only the provider marker: DeepSeek/Custom must know
+            // cut reasoning existed so it can fail honestly instead of
+            // silently omitting a required reasoning_content. The stale
+            // reasoning text itself is gone.
+            reasoningProvider = reasoningProvider,
+        )
+        else -> this
+    }
+}
 
 data class ToolDef(
     val name: String,
@@ -97,6 +130,14 @@ data class AiRequest(
      * hiện "Naming" thay vì chìm trong 2 thẻ "Turn 1" giống hệt nhau.
      */
     val logKind: String? = null,
+    /**
+     * Providers whose pre-edit reasoning was cut from this request
+     * (including blank tool-round rows retained only for Preview).
+     * Lets a provider that requires stale reasoning fail honestly
+     * with the real cause instead of receiving a silently incomplete
+     * history. Contains provider markers only, never reasoning text.
+     */
+    val cutReasoningProviders: Set<String> = emptySet(),
 )
 
 sealed interface AiEvent {

@@ -49,6 +49,26 @@ data class ConversationEntity(
      * không bao giờ parse nhầm tên file. Cuộc nhánh mới bắt đầu từ 0.
      */
     @ColumnInfo(defaultValue = "0") val historyBranch: Int = 0,
+    /**
+     * Current reasoning epoch (edit-history reset, 14/12/2026). An
+     * unedited conversation starts at 0. Every history-editing event
+     * increments it; messages created before that event keep their old
+     * epoch and their reasoning/tool rounds are filtered out of model
+     * requests, while their Q&A text, UI work parts and logs remain.
+     * Messages created after the event carry the new epoch and resend
+     * normally until the next editing event.
+     */
+    @ColumnInfo(defaultValue = "0") val reasoningEpoch: Int = 0,
+    /** True after the first history-edit warning has been accepted in this conversation. */
+    @ColumnInfo(defaultValue = "0") val historyEditWarningShown: Boolean = false,
+    /**
+     * True when an external history.md edit reset reasoning while the
+     * user was outside the session; consumed as an in-app notice when
+     * the session is re-entered.
+     */
+    @ColumnInfo(defaultValue = "0") val pendingHistoryEditNotice: Boolean = false,
+    /** Specific cause when writing the reset history meta failed; Room reset still stands. */
+    val pendingHistoryEditError: String? = null,
 )
 
 /**
@@ -147,6 +167,13 @@ data class MessageEntity(
      * in the UI and the "ghost":true marker in history.md.
      */
     val ghost: Boolean = false,
+    /**
+     * Reasoning epoch in force when this row was created. Compared
+     * with [ConversationEntity.reasoningEpoch] at request assembly:
+     * older rows keep Q&A text but lose reasoning/tool rounds from
+     * the model request. The artifacts themselves stay in storage.
+     */
+    @ColumnInfo(defaultValue = "0") val reasoningEpoch: Int = 0,
 )
 
 @Serializable

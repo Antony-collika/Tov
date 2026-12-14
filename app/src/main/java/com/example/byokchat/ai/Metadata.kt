@@ -50,22 +50,13 @@ data class MetadataParams(
     /** Chuỗi dừng, tối đa 4 (giới hạn chặt nhất đã biết — OpenAI stop ≤ 4). Rỗng = không gửi. */
     val stopSequences: List<String> = emptyList(),
     /**
-     * Giữ chữ ký suy luận của Gemini cho phần chữ trả lời (Đợt fix 12/11/2026):
-     * BẬT = gửi lại chữ ký ở request sau (mạch suy luận liền mạch hơn);
-     * TẮT = không gửi chữ ký của phần chữ. Chữ ký của LỆNH GỌI tool thì LUÔN
-     * gửi lại (Gemini bắt buộc, thiếu là lỗi 400) — công tắc này không ảnh
-     * hưởng tới chúng. Mặc định BẬT.
+     * Legacy stored value, ignored since 14/12/2026. Reasoning resend
+     * is automatic by history integrity: intact/future-epoch reasoning
+     * is resent, pre-edit reasoning is cut. Kept only so old stored
+     * Metadata JSON still decodes; it must never control correctness.
      */
     val keepThoughtSignature: Boolean = true,
-    /**
-     * Gửi lại suy luận đã lưu của OpenAI ở request sau (12/11/2026, theo ý Duy):
-     * BẬT = gửi lại reasoning items đã lưu ở mọi lượt; TẮT = không gửi reasoning
-     * ở lượt thường (lịch sử không có tool call), nhưng lượt có tool call thì
-     * VẪN gửi — OpenAI bắt buộc reasoning đi kèm kết quả tool call. Chỉ OpenAI
-     * dùng (Responses API); Custom không cần công tắc này (chỉ gửi lại
-     * reasoning_content khi request có tools), Gemini đã có Keep thought
-     * signature cho phần chữ. Mặc định BẬT.
-     */
+    /** Legacy stored value, ignored since 14/12/2026; see [keepThoughtSignature]. */
     val replayReasoning: Boolean = true,
 ) {
     /**

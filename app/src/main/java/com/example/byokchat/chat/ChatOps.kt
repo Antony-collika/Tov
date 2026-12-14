@@ -10,17 +10,52 @@ data class BranchResult(val conversationId: String, val turnMap: Map<String, Str
 /** Các thao tác sửa / xóa / tạo lại / rẽ nhánh tin nhắn. */
 class ChatOps(private val db: AppDatabase) {
 
+    /**
+     * History-edit reset (14/12/2026): increment the conversation
+     * reasoning epoch. Every row created before this moment keeps its
+     * old epoch, so request assembly cuts its reasoning/finished tool
+     * rounds while retaining Q&A text, UI work parts and logs. Rows
+     * created after carry the new epoch and resend normally until the
+     * next editing event. Returns the new epoch.
+     */
+    suspend fun resetReasoningEpoch(
+        conversationId: String,
+        pendingNotice: Boolean = false,
+        pendingError: String? = null,
+    ): Int {
+        val conv = db.conversations().get(conversationId) ?: return 0
+        val next = conv.reasoningEpoch + 1
+        db.conversations().setReasoningState(
+            id = conversationId,
+            epoch = next,
+            warningShown = true,
+            pendingNotice = conv.pendingHistoryEditNotice || pendingNotice,
+            pendingError = pendingError ?: conv.pendingHistoryEditError,
+        )
+        return next
+    }
+
     suspend fun editMessage(id: String, text: String) {
         val m = db.messages().get(id) ?: return
         if (m.text == text) return
-        db.messages().upsert(m.copy(text = text, edited = true))
-        db.conversations().touch(m.conversationId, System.currentTimeMillis())
+        db.withTransaction {
+            // Edited row keeps its creation epoch: it is pre-reset
+            // history, so its old reasoning/tool rounds are cut while
+            // the edited Q&A text is sent.
+            db.messages().upsert(m.copy(text = text, edited = true))
+            resetReasoningEpoch(m.conversationId)
+            db.conversations().touch(m.conversationId, System.currentTimeMillis())
+        }
     }
 
     /** Xóa cả lượt; trả về các dòng đã xóa để có thể Hoàn tác. */
     suspend fun deleteTurn(conversationId: String, turnId: String): List<MessageEntity> {
         val rows = db.messages().getTurn(conversationId, turnId)
-        db.messages().deleteTurn(turnId)
+        if (rows.isEmpty()) return rows
+        db.withTransaction {
+            db.messages().deleteTurn(turnId)
+            resetReasoningEpoch(conversationId)
+        }
         return rows
     }
 
@@ -46,20 +81,25 @@ class ChatOps(private val db: AppDatabase) {
         val anchorMaxSeq = anchor.maxOf { it.seq }
         val newTurnId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val rows = parts.mapIndexed { i, (role, text) ->
-            MessageEntity(
-                id = UUID.randomUUID().toString(),
-                conversationId = conversationId,
-                turnId = newTurnId,
-                turnNo = anchorTurnNo,
-                seq = anchorMaxSeq + 1 + i,
-                role = role,
-                text = text,
-                ghost = true,
-                createdAt = now,
-            )
-        }
         db.withTransaction {
+            // Ghost insertion changes intact history: reset first,
+            // then ghost rows carry the new epoch (they have no
+            // reasoning/tool rounds; their Q&A text is sent).
+            val newEpoch = resetReasoningEpoch(conversationId)
+            val rows = parts.mapIndexed { i, (role, text) ->
+                MessageEntity(
+                    id = UUID.randomUUID().toString(),
+                    conversationId = conversationId,
+                    turnId = newTurnId,
+                    turnNo = anchorTurnNo,
+                    seq = anchorMaxSeq + 1 + i,
+                    role = role,
+                    text = text,
+                    ghost = true,
+                    createdAt = now,
+                    reasoningEpoch = newEpoch,
+                )
+            }
             db.messages().shiftSeqAfter(conversationId, anchorMaxSeq, parts.size.toLong())
             db.messages().upsertAll(rows)
             db.conversations().touch(conversationId, now)
@@ -68,6 +108,10 @@ class ChatOps(private val db: AppDatabase) {
     }
 
     suspend fun restore(rows: List<MessageEntity>) {
+        // Undoing a delete restores UI/log artifacts with their old
+        // epoch. The delete already reset reasoning, so restored
+        // reasoning/tool rounds stay cut from model requests; Q&A
+        // text returns. No second reset is needed.
         if (rows.isNotEmpty()) db.messages().upsertAll(rows)
     }
 
@@ -91,6 +135,11 @@ class ChatOps(private val db: AppDatabase) {
                     db.messages().upsert(user.copy(text = merged, edited = true))
                 }
             }
+            // Regenerate/retry deletes the old answer (and later turns)
+            // and may edit the question: an editing event for every
+            // remaining pre-existing turn. The new answer is created
+            // after this reset and carries the new epoch.
+            resetReasoningEpoch(conversationId)
             db.conversations().touch(conversationId, System.currentTimeMillis())
         }
     }
@@ -105,10 +154,28 @@ class ChatOps(private val db: AppDatabase) {
         val newId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         val baseTitle = conv.title.removeSuffix(" (branch)").removeSuffix(" (nhánh)")
+        // A plain branch copies the source intact/reset state exactly:
+        // same epoch, copied rows keep their epochs, no stale reasoning
+        // resurrects and intact reasoning is not needlessly cut. A
+        // branch that overrides the user text is an editing event in
+        // the branch only, so its epoch advances by one. Pending
+        // external-edit notice/error belongs to the source session and
+        // is not duplicated into the branch.
+        val overrideChangesText = overrideUser != null && rows.any { r ->
+            r.id == overrideUser.first &&
+                preserveFileBlocks(r.text, overrideUser.second) != r.text
+        }
         db.conversations().insert(
             // Thư mục session mới bắt đầu từ nhánh history 0 (file history.md
             // gốc) — nhánh của cuộc gốc chỉ có nghĩa trong thư mục của nó.
-            conv.copy(id = newId, title = "$baseTitle (branch)", createdAt = now, updatedAt = now, parentId = conv.id, pinned = false, historyBranch = 0)
+            conv.copy(
+                id = newId, title = "$baseTitle (branch)", createdAt = now, updatedAt = now,
+                parentId = conv.id, pinned = false, historyBranch = 0,
+                reasoningEpoch = conv.reasoningEpoch + if (overrideChangesText) 1 else 0,
+                historyEditWarningShown = conv.historyEditWarningShown || overrideChangesText,
+                pendingHistoryEditNotice = false,
+                pendingHistoryEditError = null,
+            )
         )
         val turnMap = rows.map { it.turnId }.distinct().associateWith { UUID.randomUUID().toString() }
         val copied = rows.map { r ->

@@ -208,7 +208,7 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
                         editing = editing,
                         onEditStart = { m -> editing = EditState(m.id, m.turnId, m.text, regen = false, allowBlank = true) },
                         onEditChange = { t -> editing = editing?.copy(text = t) },
-                        onEditSave = { st -> editing = null; vm.saveEdit(st.messageId, st.text) },
+                        onEditSave = { st -> editing = null; vm.saveEdit(st.messageId, st.text) { editing = st } },
                         onEditCancel = { editing = null },
                         onDeleteMessage = { m -> deleteMessage = m },
                         onDeleteTurn = { deleteTurn = turnId to n },
@@ -228,6 +228,15 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
             onConfirm = { deleteTurn = null; vm.deleteTurn(turnId) },
             onDismiss = { deleteTurn = null },
         )
+    }
+    if (vm.pendingHistoryEdit) {
+        HistoryEditWarningDialog(
+            onConfirm = { vm.confirmPendingHistoryEdit() },
+            onDismiss = { vm.cancelPendingHistoryEdit() },
+        )
+    }
+    vm.historyEditNotice?.let { notice ->
+        HistoryEditNoticeDialog(notice) { vm.dismissHistoryEditNotice() }
     }
     deleteMessage?.let { m ->
         val n = numbers[m.turnId] ?: 0

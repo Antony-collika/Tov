@@ -151,11 +151,33 @@ class OpenAiProvider(
     internal fun isDeepSeekServer(): Boolean =
         runCatching { java.net.URI(base).host }.getOrNull()?.equals("api.deepseek.com", ignoreCase = true) == true
 
-    private fun buildMessages(r: AiRequest): JsonArray = buildJsonArray {
+    private fun buildMessages(r: AiRequest): JsonArray {
+        // DeepSeek requires reasoning_content for prior assistant turns
+        // when tools are offered. After a history edit that reasoning
+        // is stale and must not be resent; no verified non-stale
+        // substitute is known, so fail honestly with the real cause
+        // instead of inventing an empty/fabricated reasoning_content.
+        if (isDeepSeekServer() && r.tools.isNotEmpty()) {
+            val cut = r.cutReasoningProviders.any { it == "custom" || it == "deepseek" } ||
+                r.messages.any {
+                    it.reasoningCut &&
+                        (it.reasoningProvider == "custom" || it.reasoningProvider == "deepseek")
+                }
+            if (cut) {
+                throw AiException(
+                    "DeepSeek requires reasoning_content for earlier assistant turns when tools are offered, " +
+                        "but that reasoning was cut because the history was edited. " +
+                        "Tov will not resend stale reasoning. Retry without tools, or use another provider/model for the next turn."
+                )
+            }
+        }
+        return buildJsonArray {
         if (r.system.isNotBlank()) {
             add(buildJsonObject { put("role", "system"); put("content", r.system) })
         }
-        for (m in r.messages) {
+        // Defense in depth: strip cut reasoning/tool rounds and skip
+        // retained-but-not-sent rows even if assembly was bypassed.
+        for (m in r.messages.mapNotNull { it.forRequest() }) {
             when (m.role) {
                 Role.USER -> add(buildJsonObject {
                     put("role", "user")
@@ -210,6 +232,7 @@ class OpenAiProvider(
                     put("content", m.text)
                 })
             }
+        }
         }
     }
 

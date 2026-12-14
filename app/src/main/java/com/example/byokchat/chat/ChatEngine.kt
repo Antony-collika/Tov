@@ -304,6 +304,12 @@ class ChatEngine(
         // caller instead (wake, GĐ4 batch).
         val turnNo = wakeTurnNo ?: msgDao.getTurn(conversationId, turnId)
             .firstOrNull { it.role == "user" }?.turnNo ?: 0
+        // Reasoning epoch captured at turn start: every row this turn
+        // creates carries it, even if a history edit resets the
+        // conversation while a sub-agent loop from this turn is still
+        // unfinished. After the loop finishes those rows are pre-reset
+        // and cut from later requests.
+        val runReasoningEpoch = db.conversations().get(conversationId)?.reasoningEpoch ?: 0
         // Đặt tên + icon tự động (28/11/2026, làm lại 29/11/2026 theo
         // Agora): một request PHỤ riêng, chạy song song với lượt trả lời
         // chính, chỉ dùng tin user đầu tiên. Chỉ đủ điều kiện ở turn đầu
@@ -382,6 +388,7 @@ class ChatEngine(
                 text = "",
                 status = "streaming",
                 createdAt = System.currentTimeMillis(),
+                reasoningEpoch = runReasoningEpoch,
             )
             msgDao.upsert(base)
 
@@ -471,6 +478,10 @@ class ChatEngine(
                     nameForUid = { uid -> tools.nameForUid(uid, exposed) },
                     vars = vars,
                     dropToolTurnId = dropToolTurnId,
+                    currentReasoningEpoch = conv.reasoningEpoch,
+                    // Never cut the unfinished loop's own reasoning:
+                    // providers require it to continue the tool round.
+                    activeTurnId = turnId,
                 )
                 // Đợt 6: Metadata (một nguồn duy nhất với previewAssembled):
                 // cùng đọc settings.metadata. Tool luôn được gửi đủ, với mọi
@@ -493,6 +504,11 @@ class ChatEngine(
                     // vào request log để log theo từng chat.
                     sessionId = conversationId,
                     turnNo = turnNo,
+                    cutReasoningProviders = assembled.messages
+                        .map { it.message }
+                        .filter { it.reasoningCut && !it.reasoningText.isNullOrBlank() }
+                        .mapNotNull { it.reasoningProvider }
+                        .toSet(),
                 )
 
                 var lastFlush = System.currentTimeMillis()
@@ -717,7 +733,7 @@ class ChatEngine(
                     // the next request stays valid and the model knows it was
                     // interrupted, not failed. Calls that already have a
                     // result are left alone.
-                    writeInterruptedResults(msgDao, conversationId, turnId, turnNo, calls, calls.indexOf(call))
+                    writeInterruptedResults(msgDao, conversationId, turnId, turnNo, calls, calls.indexOf(call), runReasoningEpoch)
                     throw e
                 }
                 // Superseded by a send while this turn was running: the new
@@ -725,7 +741,7 @@ class ChatEngine(
                 // instead of landing in the new turn's history.
                 if (jobs[conversationId] !== myJob) return
                 timeBudget.addApprovalWait(outcome.approvalWaitMs)
-                recordToolResult(msgDao, conversationId, turnId, turnNo, call, outcome)
+                recordToolResult(msgDao, conversationId, turnId, turnNo, call, outcome, runReasoningEpoch)
             }
         }
     }
@@ -751,12 +767,13 @@ class ChatEngine(
         turnNo: Int,
         call: AiToolCall,
         outcome: ToolOutcome,
+        reasoningEpoch: Int,
     ) {
         val startedAt = System.currentTimeMillis()
         diagnosticsLog?.handoff("engine.tool-result.upsert.start", conversationId, turnId, "tool=${call.name}")
         val recorded = try {
             withTimeout(TOOL_RESULT_UPSERT_TIMEOUT_MS) {
-                msgDao.upsert(toolResultEntity(msgDao, conversationId, turnId, turnNo, call, outcome))
+                msgDao.upsert(toolResultEntity(msgDao, conversationId, turnId, turnNo, call, outcome, reasoningEpoch))
             }
             true
         } catch (e: TimeoutCancellationException) {
@@ -764,7 +781,7 @@ class ChatEngine(
                 "engine.tool-result.upsert.timeout", conversationId, turnId,
                 "tool=${call.name} after=${System.currentTimeMillis() - startedAt}ms",
             )
-            recordErrorToolResult(msgDao, conversationId, turnId, turnNo, call, outcome)
+            recordErrorToolResult(msgDao, conversationId, turnId, turnNo, call, outcome, reasoningEpoch)
         } catch (e: CancellationException) {
             // A genuine user Stop: never swallowed here — it propagates so
             // settleTurn can write the Interrupted marker.
@@ -777,7 +794,7 @@ class ChatEngine(
                 "engine.tool-result.upsert.failed", conversationId, turnId,
                 "tool=${call.name} after=${System.currentTimeMillis() - startedAt}ms ${e.message ?: e.javaClass.simpleName}",
             )
-            recordErrorToolResult(msgDao, conversationId, turnId, turnNo, call, outcome)
+            recordErrorToolResult(msgDao, conversationId, turnId, turnNo, call, outcome, reasoningEpoch)
         }
         if (recorded) {
             diagnosticsLog?.handoff(
@@ -806,12 +823,14 @@ class ChatEngine(
         turnNo: Int,
         call: AiToolCall,
         outcome: ToolOutcome,
+        reasoningEpoch: Int,
     ): Boolean = runCatching {
         withTimeout(TOOL_RESULT_UPSERT_TIMEOUT_MS) {
             msgDao.upsert(
                 toolResultEntity(
                     msgDao, conversationId, turnId, turnNo, call,
                     outcome.copy(resultText = ModelFacingText.subResultNotRecorded(call.name), isError = true),
+                    reasoningEpoch,
                 ),
             )
         }
@@ -830,6 +849,7 @@ class ChatEngine(
         turnNo: Int,
         call: AiToolCall,
         outcome: ToolOutcome,
+        reasoningEpoch: Int,
     ): MessageEntity = MessageEntity(
         id = UUID.randomUUID().toString(),
         conversationId = conversationId,
@@ -847,6 +867,7 @@ class ChatEngine(
         toolIsError = outcome.isError,
         approvalWaitMs = outcome.approvalWaitMs,
         createdAt = System.currentTimeMillis(),
+        reasoningEpoch = reasoningEpoch,
     )
 
     /**
@@ -868,9 +889,10 @@ class ChatEngine(
         turnNo: Int,
         calls: List<AiToolCall>,
         fromIndex: Int,
+        reasoningEpoch: Int,
     ) = withContext(NonCancellable) {
         interruptedWriteMutex.withLock {
-            writeInterruptedResultsLocked(msgDao, conversationId, turnId, turnNo, calls, fromIndex)
+            writeInterruptedResultsLocked(msgDao, conversationId, turnId, turnNo, calls, fromIndex, reasoningEpoch)
         }
     }
 
@@ -881,6 +903,7 @@ class ChatEngine(
         turnNo: Int,
         calls: List<AiToolCall>,
         fromIndex: Int,
+        reasoningEpoch: Int,
     ) {
         if (calls.isEmpty()) return
         val existing = msgDao.getAll(conversationId)
@@ -903,6 +926,7 @@ class ChatEngine(
                     toolName = call.name,
                     toolIsError = false,
                     createdAt = System.currentTimeMillis(),
+                    reasoningEpoch = reasoningEpoch,
                 )
             )
         }
@@ -934,7 +958,10 @@ class ChatEngine(
         val calls = turnRows.filter { it.role == "assistant" }.flatMap { m ->
             runCatching { json.decodeFromString(callsSer, m.toolCallsJson ?: "[]") }.getOrDefault(emptyList())
         }
-        writeInterruptedResults(msgDao, conversationId, turnId, turnNo, calls, 0)
+        // Markers belong to the stopped turn's epoch, derived from
+        // its existing rows — not to any reset that happened after Stop.
+        val epoch = turnRows.maxOfOrNull { it.reasoningEpoch } ?: 0
+        writeInterruptedResults(msgDao, conversationId, turnId, turnNo, calls, 0, epoch)
     }
 
     /**
@@ -1085,8 +1112,6 @@ class ChatEngine(
                     maxOutputTokens = 1024,
                     metadata = MetadataParams(
                         effort = settings.metadata.value.effort,
-                        keepThoughtSignature = false,
-                        replayReasoning = false,
                     ),
                     sessionId = conversationId,
                     turnNo = turnNo,

@@ -316,8 +316,6 @@ object WebTools {
             maxOutputTokens = 1024,
             metadata = MetadataParams(
                 effort = settings.metadata.value.effort,
-                keepThoughtSignature = false,
-                replayReasoning = false,
             ),
             logKind = "script-check",
         )
