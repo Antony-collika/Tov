@@ -421,7 +421,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
      * Gate an editing event behind the first-edit warning. Later edits
      * in the same session run at once; the long popup is not repeated.
      */
-    private suspend fun gateHistoryEdit(action: () -> Unit, onCancel: () -> Unit = {}) {
+    private suspend fun gateHistoryEdit(onCancel: () -> Unit = {}, action: () -> Unit) {
         val warned = db.conversations().get(conversationId)?.historyEditWarningShown == true
         if (warned) {
             action()
@@ -779,7 +779,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             }
             // Plain branch copies intact/reset state; only an override
             // that changes the question is an editing event.
-            if (overrideChanges) gateHistoryEdit(create, onCancel) else create()
+            if (overrideChanges) gateHistoryEdit(onCancel, create) else create()
         }
     }
 
