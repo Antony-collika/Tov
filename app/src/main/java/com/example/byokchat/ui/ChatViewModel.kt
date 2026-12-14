@@ -414,6 +414,11 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
     private suspend fun historyEditingEnabled(): Boolean =
         db.conversations().get(conversationId)?.historyEditingEnabled == true
 
+    private suspend fun historyEditingBlocked(onCancel: () -> Unit = {}) {
+        _events.emit(ChatEvent.Error("History editing is off for this chat. Turn on Edit history in History settings."))
+        onCancel()
+    }
+
     fun dismissHistoryEditNotice() {
         historyEditNotice = null
     }
@@ -643,7 +648,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             val finalText = preserveFileBlocks(orig.text, text)
             if (finalText == orig.text) return@launch
             if (!historyEditingEnabled()) {
-                onCancel()
+                historyEditingBlocked(onCancel)
                 return@launch
             }
             app.ops.editMessage(messageId, finalText)
@@ -657,7 +662,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
         if (userText.isBlank() && assistantText.isBlank()) return
         viewModelScope.launch {
             if (!historyEditingEnabled()) {
-                onCancel()
+                historyEditingBlocked(onCancel)
                 return@launch
             }
             app.ops.insertGhostTurn(conversationId, turnId, userText.trim(), assistantText.trim())
@@ -672,7 +677,10 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             val rows = db.messages().getTurn(conversationId, turnId)
             if (rows.isEmpty()) return@launch
             val isTail = rows.maxOf { it.seq } >= (db.messages().maxSeq(conversationId) ?: Long.MIN_VALUE)
-            if (!isTail && !historyEditingEnabled()) return@launch
+            if (!isTail && !historyEditingEnabled()) {
+                historyEditingBlocked()
+                return@launch
+            }
             val backup = app.ops.deleteTurn(conversationId, turnId)
             app.engine.exportHistory(conversationId)
             _events.emit(ChatEvent.Deleted(backup))
@@ -702,7 +710,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             val questionChanged = newUserText != null && user != null &&
                 preserveFileBlocks(user.text, newUserText) != user.text
             if (questionChanged && !historyEditingEnabled()) {
-                onCancel()
+                historyEditingBlocked(onCancel)
                 return@launch
             }
             app.ops.prepareRegenerateHere(conversationId, turnId, newUserText)
@@ -726,7 +734,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             val overrideChanges = newUserText != null && user != null &&
                 preserveFileBlocks(user.text, newUserText) != user.text
             if (overrideChanges && !historyEditingEnabled()) {
-                onCancel()
+                historyEditingBlocked(onCancel)
                 return@launch
             }
             try {

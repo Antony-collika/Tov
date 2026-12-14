@@ -81,6 +81,7 @@ import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -145,9 +146,10 @@ fun CardEditScreen(
     var compact by remember(cardId) { mutableStateOf(card?.compactToolResults ?: false) }
     var turnTags by remember(cardId) { mutableStateOf(card?.turnTags ?: false) }
     var includeErrors by remember(cardId) { mutableStateOf(card?.includeErrorTurns ?: false) }
-    val historyConversation = if (conversationId != null) {
-        container.db.conversations().observe(conversationId).collectAsState(initial = null).value
-    } else null
+    val historyConversationFlow = remember(conversationId) {
+        if (conversationId != null) container.db.conversations().observe(conversationId) else flowOf(null)
+    }
+    val historyConversation by historyConversationFlow.collectAsState(initial = null)
     var confirmHistoryEditing by remember(cardId, conversationId) { mutableStateOf(false) }
     // Đợt D: file mà thẻ trỏ tới (trống = không trỏ file).
     var file by remember(cardId) { mutableStateOf(card?.file.orEmpty()) }
@@ -672,7 +674,7 @@ fun CardEditScreen(
                             checked = includeErrors,
                             onChange = { includeErrors = it },
                         )
-                        if (conversationId != null) {
+                        if (conversationId != null && historyConversation != null) {
                             SwitchRow(
                                 title = "Edit history",
                                 desc = null,
@@ -813,7 +815,7 @@ fun CardEditScreen(
             )
         }
 
-        if (confirmHistoryEditing && conversationId != null) {
+        if (confirmHistoryEditing && conversationId != null && historyConversation != null) {
             HistoryEditWarningDialog(
                 onConfirm = {
                     confirmHistoryEditing = false
