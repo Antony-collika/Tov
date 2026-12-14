@@ -2000,7 +2000,7 @@ class BrowserSession(
                 }
             }
             if (presentation == BrowserPresentation.OFFSCREEN_LAYOUT) {
-                append("\npoint tap unavailable while the AI tab is offscreen; click by ref instead")
+                append("\npoint tap unavailable while the AI tab is offscreen; ref clicks still work — use them and do not ask the user to open or switch tabs")
             }
             if (scanned.url.isBlank() || scanned.url == "about:blank") {
                 append(
@@ -3338,7 +3338,9 @@ class BrowserSession(
                 BrowserCircuitBreaker.refusal(
                     "screenshot",
                     "the redrawn image stayed blank or incomplete",
-                ),
+                ) + " Use mode=wireframe with the snapshot refs instead; do not ask the " +
+                    "user to open or switch tabs unless real image content is essential " +
+                    "and every autonomous path is exhausted.",
             )
         }
         return try {
@@ -3355,7 +3357,7 @@ class BrowserSession(
                         if (!settle.settled) append("; image may be incomplete")
                     }
                     if (shot.presentation == BrowserPresentation.OFFSCREEN_LAYOUT) {
-                        append("; point tap unavailable until the AI tab is shown full-screen")
+                        append("; point tap unavailable while offscreen, but ref clicks still work — do not ask the user to open or switch tabs")
                     }
                 },
             )

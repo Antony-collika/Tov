@@ -536,7 +536,11 @@ object WebTools {
                     "judge real image/video content. A wireframe is not a screenshot: boxes show layout, " +
                     "number badges match snapshot refs, the text table gives names/states, and VIDEO/IMAGE/" +
                     "CANVAS placeholders show only where content sits — never infer what the content shows. " +
-                    "Prefer clicking by ref. When the user asks for a screenshot, call this directly. " +
+                    "Prefer clicking by ref; ref clicks work while the AI tab is hidden. Never ask " +
+                    "the user to open or switch tabs just to screenshot — keep working autonomously " +
+                    "with the wireframe and refs. Only ask the user when real image content is " +
+                    "essential to the task and every autonomous path is exhausted, with the specific " +
+                    "cause. When the user asks for a screenshot, call this directly. " +
                     "Positions use a 0-1000 scale across width and height.",
                 schema {
                     str("mode", "auto (default), wireframe, or image", enum = listOf("auto", "wireframe", "image"))
@@ -922,8 +926,9 @@ object WebTools {
                 append(
                     "UI wireframe attached as an image in the next message. It is NOT a real " +
                         "screenshot: use it for layout/positions, match number badges to the refs " +
-                        "below, prefer clicking by ref, and do not infer video/image/canvas content " +
-                        "from placeholders. ",
+                        "below, prefer clicking by ref (ref clicks work while the tab is hidden), " +
+                        "do not infer video/image/canvas content from placeholders, and keep " +
+                        "working autonomously — do not ask the user to open or switch tabs. ",
                 )
             } else {
                 append("Screenshot taken and attached as an image in the next message. ")

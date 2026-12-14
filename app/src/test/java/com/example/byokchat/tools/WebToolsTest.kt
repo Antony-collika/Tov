@@ -588,6 +588,8 @@ class WebToolsTest {
         assertTrue(tool.defaultDescription.contains("UI wireframe"))
         assertTrue(tool.defaultDescription.contains("not a screenshot"))
         assertTrue(tool.defaultDescription.contains("Prefer clicking by ref"))
+        assertTrue(tool.defaultDescription.contains("Never ask"))
+        assertTrue(tool.defaultDescription.contains("open or switch tabs"))
         assertTrue(tool.defaultDescription.contains("call this directly"))
     }
 
@@ -605,6 +607,8 @@ class WebToolsTest {
         assertTrue(result.contains("UI wireframe"))
         assertTrue(result.contains("NOT a real screenshot"))
         assertTrue(result.contains("[ref=3]"))
+        assertTrue(result.contains("keep"))
+        assertTrue(result.contains("do not ask the user to open or switch tabs"))
     }
 
     // ---------- web.done ----------

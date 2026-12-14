@@ -1291,9 +1291,9 @@ class WebViewDriver(
     }
 
     private fun notOnScreenError() = IllegalStateException(
-        "Point tap unavailable: presentation is offscreen layout or detached, not full screen, " +
-            "so a real tap cannot land on it. Ask the user to open the AI tab full-screen, " +
-            "or click by reference instead.",
+        "Point tap unavailable: the AI tab is not on screen, so a real tap cannot land on it. " +
+            "Click by ref instead — ref clicks work while the tab is hidden. Do not ask the " +
+            "user to open or switch tabs for this.",
     )
 
     /** The tab's WebView when it is actually displayed; throws the specific cause otherwise. */
@@ -1499,8 +1499,11 @@ class WebViewDriver(
                             "${System.currentTimeMillis() - started}ms: $lastCause. " +
                             "The AI tab presentation is ${presentation.label}; the page may still be " +
                             "rendering or its video/canvas layer may not draw offscreen. " +
-                            "Do not repeat screenshot unchanged; read the page snapshot, wait for the " +
-                            "page state to change, or ask the user to open the AI tab.",
+                            "Do not repeat screenshot unchanged and do not ask the user to open " +
+                            "or switch tabs. Use mode=wireframe with the snapshot refs to keep " +
+                            "working autonomously; only ask the user if real image content is " +
+                            "essential to the task and every autonomous path is exhausted, " +
+                            "stating this specific cause.",
                     )
                 }
                 val cssWidth = metrics.optDouble("w", 0.0)
