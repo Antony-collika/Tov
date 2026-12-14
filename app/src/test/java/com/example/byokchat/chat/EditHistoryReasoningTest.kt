@@ -4,6 +4,7 @@ import com.example.byokchat.ai.AiToolCall
 import com.example.byokchat.ai.Role
 import com.example.byokchat.data.ConversationEntity
 import com.example.byokchat.data.MessageEntity
+import com.example.byokchat.data.resolveGlobalHistoryEditing
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -147,6 +148,35 @@ class EditHistoryReasoningTest {
     }
 
     @Test
+    fun plainRegenerateRetryAndTailDeleteDoNotResetReasoning() {
+        // Plain regenerate and retry pass no replacement question.
+        assertFalse(HistoryEditPolicy.regenerateResetsReasoning("Q1", null))
+        // Edit & regenerate with unchanged text is plain regenerate.
+        assertFalse(HistoryEditPolicy.regenerateResetsReasoning("Q1", "Q1"))
+        // An actual question edit changes the remaining reality.
+        assertTrue(HistoryEditPolicy.regenerateResetsReasoning("Q1", "Q1 edited"))
+
+        // Deleting the tail only truncates; deleting before later rows
+        // changes the remaining history.
+        assertFalse(HistoryEditPolicy.deleteResetsReasoning(deletedTurnMaxSeq = 12, conversationMaxSeq = 12))
+        assertTrue(HistoryEditPolicy.deleteResetsReasoning(deletedTurnMaxSeq = 8, conversationMaxSeq = 12))
+    }
+
+    @Test
+    fun historyEditingSwitchIsGlobalAndDefaultsOff() {
+        // No configured global value and no legacy per-conversation
+        // enablement: off for every conversation.
+        assertFalse(resolveGlobalHistoryEditing(null, legacyAnyConversationEnabled = false))
+        // Legacy PR build enabled editing in at least one conversation:
+        // that seeds the one global switch on.
+        assertTrue(resolveGlobalHistoryEditing(null, legacyAnyConversationEnabled = true))
+        // Once configured, the global value wins over stale legacy flags
+        // in either direction, so toggling it applies app-wide.
+        assertFalse(resolveGlobalHistoryEditing(false, legacyAnyConversationEnabled = true))
+        assertTrue(resolveGlobalHistoryEditing(true, legacyAnyConversationEnabled = false))
+    }
+
+    @Test
     fun externalSemanticEditDetection() {
         val existing = rows(1..2, epoch = 0).filter { it.role != "tool" && it.text.isNotBlank() }
         fun parsed(messages: List<ParsedHistoryMessage>, title: String = "Chat") =
@@ -188,5 +218,14 @@ class EditHistoryReasoningTest {
         assertEquals("sig-call-1", round.signature)
         assertEquals("tool fact 1", round.result)
         assertEquals(0, round.reasoning_epoch)
+        // The app-wide switch is not mirrored per session. Meta written
+        // by the short-lived per-conversation build still parses, with
+        // its stale switch field ignored.
+        assertFalse(meta.contains("history_editing_enabled"))
+        val legacyMeta = meta.replaceFirst(
+            "\"history_edit_warning_shown\":true",
+            "\"history_edit_warning_shown\":true,\"history_editing_enabled\":true",
+        )
+        assertEquals(2, HistoryMdParser.parseMeta(legacyMeta).reasoning_epoch)
     }
 }

@@ -84,6 +84,17 @@ interface ConversationDao {
         pendingError: String?,
     )
 
+    /**
+     * Legacy seed for the app-wide Edit history switch: true when the
+     * short-lived per-conversation build had editing enabled anywhere.
+     */
+    @Query("SELECT EXISTS(SELECT 1 FROM conversations WHERE historyEditingEnabled = 1)")
+    suspend fun anyLegacyHistoryEditingEnabled(): Boolean
+
+    /** Clear dormant legacy per-conversation flags after global seeding. */
+    @Query("UPDATE conversations SET historyEditingEnabled = 0 WHERE historyEditingEnabled != 0")
+    suspend fun clearLegacyHistoryEditingEnabled()
+
     /** Consume the external-history-edit notice after it has been shown in-app. */
     @Query(
         "UPDATE conversations SET pendingHistoryEditNotice = 0, " +

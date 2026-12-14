@@ -84,6 +84,19 @@ fun clampMaxTextFileSizeBytes(bytes: Int): Int =
 fun normalizeWriteSubfolder(raw: String): String =
     raw.trim().replace('\\', '/').trim('/').replace(Regex("/+"), "/")
 
+/**
+ * Resolve the one app-wide Edit history switch. A configured global
+ * value always wins; before it exists, any legacy per-conversation
+ * switch enabled in the short-lived PR build seeds the global value.
+ * With neither, editing stays off.
+ */
+internal fun resolveGlobalHistoryEditing(
+    configuredGlobal: Boolean?,
+    legacyAnyConversationEnabled: Boolean,
+): Boolean = configuredGlobal ?: legacyAnyConversationEnabled
+
+private const val HISTORY_EDITING_ENABLED_KEY = "history_editing_enabled"
+
 class SettingsRepository(context: Context) {
     private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -302,6 +315,41 @@ class SettingsRepository(context: Context) {
         _providerMigrationNotice.value = null
         plain.edit().remove("provider_migration_notice").apply()
     }
+
+    /**
+     * Edit history is one app-wide switch (14/12/2026, Duy): enabling it
+     * in any session's History screen unlocks history editing in every
+     * session. Default off. The per-conversation column from the first
+     * PR build is legacy seed data only and is cleared after seeding.
+     */
+    private val _historyEditingEnabled = MutableStateFlow(
+        plain.getBoolean(HISTORY_EDITING_ENABLED_KEY, false)
+    )
+    val historyEditingEnabled: StateFlow<Boolean> = _historyEditingEnabled.asStateFlow()
+
+    fun setHistoryEditingEnabled(enabled: Boolean) {
+        synchronized(this) {
+            _historyEditingEnabled.value = enabled
+            plain.edit().putBoolean(HISTORY_EDITING_ENABLED_KEY, enabled).apply()
+        }
+    }
+
+    /**
+     * One-time seed from legacy per-conversation switches. Returns true
+     * only when this call wrote the global value; an explicit user
+     * toggle that landed first is never overwritten.
+     */
+    fun seedHistoryEditingEnabledIfAbsent(legacyAnyConversationEnabled: Boolean): Boolean =
+        synchronized(this) {
+            if (plain.contains(HISTORY_EDITING_ENABLED_KEY)) {
+                false
+            } else {
+                val resolved = resolveGlobalHistoryEditing(null, legacyAnyConversationEnabled)
+                _historyEditingEnabled.value = resolved
+                plain.edit().putBoolean(HISTORY_EDITING_ENABLED_KEY, resolved).apply()
+                true
+            }
+        }
 
     /**
      * Đặt tên + icon tự động cho hội thoại mới (28/11/2026, làm lại

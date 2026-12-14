@@ -159,6 +159,8 @@ fun ChatScreen(
     }
     val conv by vm.conversation.collectAsState()
     val messages by vm.messages.collectAsState()
+    val historyEditingEnabled by container.settings.historyEditingEnabled.collectAsState()
+    val tailTurnId = remember(messages) { messages.maxByOrNull { it.seq }?.turnId }
     // Round 2 (02/12/2026): true once messages have loaded from the DB.
     // The empty state waits for it, so opening an existing chat never
     // flashes the Welcome art first (ghost/afterimage).
@@ -521,8 +523,6 @@ fun ChatScreen(
     val lastAnswerId = remember(chrono) {
         chrono.lastOrNull()?.takeIf { it.role == "assistant" && it.text.isNotEmpty() && it.status == "done" }?.id
     }
-    // Turns that have an AI message on screen. A turn without one gets "Regenerate" in your message's menu.
-    val turnsWithAnswer = remember(chrono) { chrono.filter { it.role == "assistant" }.map { it.turnId }.toSet() }
     // Bỏ dấu một lần: câu tìm và từng tin (chỉ khi đang mở thanh tìm), thay vì bỏ dấu lại mỗi lần gõ.
     val foldedQuery = remember(query) { TextUtil.fold(query) }
     val foldedTexts = remember(chrono, searchOpen) {
@@ -901,7 +901,8 @@ fun ChatScreen(
                         if (m.role == "user") {
                             UserMessage(
                                 m, generating, hl, actions,
-                                canRegen = m.turnId !in turnsWithAnswer,
+                                historyEditingEnabled = historyEditingEnabled,
+                                isTailTurn = m.turnId == tailTurnId,
                                 turnLabel = turnLabels[m.turnId]?.let { "T$it" },
                             )
                         } else {
@@ -927,7 +928,7 @@ fun ChatScreen(
                                     { onOpenSubConversation(sid) }
                                 } ?: { onOpenMainConversation() }
                                 AssistantMessage(
-                                m, generating, hl, actions,
+                                m, generating, historyEditingEnabled, m.turnId == tailTurnId, hl, actions,
                                 workSegments = (segmentsByHost[m.id].orEmpty() +
                                     if (m.id in standaloneAnchors) listOfNotNull(segmentsByAnchor[m.id]) else emptyList()),
                                 pillWaitingForName = (segmentsByHost[m.id].orEmpty() +
@@ -1031,14 +1032,10 @@ fun ChatScreen(
             onLimitChangeFinished = { scope.launch { memoryStats = vm.computeTokenStats() } },
         )
     }
-    if (vm.pendingHistoryEdit) {
-        HistoryEditWarningDialog(
-            onConfirm = { vm.confirmPendingHistoryEdit() },
-            onDismiss = { vm.cancelPendingHistoryEdit() },
-        )
-    }
-    vm.historyEditNotice?.let { notice ->
-        HistoryEditNoticeDialog(notice) { vm.dismissHistoryEditNotice() }
+    LaunchedEffect(vm.historyEditNotice) {
+        val notice = vm.historyEditNotice ?: return@LaunchedEffect
+        Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
+        vm.dismissHistoryEditNotice()
     }
     regenPrompt?.let { rp ->
         AlertDialog(

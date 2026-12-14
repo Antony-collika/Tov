@@ -407,46 +407,16 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
     private val _events = MutableSharedFlow<ChatEvent>(extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val events: SharedFlow<ChatEvent> = _events
 
-    /** First history edit in this session is waiting for the warning popup. */
-    var pendingHistoryEdit by mutableStateOf(false)
-        private set
-    private var pendingHistoryEditAction: (() -> Unit)? = null
-    private var pendingHistoryEditCancel: (() -> Unit)? = null
-
-    /** External history.md edit notice to show on re-entering the session. */
+    /** Short toast text for an external history.md edit; consumed by the screen. */
     var historyEditNotice by mutableStateOf<String?>(null)
         private set
 
-    /**
-     * Gate an editing event behind the first-edit warning. Later edits
-     * in the same session run at once; the long popup is not repeated.
-     */
-    private suspend fun gateHistoryEdit(onCancel: () -> Unit = {}, action: () -> Unit) {
-        val warned = db.conversations().get(conversationId)?.historyEditWarningShown == true
-        if (warned) {
-            action()
-        } else {
-            pendingHistoryEditAction = action
-            pendingHistoryEditCancel = onCancel
-            pendingHistoryEdit = true
-        }
-    }
+    private fun historyEditingEnabled(): Boolean =
+        app.settings.historyEditingEnabled.value
 
-    fun confirmPendingHistoryEdit() {
-        val action = pendingHistoryEditAction
-        pendingHistoryEditAction = null
-        pendingHistoryEditCancel = null
-        pendingHistoryEdit = false
-        action?.invoke()
-    }
-
-    fun cancelPendingHistoryEdit() {
-        val onCancel = pendingHistoryEditCancel
-        pendingHistoryEditAction = null
-        pendingHistoryEditCancel = null
-        pendingHistoryEdit = false
-        // Restore the editor/ghost draft the user had typed.
-        onCancel?.invoke()
+    private suspend fun historyEditingBlocked(onCancel: () -> Unit = {}) {
+        _events.emit(ChatEvent.Error("History editing is off. Turn on Edit history in History settings."))
+        onCancel()
     }
 
     fun dismissHistoryEditNotice() {
@@ -487,17 +457,9 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             val conv = db.conversations().get(conversationId)
             if (conv?.pendingHistoryEditNotice == true) {
                 historyEditNotice = buildString {
-                    append(
-                        "The edited questions and answers will be sent to the model. " +
-                            "Reasoning and finished tool rounds from before the edit were cut " +
-                            "from what the model reads. The working view and logs in the app remain. " +
-                            "Reasoning created after the edit will be kept until the next history edit."
-                    )
+                    append("History updated outside the app. Earlier reasoning was cut.")
                     conv.pendingHistoryEditError?.let { cause ->
-                        append(
-                            "\n\nThe new history meta file could not be written: $cause. " +
-                                "The reset is still kept in the app, so stale reasoning will not be sent."
-                        )
+                        append(" Meta file could not be written: $cause")
                     }
                 }
                 db.conversations().clearPendingHistoryEditNotice(conversationId)
@@ -685,12 +647,12 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             val orig = db.messages().get(messageId) ?: return@launch
             val finalText = preserveFileBlocks(orig.text, text)
             if (finalText == orig.text) return@launch
-            gateHistoryEdit(onCancel = onCancel) {
-                viewModelScope.launch {
-                    app.ops.editMessage(messageId, finalText)
-                    app.engine.exportHistory(conversationId)
-                }
+            if (!historyEditingEnabled()) {
+                historyEditingBlocked(onCancel)
+                return@launch
             }
+            app.ops.editMessage(messageId, finalText)
+            app.engine.exportHistory(conversationId)
         }
     }
 
@@ -699,12 +661,12 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
         if (app.engine.isActive(conversationId)) return
         if (userText.isBlank() && assistantText.isBlank()) return
         viewModelScope.launch {
-            gateHistoryEdit(onCancel = onCancel) {
-                viewModelScope.launch {
-                    app.ops.insertGhostTurn(conversationId, turnId, userText.trim(), assistantText.trim())
-                    app.engine.exportHistory(conversationId)
-                }
+            if (!historyEditingEnabled()) {
+                historyEditingBlocked(onCancel)
+                return@launch
             }
+            app.ops.insertGhostTurn(conversationId, turnId, userText.trim(), assistantText.trim())
+            app.engine.exportHistory(conversationId)
         }
     }
 
@@ -712,14 +674,16 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
     fun deleteTurn(turnId: String) {
         if (app.engine.isActive(conversationId)) return
         viewModelScope.launch {
-            if (db.messages().getTurn(conversationId, turnId).isEmpty()) return@launch
-            gateHistoryEdit {
-                viewModelScope.launch {
-                    val backup = app.ops.deleteTurn(conversationId, turnId)
-                    app.engine.exportHistory(conversationId)
-                    _events.emit(ChatEvent.Deleted(backup))
-                }
+            val rows = db.messages().getTurn(conversationId, turnId)
+            if (rows.isEmpty()) return@launch
+            val isTail = rows.maxOf { it.seq } >= (db.messages().maxSeq(conversationId) ?: Long.MIN_VALUE)
+            if (!isTail && !historyEditingEnabled()) {
+                historyEditingBlocked()
+                return@launch
             }
+            val backup = app.ops.deleteTurn(conversationId, turnId)
+            app.engine.exportHistory(conversationId)
+            _events.emit(ChatEvent.Deleted(backup))
         }
     }
 
@@ -742,15 +706,18 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
                 _events.emit(ChatEvent.Error("History changed outside the app. The external edit was kept; the regeneration was cancelled."))
                 return@launch
             }
-            gateHistoryEdit(onCancel = onCancel) {
-                viewModelScope.launch {
-                    app.ops.prepareRegenerateHere(conversationId, turnId, newUserText)
-                    // Fork history: bản cũ giữ trong file cũ, bản tạo lại sang file
-                    // mới (history_(NN).md). Best-effort — lỗi thì vẫn tạo lại như cũ.
-                    app.historySync?.forkHistory(conversationId, turnId)
-                    app.engine.start(conversationId, turnId)
-                }
+            val user = db.messages().getTurn(conversationId, turnId).firstOrNull { it.role == "user" }
+            val questionChanged = newUserText != null && user != null &&
+                preserveFileBlocks(user.text, newUserText) != user.text
+            if (questionChanged && !historyEditingEnabled()) {
+                historyEditingBlocked(onCancel)
+                return@launch
             }
+            app.ops.prepareRegenerateHere(conversationId, turnId, newUserText)
+            // Fork history: bản cũ giữ trong file cũ, bản tạo lại sang file
+            // mới (history_(NN).md). Best-effort — lỗi thì vẫn tạo lại như cũ.
+            app.historySync?.forkHistory(conversationId, turnId)
+            app.engine.start(conversationId, turnId)
         }
     }
 
@@ -766,20 +733,17 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             val user = db.messages().getTurn(conversationId, turnId).firstOrNull { it.role == "user" }
             val overrideChanges = newUserText != null && user != null &&
                 preserveFileBlocks(user.text, newUserText) != user.text
-            val create: () -> Unit = {
-                viewModelScope.launch {
-                    try {
-                        val r = app.ops.branchForRegenerate(conversationId, turnId, newUserText)
-                        app.engine.start(r.conversationId, r.turnMap.getValue(turnId))
-                        _events.emit(ChatEvent.OpenBranch(r.conversationId))
-                    } catch (e: Exception) {
-                        _events.emit(ChatEvent.Error(e.message ?: "Couldn't create the branch."))
-                    }
-                }
+            if (overrideChanges && !historyEditingEnabled()) {
+                historyEditingBlocked(onCancel)
+                return@launch
             }
-            // Plain branch copies intact/reset state; only an override
-            // that changes the question is an editing event.
-            if (overrideChanges) gateHistoryEdit(onCancel, create) else create()
+            try {
+                val r = app.ops.branchForRegenerate(conversationId, turnId, newUserText)
+                app.engine.start(r.conversationId, r.turnMap.getValue(turnId))
+                _events.emit(ChatEvent.OpenBranch(r.conversationId))
+            } catch (e: Exception) {
+                _events.emit(ChatEvent.Error(e.message ?: "Couldn't create the branch."))
+            }
         }
     }
 
@@ -827,14 +791,10 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
                 _events.emit(ChatEvent.Error("History changed outside the app. The external edit was kept; the regeneration was cancelled."))
                 return@launch
             }
-            gateHistoryEdit {
-                viewModelScope.launch {
-                    app.ops.prepareRegenerateHere(conversationId, turnId, null)
-                    // Retry cũng là tạo lại tại chỗ: fork như regenerate để giữ bản lỗi cũ.
-                    app.historySync?.forkHistory(conversationId, turnId)
-                    app.engine.start(conversationId, turnId, repair)
-                }
-            }
+            app.ops.prepareRegenerateHere(conversationId, turnId, null)
+            // Retry cũng là tạo lại tại chỗ: fork như regenerate để giữ bản lỗi cũ.
+            app.historySync?.forkHistory(conversationId, turnId)
+            app.engine.start(conversationId, turnId, repair)
         }
     }
 

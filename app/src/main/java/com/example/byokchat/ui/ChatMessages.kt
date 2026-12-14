@@ -101,7 +101,8 @@ internal class Actions(
     val addGhostTurn: (MessageEntity) -> Unit = {},
 )
 
-private const val LOCKED_NOTE = "Editing, deleting and regenerating are locked while the AI is answering."
+private const val LOCKED_NOTE = "Locked while the AI is answering."
+private const val HISTORY_EDIT_LOCKED_NOTE = "Turn on Edit history to use the greyed actions."
 
 // ============ Small pieces ============
 
@@ -151,8 +152,10 @@ private fun MessageLabels(m: MessageEntity) {
 // ============ Your message ============
 
 /**
- * Your message. Press and hold opens the menu (bottom sheet): Copy | Select text | Edit message | Edit & regenerate | Delete.
- * [canRegen] adds a plain "Regenerate" only for a turn that has no AI answer at all (so it can always be retried).
+ * Your message. Press and hold opens the menu: Copy | Select text |
+ * Edit message | Edit & regenerate | Regenerate | Delete. Plain
+ * Regenerate is always available; editing actions follow the
+ * per-conversation history-editing switch.
  * [turnLabel] is the stable turn number ("T1") shown above the bubble (Đợt 4, like FPilot).
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -162,7 +165,8 @@ internal fun UserMessage(
     generating: Boolean,
     hl: Highlight?,
     actions: Actions,
-    canRegen: Boolean,
+    historyEditingEnabled: Boolean,
+    isTailTurn: Boolean,
     turnLabel: String? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -208,12 +212,12 @@ internal fun UserMessage(
                         add(MenuAction(Icons.Default.ContentCopy, "Copy") { actions.copy(m.text) })
                         add(MenuAction(Icons.Default.SelectAll, "Select text") { selectOpen = true })
                     }
-                    add(MenuAction(Icons.Default.Edit, "Edit message", enabled = !generating) { actions.edit(m) })
-                    add(MenuAction(Icons.Default.Autorenew, "Edit & regenerate", enabled = !generating) { actions.editRegen(m) })
-                    if (canRegen) add(MenuAction(Icons.Default.Refresh, "Regenerate", enabled = !generating) { actions.regen(m) })
-                    add(MenuAction(Icons.Default.Delete, "Delete", enabled = !generating, destructive = true) { actions.delete(m) })
+                    add(MenuAction(Icons.Default.Edit, "Edit message", enabled = !generating && historyEditingEnabled) { actions.edit(m) })
+                    add(MenuAction(Icons.Default.Autorenew, "Edit & regenerate", enabled = !generating && historyEditingEnabled) { actions.editRegen(m) })
+                    add(MenuAction(Icons.Default.Refresh, "Regenerate", enabled = !generating) { actions.regen(m) })
+                    add(MenuAction(Icons.Default.Delete, "Delete", enabled = !generating && (historyEditingEnabled || isTailTurn), destructive = true) { actions.delete(m) })
                 }
-                MessageMenuDropdown(items, LOCKED_NOTE, offset = menuOffset) { menuOpen = false }
+                MessageMenuDropdown(items, if (generating) LOCKED_NOTE else if (!historyEditingEnabled) HISTORY_EDIT_LOCKED_NOTE else null, offset = menuOffset) { menuOpen = false }
             }
         }
         // User bubble: diagonal gradient from the theme tokens (spec
@@ -283,6 +287,8 @@ internal fun UserMessage(
 internal fun AssistantMessage(
     m: MessageEntity,
     generating: Boolean,
+    historyEditingEnabled: Boolean,
+    isTailTurn: Boolean,
     hl: Highlight?,
     actions: Actions,
     /** The work segments whose stream renders on this message (the
@@ -550,17 +556,17 @@ internal fun AssistantMessage(
                         add(MenuAction(Icons.Default.ContentCopy, "Copy") { actions.copy(shownText) })
                         add(MenuAction(Icons.Default.SelectAll, "Select text") { selectText = shownText })
                         if (m.status != "error") {
-                            add(MenuAction(Icons.Default.Edit, "Edit message", enabled = !generating) { actions.edit(m) })
+                            add(MenuAction(Icons.Default.Edit, "Edit message", enabled = !generating && historyEditingEnabled) { actions.edit(m) })
                         }
                     }
                     if (m.status != "error") {
                         add(MenuAction(Icons.Default.CallSplit, "Branch in new chat", enabled = !generating) { actions.branch(m) })
                     }
-                    add(MenuAction(Icons.Default.Add, "Add ghost turn", enabled = !generating) { actions.addGhostTurn(m) })
+                    add(MenuAction(Icons.Default.Add, "Add ghost turn", enabled = !generating && historyEditingEnabled) { actions.addGhostTurn(m) })
                     add(MenuAction(Icons.Default.Refresh, "Regenerate", enabled = !generating) { actions.regen(m) })
-                    add(MenuAction(Icons.Default.Delete, "Delete", enabled = !generating, destructive = true) { actions.delete(m) })
+                    add(MenuAction(Icons.Default.Delete, "Delete", enabled = !generating && (historyEditingEnabled || isTailTurn), destructive = true) { actions.delete(m) })
                 }
-                MessageMenuDropdown(items, LOCKED_NOTE, offset = menuOffset) { menuOpen = false }
+                MessageMenuDropdown(items, if (generating) LOCKED_NOTE else if (!historyEditingEnabled) HISTORY_EDIT_LOCKED_NOTE else null, offset = menuOffset) { menuOpen = false }
             }
         }
     }

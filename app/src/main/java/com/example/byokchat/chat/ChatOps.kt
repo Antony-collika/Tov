@@ -7,6 +7,20 @@ import java.util.UUID
 
 data class BranchResult(val conversationId: String, val turnMap: Map<String, String>)
 
+/**
+ * Which operations actually change the remaining model-visible history.
+ * Plain regenerate/retry only truncates after an unchanged question, and
+ * deleting the tail only truncates the end; neither makes retained
+ * reasoning contradict the remaining Q&A, so neither resets the epoch.
+ */
+internal object HistoryEditPolicy {
+    fun regenerateResetsReasoning(oldUserText: String, newUserText: String?): Boolean =
+        newUserText != null && preserveFileBlocks(oldUserText, newUserText) != oldUserText
+
+    fun deleteResetsReasoning(deletedTurnMaxSeq: Long, conversationMaxSeq: Long): Boolean =
+        deletedTurnMaxSeq < conversationMaxSeq
+}
+
 /** Các thao tác sửa / xóa / tạo lại / rẽ nhánh tin nhắn. */
 class ChatOps(private val db: AppDatabase) {
 
@@ -52,9 +66,17 @@ class ChatOps(private val db: AppDatabase) {
     suspend fun deleteTurn(conversationId: String, turnId: String): List<MessageEntity> {
         val rows = db.messages().getTurn(conversationId, turnId)
         if (rows.isEmpty()) return rows
+        val conversationMaxSeq = db.messages().maxSeq(conversationId) ?: rows.maxOf { it.seq }
+        val resets = HistoryEditPolicy.deleteResetsReasoning(
+            deletedTurnMaxSeq = rows.maxOf { it.seq },
+            conversationMaxSeq = conversationMaxSeq,
+        )
         db.withTransaction {
             db.messages().deleteTurn(turnId)
-            resetReasoningEpoch(conversationId)
+            // Middle deletion changes the remaining reality and resets.
+            // Tail deletion only truncates the end; retained reasoning
+            // still matches the retained prefix, so it stays.
+            if (resets) resetReasoningEpoch(conversationId)
         }
         return rows
     }
@@ -108,10 +130,10 @@ class ChatOps(private val db: AppDatabase) {
     }
 
     suspend fun restore(rows: List<MessageEntity>) {
-        // Undoing a delete restores UI/log artifacts with their old
-        // epoch. The delete already reset reasoning, so restored
-        // reasoning/tool rounds stay cut from model requests; Q&A
-        // text returns. No second reset is needed.
+        // Undo restores rows with their original epoch. After a middle
+        // delete the epoch already reset, so restored reasoning stays
+        // cut; after a tail delete there was no reset, so restored
+        // reasoning remains valid. No second reset either way.
         if (rows.isNotEmpty()) db.messages().upsertAll(rows)
     }
 
@@ -129,17 +151,15 @@ class ChatOps(private val db: AppDatabase) {
             db.messages().deleteAfter(conversationId, user.seq)
             // Sửa tin user: thay nội dung rồi ghi đè, giữ lại các khối file
             // đính kèm (editor chỉ hiện phần chữ — 08/12/2026, Duy).
-            if (newUserText != null) {
+            val questionChanged = HistoryEditPolicy.regenerateResetsReasoning(user.text, newUserText)
+            if (questionChanged && newUserText != null) {
                 val merged = preserveFileBlocks(user.text, newUserText)
-                if (merged != user.text) {
-                    db.messages().upsert(user.copy(text = merged, edited = true))
-                }
+                db.messages().upsert(user.copy(text = merged, edited = true))
             }
-            // Regenerate/retry deletes the old answer (and later turns)
-            // and may edit the question: an editing event for every
-            // remaining pre-existing turn. The new answer is created
-            // after this reset and carries the new epoch.
-            resetReasoningEpoch(conversationId)
+            // Plain regenerate/retry leaves the remaining prefix intact,
+            // so retained reasoning still matches it. Only an actual
+            // question edit changes that reality and resets the epoch.
+            if (questionChanged) resetReasoningEpoch(conversationId)
             db.conversations().touch(conversationId, System.currentTimeMillis())
         }
     }
@@ -173,6 +193,9 @@ class ChatOps(private val db: AppDatabase) {
                 parentId = conv.id, pinned = false, historyBranch = 0,
                 reasoningEpoch = conv.reasoningEpoch + if (overrideChangesText) 1 else 0,
                 historyEditWarningShown = conv.historyEditWarningShown || overrideChangesText,
+                // Edit history is app-wide; branches carry no switch
+                // state. Keep the dormant legacy column cleared.
+                historyEditingEnabled = false,
                 pendingHistoryEditNotice = false,
                 pendingHistoryEditError = null,
             )

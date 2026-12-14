@@ -125,7 +125,12 @@ private fun FieldHeader(
 /** Sửa một thẻ trong Request panel (Đợt C). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Unit)? = null) {
+fun CardEditScreen(
+    cardId: String,
+    onBack: () -> Unit,
+    onOpenMessages: (() -> Unit)? = null,
+    conversationId: String? = null,
+) {
     val context = LocalContext.current
     val container = context.container
     val store = container.layoutStore
@@ -140,6 +145,8 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
     var compact by remember(cardId) { mutableStateOf(card?.compactToolResults ?: false) }
     var turnTags by remember(cardId) { mutableStateOf(card?.turnTags ?: false) }
     var includeErrors by remember(cardId) { mutableStateOf(card?.includeErrorTurns ?: false) }
+    val historyEditingEnabled by container.settings.historyEditingEnabled.collectAsState()
+    var confirmHistoryEditing by remember(cardId) { mutableStateOf(false) }
     // Đợt D: file mà thẻ trỏ tới (trống = không trỏ file).
     var file by remember(cardId) { mutableStateOf(card?.file.orEmpty()) }
     var fileError by remember(cardId) { mutableStateOf<String?>(null) }
@@ -468,7 +475,6 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                             MetadataRow(
                                 title = "Reasoning",
                                 value = "Automatic",
-                                sub = "Cut after history edits; see Preview",
                                 onClick = null,
                             )
                             MetadataDivider()
@@ -616,13 +622,11 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                         PolicyOption(
                             selected = policy == HistoryPolicy.BUDGET,
                             title = "Fit the token budget",
-                            desc = "Cut the oldest turns so the chat fits the model's limit. The latest turn is always kept.",
                             onClick = { policy = HistoryPolicy.BUDGET },
                         )
                         PolicyOption(
                             selected = policy == HistoryPolicy.LAST_N,
                             title = "Last N turns",
-                            desc = "Keep only the most recent turns, whatever they cost.",
                             onClick = { policy = HistoryPolicy.LAST_N },
                         )
                         if (policy == HistoryPolicy.LAST_N) {
@@ -646,35 +650,41 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
                         PolicyOption(
                             selected = policy == HistoryPolicy.NO_CUT,
                             title = "Send everything",
-                            desc = "No cutting at all. The request may exceed the model's limit on long chats.",
                             onClick = { policy = HistoryPolicy.NO_CUT },
                         )
                         SwitchRow(
                             title = "Shorten old tool results",
-                            desc = "Tool results longer than 500 characters in older turns become one line. The latest turn is never shortened.",
+                            desc = null,
                             checked = compact,
                             onChange = { compact = it },
                         )
                         SwitchRow(
                             title = "Tag turns",
-                            desc = "Add the turn number to each of your messages, so the AI can refer to a turn.",
+                            desc = null,
                             checked = turnTags,
                             onChange = { turnTags = it },
                         )
                         SwitchRow(
                             title = "Include error turns",
-                            desc = "Send turns where the AI returned an error, instead of leaving them out.",
+                            desc = null,
                             checked = includeErrors,
                             onChange = { includeErrors = it },
+                        )
+                        SwitchRow(
+                            title = "Edit history",
+                            desc = null,
+                            checked = historyEditingEnabled,
+                            onChange = { enabled ->
+                                if (enabled) {
+                                    confirmHistoryEditing = true
+                                } else {
+                                    container.settings.setHistoryEditingEnabled(false)
+                                }
+                            },
                         )
                         // Đợt 4: đường vào màn Messages — quản lý từng lượt của cuộc này.
                         if (onOpenMessages != null) {
                             Text("Messages of this chat", style = MaterialTheme.typography.labelLarge)
-                            Text(
-                                "See every turn, edit or delete single messages, and delete whole turns.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
                             OutlinedButton(onClick = onOpenMessages) { Text("Manage messages of this chat") }
                         }
                     }
@@ -796,6 +806,16 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
             )
         }
 
+        if (confirmHistoryEditing) {
+            HistoryEditWarningDialog(
+                onConfirm = {
+                    confirmHistoryEditing = false
+                    container.settings.setHistoryEditingEnabled(true)
+                },
+                onDismiss = { confirmHistoryEditing = false },
+            )
+        }
+
         // Hộp giải thích sau icon ⓘ (06/12/2026, Duy).
         if (infoDialog != null) {
             AlertDialog(
@@ -887,7 +907,7 @@ fun CardEditScreen(cardId: String, onBack: () -> Unit, onOpenMessages: (() -> Un
 }
 
 @Composable
-private fun PolicyOption(selected: Boolean, title: String, desc: String, onClick: () -> Unit) {
+private fun PolicyOption(selected: Boolean, title: String, desc: String? = null, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
@@ -895,7 +915,9 @@ private fun PolicyOption(selected: Boolean, title: String, desc: String, onClick
         RadioButton(selected = selected, onClick = onClick)
         Column(Modifier.padding(start = 8.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (desc != null) {
+                Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }

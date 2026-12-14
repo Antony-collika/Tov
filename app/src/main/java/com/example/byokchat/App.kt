@@ -165,6 +165,16 @@ class AppContainer(val context: Context) {
     val ops = ChatOps(db)
 
     init {
+        // Edit history became app-wide after a short-lived
+        // per-conversation build. Seed the global switch once from any
+        // legacy enabled conversation, then clear the dormant flags so
+        // SettingsRepository is the only source of truth. An explicit
+        // toggle before this finishes wins and is never overwritten.
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            val legacyEnabled = db.conversations().anyLegacyHistoryEditingEnabled()
+            settings.seedHistoryEditingEnabledIfAbsent(legacyEnabled)
+            db.conversations().clearLegacyHistoryEditingEnabled()
+        }
         // Background playback: poll tabs for playing web media so it
         // can keep playing with the screen off (Duy 12/12/2026).
         browserSession.backgroundMedia?.start()
