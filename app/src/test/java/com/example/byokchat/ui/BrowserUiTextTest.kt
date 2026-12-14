@@ -208,10 +208,59 @@ class BrowserUiTextTest {
     }
 
     @Test
-    fun statusStripIsThinWithoutTaskAndTallerWithTask() {
-        assertEquals(28, BrowserUiText.statusStripHeightDp(taskActive = false, stopped = false))
-        assertEquals(40, BrowserUiText.statusStripHeightDp(taskActive = true, stopped = false))
-        assertEquals(40, BrowserUiText.statusStripHeightDp(taskActive = false, stopped = true))
+    fun statusStripHeightIsFixedAt40dp() {
+        // Duy, 14/12/2026: fixed in every tab and state so the page
+        // viewport height never jumps when a task starts/stops.
+        assertEquals(40, BrowserUiText.STATUS_STRIP_HEIGHT_DP)
+    }
+
+    @Test
+    fun stripControlsKeyOnTabAndOwnership() {
+        val ai = com.example.byokchat.browser.TabMode.AI_COLLAB
+        val user = com.example.byokchat.browser.TabMode.USER
+        val incognito = com.example.byokchat.browser.TabMode.INCOGNITO
+        // AI tab + user driving: Hand back always, task or no task.
+        assertEquals(
+            BrowserUiText.StripDriveControl.HAND_BACK,
+            BrowserUiText.stripDriveControl(
+                ai, BrowserOwnership.UserDriving, takeoverExpired = false,
+            ),
+        )
+        // AI tab + agent driving: Take over, with Stop alongside.
+        assertEquals(
+            BrowserUiText.StripDriveControl.TAKE_OVER,
+            BrowserUiText.stripDriveControl(
+                ai, BrowserOwnership.AgentDriving, takeoverExpired = false,
+            ),
+        )
+        assertEquals(true, BrowserUiText.stripStopVisible(ai, BrowserOwnership.AgentDriving))
+        // User driving: no Stop.
+        assertEquals(false, BrowserUiText.stripStopVisible(ai, BrowserOwnership.UserDriving))
+        // Takeover expired: Hand back still offered.
+        assertEquals(
+            BrowserUiText.StripDriveControl.HAND_BACK,
+            BrowserUiText.stripDriveControl(
+                ai, BrowserOwnership.Paused, takeoverExpired = true,
+            ),
+        )
+        // Idle AI tab: no driving control.
+        assertEquals(
+            BrowserUiText.StripDriveControl.NONE,
+            BrowserUiText.stripDriveControl(
+                ai, BrowserOwnership.Paused, takeoverExpired = false,
+            ),
+        )
+        // User/incognito tabs: never any driving control or Stop,
+        // whatever the ownership.
+        for (mode in listOf(user, incognito)) {
+            for (ownership in BrowserOwnership.entries) {
+                assertEquals(
+                    BrowserUiText.StripDriveControl.NONE,
+                    BrowserUiText.stripDriveControl(mode, ownership, takeoverExpired = true),
+                )
+                assertEquals(false, BrowserUiText.stripStopVisible(mode, ownership))
+            }
+        }
     }
 
     @Test
@@ -232,35 +281,6 @@ class BrowserUiTextTest {
         assertEquals(false, BrowserUiText.pasteButtonVisible(false, true, true))
         assertEquals(false, BrowserUiText.pasteButtonVisible(true, false, true))
         assertEquals(false, BrowserUiText.pasteButtonVisible(true, true, false))
-    }
-
-    @Test
-    fun pasteMultiLineNeedsTextareaAndHeight() {
-        // Tall textarea/contenteditable: multi-line.
-        assertEquals(true, BrowserUiText.pasteMultiLine(true, 120f, 20f))
-        // One-line textarea: not multi-line.
-        assertEquals(false, BrowserUiText.pasteMultiLine(true, 36f, 20f))
-        // Single-line input is never multi-line, however tall.
-        assertEquals(false, BrowserUiText.pasteMultiLine(false, 120f, 20f))
-        // Missing line height falls back to 20px.
-        assertEquals(true, BrowserUiText.pasteMultiLine(true, 100f, 0f))
-        assertEquals(false, BrowserUiText.pasteMultiLine(true, 30f, 0f))
-    }
-
-    @Test
-    fun pasteButtonSitsCentredOrTopRightInsideField() {
-        // Single-line: vertically centred in the field.
-        assertEquals(
-            104f,
-            BrowserUiText.pasteButtonTopPx(100f, 140f, 32f, 4f, multiLine = false),
-            0.01f,
-        )
-        // Multi-line: top-right corner, small inset from the top.
-        assertEquals(
-            104f,
-            BrowserUiText.pasteButtonTopPx(100f, 300f, 32f, 4f, multiLine = true),
-            0.01f,
-        )
     }
 
     @Test

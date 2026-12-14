@@ -174,12 +174,64 @@ object BrowserUiText {
         if (url.isBlank() || url == "about:blank") "" else url
 
     /**
-     * Status strip height in dp (re-layout v3): a thin 28dp line
-     * while the user simply drives; 40dp while a task runs (Take
-     * over / Hand back / Stop inline) or after Stop (Reopen).
+     * Status strip height in dp (Duy, 14/12/2026): FIXED at 40dp in
+     * every tab and state. It used to grow 28 -> 40dp when a task
+     * started, shrinking the WebView below by 12dp so the page
+     * viewport height jumped and CSS vh units recomputed. 40dp also
+     * gives the status text pleasant bottom padding; 28dp squeezed
+     * it against the bottom edge.
      */
-    fun statusStripHeightDp(taskActive: Boolean, stopped: Boolean): Int =
-        if (taskActive || stopped) 40 else 28
+    const val STATUS_STRIP_HEIGHT_DP = 40
+
+    /**
+     * Fixed slot widths (dp) for the status strip, anchored from
+     * the right (Duy, 14/12/2026): Paste at the right edge, Take
+     * over / Hand back in a fixed slot next to it, Stop (which
+     * appears and disappears with the agent awake/asleep) to their
+     * LEFT, so Stop coming and going never shifts Hand back or
+     * Paste. Slots stay reserved while their control is hidden;
+     * the status text flexes to absorb all change.
+     */
+    const val STRIP_STOP_SLOT_DP = 56
+    const val STRIP_DRIVE_SLOT_DP = 104
+    const val STRIP_PASTE_SLOT_DP = 60
+
+    /** Which driving control the status strip shows, if any. */
+    enum class StripDriveControl { NONE, TAKE_OVER, HAND_BACK, REOPEN }
+
+    /**
+     * Driving controls are keyed to the ACTIVE TAB + ownership
+     * (Duy, 14/12/2026), never to whether a task is running:
+     * - user/incognito tab: no Take over / Hand back / Stop, ever;
+     * - AI tab + agent driving: Take over (Stop alongside);
+     * - AI tab + user driving after takeover: Hand back ALWAYS,
+     *   even after the agent run has ended — keying it to an active
+     *   task was the takeover lock (run ends, brief clears, button
+     *   vanishes, agent blocked with no way to hand back);
+     * - AI tab + takeover countdown expired: Hand back still
+     *   offered, resuming explicitly;
+     * - AI tab + stopped: Reopen.
+     */
+    fun stripDriveControl(
+        mode: TabMode,
+        ownership: BrowserOwnership,
+        takeoverExpired: Boolean,
+    ): StripDriveControl {
+        if (mode != TabMode.AI_COLLAB) return StripDriveControl.NONE
+        return when (ownership) {
+            BrowserOwnership.AgentDriving -> StripDriveControl.TAKE_OVER
+            BrowserOwnership.UserDriving -> StripDriveControl.HAND_BACK
+            BrowserOwnership.Paused ->
+                if (takeoverExpired) StripDriveControl.HAND_BACK
+                else StripDriveControl.NONE
+            BrowserOwnership.Stopped -> StripDriveControl.REOPEN
+            BrowserOwnership.CheckingChanges -> StripDriveControl.NONE
+        }
+    }
+
+    /** Stop shows only while the agent is driving an AI tab. */
+    fun stripStopVisible(mode: TabMode, ownership: BrowserOwnership): Boolean =
+        mode == TabMode.AI_COLLAB && ownership == BrowserOwnership.AgentDriving
 
     /**
      * Menu split (re-layout v5): the top-bar overflow holds
@@ -200,50 +252,19 @@ object BrowserUiText {
     )
 
     /**
-     * Paste button visibility (re-layout v5, icon-in-field fix
-     * 13/12/2026): only while the user drives, the clipboard has
-     * text and a page field is focused. Password fields count as
-     * focused-editable upstream — paste is allowed; only the AI
-     * reading the value is blocked.
+     * Paste visibility (Duy, 14/12/2026): the TEXT 'Paste' lives in
+     * the status strip's fixed right slot — it used to float inside
+     * the focused page field and moved annoyingly with it. Same
+     * conditions as before: only while the user drives, the
+     * clipboard has text and a page field is focused. Password
+     * fields count as focused-editable upstream — paste is allowed;
+     * only the AI reading the value is blocked.
      */
     fun pasteButtonVisible(
         userDriving: Boolean,
         clipboardHasText: Boolean,
         fieldFocused: Boolean,
     ): Boolean = userDriving && clipboardHasText && fieldFocused
-
-    /**
-     * Whether the focused field counts as multi-line for paste
-     * button placement: a textarea / contenteditable whose height
-     * exceeds ~1.8 line heights. Single-line inputs are never
-     * multi-line, however tall their padding makes them.
-     */
-    fun pasteMultiLine(
-        textareaOrContentEditable: Boolean,
-        fieldHeightPx: Float,
-        lineHeightPx: Float,
-    ): Boolean {
-        if (!textareaOrContentEditable) return false
-        val line = if (lineHeightPx > 0f) lineHeightPx else 20f
-        return fieldHeightPx > 1.8f * line
-    }
-
-    /**
-     * Paste button top edge (device px in the web area): inside the
-     * field's right edge, vertically centred for single-line fields,
-     * top-right corner for multi-line fields.
-     */
-    fun pasteButtonTopPx(
-        fieldTopPx: Float,
-        fieldBottomPx: Float,
-        buttonPx: Float,
-        insetPx: Float,
-        multiLine: Boolean,
-    ): Float = if (multiLine) {
-        fieldTopPx + insetPx
-    } else {
-        (fieldTopPx + fieldBottomPx) / 2f - buttonPx / 2f
-    }
 
     /** A drag shorter than this in either direction is a tap, not a region. */
     private const val MIN_CAPTURE_DRAG_PX = 8f

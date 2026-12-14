@@ -64,7 +64,6 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
@@ -138,6 +137,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -246,11 +246,11 @@ private const val SELECT_CLEAR_JS = """(function(){
 })()"""
 
 /**
- * Paste-button focus tracking (re-layout v5): the UI's own JS reports
- * only whether an editable field is focused and where it sits —
- * never the field's value, never the clipboard. Password fields
- * count as editable (paste is allowed; only the AI reading the
- * value is blocked, and this channel never reaches the model).
+ * Paste focus tracking: the UI's own JS reports only whether an
+ * editable field is focused — never the field's value, never the
+ * clipboard. Password fields count as editable (paste is allowed;
+ * only the AI reading the value is blocked, and this channel never
+ * reaches the model).
  */
 private const val FOCUS_READ_JS = """(function(){
   var el = document.activeElement;
@@ -266,13 +266,7 @@ private const val FOCUS_READ_JS = """(function(){
   }
   if (!editable(el)) return JSON.stringify({focused:false});
   window.__tovPasteEl = el;
-  var r = el.getBoundingClientRect();
-  var cs = window.getComputedStyle(el);
-  var lh = parseFloat(cs.lineHeight);
-  if (!lh || isNaN(lh)) lh = (parseFloat(cs.fontSize) || 16) * 1.2;
-  return JSON.stringify({focused:true,left:r.left,top:r.top,right:r.right,bottom:r.bottom,
-    vw:window.innerWidth,vh:window.innerHeight,
-    tag:el.tagName.toLowerCase(),ce:!!el.isContentEditable,lh:lh});
+  return JSON.stringify({focused:true});
 })()"""
 
 /** Insert text at the cursor of the tracked field, firing input
@@ -297,33 +291,9 @@ private fun pasteInsertJs(text: String): String =
         "el.dispatchEvent(new Event('change',{bubbles:true}));" +
         "return 'ok';})()"
 
-/** Focused editable field geometry, CSS px in the page viewport. */
-private data class FocusedField(
-    val left: Float, val top: Float, val right: Float, val bottom: Float,
-    val viewportWidth: Float, val viewportHeight: Float,
-    val multiLine: Boolean,
-)
-
-private fun parseFocusedField(json: String): FocusedField? = runCatching {
-    val o = JSONObject(json)
-    if (!o.optBoolean("focused")) return@runCatching null
-    val top = o.optDouble("top").toFloat()
-    val bottom = o.optDouble("bottom").toFloat()
-    FocusedField(
-        left = o.optDouble("left").toFloat(),
-        top = top,
-        right = o.optDouble("right").toFloat(),
-        bottom = bottom,
-        viewportWidth = o.optDouble("vw").toFloat(),
-        viewportHeight = o.optDouble("vh").toFloat(),
-        multiLine = BrowserUiText.pasteMultiLine(
-            textareaOrContentEditable =
-                o.optString("tag") == "textarea" || o.optBoolean("ce"),
-            fieldHeightPx = bottom - top,
-            lineHeightPx = o.optDouble("lh").toFloat(),
-        ),
-    )
-}.getOrNull()
+private fun parseFocusedField(json: String): Boolean = runCatching {
+    JSONObject(json).optBoolean("focused")
+}.getOrDefault(false)
 
 private fun parseSelected(json: String): List<SelectedElement> {
     return runCatching {
@@ -528,7 +498,11 @@ fun BrowserScreen(
     val activeMode = activeTab?.mode ?: TabMode.USER
     val userDriving = ownership == BrowserOwnership.UserDriving
     val agentDriving = ownership == BrowserOwnership.AgentDriving
-    val taskActive = taskBrief != null && ownership != BrowserOwnership.Stopped
+    // Paste is for whoever holds the page by hand: takeover, idle
+    // browsing (Paused) and after Stop. Never while the agent drives.
+    val pasteUserDriving = ownership == BrowserOwnership.UserDriving ||
+        ownership == BrowserOwnership.Paused ||
+        ownership == BrowserOwnership.Stopped
     val anyApprovalWaiting = pendingScript != null || pendingSite != null ||
         pendingSensitive != null || loginNeeded != null
 
@@ -582,11 +556,11 @@ fun BrowserScreen(
     var showOverflowSheet by remember { mutableStateOf(false) }
     var showBriefSheet by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
-    var focusedField by remember { mutableStateOf<FocusedField?>(null) }
+    var focusedField by remember { mutableStateOf(false) }
     var showTabsSheet by remember { mutableStateOf(false) }
     var showStopConfirm by remember { mutableStateOf(false) }
-    var showCantSolve by remember { mutableStateOf(false) }
-    var cantSolveReason by rememberSaveable { mutableStateOf("") }
+    var showHandback by remember { mutableStateOf(false) }
+    var handbackNote by rememberSaveable { mutableStateOf("") }
     var handbackState by remember { mutableStateOf<HandbackState?>(null) }
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<List<SelectedElement>>(emptyList()) }
@@ -937,24 +911,25 @@ fun BrowserScreen(
         briefInput = ""
     }
 
-    // Clipboard text for the manual layer: refreshed while the user drives.
+    // Clipboard text for the manual layer: refreshed while the user
+    // holds the page by hand (takeover or idle browsing).
     LaunchedEffect(ownership) {
-        while (ownership == BrowserOwnership.UserDriving) {
+        while (pasteUserDriving) {
             clipboardText = runCatching { clipboard.getText()?.text }.getOrNull()?.takeIf { it.isNotBlank() }
             delay(2000)
         }
-        if (ownership != BrowserOwnership.UserDriving) clipboardText = null
+        if (!pasteUserDriving) clipboardText = null
     }
 
-    // Paste button (re-layout v5): while the user drives and the
-    // clipboard has text, poll the focused editable field's rect.
-    // Reading it fresh each poll keeps the button glued to the field
-    // through scroll/resize/keyboard; a stale or missing rect hides
-    // the button rather than guessing. Only geometry crosses this
-    // channel — never field values, never clipboard content.
+    // Paste (Duy, 14/12/2026): the text 'Paste' sits in the status
+    // strip's fixed right slot, not floating inside the focused
+    // field. While the user drives and the clipboard has text, poll
+    // whether an editable field is focused. Only focus geometry
+    // crosses this channel — never field values, never clipboard
+    // content.
     LaunchedEffect(ownership, clipboardText, activeTabId) {
-        if (ownership != BrowserOwnership.UserDriving || clipboardText == null) {
-            focusedField = null
+        if (!pasteUserDriving || clipboardText == null) {
+            focusedField = false
             return@LaunchedEffect
         }
         while (true) {
@@ -1369,23 +1344,23 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Slim status strip (re-layout v5): who is driving
-                // in one thin row sharing the top bar's contextual
-                // background; while a task runs,
-                // Take over / Hand back / Stop sit in the same row.
-                // Only those buttons switch who drives (Duy,
-                // 12/12/2026) — touching the page never takes over.
-                // With no task running it simply says "You're
-                // driving" (never "Paused").
+                // Status strip (Duy, 14/12/2026): FIXED 40dp in
+                // every tab and state, so the page viewport height
+                // never jumps when a task starts or stops. Layout
+                // left to right: who is driving | Stop | Take over
+                // or Hand back | Paste, anchored from the right with
+                // reserved slots — Stop appears/disappears with the
+                // agent awake/asleep and must never shift Hand back
+                // or Paste; the status text flexes to absorb change.
+                // Driving controls key on the active tab + ownership,
+                // not on an active task: an AI tab the user is
+                // driving always offers Hand back (the takeover lock
+                // fix), a user/incognito tab never offers any of
+                // them. Only Take over / Hand back switch driving.
                 Surface(color = Color.Transparent, contentColor = statusRowContent) {
                     Row(
                         Modifier.fillMaxWidth()
-                            .height(
-                                BrowserUiText.statusStripHeightDp(
-                                    taskActive,
-                                    ownership == BrowserOwnership.Stopped,
-                                ).dp,
-                            )
+                            .height(BrowserUiText.STATUS_STRIP_HEIGHT_DP.dp)
                             .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1402,10 +1377,8 @@ fun BrowserScreen(
                             when {
                                 ownership == BrowserOwnership.Stopped ->
                                     "Task stopped"
-                                takeoverExpired && taskActive &&
-                                    !userDriving && !agentDriving ->
+                                takeoverExpired && !userDriving && !agentDriving ->
                                     "Your time driving ran out."
-                                taskBrief == null -> "You're driving"
                                 agentDriving && anyApprovalWaiting ->
                                     "Waiting for your approval"
                                 agentDriving && activeTab?.loading == true ->
@@ -1414,7 +1387,7 @@ fun BrowserScreen(
                                 ownership ==
                                     BrowserOwnership.CheckingChanges ->
                                     "Checking what changed…"
-                                taskActive && userDriving ->
+                                userDriving ->
                                     "You're driving · " +
                                         BrowserUiText.formatCountdown(
                                             takeoverRemaining,
@@ -1426,75 +1399,106 @@ fun BrowserScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        if (ownership == BrowserOwnership.Stopped) {
-                            Spacer(Modifier.width(8.dp))
-                            Button(
-                                onClick = { session.reopenAfterStop() },
-                                modifier = Modifier.height(32.dp),
-                                contentPadding = PaddingValues(
-                                    horizontal = 12.dp, vertical = 0.dp,
-                                ),
-                            ) { Text("Reopen session", fontSize = 13.sp) }
+                        // Stop slot (reserved while hidden): only
+                        // while the agent drives an AI tab. Stop ends
+                        // the task — a different kind of action from
+                        // Take over, so it keeps its red text style.
+                        Box(
+                            Modifier.width(BrowserUiText.STRIP_STOP_SLOT_DP.dp)
+                                .height(32.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (BrowserUiText.stripStopVisible(activeMode, ownership)) {
+                                TextButton(
+                                    onClick = { showStopConfirm = true },
+                                    colors = ButtonDefaults.textButtonColors(
+                                        contentColor = MaterialTheme
+                                            .colorScheme.error,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().height(32.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 8.dp, vertical = 0.dp,
+                                    ),
+                                ) { Text("Stop", fontSize = 13.sp, maxLines = 1) }
+                            }
                         }
-                        if (taskActive) {
-                            Spacer(Modifier.width(8.dp))
-                            when (ownership) {
-                                BrowserOwnership.AgentDriving -> {
+                        // Take over / Hand back slot (reserved while
+                        // hidden), fixed next to Paste.
+                        Box(
+                            Modifier.width(BrowserUiText.STRIP_DRIVE_SLOT_DP.dp)
+                                .height(32.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when (BrowserUiText.stripDriveControl(
+                                activeMode, ownership, takeoverExpired,
+                            )) {
+                                BrowserUiText.StripDriveControl.TAKE_OVER -> {
                                     Button(
                                         onClick = { session.takeOver() },
-                                        modifier = Modifier.height(32.dp),
+                                        modifier = Modifier.fillMaxWidth().height(32.dp),
                                         contentPadding = PaddingValues(
                                             horizontal = 12.dp, vertical = 0.dp,
                                         ),
-                                    ) { Text("Take over", fontSize = 13.sp) }
+                                    ) { Text("Take over", fontSize = 13.sp, maxLines = 1) }
                                 }
-                                BrowserOwnership.UserDriving,
-                                BrowserOwnership.Paused,
-                                -> {
+                                BrowserUiText.StripDriveControl.HAND_BACK -> {
                                     Button(
-                                        onClick = {
-                                            scope.launch {
-                                                handbackState =
-                                                    session.handBack()
-                                            }
-                                        },
-                                        modifier = Modifier.height(32.dp),
+                                        onClick = { showHandback = true },
+                                        modifier = Modifier.fillMaxWidth().height(32.dp),
                                         contentPadding = PaddingValues(
                                             horizontal = 12.dp, vertical = 0.dp,
                                         ),
-                                    ) { Text("Hand back", fontSize = 13.sp) }
-                                    if (userDriving) {
-                                        TextButton(
-                                            onClick = { showCantSolve = true },
-                                            modifier = Modifier.height(32.dp),
-                                            contentPadding = PaddingValues(
-                                                horizontal = 8.dp,
-                                                vertical = 0.dp,
-                                            ),
-                                        ) {
-                                            Text(
-                                                "Can't solve",
-                                                fontSize = 13.sp,
+                                    ) { Text("Hand back", fontSize = 13.sp, maxLines = 1) }
+                                }
+                                BrowserUiText.StripDriveControl.REOPEN -> {
+                                    Button(
+                                        onClick = { session.reopenAfterStop() },
+                                        modifier = Modifier.fillMaxWidth().height(32.dp),
+                                        contentPadding = PaddingValues(
+                                            horizontal = 4.dp, vertical = 0.dp,
+                                        ),
+                                    ) { Text("Reopen session", fontSize = 13.sp, maxLines = 1) }
+                                }
+                                BrowserUiText.StripDriveControl.NONE -> Unit
+                            }
+                        }
+                        // Paste slot (reserved while hidden): the
+                        // text 'Paste', its last character ending
+                        // where Stop's used to — same right inset
+                        // (row padding 8dp + 8dp here), never flush
+                        // to the screen edge.
+                        val pasteClip = clipboardText
+                        if (BrowserUiText.pasteButtonVisible(
+                                pasteUserDriving,
+                                pasteClip != null,
+                                focusedField,
+                            ) && pasteClip != null && !selecting && !capturing
+                        ) {
+                            Box(
+                                Modifier.width(BrowserUiText.STRIP_PASTE_SLOT_DP.dp)
+                                    .height(32.dp)
+                                    .clickable(role = Role.Button) {
+                                        focusedField = false
+                                        scope.launch {
+                                            session.evaluateForUi(
+                                                pasteInsertJs(pasteClip),
                                             )
                                         }
                                     }
-                                }
-                                else -> Unit
+                                    .padding(end = 8.dp),
+                                contentAlignment = Alignment.CenterEnd,
+                            ) {
+                                Text(
+                                    "Paste",
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    color = statusRowContent,
+                                )
                             }
-                            // Stop ends the task — a different kind of
-                            // action from Take over, so it keeps its
-                            // own red text style.
-                            TextButton(
-                                onClick = { showStopConfirm = true },
-                                colors = ButtonDefaults.textButtonColors(
-                                    contentColor = MaterialTheme
-                                        .colorScheme.error,
-                                ),
-                                modifier = Modifier.height(32.dp),
-                                contentPadding = PaddingValues(
-                                    horizontal = 8.dp, vertical = 0.dp,
-                                ),
-                            ) { Text("Stop", fontSize = 13.sp) }
+                        } else {
+                            Spacer(
+                                Modifier.width(BrowserUiText.STRIP_PASTE_SLOT_DP.dp),
+                            )
                         }
                     }
                 }
@@ -2139,68 +2143,6 @@ fun BrowserScreen(
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-                // Paste button (fix round 13/12/2026, Duy): icon
-                // only, INSIDE the focused field at its right edge —
-                // vertically centred for single-line fields, top-
-                // right corner for multi-line. Only while the user
-                // drives, the clipboard has text and a page field is
-                // focused; one tap pastes at the cursor. Geometry
-                // comes from the focus poll; a missing/stale rect
-                // hides it instead of guessing.
-                val pasteField = focusedField
-                val pasteClip = clipboardText
-                if (BrowserUiText.pasteButtonVisible(
-                        userDriving, pasteClip != null, pasteField != null,
-                    ) && pasteClip != null && pasteField != null &&
-                    pasteField.viewportWidth > 0f && webAreaSize.width > 0 &&
-                    !selecting && !capturing
-                ) {
-                    val density = LocalDensity.current
-                    val scale = webAreaSize.width / pasteField.viewportWidth
-                    val buttonPx = with(density) { 32.dp.toPx() }
-                    val insetPx = with(density) { 4.dp.toPx() }
-                    val buttonX = (pasteField.right * scale - buttonPx - insetPx)
-                        .toInt()
-                        .coerceIn(0, maxOf(0, webAreaSize.width - buttonPx.toInt()))
-                    val buttonY = BrowserUiText.pasteButtonTopPx(
-                        fieldTopPx = pasteField.top * scale,
-                        fieldBottomPx = pasteField.bottom * scale,
-                        buttonPx = buttonPx,
-                        insetPx = insetPx,
-                        multiLine = pasteField.multiLine,
-                    ).toInt().coerceIn(
-                        0, maxOf(0, webAreaSize.height - buttonPx.toInt()),
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.inverseSurface
-                            .copy(alpha = 0.92f),
-                        shadowElevation = 4.dp,
-                        modifier = Modifier
-                            .offset { IntOffset(buttonX, buttonY) }
-                            .size(32.dp)
-                            .clickable {
-                                focusedField = null
-                                scope.launch {
-                                    session.evaluateForUi(
-                                        pasteInsertJs(pasteClip),
-                                    )
-                                }
-                            },
-                    ) {
-                        Box(
-                            Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Default.ContentPaste,
-                                contentDescription = "Paste",
-                                tint = MaterialTheme.colorScheme.inversePrimary,
-                                modifier = Modifier.size(18.dp),
-                            )
                         }
                     }
                 }
@@ -3325,17 +3267,22 @@ fun BrowserScreen(
         )
     }
 
-    // ---------- Can't solve: hand back with a reason, sent to Main. ----------
-    if (showCantSolve) {
+    // ---------- Hand back popup (Duy, 14/12/2026): pressing Hand
+    // back always opens this. Empty note hands back silently; a
+    // note is sent to Main with the handback (this replaces the old
+    // separate "Can't solve" button). Cancel keeps the user driving.
+    if (showHandback) {
         AlertDialog(
-            onDismissRequest = { showCantSolve = false },
+            onDismissRequest = { showHandback = false },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("What got in the way?")
+                    Text("Hand back to the agent?")
                     OutlinedTextField(
-                        value = cantSolveReason,
-                        onValueChange = { cantSolveReason = it },
-                        placeholder = { Text("For example: the page asked me to prove I'm human") },
+                        value = handbackNote,
+                        onValueChange = { handbackNote = it },
+                        placeholder = {
+                            Text("Add a note for Main (optional) — for example, what got in the way")
+                        },
                         minLines = 2,
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth(),
@@ -3344,16 +3291,17 @@ fun BrowserScreen(
             },
             confirmButton = {
                 Button(onClick = {
-                    val reason = cantSolveReason.trim()
-                    showCantSolve = false
-                    cantSolveReason = ""
+                    val note = handbackNote.trim()
+                    showHandback = false
+                    handbackNote = ""
                     scope.launch {
                         handbackState = session.handBack()
-                        if (reason.isNotEmpty()) {
+                        if (note.isNotEmpty()) {
                             val cid = sendToMain(
                                 container,
                                 resolvedCid,
-                                "I couldn't finish this on the page ($currentUrl): $reason",
+                                "Handing the browser back to the agent " +
+                                    "from this page ($currentUrl): $note",
                             )
                             if (cid != null) {
                                 resolvedCid = cid
@@ -3365,7 +3313,7 @@ fun BrowserScreen(
                 }) { Text("Hand back") }
             },
             dismissButton = {
-                TextButton(onClick = { showCantSolve = false }) { Text("Cancel") }
+                TextButton(onClick = { showHandback = false }) { Text("Cancel") }
             },
         )
     }

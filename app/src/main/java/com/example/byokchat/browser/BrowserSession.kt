@@ -2374,6 +2374,12 @@ class BrowserSession(
      * works in an AI-collab tab — never hijacking a user/incognito tab.
      */
     private fun ensureAgentTask(createTabIfMissing: Boolean = true) {
+        // Only Take over / Hand back switch driving (Duy,
+        // 14/12/2026): while the user holds the wheel after a
+        // takeover, a new run must not flip ownership back to the
+        // agent. Acting tools refuse earlier via agentBlockedReason;
+        // this guard keeps every other path honest too.
+        if (_ownership.value == BrowserOwnership.UserDriving && takeoverActive) return
         if (_taskBrief.value == null) {
             _taskBrief.value = "Browsing task"
             sessionId = auditLog.startSession()
@@ -3639,6 +3645,12 @@ class BrowserSession(
      * compatibility; login state always survives now.
      */
     suspend fun startTask(taskBrief: String, keepLogin: Boolean = false) {
+        // A new task never steals the wheel (Duy, 14/12/2026): if
+        // the user took over and has not handed back, ownership
+        // stays UserDriving and web tools return the explicit
+        // waiting-for-hand-back result. A new chat message does not
+        // count as handing back; only the Hand back button does.
+        if (_ownership.value == BrowserOwnership.UserDriving && takeoverActive) return
         taskGeneration++
         loginGate?.complete(LoginResolution.Skipped)
         loginGate = null
@@ -3718,8 +3730,14 @@ class BrowserSession(
         _pendingSiteApproval.value = null
         _pendingSensitiveApproval.value?.result?.complete(false)
         _pendingSensitiveApproval.value = null
-        timerJob?.cancel()
-        _takeoverExpired.value = false
+        // If the run ends while the user holds the wheel, the
+        // takeover countdown keeps running (expiry still applies)
+        // and Hand back stays available on the AI tab — cancelling
+        // the timer here was half of the takeover lock.
+        if (_ownership.value != BrowserOwnership.UserDriving) {
+            timerJob?.cancel()
+            _takeoverExpired.value = false
+        }
         _taskBrief.value = null
         stepCounter = 0
         _stepIndex.value = 0
@@ -3861,7 +3879,15 @@ class BrowserSession(
             }
             if (loginDetected) append(" A sign-in form is showing.")
         }
-        _ownership.value = BrowserOwnership.AgentDriving
+        // Handing back while a task runs resumes the agent;
+        // handing back after the run already ended returns to idle
+        // (Paused) instead of AgentDriving with no task — that
+        // would touch-lock the page with nobody working.
+        _ownership.value = if (_taskBrief.value != null) {
+            BrowserOwnership.AgentDriving
+        } else {
+            BrowserOwnership.Paused
+        }
         auditLog.log(sessionId, "handback", mapOf("same_page" to same.toString(), "step" to pausedStepIndex.toString()))
         return HandbackState(
             urlBefore = beforeUrl,

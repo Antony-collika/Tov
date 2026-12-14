@@ -332,6 +332,43 @@ class BrowserSessionTest {
         assertTrue(handback.samePage)
     }
 
+    @Test
+    fun `run ending during takeover keeps handback path and new run cannot steal the wheel`() = runBlocking {
+        // Duy, 14/12/2026: take over, a tool result stops the AI,
+        // the run ends — Hand back must still work, and a new run
+        // must not auto-flip ownership out of UserDriving.
+        val session = newSession()
+        approveExample(session)
+        session.startTask("browse")
+        session.navigate("https://example.com")
+        session.takeOver()
+        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+
+        session.endTask()
+        assertNull(session.taskBrief.value)
+        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+
+        // A new run/task does not steal the wheel; tools refuse with
+        // the waiting-for-hand-back result.
+        session.beginAgentRun("run-2", null)
+        session.startTask("another task")
+        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        val refused = session.navigate("https://example.com")
+        assertFalse(refused.ok)
+        assertTrue(refused.error!!.contains("user is driving"))
+        assertFalse(session.readPage().ok)
+
+        // Hand back after the run ended returns to idle, not
+        // AgentDriving with no task (which would touch-lock).
+        session.handBack()
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
+
+        // Now a new task may drive again.
+        session.startTask("another task")
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+        assertTrue(session.navigate("https://example.com").ok)
+    }
+
     // ---------- Same (action, ref), no change ----------
 
     @Test
