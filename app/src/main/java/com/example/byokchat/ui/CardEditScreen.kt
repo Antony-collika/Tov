@@ -917,13 +917,18 @@ fun CardEditScreen(
 }
 
 @Composable
-private fun PolicyOption(selected: Boolean, title: String, onClick: () -> Unit) {
+private fun PolicyOption(selected: Boolean, title: String, desc: String? = null, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, onClick = onClick)
-        Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 8.dp))
+        Column(Modifier.padding(start = 8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            if (desc != null) {
+                Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 
