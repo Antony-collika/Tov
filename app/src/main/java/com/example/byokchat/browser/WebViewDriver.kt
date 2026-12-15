@@ -506,7 +506,7 @@ class WebViewDriver(
     /** Install/remove page observation to match the setting. Fail-open. */
     fun applyBrowserLog() {
         val wv = webView ?: return
-        val run = {
+        val run: () -> Unit = {
             runCatching {
                 wv.evaluateJavascript(
                     if (browserLogEnabled) BrowserLogProbe.INSTALL_JS
