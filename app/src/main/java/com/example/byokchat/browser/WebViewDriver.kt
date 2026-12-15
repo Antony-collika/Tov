@@ -1806,7 +1806,7 @@ class WebViewDriver(
     private var virtualSize: Pair<Int, Int>? = null
 
     override fun releaseVirtualScreen() {
-        val run = {
+        val run: () -> Unit = {
             runCatching { virtualPresentation?.dismiss() }
             runCatching { virtualDisplay?.release() }
             runCatching { virtualReader?.close() }
