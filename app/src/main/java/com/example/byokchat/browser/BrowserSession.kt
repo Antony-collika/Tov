@@ -3151,8 +3151,8 @@ class BrowserSession(
      * no ref or a ref click does not land. Goes through [act], so
      * ownership, the login gate, audit and the fresh snapshot all
      * apply exactly like a ref click; the tap itself is dispatched
-     * straight to the WebView (simulated in-page while offscreen)
-     * and never triggers take-over or needs the tab on screen.
+     * straight to the WebView as a finger touch, visible or
+     * hidden, and never triggers take-over or needs the tab on screen.
      */
     suspend fun clickPoint(x: Int, y: Int): BrowserSnapshot {
         if (!isValidRelativePoint(x, y)) {
@@ -3288,22 +3288,15 @@ class BrowserSession(
     }
 
     /**
-     * Agent page image. Modes:
-     * - auto: PixelCopy when the AI tab is on screen; UI wireframe
-     *   when it is hidden (light AI view for layout/coordinates).
-     * - wireframe: always the DOM wireframe.
-     * - image: real pixels only — PixelCopy visible, WebView redraw
-     *   hidden as last resort; circuit breaker applies here.
-     * A failed real capture in auto mode falls back to wireframe
-     * with the cause stated, never a blank/mangled image as success.
+     * Agent page image. The app chooses the capture from tab
+     * visibility, never the AI: visible AI tab -> PixelCopy of the
+     * real composited frame; hidden AI tab -> UI wireframe;
+     * PixelCopy failure -> wireframe with the cause recorded.
+     * There is no hidden-tab WebView-redraw path for the agent:
+     * redraw produced black/distorted images on hidden tabs.
+     * The user's own Screenshot to Main keeps its existing path.
      */
-    suspend fun screenshotForAgent(mode: String = "auto"): DriverScreenshot {
-        val normalized = mode.lowercase().trim().ifBlank { "auto" }
-        if (normalized !in setOf("auto", "wireframe", "image")) {
-            throw IllegalStateException(
-                "Screenshot mode must be auto, wireframe or image; got '$mode'.",
-            )
-        }
+    suspend fun screenshotForAgent(): DriverScreenshot {
         agentBlockedReason()?.let { throw IllegalStateException(it) }
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab()
@@ -3321,27 +3314,16 @@ class BrowserSession(
         val settle = settleForRead(tab)
         val presentation = runCatching { driverFor(tab).presentation() }
             .getOrDefault(BrowserPresentation.DETACHED)
-        if (normalized == "wireframe" ||
-            (normalized == "auto" && presentation != BrowserPresentation.FULL)
-        ) {
+        if (presentation != BrowserPresentation.FULL) {
             return wireframeForAgent(tab, settle, presentation, reason = null)
         }
-        val failureKey = "screenshot:${tab.url}"
-        if (normalized == "image" && tab.failureKey == failureKey &&
-            BrowserCircuitBreaker.shouldRefuse(tab.failureCount)
-        ) {
-            throw IllegalStateException(
-                BrowserCircuitBreaker.refusal(
-                    "screenshot",
-                    "the redrawn image stayed blank or incomplete",
-                ) + " Use mode=wireframe instead; do not ask the " +
-                    "user to open or switch tabs unless real image content is essential " +
-                    "and every autonomous path is exhausted.",
-            )
-        }
         return try {
-            val shot = driverFor(tab).screenshotChecked()
-            clearFailure(tab, failureKey)
+            val shot = driverFor(tab).screenshotChecked(allowRedraw = false)
+            if (shot.captureMethod != "pixelcopy") {
+                throw IllegalStateException(
+                    "PixelCopy did not capture the visible AI tab (capture returned ${shot.captureMethod}).",
+                )
+            }
             shot.copy(
                 stateLine = buildString {
                     append("capture: ${shot.captureMethod}")
@@ -3357,15 +3339,10 @@ class BrowserSession(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (normalized == "auto") {
-                return wireframeForAgent(
-                    tab, settle, presentation,
-                    reason = e.message ?: e.javaClass.simpleName,
-                )
-            }
-            recordFailure(tab, failureKey)
-            val settleText = settle?.let { " Readiness: ${it.reason}." } ?: ""
-            throw IllegalStateException("${e.message ?: "Screenshot failed."}$settleText", e)
+            wireframeForAgent(
+                tab, settle, presentation,
+                reason = e.message ?: e.javaClass.simpleName,
+            )
         }
     }
 

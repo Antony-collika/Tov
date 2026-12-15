@@ -84,6 +84,9 @@ private class FakeDriver : BrowserDriver {
     val scrolls = mutableListOf<Pair<String, Int>>()
     val keysPressed = mutableListOf<String>()
     var screenshotBytes: ByteArray? = byteArrayOf(1, 2, 3)
+    var presentationValue: BrowserPresentation = BrowserPresentation.OFFSCREEN_LAYOUT
+    var screenshotError: Exception? = null
+    var screenshotCheckedCalls = 0
 
     var autoplayAllowed = false
     val mediaAutoplayAtLoad = mutableListOf<Boolean>()
@@ -174,6 +177,24 @@ private class FakeDriver : BrowserDriver {
     override suspend fun canGoBack(): Boolean = false
     override suspend fun canGoForward(): Boolean = false
     override suspend fun screenshot(): ByteArray? = screenshotBytes
+    override suspend fun presentation(): BrowserPresentation = presentationValue
+    override suspend fun screenshotChecked(allowRedraw: Boolean): DriverScreenshot {
+        screenshotCheckedCalls++
+        screenshotError?.let { throw it }
+        val bytes = screenshotBytes
+            ?: throw IllegalStateException("The drawn screenshot was blank or incomplete, so no image was sent.")
+        if (!allowRedraw && presentationValue != BrowserPresentation.FULL) {
+            throw IllegalStateException("The AI tab is ${presentationValue.label}, so PixelCopy cannot capture it.")
+        }
+        return DriverScreenshot(
+            bytes = bytes,
+            viewportCssWidth = scanViewportWidth,
+            viewportCssHeight = scanViewportHeight,
+            maskedFieldCount = 0,
+            presentation = presentationValue,
+            captureMethod = if (presentationValue == BrowserPresentation.FULL) "pixelcopy" else "redraw",
+        )
+    }
     override suspend fun destroy() {
         destroyed = true
     }
@@ -626,18 +647,35 @@ class BrowserSessionTest {
     }
 
     @Test
-    fun `agent screenshot after navigating returns the capture`() = runBlocking {
+    fun `agent screenshot hidden tab returns wireframe visible tab returns pixelcopy`() = runBlocking {
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com")
-        // Hidden AI tab in auto mode: wireframe, not a redrawn image.
+        // Hidden AI tab: app chooses wireframe, never a redrawn image.
+        val hidden = session.screenshotForAgent()
+        assertEquals(3, hidden.bytes.size)
+        assertEquals("wireframe", hidden.captureMethod)
+        assertEquals("", hidden.snapshotText)
+        assertEquals(0, fakeDriver.screenshotCheckedCalls)
+        // Visible AI tab: app chooses PixelCopy.
+        fakeDriver.presentationValue = BrowserPresentation.FULL
+        val visible = session.screenshotForAgent()
+        assertEquals("pixelcopy", visible.captureMethod)
+        assertEquals(1, fakeDriver.screenshotCheckedCalls)
+    }
+
+    @Test
+    fun `pixelcopy failure falls back to wireframe with cause`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        fakeDriver.presentationValue = BrowserPresentation.FULL
+        fakeDriver.screenshotError = IllegalStateException(
+            "PixelCopy could not capture the visible AI tab after 3 attempts.",
+        )
         val shot = session.screenshotForAgent()
-        assertEquals(3, shot.bytes.size)
         assertEquals("wireframe", shot.captureMethod)
-        assertEquals("", shot.snapshotText)
-        // Explicit image mode still returns the driver's capture.
-        val image = session.screenshotForAgent("image")
-        assertEquals(3, image.bytes.size)
+        assertTrue(shot.stateLine.contains("PixelCopy could not capture"))
     }
 
     // ---------- C1: media plays on AI-collab tabs ----------
@@ -690,7 +728,7 @@ class BrowserSessionTest {
         val snap = session.clickPoint(500, 250)
         assertTrue(snap.ok)
         assertEquals(listOf(500 to 250), fakeDriver.taps)
-        // The simulated tap is the agent acting, not the user taking over.
+        // The finger touch is the agent acting, not the user taking over.
         assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
         assertEquals("Play", session.tapTargetAt(500, 250).label)
     }
@@ -1367,20 +1405,28 @@ class BrowserSessionTest {
     }
 
     @Test
-    fun `repeated blank screenshot failures circuit break`() = runBlocking {
+    fun `screenshot failures never lock wireframe or later screenshots`() = runBlocking {
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com")
-        fakeDriver.screenshotBytes = null
-        repeat(2) {
-            val error = runCatching { session.screenshotForAgent("image") }.exceptionOrNull()
-            assertTrue(error!!.message!!.contains("blank"))
+        fakeDriver.presentationValue = BrowserPresentation.FULL
+        fakeDriver.screenshotError = IllegalStateException(
+            "PixelCopy could not capture the visible AI tab after 3 attempts.",
+        )
+        // Repeated failures fall back to wireframe every time; no
+        // screenshot circuit-breaker state accumulates or blocks.
+        repeat(4) {
+            assertEquals("wireframe", session.screenshotForAgent().captureMethod)
         }
-        val third = runCatching { session.screenshotForAgent("image") }.exceptionOrNull()
-        assertTrue(third!!.message!!.contains("Circuit breaker"))
-        // Wireframe is not blocked by the screenshot circuit breaker.
-        val wireframe = session.screenshotForAgent("wireframe")
-        assertEquals("wireframe", wireframe.captureMethod)
+        // Scroll + URL + presentation changes: still wireframe while
+        // hidden, then a real PixelCopy once visible and healthy.
+        session.scroll("down", 600)
+        session.navigate("https://example.com/other")
+        fakeDriver.presentationValue = BrowserPresentation.OFFSCREEN_LAYOUT
+        assertEquals("wireframe", session.screenshotForAgent().captureMethod)
+        fakeDriver.screenshotError = null
+        fakeDriver.presentationValue = BrowserPresentation.FULL
+        assertEquals("pixelcopy", session.screenshotForAgent().captureMethod)
     }
 
     @Test

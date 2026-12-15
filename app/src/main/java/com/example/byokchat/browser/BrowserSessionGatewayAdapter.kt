@@ -133,8 +133,8 @@ class BrowserSessionGatewayAdapter(
     override suspend fun wait(seconds: Int): Snapshot =
         toSnapshot(session.wait(seconds))
 
-    override suspend fun screenshot(mode: String): ScreenshotCapture {
-        val shot = session.screenshotForAgent(mode)
+    override suspend fun screenshot(): ScreenshotCapture {
+        val shot = session.screenshotForAgent()
         return ScreenshotCapture(
             bytes = shot.bytes,
             viewportCssWidth = shot.viewportCssWidth,

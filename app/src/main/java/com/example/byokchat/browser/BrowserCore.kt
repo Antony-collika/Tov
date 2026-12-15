@@ -81,6 +81,43 @@ fun relativePointToViewPx(
 /** What a point tap would land on (C4): its label for the sensitive-action checkpoint, and whether it is a locked field. Never a field value. */
 data class TapTarget(val label: String, val locked: Boolean)
 
+/**
+ * Finger-touch parameters for a coordinate tap (15/12/2026).
+ * Researched human ranges: a deliberate tap holds about
+ * 90-160ms, drifts only a few CSS pixels, presses at roughly
+ * half the normalised pressure range, and contacts the glass
+ * over an 8-12mm fingertip patch. Pure values so unit tests can
+ * pin the ranges without Android MotionEvent stubs.
+ */
+object FingerTouchSpec {
+    const val MIN_HOLD_MS = 90L
+    const val MAX_HOLD_MS = 160L
+    const val PRESSURE = 0.5f
+    const val CONTACT_MAJOR_MM = 10f
+    const val CONTACT_MINOR_MM = 8f
+    const val MAX_DRIFT_CSS_PX = 3f
+    const val TOOL_TYPE = "finger"
+    const val SOURCE = "touchscreen"
+    val ACTIONS = listOf("ACTION_DOWN", "ACTION_MOVE", "ACTION_UP")
+
+    /** Deterministic slight variation inside the human hold range. */
+    fun holdMs(x: Int, y: Int): Long =
+        MIN_HOLD_MS + ((x * 31 + y * 17) % (MAX_HOLD_MS - MIN_HOLD_MS + 1))
+
+    /** Drift stays inside 2-4 CSS px and never reaches scroll slop. */
+    fun driftCssPx(x: Int, y: Int): Pair<Float, Float> {
+        val dx = 2f + ((x + y) % 2)
+        val dy = 2f + ((x * 3 + y) % 2)
+        return dx.coerceAtMost(MAX_DRIFT_CSS_PX) to dy.coerceAtMost(MAX_DRIFT_CSS_PX)
+    }
+
+    /** Millimetres to device pixels at the display's physical density. */
+    fun contactPx(mm: Float, densityDpi: Int): Float {
+        val dpi = if (densityDpi > 0) densityDpi else 160
+        return mm / 25.4f * dpi
+    }
+}
+
 enum class SearchEngine(val label: String) {
     GOOGLE("Google"),
     DUCKDUCKGO("DuckDuckGo");

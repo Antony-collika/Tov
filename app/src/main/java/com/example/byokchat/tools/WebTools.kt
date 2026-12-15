@@ -202,7 +202,7 @@ interface BrowserSessionGateway {
      * plain-language cause when no image could be taken — never a
      * silent null the model cannot act on.
      */
-    suspend fun screenshot(mode: String = "auto"): ScreenshotCapture
+    suspend fun screenshot(): ScreenshotCapture
     suspend fun newTab(url: String?): Snapshot
     suspend fun listTabs(): Snapshot
     suspend fun switchTab(id: String): Snapshot
@@ -465,12 +465,8 @@ object WebTools {
             webTool(
                 "web.click", Risk.READ,
                 "Click on the page. Give either ref or a point (x and y), not both. " +
-                    "Always try ref first. If a ref fails or is ambiguous, fall back to a " +
-                    "screenshot/wireframe for relative position, then tap by coordinates — " +
-                    "do not force yourself back to ref after falling back. Coordinates are " +
-                    "x,y on a 0-1000 scale across the viewport (same scale as the image) and " +
-                    "work while the AI tab is offscreen; never ask the user to open or " +
-                    "switch tabs for a coordinate tap. " +
+                    "If a ref click fails or changes nothing, or the target is unclear, call web_screenshot to learn coordinates and click by coordinates. " +
+                    "Coordinates are x,y on a 0-1000 scale across the viewport (same scale as the image). " +
                     "The snapshot shows whether a video or audio is playing or paused, so check that before tapping Play again. " +
                     POPUP_LINE,
                 schema {
@@ -531,25 +527,11 @@ object WebTools {
             ) { _, a -> renderSnapshot(session.wait(a.int("seconds") ?: throw ToolException("Missing parameter 'seconds'."))) },
             webTool(
                 "web.screenshot", Risk.READ,
-                "See the page layout as an attached image. Default mode=auto: real pixels when the AI tab " +
-                    "is on screen, otherwise a light UI wireframe of the visible page surface. " +
-                    "Use mode=wireframe for layout and positions; mode=image only when you must " +
-                    "judge real image/video content. A wireframe is not a screenshot: it shows visible " +
-                    "text and hit regions as boxes, with Video/Image/Frame placeholders where heavy " +
-                    "content sits — never infer what placeholder content shows. " +
-                    "Use element refs first; if a ref fails or is ambiguous, use this image " +
-                    "for relative position and tap by coordinates. Never ask the user to open " +
-                    "or switch tabs just to screenshot. Only ask the user when real image " +
-                    "content is essential and every autonomous path is exhausted, with the " +
-                    "specific cause. When the user asks for a screenshot, call this directly. " +
-                    "Positions use a 0-1000 scale across width and height.",
-                schema {
-                    str("mode", "auto (default), wireframe, or image", enum = listOf("auto", "wireframe", "image"))
-                },
-            ) { env, a ->
+                "See the page layout as an attached image with coordinates on a 0-1000 scale.",
+                schema {},
+            ) { env, _ ->
                 executeScreenshot(
                     session,
-                    mode = a.str("mode") ?: "auto",
                     saveImage = { bytes -> com.example.byokchat.ai.ImageStore.importBytes(env.app, bytes) },
                     attach = { path -> attachToolImage(path) },
                 )
@@ -905,10 +887,9 @@ object WebTools {
         session: BrowserSessionGateway,
         saveImage: suspend (ByteArray) -> String?,
         attach: suspend (String) -> Boolean,
-        mode: String = "auto",
     ): String {
         val capture = try {
-            session.screenshot(mode)
+            session.screenshot()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -923,35 +904,11 @@ object WebTools {
             return "Could not take a screenshot: the image could not be attached to the tool result."
         }
         return buildString {
-            val wireframe = capture.captureMethod == "wireframe"
-            if (wireframe) {
-                // Wireframe v2 stands alone: picture + one short
-                // coordinate instruction. No ref table, no ref-first
-                // reminder, no routine diagnostics — any of those
-                // would pull the model back to ref-clicking.
-                append("Wireframe attached. ")
-                if (capture.viewportCssWidth > 0 && capture.viewportCssHeight > 0) {
-                    append("Viewport ${capture.viewportCssWidth}x${capture.viewportCssHeight}; coordinates 0-1000. ")
-                } else {
-                    append("Coordinates 0-1000. ")
-                }
-                append("Use the visible layout and text to tap by coordinates.")
-                return@buildString
-            }
-            append("Screenshot attached. ")
+            append(if (capture.captureMethod == "wireframe") "Wireframe attached. " else "Screenshot attached. ")
             if (capture.viewportCssWidth > 0 && capture.viewportCssHeight > 0) {
-                append("Viewport ${capture.viewportCssWidth}x${capture.viewportCssHeight}; coordinates 0-1000. ")
+                append("Viewport ${capture.viewportCssWidth}x${capture.viewportCssHeight}; coordinates 0-1000.")
             } else {
-                append("Coordinates 0-1000. ")
-            }
-            // Conditional fallback only: repeating ref-first here
-            // would send the model back to re-read/retry refs.
-            append(
-                "If a ref click failed or the ref is ambiguous, use this " +
-                    "image for relative position and tap by coordinates.",
-            )
-            if (capture.presentation != "full screen") {
-                append(" The tab is offscreen; do not ask the user to open it.")
+                append("Coordinates 0-1000.")
             }
             if (capture.maskedFieldCount > 0) {
                 append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")

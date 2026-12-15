@@ -110,7 +110,7 @@ class WebToolsTest {
             ScreenshotCapture(byteArrayOf(1, 2, 3), viewportCssWidth = 360, viewportCssHeight = 640, maskedFieldCount = 0)
         var screenshotError: Exception? = null
         override suspend fun wait(seconds: Int): Snapshot = snap()
-        override suspend fun screenshot(mode: String): ScreenshotCapture {
+        override suspend fun screenshot(): ScreenshotCapture {
             screenshotError?.let { throw it }
             return screenshotCapture
         }
@@ -582,25 +582,26 @@ class WebToolsTest {
     }
 
     @Test
-    fun screenshotDescriptionSaysViewportAndWhenToUse() {
+    fun screenshotDescriptionIsOneSentenceAndToolHasNoModeParam() {
         val tool = tools().first { it.uid == "web.screenshot" }
-        assertTrue(tool.defaultDescription.contains("mode=auto"))
-        assertTrue(tool.defaultDescription.contains("UI wireframe"))
-        assertTrue(tool.defaultDescription.contains("not a screenshot"))
-        assertTrue(tool.defaultDescription.contains("Use element refs first"))
-        assertTrue(tool.defaultDescription.contains("tap by coordinates"))
-        assertTrue(tool.defaultDescription.contains("Never ask"))
-        assertTrue(tool.defaultDescription.contains("open or switch tabs"))
-        assertTrue(tool.defaultDescription.contains("call this directly"))
+        assertEquals(
+            "See the page layout as an attached image with coordinates on a 0-1000 scale.",
+            tool.defaultDescription,
+        )
+        assertFalse(tool.schema.toString().contains("\"mode\""))
+        assertTrue(tool.schema.toString().contains("\"properties\":{}"))
     }
 
     @Test
-    fun clickDescriptionStatesRefFirstThenCoordinateFallback() {
+    fun clickDescriptionCarriesRefFailureGuidance() {
         val tool = tools().first { it.uid == "web.click" }
-        assertTrue(tool.defaultDescription.contains("Always try ref first"))
-        assertTrue(tool.defaultDescription.contains("tap by coordinates"))
-        assertTrue(tool.defaultDescription.contains("work while the AI tab is offscreen"))
-        assertFalse(tool.defaultDescription.contains("only lands while"))
+        assertTrue(
+            tool.defaultDescription.contains(
+                "If a ref click fails or changes nothing, or the target is unclear, call web_screenshot to learn coordinates and click by coordinates.",
+            ),
+        )
+        assertFalse(tool.defaultDescription.contains("mode="))
+        assertFalse(tool.defaultDescription.contains("wireframe"))
     }
 
     @Test
@@ -612,11 +613,10 @@ class WebToolsTest {
             snapshotText = "- button \"Search\" [ref=3]",
         )
         val result = WebTools.executeScreenshot(
-            gateway, saveImage = { "/tmp/w.jpg" }, attach = { true }, mode = "wireframe",
+            gateway, saveImage = { "/tmp/w.jpg" }, attach = { true },
         )
         assertEquals(
-            "Wireframe attached. Viewport 392x621; coordinates 0-1000. " +
-                "Use the visible layout and text to tap by coordinates.",
+            "Wireframe attached. Viewport 392x621; coordinates 0-1000.",
             result,
         )
         assertFalse(result.contains("[ref="))

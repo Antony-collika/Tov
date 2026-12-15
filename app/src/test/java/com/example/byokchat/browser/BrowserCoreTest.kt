@@ -45,6 +45,27 @@ class BrowserCoreTest {
     }
 
     @Test
+    fun fingerTouchParametersStayInResearchedHumanRanges() {
+        assertEquals("finger", FingerTouchSpec.TOOL_TYPE)
+        assertEquals("touchscreen", FingerTouchSpec.SOURCE)
+        assertEquals(listOf("ACTION_DOWN", "ACTION_MOVE", "ACTION_UP"), FingerTouchSpec.ACTIONS)
+        for (x in listOf(0, 123, 500, 999, 1000)) {
+            for (y in listOf(0, 250, 777, 1000)) {
+                assertTrue(FingerTouchSpec.holdMs(x, y) in 90L..160L)
+                val (dx, dy) = FingerTouchSpec.driftCssPx(x, y)
+                assertTrue(dx in 2f..4f)
+                assertTrue(dy in 2f..4f)
+            }
+        }
+        assertEquals(0.5f, FingerTouchSpec.PRESSURE, 0.001f)
+        assertTrue(FingerTouchSpec.CONTACT_MAJOR_MM in 8f..12f)
+        assertTrue(FingerTouchSpec.CONTACT_MINOR_MM in 8f..12f)
+        // 10mm at 440dpi is about 173 device px; density converts, not a fixed px count.
+        assertEquals(173.2f, FingerTouchSpec.contactPx(10f, 440), 1f)
+        assertEquals(63f, FingerTouchSpec.contactPx(10f, 160), 1f)
+    }
+
+    @Test
     fun addressInputResolvesAddressesAndSearches() {
         TldList.installForTest(setOf("com", "vn", "io", "photography", "museum", "org"))
         assertEquals("https://example.com", AddressInput.resolve("example.com", SearchEngine.GOOGLE))

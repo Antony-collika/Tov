@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.ActionMode
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
@@ -218,10 +219,10 @@ interface BrowserDriver {
     suspend fun screenshot(): ByteArray?
 
     /**
-     * C4: a real tap (MotionEvent down/up) at a relative viewport
-     * point (0..1000 across width/height, the screenshot scale).
-     * Only lands when the tab is actually on screen; otherwise
-     * throws with that cause. Defaults keep test fakes compiling.
+     * C4: a finger touch at a relative viewport point (0..1000
+     * across width/height, the screenshot scale), dispatched into
+     * the WebView whether the tab is visible or hidden. Defaults
+     * keep test fakes compiling.
      */
     suspend fun tapRelativePoint(x: Int, y: Int) {
         throw IllegalStateException("A real tap is not available in this browser session.")
@@ -235,7 +236,7 @@ interface BrowserDriver {
      * thrown [IllegalStateException] whose message names the real
      * cause. Default wraps [screenshot] for test fakes.
      */
-    suspend fun screenshotChecked(): DriverScreenshot {
+    suspend fun screenshotChecked(allowRedraw: Boolean = true): DriverScreenshot {
         val bytes = screenshot()
             ?: throw IllegalStateException("The drawn screenshot was blank or incomplete, so no image was sent.")
         return DriverScreenshot(bytes, 0, 0, 0)
@@ -1247,16 +1248,18 @@ class WebViewDriver(
     }
 
     /**
-     * C4: real tap at a relative viewport point. The viewport size
-     * is read fresh right before the tap (never from the scan or
-     * screenshot that suggested the point), the relative point is
-     * converted through CSS pixels with devicePixelRatio and the
-     * visual-viewport scale, and a MotionEvent down/up pair is
-     * dispatched straight to the WebView — bypassing the touch-lock
-     * overlay, so it never triggers take-over. When the AI tab is
-     * offscreen/detached, a simulated tap is dispatched in the page
-     * at the same viewport point instead, so the visual fallback
-     * works without asking the user to bring the tab on screen.
+     * C4: finger touch at a relative viewport point. The viewport
+     * size is read fresh right before the touch, the relative point
+     * is converted through CSS pixels with devicePixelRatio and the
+     * visual-viewport scale, and an Android touch sequence
+     * (ACTION_DOWN -> ACTION_MOVE -> ACTION_UP, TOOL_TYPE_FINGER,
+     * touchscreen source) is dispatched straight into the WebView
+     * — visible or hidden, bypassing the touch-lock overlay so it
+     * never triggers take-over. No synthetic PointerEvent,
+     * MouseEvent or click is dispatched in the page; the WebView
+     * generates pointer/touch/click from the touch sequence itself,
+     * and the topmost element at the point receives it. Ref click
+     * stays a direct element click; finger touch is coordinate-only.
      */
     override suspend fun tapRelativePoint(x: Int, y: Int) {
         if (!isValidRelativePoint(x, y)) {
@@ -1267,66 +1270,109 @@ class WebViewDriver(
         val view = sizedWebViewOrThrow()
         val metrics = try {
             org.json.JSONObject(unquoteJsResult(evaluateJs(VIEWPORT_METRICS_JS)))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             throw IllegalStateException(
-                "Could not read the page viewport size, so the tap was not sent (${e.message ?: e.javaClass.simpleName}).",
+                "Could not read the page viewport size, so the finger touch was not sent (${e.message ?: e.javaClass.simpleName}).",
             )
         }
         val innerWidth = metrics.optDouble("w", 0.0)
         val innerHeight = metrics.optDouble("h", 0.0)
         if (innerWidth <= 0 || innerHeight <= 0) {
-            throw IllegalStateException("The page viewport has no size yet, so the tap was not sent.")
+            throw IllegalStateException("The page viewport has no size yet, so the finger touch was not sent.")
         }
         val dpr = metrics.optDouble("dpr", 1.0)
         val scale = metrics.optDouble("scale", 1.0)
-        val onScreen = withContext(Dispatchers.Main) {
-            view.isShown && view.isAttachedToWindow &&
-                view.windowVisibility == View.VISIBLE &&
-                view.width > 0 && view.height > 0
-        }
-        if (!onScreen) {
-            // Offscreen AI tab: simulated tap in the page at the
-            // same relative viewport point. The sensitive checkpoint
-            // (tapTargetAt) has already run in the tool layer.
-            val result = try {
-                unquoteJsResult(evaluateJs(tapPointJs(x, y)))
-            } catch (e: Exception) {
-                throw IllegalStateException(
-                    "Could not tap that point while the AI tab is offscreen " +
-                        "(${e.message ?: e.javaClass.simpleName}). Click by ref instead; " +
-                        "do not ask the user to open or switch tabs.",
+        val presentation = presentation()
+        try {
+            withContext(Dispatchers.Main) {
+                if (view.width <= 0 || view.height <= 0) throw noViewportSizeError()
+                val startX = relativePointToViewPx(x, innerWidth, dpr, scale)
+                    .coerceIn(0.0, (view.width - 1).toDouble()).toFloat()
+                val startY = relativePointToViewPx(y, innerHeight, dpr, scale)
+                    .coerceIn(0.0, (view.height - 1).toDouble()).toFloat()
+                val (driftCssX, driftCssY) = FingerTouchSpec.driftCssPx(x, y)
+                val driftX = cssToViewPx(driftCssX.toDouble(), dpr, scale).toFloat()
+                val driftY = cssToViewPx(driftCssY.toDouble(), dpr, scale).toFloat()
+                val endX = if (startX + driftX < view.width) startX + driftX else startX - driftX
+                val endY = if (startY + driftY < view.height) startY + driftY else startY - driftY
+                val holdMs = FingerTouchSpec.holdMs(x, y)
+                val downTime = SystemClock.uptimeMillis()
+                val downAccepted = dispatchFingerTouch(
+                    view, MotionEvent.ACTION_DOWN, downTime, downTime, startX, startY,
                 )
-            }
-            if (result != "ok") {
-                throw IllegalStateException(
-                    "No element at that point on the page, so the coordinate tap was not sent. " +
-                        "Re-read the page or use a fresh wireframe; do not ask the user to " +
-                        "open or switch tabs.",
+                delay(holdMs / 3)
+                dispatchFingerTouch(
+                    view, MotionEvent.ACTION_MOVE, downTime,
+                    SystemClock.uptimeMillis(),
+                    startX + (endX - startX) / 2f,
+                    startY + (endY - startY) / 2f,
                 )
+                delay(holdMs - holdMs / 3)
+                dispatchFingerTouch(
+                    view, MotionEvent.ACTION_UP, downTime,
+                    SystemClock.uptimeMillis(), endX, endY,
+                )
+                if (!downAccepted) {
+                    throw IllegalStateException(
+                        "The ${presentation.label} WebView did not accept the finger-touch " +
+                            "ACTION_DOWN at ($x, $y), so the coordinate tap cannot be confirmed; " +
+                            "no synthetic click was sent instead.",
+                    )
+                }
             }
-            return
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalStateException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "The finger touch could not be delivered to the ${presentation.label} WebView " +
+                    "at ($x, $y) (${e.message ?: e.javaClass.simpleName}); " +
+                    "no synthetic click was sent instead.",
+            )
         }
-        withContext(Dispatchers.Main) {
-            if (view.width <= 0 || view.height <= 0) throw noViewportSizeError()
-            val px = relativePointToViewPx(x, innerWidth, dpr, scale)
-                .coerceIn(0.0, (view.width - 1).toDouble()).toFloat()
-            val py = relativePointToViewPx(y, innerHeight, dpr, scale)
-                .coerceIn(0.0, (view.height - 1).toDouble()).toFloat()
-            val downTime = SystemClock.uptimeMillis()
-            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, px, py, 0)
-            try {
-                view.dispatchTouchEvent(down)
-            } finally {
-                down.recycle()
-            }
-            delay(TAP_DURATION_MS)
-            val upTime = SystemClock.uptimeMillis()
-            val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, px, py, 0)
-            try {
-                view.dispatchTouchEvent(up)
-            } finally {
-                up.recycle()
-            }
+    }
+
+    /** One MotionEvent of a finger touch: finger tool, touchscreen source, human pressure/contact. */
+    private fun dispatchFingerTouch(
+        view: WebView,
+        action: Int,
+        downTime: Long,
+        eventTime: Long,
+        px: Float,
+        py: Float,
+    ): Boolean {
+        val densityDpi = view.resources.displayMetrics.densityDpi
+        val major = FingerTouchSpec.contactPx(FingerTouchSpec.CONTACT_MAJOR_MM, densityDpi)
+        val minor = FingerTouchSpec.contactPx(FingerTouchSpec.CONTACT_MINOR_MM, densityDpi)
+        val properties = arrayOf(
+            MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            },
+        )
+        val coords = arrayOf(
+            MotionEvent.PointerCoords().apply {
+                x = px
+                y = py
+                pressure = if (action == MotionEvent.ACTION_UP) 0f else FingerTouchSpec.PRESSURE
+                size = (major / maxOf(view.width, view.height).coerceAtLeast(1))
+                    .coerceIn(0f, 1f)
+                touchMajor = if (action == MotionEvent.ACTION_UP) 0f else major
+                touchMinor = if (action == MotionEvent.ACTION_UP) 0f else minor
+                orientation = 0f
+            },
+        )
+        val event = MotionEvent.obtain(
+            downTime, eventTime, action, 1, properties, coords,
+            0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+        )
+        return try {
+            view.dispatchTouchEvent(event)
+        } finally {
+            event.recycle()
         }
     }
 
@@ -1371,27 +1417,6 @@ class WebViewDriver(
             wv
         }
     }
-
-    /** Simulated tap at a relative viewport point for an offscreen AI tab. */
-    private fun tapPointJs(x: Int, y: Int): String = """
-        (function() {
-          var vv = window.visualViewport;
-          var scale = vv ? vv.scale : 1;
-          var px = $x / 1000 * (window.innerWidth / scale);
-          var py = $y / 1000 * (window.innerHeight / scale);
-          var el = document.elementFromPoint(px, py);
-          if (!el) return 'no-element';
-          var hit = el.closest('a,button,input,select,textarea,[role="button"],[role="link"],label') || el;
-          if (hit.focus) { try { hit.focus(); } catch (e) {} }
-          var opts = { bubbles: true, cancelable: true, clientX: px, clientY: py, view: window };
-          try { hit.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}
-          hit.dispatchEvent(new MouseEvent('mousedown', opts));
-          try { hit.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}
-          hit.dispatchEvent(new MouseEvent('mouseup', opts));
-          hit.dispatchEvent(new MouseEvent('click', opts));
-          return 'ok';
-        })()
-    """.trimIndent()
 
     override suspend fun fillField(selector: String, value: String) {
         val result = evaluateJs(
@@ -1549,7 +1574,7 @@ class WebViewDriver(
      * and the error says so. The user's own screenshot-to-Main path
      * goes through here too, so it gets the same masking.
      */
-    override suspend fun screenshotChecked(): DriverScreenshot {
+    override suspend fun screenshotChecked(allowRedraw: Boolean): DriverScreenshot {
         ensureViewport()
         val started = System.currentTimeMillis()
         var lastCause = "the page had not rendered a complete frame"
@@ -1567,7 +1592,7 @@ class WebViewDriver(
                     "Could not check the page for sensitive fields, so no screenshot was taken (${e.message ?: e.javaClass.simpleName}).",
                 )
             }
-            val (bitmap, captureMethod) = captureViewportBitmap(presentation)
+            val (bitmap, captureMethod) = captureViewportBitmap(presentation, allowRedraw)
             try {
                 // PixelCopy is the real composited frame: a truly
                 // blank page is truthful there. Only redrawn frames
@@ -1586,8 +1611,7 @@ class WebViewDriver(
                             "The AI tab presentation is ${presentation.label}; the page may still be " +
                             "rendering or its video/canvas layer may not draw offscreen. " +
                             "Do not repeat screenshot unchanged and do not ask the user to open " +
-                            "or switch tabs. Use mode=wireframe to keep " +
-                            "working autonomously; only ask the user if real image content is " +
+                            "or switch tabs; only ask the user if real image content is " +
                             "essential to the task and every autonomous path is exhausted, " +
                             "stating this specific cause.",
                     )
@@ -1634,11 +1658,15 @@ class WebViewDriver(
 
     /**
      * Visible tab: PixelCopy the real composited window region the
-     * WebView occupies. Hidden tab: WebView redraw as last-resort
-     * fallback only. Returns bitmap + honest capture method.
+     * WebView occupies. Redraw is only for the user's own
+     * Screenshot to Main path ([allowRedraw]); the agent path
+     * refuses redraw so a hidden or uncomposited tab can never
+     * produce a black/distorted image presented as a screenshot.
+     * Returns bitmap + honest capture method.
      */
     private suspend fun captureViewportBitmap(
         presentation: BrowserPresentation,
+        allowRedraw: Boolean,
     ): Pair<Bitmap, String> {
         val wv = withContext(Dispatchers.Main) { getOrCreate() }
         if (wv.width <= 0 || wv.height <= 0) {
@@ -1648,7 +1676,19 @@ class WebViewDriver(
             )
         }
         if (presentation == BrowserPresentation.FULL) {
-            pixelCopyViewport(wv)?.let { return it to "pixelcopy" }
+            repeat(3) { attempt ->
+                pixelCopyViewport(wv)?.let { return it to "pixelcopy" }
+                if (attempt < 2) delay(150)
+            }
+            if (!allowRedraw) {
+                throw IllegalStateException(
+                    "PixelCopy could not capture the visible AI tab after 3 attempts.",
+                )
+            }
+        } else if (!allowRedraw) {
+            throw IllegalStateException(
+                "The AI tab is ${presentation.label}, so PixelCopy cannot capture it.",
+            )
         }
         val bitmap = withContext(Dispatchers.Main) {
             Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888).also { bmp ->
@@ -1885,8 +1925,6 @@ class WebViewDriver(
               });
             })()
         """
-
-        const val TAP_DURATION_MS = 60L
 
         /** Fresh viewport metrics for placing a real tap (C4). */
         const val VIEWPORT_METRICS_JS = """
