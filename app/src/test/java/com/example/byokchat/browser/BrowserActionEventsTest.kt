@@ -1,0 +1,78 @@
+package com.example.byokchat.browser
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BrowserActionEventsTest {
+
+    @Test
+    fun `clipboard change inside action window is reported without content`() {
+        val events = ActionEventDiff.diff(
+            ActionEventBaseline(clipboardToken = "hash-a"),
+            ActionEventBaseline(clipboardToken = "hash-b"),
+        )
+        assertEquals(listOf(BrowserEventType.CLIPBOARD_CHANGED), events.map { it.type })
+        assertEquals(
+            "effect: click delivered; clipboard changed; page unchanged.",
+            ActionEventDiff.renderEffect("click", events, pageChanged = false, navigated = false),
+        )
+    }
+
+    @Test
+    fun `change before baseline is not attributed to the action`() {
+        // Clipboard already changed before the action started: the
+        // baseline already holds the new token, so no event.
+        val events = ActionEventDiff.diff(
+            ActionEventBaseline(clipboardToken = "hash-b", mediaPlaying = true),
+            ActionEventBaseline(clipboardToken = "hash-b", mediaPlaying = true),
+        )
+        assertTrue(events.isEmpty())
+        assertEquals(
+            "effect: click delivered; page unchanged; no observable change.",
+            ActionEventDiff.renderEffect("click", events, pageChanged = false, navigated = false),
+        )
+    }
+
+    @Test
+    fun `media download tab dialog focus and file events diff`() {
+        val events = ActionEventDiff.diff(
+            ActionEventBaseline(
+                mediaPlaying = false,
+                downloads = mapOf("d1" to "RUNNING"),
+                tabIds = setOf("t1"),
+                focusedLabel = "Search",
+                chosenFileCount = 0,
+            ),
+            ActionEventBaseline(
+                mediaPlaying = true,
+                downloads = mapOf("d1" to "DONE", "d2" to "RUNNING"),
+                tabIds = setOf("t1", "t2"),
+                dialogOpen = true,
+                focusedLabel = "Reply",
+                chosenFileCount = 1,
+            ),
+        )
+        val types = events.map { it.type }
+        assertTrue(BrowserEventType.MEDIA_PLAYING in types)
+        assertTrue(BrowserEventType.DOWNLOAD_FINISHED in types)
+        assertTrue(BrowserEventType.DOWNLOAD_STARTED in types)
+        assertTrue(BrowserEventType.TAB_OPENED in types)
+        assertTrue(BrowserEventType.DIALOG_OPENED in types)
+        assertTrue(BrowserEventType.FOCUS_CHANGED in types)
+        assertTrue(BrowserEventType.FILE_CHOSEN in types)
+    }
+
+    @Test
+    fun `virtual screen halves surface and density keeping css viewport`() {
+        assertEquals(540 to 1200, VirtualScreenGeometry.surfaceSize(1080, 2400))
+        assertEquals(220, VirtualScreenGeometry.densityDpi(440))
+        // Sensitive rect at CSS (100,200) size 80x40 with half-scale
+        // dpr 1.375: mask lands at half the real-screen pixels.
+        val m = VirtualScreenGeometry.maskRect(100.0, 200.0, 80.0, 40.0, 1.375, 1.0)
+        assertEquals(137.5f, m[0], 0.01f)
+        assertEquals(275f, m[1], 0.01f)
+        assertEquals(247.5f, m[2], 0.01f)
+        assertEquals(330f, m[3], 0.01f)
+    }
+}

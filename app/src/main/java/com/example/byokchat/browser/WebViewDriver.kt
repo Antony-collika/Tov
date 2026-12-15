@@ -65,6 +65,12 @@ const val LOAD_TIMEOUT_MS = 30_000L
 private const val SCREENSHOT_ATTEMPTS = 6
 private const val SCREENSHOT_RETRY_MS = 350L
 
+data class ActionProbe(
+    val mediaPlaying: Boolean? = null,
+    val focusedLabel: String? = null,
+    val chosenFileCount: Int? = null,
+)
+
 data class LoadResult(val url: String, val title: String, val ok: Boolean, val error: String?)
 
 /**
@@ -81,9 +87,9 @@ data class DriverScreenshot(
     val attempts: Int = 1,
     val waitedMs: Long = 0,
     val stateLine: String = "",
-    /** pixelcopy | redraw | wireframe — never present one as another. */
+    /** pixelcopy | virtual | redraw — never present one as another. */
     val captureMethod: String = "redraw",
-    /** Legacy field; wireframe v2 carries no snapshot/ref table. */
+    /** Legacy field; agent screenshots carry no snapshot/ref table. */
     val snapshotText: String = "",
 )
 
@@ -168,43 +174,6 @@ interface BrowserDriver {
     suspend fun evaluateJs(script: String, timeoutMs: Long = 10_000): String
     suspend fun scanPage(): DistilledPage
 
-    /**
-     * AI view for wireframe v2: visible text + hit regions +
-     * placeholders, measured in the page. Default derives a rough
-     * view from the distiller scan so test fakes keep working; the
-     * real driver runs the dedicated AI-view scanner.
-     */
-    suspend fun scanAiView(): AiViewPage {
-        val page = scanPage()
-        return AiViewPage(
-            elements = page.elements.filter { it.inView && !it.compact }.mapIndexed { index, el ->
-                AiViewElement(
-                    bounds = el.bounds,
-                    text = el.label,
-                    kind = when (el.role) {
-                        "video", "audio" -> "video"
-                        "img" -> "image"
-                        "iframe" -> "frame"
-                        "canvas" -> "canvas"
-                        "textbox", "combobox" -> "input"
-                        "button", "link", "checkbox", "radio" -> "action"
-                        else -> "text"
-                    },
-                    actionable = el.role in setOf(
-                        "button", "link", "textbox", "combobox", "checkbox", "radio",
-                    ),
-                    selected = el.selected == true || el.checked == true,
-                    disabled = el.disabled,
-                    locked = el.isLocked,
-                    sensitiveKind = el.sensitiveKind,
-                    layer = index,
-                )
-            },
-            viewportWidth = page.viewportWidth,
-            viewportHeight = page.viewportHeight,
-        )
-    }
-
     suspend fun getPageText(): String
     suspend fun getElementText(selector: String): String
     suspend fun clickElement(selector: String)
@@ -241,6 +210,27 @@ interface BrowserDriver {
             ?: throw IllegalStateException("The drawn screenshot was blank or incomplete, so no image was sent.")
         return DriverScreenshot(bytes, 0, 0, 0)
     }
+
+    /**
+     * Hidden-tab agent screenshot on a half-size virtual screen
+     * (VirtualDisplay + Presentation). Replaces the wireframe: the
+     * real page renders on a smaller surface, viewport CSS size and
+     * 0-1000 coordinates unchanged, sensitive fields masked, fail
+     * closed with the specific cause. No wireframe/redraw fallback.
+     */
+    suspend fun screenshotVirtual(): DriverScreenshot {
+        throw IllegalStateException("A virtual screen is not available in this browser session.")
+    }
+
+    /** Release the virtual screen (task end / agent stop / destroy). */
+    fun releaseVirtualScreen() {}
+
+    /**
+     * Safe action-effect probe: media playing state, focused element
+     * label (never its value), chosen-file count (never names).
+     * Nulls mean "could not observe", never a guessed value.
+     */
+    suspend fun actionProbe(): ActionProbe = ActionProbe()
 
     suspend fun destroy()
 
@@ -1214,8 +1204,6 @@ class WebViewDriver(
     override suspend fun scanPage(): DistilledPage =
         WebDomDistiller.parse(evaluateJs(WebDomDistiller.DISTILLER_JS))
 
-    override suspend fun scanAiView(): AiViewPage =
-        AiViewScanner.parse(evaluateJs(AiViewScanner.SCAN_JS))
 
     override suspend fun getPageText(): String =
         unquoteJsResult(evaluateJs("(function(){return document.body ? (document.body.innerText || '') : '';})()"))
@@ -1804,10 +1792,200 @@ class WebViewDriver(
         )
     }
 
+    // ---------- Virtual screen (hidden-tab agent screenshot) ----------
+    // Half-size VirtualDisplay + Presentation + ImageReader. The
+    // WebView moves into the presentation for the agent task and
+    // renders the real page on the smaller surface; density halves
+    // with the pixels so the CSS viewport (and 0-1000 coordinates)
+    // stay exactly as on the real tab. Only the page viewport is
+    // captured — app chrome bars are never in the presentation.
+
+    private var virtualDisplay: android.hardware.display.VirtualDisplay? = null
+    private var virtualPresentation: android.app.Presentation? = null
+    private var virtualReader: android.media.ImageReader? = null
+    private var virtualSize: Pair<Int, Int>? = null
+
+    override fun releaseVirtualScreen() {
+        val run = {
+            runCatching { virtualPresentation?.dismiss() }
+            runCatching { virtualDisplay?.release() }
+            runCatching { virtualReader?.close() }
+            virtualPresentation = null
+            virtualDisplay = null
+            virtualReader = null
+            virtualSize = null
+            // Detach the WebView from the dead presentation window so
+            // BrowserScreen can re-attach it to the real window.
+            webView?.let { wv -> (wv.parent as? ViewGroup)?.removeView(wv) }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run() else webView?.post(run)
+            ?: Handler(Looper.getMainLooper()).post(run)
+    }
+
+    private fun ensureVirtualScreen(wv: WebView): Pair<Int, Int> {
+        val (vw, vh) = VirtualScreenGeometry.surfaceSize(wv.width, wv.height)
+        if (virtualDisplay != null && virtualSize == (vw to vh) &&
+            virtualPresentation?.isShowing == true
+        ) return vw to vh
+        releaseVirtualScreen()
+        val metrics = context.resources.displayMetrics
+        val reader = android.media.ImageReader.newInstance(
+            vw, vh, android.graphics.PixelFormat.RGBA_8888, 2,
+        )
+        val displayManager = context.getSystemService(Context.DISPLAY_SERVICE)
+            as android.hardware.display.DisplayManager
+        val display = displayManager.createVirtualDisplay(
+            "tov-agent-virtual-screen", vw, vh,
+            VirtualScreenGeometry.densityDpi(metrics.densityDpi),
+            reader.surface,
+            android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
+        ) ?: throw IllegalStateException(
+            "The virtual screen could not be created on this device, so no screenshot was taken.",
+        )
+        val presentation = android.app.Presentation(context, display.display)
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        wv.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        )
+        presentation.setContentView(wv)
+        presentation.show()
+        virtualReader = reader
+        virtualDisplay = display
+        virtualPresentation = presentation
+        virtualSize = vw to vh
+        return vw to vh
+    }
+
+    override suspend fun screenshotVirtual(): DriverScreenshot {
+        ensureViewport()
+        val started = System.currentTimeMillis()
+        val wv = withContext(Dispatchers.Main) { getOrCreate() }
+        if (wv.width <= 0 || wv.height <= 0) {
+            throw IllegalStateException(
+                "The page view has no size even after giving it a viewport, so no screenshot could be taken.",
+            )
+        }
+        val (vw, vh) = withContext(Dispatchers.Main) { ensureVirtualScreen(wv) }
+        var lastCause = "the virtual screen produced no frame"
+        for (attempt in 1..SCREENSHOT_ATTEMPTS) {
+            awaitVisualFrame()
+            val metrics = try {
+                org.json.JSONObject(unquoteJsResult(evaluateJs(SCREENSHOT_METRICS_JS, 2_000)))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "Could not check the page for sensitive fields, so no screenshot was taken (${e.message ?: e.javaClass.simpleName}).",
+                )
+            }
+            val bitmap = acquireVirtualFrame(vw, vh)
+            if (bitmap == null) {
+                lastCause = "the virtual screen produced no frame"
+                if (attempt < SCREENSHOT_ATTEMPTS) { delay(SCREENSHOT_RETRY_MS * attempt); continue }
+                break
+            }
+            try {
+                val cause = ScreenshotFramePolicy.rejectionCause(frameStats(bitmap))
+                if (cause != null) {
+                    lastCause = cause
+                    if (attempt < SCREENSHOT_ATTEMPTS) { delay(SCREENSHOT_RETRY_MS * attempt); continue }
+                    break
+                }
+                val cssWidth = metrics.optDouble("w", 0.0)
+                val cssHeight = metrics.optDouble("h", 0.0)
+                val dpr = metrics.optDouble("dpr", 1.0)
+                val scale = metrics.optDouble("scale", 1.0)
+                if (cssWidth <= 0 || cssHeight <= 0) {
+                    throw IllegalStateException(
+                        "Could not verify the page viewport for sensitive-field masking, so no screenshot was taken.",
+                    )
+                }
+                val rects = metrics.optJSONArray("rects")
+                var masked = 0
+                if (rects != null && rects.length() > 0) {
+                    val canvas = Canvas(bitmap)
+                    val paint = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
+                    for (i in 0 until rects.length()) {
+                        val r = rects.optJSONObject(i) ?: continue
+                        val m = VirtualScreenGeometry.maskRect(
+                            r.optDouble("x", 0.0), r.optDouble("y", 0.0),
+                            r.optDouble("w", 0.0), r.optDouble("h", 0.0), dpr, scale,
+                        )
+                        canvas.drawRect(RectF(m[0], m[1], m[2], m[3]), paint)
+                        masked++
+                    }
+                }
+                val out = ByteArrayOutputStream()
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    throw IllegalStateException("The screenshot image could not be encoded.")
+                }
+                return DriverScreenshot(
+                    bytes = out.toByteArray(),
+                    viewportCssWidth = cssWidth.toInt(),
+                    viewportCssHeight = cssHeight.toInt(),
+                    maskedFieldCount = masked,
+                    presentation = BrowserPresentation.OFFSCREEN_LAYOUT,
+                    attempts = attempt,
+                    waitedMs = System.currentTimeMillis() - started,
+                    captureMethod = "virtual",
+                )
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        throw IllegalStateException(
+            "No trustworthy screenshot from the virtual screen after $SCREENSHOT_ATTEMPTS attempts " +
+                "over ${System.currentTimeMillis() - started}ms: $lastCause. " +
+                "Do not repeat screenshot unchanged; only ask the user if real image content is " +
+                "essential to the task and every autonomous path is exhausted, stating this cause.",
+        )
+    }
+
+    private suspend fun acquireVirtualFrame(vw: Int, vh: Int): Bitmap? {
+        val reader = virtualReader ?: return null
+        repeat(10) {
+            val image = runCatching { reader.acquireLatestImage() }.getOrNull()
+            if (image != null) {
+                try {
+                    val plane = image.planes.firstOrNull() ?: return null
+                    val buffer = plane.buffer
+                    val rowStride = plane.rowStride
+                    val pixelStride = plane.pixelStride
+                    val rowPadding = rowStride - pixelStride * vw
+                    val padded = Bitmap.createBitmap(
+                        vw + rowPadding / pixelStride, vh, Bitmap.Config.ARGB_8888,
+                    )
+                    padded.copyPixelsFromBuffer(buffer)
+                    return if (rowPadding == 0) padded
+                    else Bitmap.createBitmap(padded, 0, 0, vw, vh).also { padded.recycle() }
+                } finally {
+                    image.close()
+                }
+            }
+            delay(100)
+        }
+        return null
+    }
+
+    override suspend fun actionProbe(): ActionProbe = try {
+        val json = org.json.JSONObject(unquoteJsResult(evaluateJs(ACTION_PROBE_JS, 2_000)))
+        ActionProbe(
+            mediaPlaying = if (json.isNull("playing")) null else json.optBoolean("playing"),
+            focusedLabel = json.optString("focus", "").ifBlank { null },
+            chosenFileCount = if (json.isNull("files")) null else json.optInt("files"),
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        ActionProbe()
+    }
+
     override fun popupWebView(): WebView? =
         runCatching { getOrCreate() }.getOrNull()
 
     override suspend fun destroy() {
+        releaseVirtualScreen()
         withContext(Dispatchers.Main) {
             val wv = webView ?: return@withContext
             webView = null
@@ -1923,6 +2101,32 @@ class WebViewDriver(
                 scale: vv ? vv.scale : 1,
                 rects: rects
               });
+            })()
+        """
+
+        /** Safe effect probe: no field values, no file names. */
+        const val ACTION_PROBE_JS = """
+            (function() {
+              var media = document.querySelectorAll('video,audio');
+              var playing = null;
+              if (media.length) {
+                playing = false;
+                for (var i = 0; i < media.length; i++) {
+                  if (!media[i].paused && !media[i].ended) { playing = true; break; }
+                }
+              }
+              var a = document.activeElement;
+              var focus = '';
+              if (a && a !== document.body) {
+                focus = (a.getAttribute('aria-label') || a.getAttribute('placeholder') ||
+                  a.tagName || '').toString().slice(0, 60);
+              }
+              var files = 0;
+              var inputs = document.querySelectorAll('input[type=file]');
+              for (var j = 0; j < inputs.length; j++) {
+                if (inputs[j].files) files += inputs[j].files.length;
+              }
+              return JSON.stringify({ playing: playing, focus: focus, files: files });
             })()
         """
 

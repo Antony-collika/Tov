@@ -1,0 +1,159 @@
+package com.example.byokchat.browser
+
+/**
+ * One observable consequence of an agent browser action (Duy,
+ * 15/12/2026). The model sees the event, never private content:
+ * a clipboard event carries no clipboard text, an upload event no
+ * file name or content. New event kinds plug into this channel
+ * without changing the result contract.
+ */
+enum class BrowserEventType(val label: String) {
+    NAVIGATED("navigated"),
+    PAGE_CHANGED("page changed"),
+    DIALOG_OPENED("dialog opened"),
+    POPUP_OPENED("popup opened"),
+    FOCUS_CHANGED("focus changed"),
+    MEDIA_PLAYING("media playing"),
+    MEDIA_PAUSED("media paused"),
+    DOWNLOAD_STARTED("download started"),
+    DOWNLOAD_FINISHED("download finished"),
+    DOWNLOAD_FAILED("download failed"),
+    FILE_CHOSEN("file chosen for upload"),
+    CLIPBOARD_CHANGED("clipboard changed"),
+    TAB_OPENED("tab opened"),
+    TAB_CLOSED("tab closed"),
+}
+
+data class BrowserActionEvent(
+    val type: BrowserEventType,
+    /** Safe metadata only (e.g. a download id); never private content. */
+    val detail: String? = null,
+) {
+    fun render(): String = if (detail.isNullOrBlank()) type.label else "${type.label} ($detail)"
+}
+
+/**
+ * State sampled immediately before an agent action and again after
+ * its settle window. Only differences inside that action window are
+ * attributed to the action; a change that happened before the
+ * baseline (not caused by the agent) can never appear here.
+ * [clipboardToken] is an opaque hash for comparison only and is
+ * never rendered.
+ */
+data class ActionEventBaseline(
+    val clipboardToken: String? = null,
+    val mediaPlaying: Boolean? = null,
+    val downloads: Map<String, String> = emptyMap(),
+    val tabIds: Set<String> = emptySet(),
+    val dialogOpen: Boolean = false,
+    val fileChooserOpen: Boolean = false,
+    val focusedLabel: String? = null,
+    val chosenFileCount: Int? = null,
+)
+
+object ActionEventDiff {
+    fun diff(
+        before: ActionEventBaseline,
+        after: ActionEventBaseline,
+        clipboardListenerFired: Boolean = false,
+    ): List<BrowserActionEvent> {
+        val events = mutableListOf<BrowserActionEvent>()
+        if (clipboardListenerFired ||
+            (before.clipboardToken != null && after.clipboardToken != null &&
+                before.clipboardToken != after.clipboardToken)
+        ) {
+            events += BrowserActionEvent(BrowserEventType.CLIPBOARD_CHANGED)
+        }
+        if (before.mediaPlaying != null && after.mediaPlaying != null &&
+            before.mediaPlaying != after.mediaPlaying
+        ) {
+            events += BrowserActionEvent(
+                if (after.mediaPlaying) BrowserEventType.MEDIA_PLAYING
+                else BrowserEventType.MEDIA_PAUSED,
+            )
+        }
+        for ((id, status) in after.downloads) {
+            val previous = before.downloads[id]
+            when {
+                previous == null && status == "RUNNING" ->
+                    events += BrowserActionEvent(BrowserEventType.DOWNLOAD_STARTED, "id=$id")
+                previous == null && status == "DONE" -> {
+                    events += BrowserActionEvent(BrowserEventType.DOWNLOAD_STARTED, "id=$id")
+                    events += BrowserActionEvent(BrowserEventType.DOWNLOAD_FINISHED, "id=$id")
+                }
+                previous == "RUNNING" && status == "DONE" ->
+                    events += BrowserActionEvent(BrowserEventType.DOWNLOAD_FINISHED, "id=$id")
+                status == "FAILED" && previous != "FAILED" ->
+                    events += BrowserActionEvent(BrowserEventType.DOWNLOAD_FAILED, "id=$id")
+            }
+        }
+        (after.tabIds - before.tabIds).forEach {
+            events += BrowserActionEvent(BrowserEventType.TAB_OPENED)
+        }
+        (before.tabIds - after.tabIds).forEach {
+            events += BrowserActionEvent(BrowserEventType.TAB_CLOSED)
+        }
+        if (!before.dialogOpen && after.dialogOpen) {
+            events += BrowserActionEvent(BrowserEventType.DIALOG_OPENED)
+        }
+        if (!before.fileChooserOpen && after.fileChooserOpen) {
+            events += BrowserActionEvent(BrowserEventType.DIALOG_OPENED, "file chooser")
+        }
+        if (before.chosenFileCount != null && after.chosenFileCount != null &&
+            after.chosenFileCount > before.chosenFileCount
+        ) {
+            events += BrowserActionEvent(BrowserEventType.FILE_CHOSEN)
+        }
+        if (before.focusedLabel != null && after.focusedLabel != null &&
+            before.focusedLabel != after.focusedLabel
+        ) {
+            events += BrowserActionEvent(BrowserEventType.FOCUS_CHANGED, after.focusedLabel)
+        }
+        return events
+    }
+
+    /** "effect: click delivered; clipboard changed; page unchanged." */
+    fun renderEffect(
+        action: String,
+        events: List<BrowserActionEvent>,
+        pageChanged: Boolean,
+        navigated: Boolean,
+    ): String {
+        val parts = mutableListOf("$action delivered")
+        events.forEach { parts += it.render() }
+        if (navigated && events.none { it.type == BrowserEventType.NAVIGATED }) {
+            parts += BrowserEventType.NAVIGATED.label
+        }
+        if (pageChanged && events.none { it.type == BrowserEventType.PAGE_CHANGED }) {
+            parts += BrowserEventType.PAGE_CHANGED.label
+        }
+        if (!pageChanged && !navigated) parts += "page unchanged"
+        if (events.isEmpty() && !pageChanged && !navigated) {
+            parts += "no observable change"
+        }
+        return "effect: " + parts.joinToString("; ") + "."
+    }
+}
+
+/** Half-size virtual-screen geometry: surface halves, CSS viewport stays. */
+object VirtualScreenGeometry {
+    fun surfaceSize(viewWidthPx: Int, viewHeightPx: Int): Pair<Int, Int> =
+        (viewWidthPx / 2).coerceAtLeast(1) to (viewHeightPx / 2).coerceAtLeast(1)
+
+    fun densityDpi(realDensityDpi: Int): Int = (realDensityDpi / 2).coerceAtLeast(1)
+
+    /** Sensitive-field rect in CSS px -> rect on the half-size surface. */
+    fun maskRect(
+        cssX: Double, cssY: Double, cssW: Double, cssH: Double,
+        devicePixelRatio: Double, visualScale: Double,
+    ): FloatArray {
+        val scale = devicePixelRatio * visualScale
+        val left = (cssX * scale).toFloat()
+        val top = (cssY * scale).toFloat()
+        return floatArrayOf(
+            left, top,
+            left + (cssW * scale).toFloat(),
+            top + (cssH * scale).toFloat(),
+        )
+    }
+}

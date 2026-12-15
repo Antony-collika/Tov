@@ -19,6 +19,7 @@ enum class BrowserEffect(val label: String) {
     READ("read"),
     NAVIGATED("navigated"),
     PAGE_CHANGED("page changed"),
+    EVENT("event"),
     NO_EFFECT("no effect"),
     UNVERIFIED("effect unverified"),
     REFUSED("refused"),
@@ -39,9 +40,7 @@ object SnapshotDelta {
         }
         if (previous == current) {
             return Delivery(
-                "No change since the previous snapshot. The page, refs and state are unchanged; " +
-                    "do not repeat the same action. Choose a different element/action, wait only if " +
-                    "the state line says the page is still loading, or report the blocker.",
+                "No change since the previous snapshot. The page, refs and state are unchanged.",
                 changed = false,
                 delta = true,
             )

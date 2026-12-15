@@ -464,10 +464,11 @@ object WebTools {
             ) { _, a -> session.readDownload(a.reqStr("download_id")).cap() },
             webTool(
                 "web.click", Risk.READ,
-                "Click on the page. Give either ref or a point (x and y), not both. " +
+                "Click on the page by ref, or by point (x and y) — not both. " +
+                    "Always try ref first. " +
                     "If a ref click fails or changes nothing, or the target is unclear, call web_screenshot to learn coordinates and click by coordinates. " +
-                    "Coordinates are x,y on a 0-1000 scale across the viewport (same scale as the image). " +
-                    "The snapshot shows whether a video or audio is playing or paused, so check that before tapping Play again. " +
+                    "If clicking fails about twice, stop and report instead of trying workarounds. " +
+                    "Coordinates are x,y on a 0-1000 scale across the viewport. " +
                     POPUP_LINE,
                 schema {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
@@ -633,7 +634,7 @@ object WebTools {
     internal fun renderSnapshot(snapshot: Snapshot, tabs: List<TabInfo>? = null): String {
         val effectiveTabs = tabs ?: snapshot.tabs
         return buildString {
-            val effectiveOk = snapshot.ok && snapshot.effect !in setOf("no_effect", "refused")
+            val effectiveOk = snapshot.ok && snapshot.effect != "refused"
             append("ok=$effectiveOk")
             append(" effect=${snapshot.effect}")
             append(" presentation=${snapshot.presentation}")
@@ -904,7 +905,7 @@ object WebTools {
             return "Could not take a screenshot: the image could not be attached to the tool result."
         }
         return buildString {
-            append(if (capture.captureMethod == "wireframe") "Wireframe attached. " else "Screenshot attached. ")
+            append("Screenshot attached. ")
             if (capture.viewportCssWidth > 0 && capture.viewportCssHeight > 0) {
                 append("Viewport ${capture.viewportCssWidth}x${capture.viewportCssHeight}; coordinates 0-1000.")
             } else {
