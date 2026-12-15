@@ -163,7 +163,17 @@ object AdBlock {
         if (selectors.isEmpty() && !includeAds) return ""
         val containmentCss = if (includeAds) {
             "iframe,ins,object,embed{max-width:100%!important}" +
-                ".ad-overlay,[class*=\"ad-overlay\" i],[id*=\"ad-overlay\" i]" +
+                // "_" and "-" are one vocabulary: ad_overlay and
+                // promo-overlay spellings hide like ad-overlay.
+                // Bare "overlay" stays out — legitimate player and
+                // dialog overlays use it; the player-overlay
+                // heuristic judges those by position and signals.
+                ".ad-overlay,[class*=\"ad-overlay\" i],[id*=\"ad-overlay\" i]," +
+                "[class*=\"ad_overlay\" i],[id*=\"ad_overlay\" i]," +
+                "[class*=\"promo-overlay\" i],[class*=\"promo_overlay\" i]," +
+                "[class*=\"overlay-promo\" i],[class*=\"overlay_promo\" i]," +
+                "[class*=\"closable\"][class*=\"overlay\" i]," +
+                "[class*=\"sponsor-overlay\" i],[class*=\"sponsor_overlay\" i]" +
                 "{display:none!important}"
         } else {
             ""
