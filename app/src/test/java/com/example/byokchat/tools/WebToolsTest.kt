@@ -405,8 +405,11 @@ class WebToolsTest {
     @Test
     fun clickDescriptionExplainsRefDefaultAndPointFallback() {
         val tool = tools().first { it.uid == "web.click" }
-        assertTrue(tool.defaultDescription.contains("Always try ref first"))
-        assertTrue(tool.defaultDescription.contains("screenshot/wireframe for relative position"))
+        assertTrue(
+            tool.defaultDescription.contains(
+                "If a ref click fails or changes nothing, or the target is unclear, call web_screenshot to learn coordinates and click by coordinates.",
+            ),
+        )
         assertTrue(tool.defaultDescription.contains("0-1000"))
         assertTrue(tool.defaultDescription.contains("playing or paused"))
     }
