@@ -53,8 +53,12 @@ object BrowserLogFormat {
      * caller passes it, so visible content cannot leak by accident.
      */
     fun element(tag: String?, type: String?, role: String?): String {
-        fun clean(s: String?): String =
-            (s ?: "").lowercase().filter { it.isLetterOrDigit() || it == '-' }.take(32)
+        fun clean(s: String?): String {
+            val v = (s ?: "").trim().lowercase()
+            // Single token only: anything with spaces/punctuation is
+            // treated as content and dropped entirely.
+            return if (v.matches(Regex("[a-z][a-z0-9-]{0,31}"))) v else ""
+        }
         val t = clean(tag).ifBlank { "unknown" }
         val ty = clean(type)
         val r = clean(role)
