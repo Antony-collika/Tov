@@ -117,7 +117,7 @@ object WireframePlanner {
                 kept[dupIndex] = absorb(kept[dupIndex], box)
             }
         }
-        return kept.sortedBy { it.layer }
+        return kept.sortedWith(compareBy<WireframeBox> { it.layer }.thenBy { it.top }.thenBy { it.left })
     }
 
     private fun isDuplicate(a: WireframeBox, b: WireframeBox): Boolean {
