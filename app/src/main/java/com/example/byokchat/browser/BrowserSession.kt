@@ -1634,6 +1634,21 @@ class BrowserSession(
     fun reclaimViewedWebView() {
         val tab = viewedTab() ?: return
         runCatching { drivers[tab.id]?.releaseVirtualScreen() }
+        // Browser is showing the tab again: unpark it from behind
+        // Chat so AndroidView can attach it visibly.
+        runCatching { (drivers[tab.id] as? WebViewDriver)?.unparkForPlayback() }
+    }
+
+    /**
+     * The Browser screen is releasing [view] (leaving for Chat, or
+     * the viewed tab changed). If its media is playing, park the
+     * WebView invisibly in the activity window so playback continues;
+     * otherwise let the normal detach happen.
+     */
+    fun parkWebViewForPlayback(view: android.webkit.WebView) {
+        val driver = drivers.values.filterIsInstance<WebViewDriver>()
+            .firstOrNull { it.webViewOrNull() === view } ?: return
+        runCatching { driver.parkForPlayback(view) }
     }
 
     /** The active tab's WebView for the UI wave to show with AndroidView, or null before first use / with a non-WebView driver (tests). */

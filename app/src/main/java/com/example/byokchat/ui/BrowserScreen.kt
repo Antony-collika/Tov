@@ -1639,7 +1639,20 @@ fun BrowserScreen(
                 if (wv != null) {
                     key(wv) {
                         AndroidView(
-                            factory = { wv },
+                            factory = {
+                                // Reclaim from the playback parking
+                                // spot behind Chat, if it was parked.
+                                (wv.parent as? ViewGroup)?.removeView(wv)
+                                wv.alpha = 1f
+                                wv
+                            },
+                            onRelease = { view ->
+                                // Leaving Browser for Chat while media
+                                // plays: park the WebView in the window
+                                // instead of detaching it, or Chromium
+                                // pauses the video (Duy, 15/12/2026).
+                                session.parkWebViewForPlayback(view)
+                            },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }

@@ -326,6 +326,16 @@ internal fun windowVisibilityToForward(keepVisible: Boolean, visibility: Int): I
 /** Detach is forwarded to the engine only when not keeping playback alive. */
 internal fun shouldForwardDetach(keepVisible: Boolean): Boolean = !keepVisible
 
+/**
+ * Suppressing the detach callback is not enough for video: removing
+ * the WebView from the window still destroys its video surface and
+ * Chromium pauses. A playing tab leaving the Browser screen must
+ * therefore stay attached to the window, parked invisibly behind
+ * Chat, until playback stops or Browser reclaims it.
+ */
+internal fun shouldParkForPlayback(keepVisible: Boolean, virtualHosted: Boolean): Boolean =
+    keepVisible && !virtualHosted
+
 class TovWebView(context: Context) : WebView(context) {
     var onSendSelectedText: ((String) -> Unit)? = null
 
@@ -449,14 +459,85 @@ class WebViewDriver(
     var backgroundKeepVisible: Boolean = false
         private set
 
+    /** True while the WebView is parked invisibly in the activity window for playback. */
+    @Volatile
+    var parkedForPlayback: Boolean = false
+        private set
+
     override fun setBackgroundPlaybackKeepVisible(keep: Boolean) {
         backgroundKeepVisible = keep
         val wv = webView as? TovWebView ?: return
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+        val apply = {
             wv.keepWindowVisible = keep
-        } else {
-            wv.post { wv.keepWindowVisible = keep }
+            if (keep) {
+                // Armed while detached (resume from notification, or
+                // an agent tab playing behind Chat): park it in the
+                // window before play() so the video surface lives.
+                // While Browser shows it, it has a parent and stays.
+                if (wv.parent == null) parkForPlayback(wv)
+            } else if (parkedForPlayback && !virtualHostedNow) {
+                // Playback stopped: hand the view back to detached
+                // life so the renderer is not kept awake for nothing.
+                // While virtual-hosted, releaseVirtualScreen unparks.
+                unparkForPlayback()
+            }
         }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            apply()
+        } else {
+            wv.post { apply() }
+        }
+    }
+
+    private fun activityDecorView(wv: WebView): ViewGroup? {
+        var ctx: Context? = wv.context
+        while (ctx is ContextWrapper && ctx !is Activity) ctx = ctx.baseContext
+        val activity = (ctx as? Activity)
+            ?: (WebViewActivityContext.current() as? Activity)
+            ?: return null
+        if (activity.isFinishing || activity.isDestroyed) return null
+        return activity.window?.decorView as? ViewGroup
+    }
+
+    /**
+     * Browser is leaving (or the viewed tab changed) while media
+     * plays: move the WebView into the activity window behind Chat
+     * instead of letting AndroidView detach it. Invisible,
+     * unfocusable, hidden from accessibility, full-size so the CSS
+     * viewport does not change. Returns false when not playing, so
+     * the caller lets the normal detach happen.
+     */
+    fun parkForPlayback(view: WebView): Boolean {
+        if (view !== webView) return false
+        if (!shouldParkForPlayback(backgroundKeepVisible, virtualHostedNow)) return false
+        val decor = activityDecorView(view) ?: return false
+        if (parkedForPlayback && view.parent === decor && decor.indexOfChild(view) == 0) {
+            return true
+        }
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        )
+        view.alpha = 0f
+        view.isFocusable = false
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        view.clearFocus()
+        // Index 0: behind every app screen, never over Chat.
+        decor.addView(view, 0)
+        parkedForPlayback = true
+        return true
+    }
+
+    /** Browser reclaims the WebView (or playback stopped): undo parking. */
+    fun unparkForPlayback() {
+        val wv = webView ?: run { parkedForPlayback = false; return }
+        if (!parkedForPlayback) return
+        parkedForPlayback = false
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        wv.alpha = 1f
+        wv.isFocusable = true
+        wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
     }
 
     var desktopSite: Boolean = false
@@ -838,6 +919,9 @@ class WebViewDriver(
 
     override suspend fun presentation(): BrowserPresentation = withContext(Dispatchers.Main) {
         val wv = webView ?: return@withContext BrowserPresentation.DETACHED
+        // Parked behind Chat for playback: attached and window-visible
+        // on paper, but NOT on screen — never the PixelCopy path.
+        if (parkedForPlayback) return@withContext BrowserPresentation.OFFSCREEN_LAYOUT
         // Virtual hosting first: a WebView in the Presentation window
         // looks shown/visible, but it is NOT on the real display and
         // must never take the PixelCopy path (chat-capture defect).
@@ -2003,6 +2087,9 @@ class WebViewDriver(
     private var virtualOriginalScaleY: Float = 1f
     private var virtualOriginalPivotX: Float = 0f
     private var virtualOriginalPivotY: Float = 0f
+    private var virtualOriginalAlpha: Float = 1f
+    private var virtualOriginalFocusable: Boolean = true
+    private var virtualOriginalAccessibility: Int = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
 
     override fun releaseVirtualScreen() {
         val run: () -> Unit = {
@@ -2026,6 +2113,9 @@ class WebViewDriver(
                 wv.scaleY = virtualOriginalScaleY
                 wv.pivotX = virtualOriginalPivotX
                 wv.pivotY = virtualOriginalPivotY
+                wv.alpha = virtualOriginalAlpha
+                wv.isFocusable = virtualOriginalFocusable
+                wv.importantForAccessibility = virtualOriginalAccessibility
                 wv.layoutParams = originalLayoutParams ?: ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2036,12 +2126,26 @@ class WebViewDriver(
                     runCatching { originalParent.addView(wv) }
                 }
             }
+            // Restore parking order/state: the re-added parked view
+            // lands on top of the decor (invisible but touchable),
+            // so move it back behind Chat; if playback stopped
+            // during the capture, unpark instead.
+            webView?.let { wv ->
+                if (parkedForPlayback && backgroundKeepVisible) {
+                    parkForPlayback(wv)
+                } else if (parkedForPlayback) {
+                    unparkForPlayback()
+                }
+            }
             virtualOriginalParent = null
             virtualOriginalLayoutParams = null
             virtualOriginalScaleX = 1f
             virtualOriginalScaleY = 1f
             virtualOriginalPivotX = 0f
             virtualOriginalPivotY = 0f
+            virtualOriginalAlpha = 1f
+            virtualOriginalFocusable = true
+            virtualOriginalAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         }
         if (Looper.myLooper() == Looper.getMainLooper()) run() else webView?.post(run)
             ?: Handler(Looper.getMainLooper()).post(run)
@@ -2089,7 +2193,13 @@ class WebViewDriver(
         virtualOriginalScaleY = wv.scaleY
         virtualOriginalPivotX = wv.pivotX
         virtualOriginalPivotY = wv.pivotY
+        virtualOriginalAlpha = wv.alpha
+        virtualOriginalFocusable = wv.isFocusable
+        virtualOriginalAccessibility = wv.importantForAccessibility
         (wv.parent as? ViewGroup)?.removeView(wv)
+        // A parked-for-playback WebView is invisible in the real
+        // window; on the virtual screen it must render normally.
+        wv.alpha = 1f
         // Original layout size, scaled as a whole frame into the
         // half-size surface: uniform scale, no crop, CSS viewport
         // unchanged because layout size and density are unchanged.
@@ -2309,7 +2419,9 @@ class WebViewDriver(
         releaseVirtualScreen()
         withContext(Dispatchers.Main) {
             val wv = webView ?: return@withContext
+            unparkForPlayback()
             webView = null
+            runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
             runCatching { wv.stopLoading(); wv.destroy() }
         }
     }

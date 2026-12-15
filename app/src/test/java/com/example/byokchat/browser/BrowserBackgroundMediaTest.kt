@@ -167,6 +167,16 @@ class BrowserBackgroundMediaTest {
     }
 
     @Test
+    fun playingTabParksInWindowInsteadOfDetaching() {
+        // Detach alone pauses video (surface destroyed), so a playing
+        // tab leaving Browser parks invisibly in the window. A paused
+        // tab detaches normally; a virtual-hosted tab is left alone.
+        assertTrue(shouldParkForPlayback(keepVisible = true, virtualHosted = false))
+        assertFalse(shouldParkForPlayback(keepVisible = false, virtualHosted = false))
+        assertFalse(shouldParkForPlayback(keepVisible = true, virtualHosted = true))
+    }
+
+    @Test
     fun mediaSignalScriptReportsPlayingAndStoppedOncePerDocument() {
         assertTrue(MEDIA_SIGNAL_JS.contains("__tovMediaSignal"))
         assertTrue(MEDIA_SIGNAL_JS.contains("addEventListener('playing'"))
