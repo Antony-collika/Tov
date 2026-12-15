@@ -725,6 +725,7 @@ class BrowserSessionTest {
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com")
+        session.switchTabByUser(session.agentTabId.value!!)
         fakeDriver.virtualHostedValue = true
         assertTrue(session.isViewedWebViewVirtualHosted())
         session.reclaimViewedWebView()
