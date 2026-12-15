@@ -812,7 +812,7 @@ class BrowserSessionTest {
         session.navigate("https://example.com")
         val snap = session.click(1)
         assertTrue(snap.ok)
-        assertTrue((snap.note ?: "").contains("effect: page changed"))
+        assertTrue((snap.note ?: "").contains("effect: click delivered; page changed."))
         assertTrue(snap.stateLine.startsWith("state: loaded · presentation: offscreen layout · 3 elements in view"))
     }
 
