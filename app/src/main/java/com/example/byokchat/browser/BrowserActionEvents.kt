@@ -135,10 +135,36 @@ object ActionEventDiff {
     }
 }
 
-/** Half-size virtual-screen geometry: surface halves, CSS viewport stays. */
+/**
+ * Half-size virtual-screen geometry. The plan is always derived
+ * from the ORIGINAL real-tab view size, never from the already
+ * halved surface, so repeated screenshots are idempotent: same
+ * surface, same scale, same CSS viewport (Duy, 15/12/2026:
+ * 392x708 -> 268x483 -> 196x354 -> 98x176 cumulative shrink).
+ * The WebView keeps its original layout size inside the half-size
+ * presentation and is scaled down as a whole frame — uniform
+ * scale, no corner crop, CSS viewport unchanged.
+ */
 object VirtualScreenGeometry {
+    data class Plan(
+        val originalWidthPx: Int,
+        val originalHeightPx: Int,
+        val surfaceWidthPx: Int,
+        val surfaceHeightPx: Int,
+        val scaleX: Float,
+        val scaleY: Float,
+    )
+
+    fun plan(originalWidthPx: Int, originalHeightPx: Int): Plan {
+        val ow = originalWidthPx.coerceAtLeast(1)
+        val oh = originalHeightPx.coerceAtLeast(1)
+        val sw = (ow / 2).coerceAtLeast(1)
+        val sh = (oh / 2).coerceAtLeast(1)
+        return Plan(ow, oh, sw, sh, sw.toFloat() / ow, sh.toFloat() / oh)
+    }
+
     fun surfaceSize(viewWidthPx: Int, viewHeightPx: Int): Pair<Int, Int> =
-        (viewWidthPx / 2).coerceAtLeast(1) to (viewHeightPx / 2).coerceAtLeast(1)
+        plan(viewWidthPx, viewHeightPx).let { it.surfaceWidthPx to it.surfaceHeightPx }
 
     fun densityDpi(realDensityDpi: Int): Int = (realDensityDpi / 2).coerceAtLeast(1)
 

@@ -92,4 +92,37 @@ class BrowserResultPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun virtualHostedNeverClassifiesAsFull() {
+        // Shown + visible window inside the virtual Presentation is
+        // still virtual, never FULL/PixelCopy.
+        assertEquals(
+            BrowserPresentation.VIRTUAL_SCREEN,
+            PresentationClassifier.classify(
+                virtualHosted = true, shown = true, windowVisible = true,
+                widthPx = 1078, heightPx = 1947,
+            ),
+        )
+        assertEquals(
+            BrowserPresentation.FULL,
+            PresentationClassifier.classify(
+                virtualHosted = false, shown = true, windowVisible = true,
+                widthPx = 1078, heightPx = 1947,
+            ),
+        )
+    }
+
+    @Test
+    fun coordinateGridLinesAndLabels() {
+        assertEquals(listOf(100, 200, 300, 400, 500, 600, 700, 800, 900), CoordinateGrid.lineUnits)
+        assertEquals((0..1000 step 100).toList(), CoordinateGrid.labelUnits)
+        assertEquals(0f, CoordinateGrid.positionPx(0, 540), 0.01f)
+        assertEquals(270f, CoordinateGrid.positionPx(500, 540), 0.01f)
+        assertEquals(540f, CoordinateGrid.positionPx(1000, 540), 0.01f)
+        // Edge labels clamp inside the bitmap.
+        assertEquals(12f, CoordinateGrid.labelAnchorPx(0, 540, 12f), 0.01f)
+        assertEquals(528f, CoordinateGrid.labelAnchorPx(1000, 540, 12f), 0.01f)
+        assertEquals(270f, CoordinateGrid.labelAnchorPx(500, 540, 12f), 0.01f)
+    }
 }

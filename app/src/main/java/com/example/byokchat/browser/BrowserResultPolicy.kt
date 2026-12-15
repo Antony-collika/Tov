@@ -8,6 +8,7 @@ package com.example.byokchat.browser
  */
 enum class BrowserPresentation(val label: String) {
     FULL("full screen"),
+    VIRTUAL_SCREEN("virtual screen"),
     MINI("mini frame"),
     OFFSCREEN_LAYOUT("offscreen layout"),
     DETACHED("detached"),
@@ -126,4 +127,46 @@ object HandbackPolicy {
         mode == TabMode.AI_COLLAB && taskActive && takeoverActive &&
             (ownership == BrowserOwnership.UserDriving ||
                 (ownership == BrowserOwnership.Paused && takeoverExpired))
+}
+
+/**
+ * Presentation classification. A WebView hosted in the virtual
+ * Presentation window reports itself shown with a visible window,
+ * exactly like a tab on the real display — classifying that as FULL
+ * made the next screenshot PixelCopy the main app window (chat)
+ * instead of the page (Duy, 15/12/2026). Virtual hosting is checked
+ * first and can never classify as FULL.
+ */
+object PresentationClassifier {
+    fun classify(
+        virtualHosted: Boolean,
+        shown: Boolean,
+        windowVisible: Boolean,
+        widthPx: Int,
+        heightPx: Int,
+    ): BrowserPresentation = when {
+        virtualHosted -> BrowserPresentation.VIRTUAL_SCREEN
+        shown && windowVisible && widthPx > 0 && heightPx > 0 -> BrowserPresentation.FULL
+        widthPx > 0 && heightPx > 0 -> BrowserPresentation.OFFSCREEN_LAYOUT
+        else -> BrowserPresentation.DETACHED
+    }
+}
+
+/**
+ * Thin coordinate grid drawn on agent screenshots: lines every 100
+ * units on the 0-1000 scale, labels at the edges only, so the model
+ * can read coordinates off the image without the grid covering the
+ * page centre.
+ */
+object CoordinateGrid {
+    val lineUnits: List<Int> = (100..900 step 100).toList()
+    val labelUnits: List<Int> = (0..1000 step 100).toList()
+
+    /** Pixel position of a 0-1000 unit along an axis of [sizePx]. */
+    fun positionPx(unit: Int, sizePx: Int): Float =
+        unit.coerceIn(0, 1000) / 1000f * sizePx.coerceAtLeast(1)
+
+    /** Label anchor clamped so edge labels (0 / 1000) stay inside. */
+    fun labelAnchorPx(unit: Int, sizePx: Int, labelHalfPx: Float): Float =
+        positionPx(unit, sizePx).coerceIn(labelHalfPx, (sizePx - labelHalfPx).coerceAtLeast(labelHalfPx))
 }

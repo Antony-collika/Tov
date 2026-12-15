@@ -63,6 +63,7 @@ import kotlin.coroutines.resume
 
 const val LOAD_TIMEOUT_MS = 30_000L
 private const val SCREENSHOT_ATTEMPTS = 6
+private const val VIRTUAL_SCREENSHOT_ATTEMPTS = 3
 private const val SCREENSHOT_RETRY_MS = 350L
 
 data class ActionProbe(
@@ -205,7 +206,7 @@ interface BrowserDriver {
      * thrown [IllegalStateException] whose message names the real
      * cause. Default wraps [screenshot] for test fakes.
      */
-    suspend fun screenshotChecked(allowRedraw: Boolean = true): DriverScreenshot {
+    suspend fun screenshotChecked(allowRedraw: Boolean = true, drawGrid: Boolean = false): DriverScreenshot {
         val bytes = screenshot()
             ?: throw IllegalStateException("The drawn screenshot was blank or incomplete, so no image was sent.")
         return DriverScreenshot(bytes, 0, 0, 0)
@@ -676,12 +677,16 @@ class WebViewDriver(
 
     override suspend fun presentation(): BrowserPresentation = withContext(Dispatchers.Main) {
         val wv = webView ?: return@withContext BrowserPresentation.DETACHED
-        when {
-            wv.isShown && wv.windowVisibility == View.VISIBLE && wv.width > 0 && wv.height > 0 ->
-                BrowserPresentation.FULL
-            wv.width > 0 && wv.height > 0 -> BrowserPresentation.OFFSCREEN_LAYOUT
-            else -> BrowserPresentation.DETACHED
-        }
+        // Virtual hosting first: a WebView in the Presentation window
+        // looks shown/visible, but it is NOT on the real display and
+        // must never take the PixelCopy path (chat-capture defect).
+        PresentationClassifier.classify(
+            virtualHosted = virtualHosted && virtualPresentation?.isShowing == true,
+            shown = wv.isShown,
+            windowVisible = wv.windowVisibility == View.VISIBLE,
+            widthPx = wv.width,
+            heightPx = wv.height,
+        )
     }
 
     private fun emit(event: DriverEvent) {
@@ -1562,7 +1567,7 @@ class WebViewDriver(
      * and the error says so. The user's own screenshot-to-Main path
      * goes through here too, so it gets the same masking.
      */
-    override suspend fun screenshotChecked(allowRedraw: Boolean): DriverScreenshot {
+    override suspend fun screenshotChecked(allowRedraw: Boolean, drawGrid: Boolean): DriverScreenshot {
         ensureViewport()
         val started = System.currentTimeMillis()
         var lastCause = "the page had not rendered a complete frame"
@@ -1594,14 +1599,9 @@ class WebViewDriver(
                         continue
                     }
                     throw IllegalStateException(
-                        "No trustworthy screenshot after $attempt attempts over " +
+                        "No screenshot after $attempt attempts over " +
                             "${System.currentTimeMillis() - started}ms: $lastCause. " +
-                            "The AI tab presentation is ${presentation.label}; the page may still be " +
-                            "rendering or its video/canvas layer may not draw offscreen. " +
-                            "Do not repeat screenshot unchanged and do not ask the user to open " +
-                            "or switch tabs; only ask the user if real image content is " +
-                            "essential to the task and every autonomous path is exhausted, " +
-                            "stating this specific cause.",
+                            "The AI tab presentation is ${presentation.label}.",
                     )
                 }
                 val cssWidth = metrics.optDouble("w", 0.0)
@@ -1623,6 +1623,7 @@ class WebViewDriver(
                         masked++
                     }
                 }
+                if (drawGrid) drawCoordinateGrid(bitmap)
                 val out = ByteArrayOutputStream()
                 if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                     throw IllegalStateException("The screenshot image could not be encoded.")
@@ -1688,6 +1689,7 @@ class WebViewDriver(
 
     private suspend fun pixelCopyViewport(wv: WebView): Bitmap? {
         val setup = withContext(Dispatchers.Main) {
+            if (virtualHosted) return@withContext null
             if (!wv.isShown || wv.windowVisibility != View.VISIBLE) return@withContext null
             var ctx: Context? = wv.context
             var activity: Activity? = null
@@ -1794,49 +1796,80 @@ class WebViewDriver(
 
     // ---------- Virtual screen (hidden-tab agent screenshot) ----------
     // Half-size VirtualDisplay + Presentation + ImageReader. The
-    // WebView moves into the presentation for the agent task and
-    // renders the real page on the smaller surface; density halves
-    // with the pixels so the CSS viewport (and 0-1000 coordinates)
-    // stay exactly as on the real tab. Only the page viewport is
-    // captured — app chrome bars are never in the presentation.
+    // WebView keeps its ORIGINAL layout size inside the half-size
+    // presentation and is scaled down as one whole frame, so the
+    // CSS viewport and 0-1000 coordinates stay exactly as on the
+    // real tab and repeated screenshots cannot shrink cumulatively
+    // or crop a corner (Duy, 15/12/2026). Only the page viewport is
+    // captured — app chrome bars are never in the presentation, and
+    // the display is OWN_CONTENT_ONLY.
 
     private var virtualDisplay: android.hardware.display.VirtualDisplay? = null
     private var virtualPresentation: android.app.Presentation? = null
     private var virtualReader: android.media.ImageReader? = null
-    private var virtualSize: Pair<Int, Int>? = null
+    private var virtualPlan: VirtualScreenGeometry.Plan? = null
+
+    /** True while the WebView is hosted in the virtual Presentation. */
+    @Volatile
+    private var virtualHosted: Boolean = false
 
     override fun releaseVirtualScreen() {
         val run: () -> Unit = {
+            virtualHosted = false
             runCatching { virtualPresentation?.dismiss() }
             runCatching { virtualDisplay?.release() }
             runCatching { virtualReader?.close() }
             virtualPresentation = null
             virtualDisplay = null
             virtualReader = null
-            virtualSize = null
-            // Detach the WebView from the dead presentation window so
-            // BrowserScreen can re-attach it to the real window.
-            webView?.let { wv -> (wv.parent as? ViewGroup)?.removeView(wv) }
+            virtualPlan = null
+            // Detach the WebView from the dead presentation window and
+            // undo the half-size scale so BrowserScreen can re-attach
+            // it to the real window at full size.
+            webView?.let { wv ->
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.scaleX = 1f
+                wv.scaleY = 1f
+                wv.layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+            }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) run() else webView?.post(run)
             ?: Handler(Looper.getMainLooper()).post(run)
     }
 
-    private fun ensureVirtualScreen(wv: WebView): Pair<Int, Int> {
-        val (vw, vh) = VirtualScreenGeometry.surfaceSize(wv.width, wv.height)
-        if (virtualDisplay != null && virtualSize == (vw to vh) &&
+    private fun ensureVirtualScreen(wv: WebView): VirtualScreenGeometry.Plan {
+        // Original size is captured before the first move into the
+        // presentation and reused while hosted; the halved surface
+        // size is never fed back in as the next original.
+        val hostedPlan = virtualPlan
+        if (virtualHosted && virtualDisplay != null && hostedPlan != null &&
             virtualPresentation?.isShowing == true
-        ) return vw to vh
+        ) return hostedPlan
+        val originalWidth = if (virtualHosted && hostedPlan != null) {
+            hostedPlan.originalWidthPx
+        } else {
+            wv.width
+        }
+        val originalHeight = if (virtualHosted && hostedPlan != null) {
+            hostedPlan.originalHeightPx
+        } else {
+            wv.height
+        }
+        val plan = VirtualScreenGeometry.plan(originalWidth, originalHeight)
         releaseVirtualScreen()
         val metrics = context.resources.displayMetrics
         val reader = android.media.ImageReader.newInstance(
-            vw, vh, android.graphics.PixelFormat.RGBA_8888, 2,
+            plan.surfaceWidthPx, plan.surfaceHeightPx,
+            android.graphics.PixelFormat.RGBA_8888, 2,
         )
         val displayManager = context.getSystemService(Context.DISPLAY_SERVICE)
             as android.hardware.display.DisplayManager
         val display = displayManager.createVirtualDisplay(
-            "tov-agent-virtual-screen", vw, vh,
-            VirtualScreenGeometry.densityDpi(metrics.densityDpi),
+            "tov-agent-virtual-screen", plan.surfaceWidthPx, plan.surfaceHeightPx,
+            metrics.densityDpi,
             reader.surface,
             android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
         ) ?: throw IllegalStateException(
@@ -1844,32 +1877,62 @@ class WebViewDriver(
         )
         val presentation = android.app.Presentation(context, display.display)
         (wv.parent as? ViewGroup)?.removeView(wv)
-        wv.layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        )
-        presentation.setContentView(wv)
+        // Original layout size, scaled as a whole frame into the
+        // half-size surface: uniform scale, no crop, CSS viewport
+        // unchanged because layout size and density are unchanged.
+        wv.layoutParams = ViewGroup.LayoutParams(plan.originalWidthPx, plan.originalHeightPx)
+        wv.pivotX = 0f
+        wv.pivotY = 0f
+        wv.scaleX = plan.scaleX
+        wv.scaleY = plan.scaleY
+        val host = android.widget.FrameLayout(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            clipChildren = false
+            clipToPadding = false
+            addView(wv)
+        }
+        presentation.setContentView(host)
         presentation.show()
+        presentation.window?.setLayout(plan.surfaceWidthPx, plan.surfaceHeightPx)
         virtualReader = reader
         virtualDisplay = display
         virtualPresentation = presentation
-        virtualSize = vw to vh
-        return vw to vh
+        virtualPlan = plan
+        virtualHosted = true
+        return plan
     }
 
     override suspend fun screenshotVirtual(): DriverScreenshot {
         ensureViewport()
         val started = System.currentTimeMillis()
         val wv = withContext(Dispatchers.Main) { getOrCreate() }
-        if (wv.width <= 0 || wv.height <= 0) {
+        if (!virtualHosted && (wv.width <= 0 || wv.height <= 0)) {
             throw IllegalStateException(
                 "The page view has no size even after giving it a viewport, so no screenshot could be taken.",
             )
         }
-        val (vw, vh) = withContext(Dispatchers.Main) { ensureVirtualScreen(wv) }
-        var lastCause = "the virtual screen produced no frame"
-        for (attempt in 1..SCREENSHOT_ATTEMPTS) {
+        val plan = withContext(Dispatchers.Main) { ensureVirtualScreen(wv) }
+        // Bounded wait for a real frame only. A real page image is
+        // sent as-is, however much whitespace it has: no blank-band
+        // or blank-frame rejection on the virtual path, and no
+        // wording that locks later screenshots. Fail closed only
+        // when no frame arrives or sensitive fields cannot be
+        // checked.
+        var bitmap: Bitmap? = null
+        for (attempt in 1..VIRTUAL_SCREENSHOT_ATTEMPTS) {
             awaitVisualFrame()
+            bitmap = acquireVirtualFrame(plan.surfaceWidthPx, plan.surfaceHeightPx)
+            if (bitmap != null) break
+            if (attempt < VIRTUAL_SCREENSHOT_ATTEMPTS) delay(SCREENSHOT_RETRY_MS * attempt)
+        }
+        val frame = bitmap ?: throw IllegalStateException(
+            "The virtual screen produced no frame after $VIRTUAL_SCREENSHOT_ATTEMPTS attempts " +
+                "over ${System.currentTimeMillis() - started}ms, so no screenshot was taken.",
+        )
+        try {
             val metrics = try {
                 org.json.JSONObject(unquoteJsResult(evaluateJs(SCREENSHOT_METRICS_JS, 2_000)))
             } catch (e: CancellationException) {
@@ -1879,67 +1942,89 @@ class WebViewDriver(
                     "Could not check the page for sensitive fields, so no screenshot was taken (${e.message ?: e.javaClass.simpleName}).",
                 )
             }
-            val bitmap = acquireVirtualFrame(vw, vh)
-            if (bitmap == null) {
-                lastCause = "the virtual screen produced no frame"
-                if (attempt < SCREENSHOT_ATTEMPTS) { delay(SCREENSHOT_RETRY_MS * attempt); continue }
-                break
-            }
-            try {
-                val cause = ScreenshotFramePolicy.rejectionCause(frameStats(bitmap))
-                if (cause != null) {
-                    lastCause = cause
-                    if (attempt < SCREENSHOT_ATTEMPTS) { delay(SCREENSHOT_RETRY_MS * attempt); continue }
-                    break
-                }
-                val cssWidth = metrics.optDouble("w", 0.0)
-                val cssHeight = metrics.optDouble("h", 0.0)
-                val dpr = metrics.optDouble("dpr", 1.0)
-                val scale = metrics.optDouble("scale", 1.0)
-                if (cssWidth <= 0 || cssHeight <= 0) {
-                    throw IllegalStateException(
-                        "Could not verify the page viewport for sensitive-field masking, so no screenshot was taken.",
-                    )
-                }
-                val rects = metrics.optJSONArray("rects")
-                var masked = 0
-                if (rects != null && rects.length() > 0) {
-                    val canvas = Canvas(bitmap)
-                    val paint = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
-                    for (i in 0 until rects.length()) {
-                        val r = rects.optJSONObject(i) ?: continue
-                        val m = VirtualScreenGeometry.maskRect(
-                            r.optDouble("x", 0.0), r.optDouble("y", 0.0),
-                            r.optDouble("w", 0.0), r.optDouble("h", 0.0), dpr, scale,
-                        )
-                        canvas.drawRect(RectF(m[0], m[1], m[2], m[3]), paint)
-                        masked++
-                    }
-                }
-                val out = ByteArrayOutputStream()
-                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-                    throw IllegalStateException("The screenshot image could not be encoded.")
-                }
-                return DriverScreenshot(
-                    bytes = out.toByteArray(),
-                    viewportCssWidth = cssWidth.toInt(),
-                    viewportCssHeight = cssHeight.toInt(),
-                    maskedFieldCount = masked,
-                    presentation = BrowserPresentation.OFFSCREEN_LAYOUT,
-                    attempts = attempt,
-                    waitedMs = System.currentTimeMillis() - started,
-                    captureMethod = "virtual",
+            val cssWidth = metrics.optDouble("w", 0.0)
+            val cssHeight = metrics.optDouble("h", 0.0)
+            val dpr = metrics.optDouble("dpr", 1.0)
+            val scale = metrics.optDouble("scale", 1.0)
+            if (cssWidth <= 0 || cssHeight <= 0) {
+                throw IllegalStateException(
+                    "Could not verify the page viewport for sensitive-field masking, so no screenshot was taken.",
                 )
-            } finally {
-                bitmap.recycle()
             }
+            // Mask first, grid after: the grid can never reveal a
+            // masked field. Mask geometry maps CSS px onto the
+            // half-size bitmap by the bitmap/CSS ratio.
+            val rects = metrics.optJSONArray("rects")
+            var masked = 0
+            if (rects != null && rects.length() > 0) {
+                val canvas = Canvas(frame)
+                val paint = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
+                val effectiveDpr = dpr * (frame.width.toDouble() / (cssWidth * dpr * scale))
+                for (i in 0 until rects.length()) {
+                    val r = rects.optJSONObject(i) ?: continue
+                    val m = VirtualScreenGeometry.maskRect(
+                        r.optDouble("x", 0.0), r.optDouble("y", 0.0),
+                        r.optDouble("w", 0.0), r.optDouble("h", 0.0),
+                        effectiveDpr, scale,
+                    )
+                    canvas.drawRect(RectF(m[0], m[1], m[2], m[3]), paint)
+                    masked++
+                }
+            }
+            drawCoordinateGrid(frame)
+            val out = ByteArrayOutputStream()
+            if (!frame.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                throw IllegalStateException("The screenshot image could not be encoded.")
+            }
+            return DriverScreenshot(
+                bytes = out.toByteArray(),
+                viewportCssWidth = cssWidth.toInt(),
+                viewportCssHeight = cssHeight.toInt(),
+                maskedFieldCount = masked,
+                presentation = BrowserPresentation.VIRTUAL_SCREEN,
+                attempts = 1,
+                waitedMs = System.currentTimeMillis() - started,
+                captureMethod = "virtual",
+            )
+        } finally {
+            frame.recycle()
         }
-        throw IllegalStateException(
-            "No trustworthy screenshot from the virtual screen after $SCREENSHOT_ATTEMPTS attempts " +
-                "over ${System.currentTimeMillis() - started}ms: $lastCause. " +
-                "Do not repeat screenshot unchanged; only ask the user if real image content is " +
-                "essential to the task and every autonomous path is exhausted, stating this cause.",
-        )
+    }
+
+    /**
+     * Thin 0-1000 coordinate grid on an agent screenshot: lines
+     * every 100 units, small labels at the top/left edges only.
+     * Drawn after sensitive masking.
+     */
+    private fun drawCoordinateGrid(bitmap: Bitmap) {
+        val canvas = Canvas(bitmap)
+        val linePaint = Paint().apply {
+            color = Color.argb(90, 255, 64, 64)
+            strokeWidth = (bitmap.width / 540f).coerceIn(1f, 2f)
+            style = Paint.Style.STROKE
+            isAntiAlias = true
+        }
+        for (unit in CoordinateGrid.lineUnits) {
+            val x = CoordinateGrid.positionPx(unit, bitmap.width)
+            canvas.drawLine(x, 0f, x, bitmap.height.toFloat(), linePaint)
+            val y = CoordinateGrid.positionPx(unit, bitmap.height)
+            canvas.drawLine(0f, y, bitmap.width.toFloat(), y, linePaint)
+        }
+        val textSize = (bitmap.width * 0.024f).coerceIn(10f, 26f)
+        val labelPaint = Paint().apply {
+            color = Color.argb(220, 255, 64, 64)
+            this.textSize = textSize
+            isAntiAlias = true
+            setShadowLayer(2f, 0f, 0f, Color.argb(200, 255, 255, 255))
+        }
+        for (unit in CoordinateGrid.labelUnits) {
+            val text = unit.toString()
+            val half = labelPaint.measureText(text) / 2f
+            val x = CoordinateGrid.labelAnchorPx(unit, bitmap.width, half)
+            canvas.drawText(text, x - half, textSize + 2f, labelPaint)
+            val y = CoordinateGrid.labelAnchorPx(unit, bitmap.height, textSize / 2f)
+            canvas.drawText(text, 2f, y + textSize / 3f, labelPaint)
+        }
     }
 
     private suspend fun acquireVirtualFrame(vw: Int, vh: Int): Bitmap? {

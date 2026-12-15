@@ -183,7 +183,7 @@ private class FakeDriver : BrowserDriver {
     override suspend fun canGoForward(): Boolean = false
     override suspend fun screenshot(): ByteArray? = screenshotBytes
     override suspend fun presentation(): BrowserPresentation = presentationValue
-    override suspend fun screenshotChecked(allowRedraw: Boolean): DriverScreenshot {
+    override suspend fun screenshotChecked(allowRedraw: Boolean, drawGrid: Boolean): DriverScreenshot {
         screenshotCheckedCalls++
         screenshotError?.let { throw it }
         val bytes = screenshotBytes
@@ -677,6 +677,30 @@ class BrowserSessionTest {
         val visible = session.screenshotForAgent()
         assertEquals("pixelcopy", visible.captureMethod)
         assertEquals(1, fakeDriver.screenshotCheckedCalls)
+    }
+
+    @Test
+    fun `repeated screenshot while virtual hosted never takes pixelcopy path`() = runBlocking {
+        // Device defect 15/12/2026: after the first virtual
+        // screenshot the WebView sits in the Presentation window
+        // and looked shown, so the next screenshot PixelCopied the
+        // main app window (chat). Virtual hosting must stay on the
+        // virtual path every time.
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        assertEquals("virtual", session.screenshotForAgent().captureMethod)
+        fakeDriver.presentationValue = BrowserPresentation.VIRTUAL_SCREEN
+        val second = session.screenshotForAgent()
+        assertEquals("virtual", second.captureMethod)
+        assertEquals(392, second.viewportCssWidth)
+        assertEquals(708, second.viewportCssHeight)
+        val third = session.screenshotForAgent()
+        assertEquals("virtual", third.captureMethod)
+        assertEquals(second.viewportCssWidth, third.viewportCssWidth)
+        assertEquals(second.viewportCssHeight, third.viewportCssHeight)
+        assertEquals(3, fakeDriver.screenshotVirtualCalls)
+        assertEquals(0, fakeDriver.screenshotCheckedCalls)
     }
 
     @Test

@@ -3382,7 +3382,7 @@ class BrowserSession(
         // PixelCopy, failure is an honest error. Hidden tab:
         // virtual screen. No wireframe, no redraw fallback.
         val shot = if (presentation == BrowserPresentation.FULL) {
-            val captured = driverFor(tab).screenshotChecked(allowRedraw = false)
+            val captured = driverFor(tab).screenshotChecked(allowRedraw = false, drawGrid = true)
             if (captured.captureMethod != "pixelcopy") {
                 throw IllegalStateException(
                     "PixelCopy did not capture the visible AI tab (capture returned ${captured.captureMethod}).",
