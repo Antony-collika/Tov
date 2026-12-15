@@ -1433,7 +1433,8 @@ class WebViewDriver(
      * size is read fresh right before the touch, the relative point
      * is converted through CSS pixels with devicePixelRatio and the
      * visual-viewport scale, and an Android touch sequence
-     * (ACTION_DOWN -> ACTION_MOVE -> ACTION_UP, TOOL_TYPE_FINGER,
+     * (ACTION_DOWN -> ACTION_UP at the same point, no MOVE,
+     * TOOL_TYPE_FINGER,
      * touchscreen source) is dispatched straight into the WebView
      * — visible or hidden, bypassing the touch-lock overlay so it
      * never triggers take-over. No synthetic PointerEvent,
@@ -1463,8 +1464,6 @@ class WebViewDriver(
         if (innerWidth <= 0 || innerHeight <= 0) {
             throw IllegalStateException("The page viewport has no size yet, so the finger touch was not sent.")
         }
-        val dpr = metrics.optDouble("dpr", 1.0)
-        val scale = metrics.optDouble("scale", 1.0)
         val presentation = presentation()
         agentTouchActive = true
         try {
@@ -1477,27 +1476,16 @@ class WebViewDriver(
                     .coerceIn(0.0, (view.width - 1).toDouble()).toFloat()
                 val startY = relativePointToViewPx(y, view.height.toDouble())
                     .coerceIn(0.0, (view.height - 1).toDouble()).toFloat()
-                val (driftCssX, driftCssY) = FingerTouchSpec.driftCssPx(x, y)
-                val driftX = cssToViewPx(driftCssX.toDouble(), dpr, scale).toFloat()
-                val driftY = cssToViewPx(driftCssY.toDouble(), dpr, scale).toFloat()
-                val endX = if (startX + driftX < view.width) startX + driftX else startX - driftX
-                val endY = if (startY + driftY < view.height) startY + driftY else startY - driftY
-                val holdMs = FingerTouchSpec.holdMs(x, y)
+                val sample = FingerTouchSpec.sample(kotlin.random.Random)
                 val downTime = SystemClock.uptimeMillis()
                 val downAccepted = dispatchFingerTouch(
                     view, MotionEvent.ACTION_DOWN, downTime, downTime, startX, startY,
+                    sample.contactPx,
                 )
-                delay(holdMs / 3)
-                dispatchFingerTouch(
-                    view, MotionEvent.ACTION_MOVE, downTime,
-                    SystemClock.uptimeMillis(),
-                    startX + (endX - startX) / 2f,
-                    startY + (endY - startY) / 2f,
-                )
-                delay(holdMs - holdMs / 3)
+                delay(sample.holdMs)
                 dispatchFingerTouch(
                     view, MotionEvent.ACTION_UP, downTime,
-                    SystemClock.uptimeMillis(), endX, endY,
+                    SystemClock.uptimeMillis(), startX, startY, sample.contactPx,
                 )
                 if (!downAccepted) {
                     throw IllegalStateException(
@@ -1530,10 +1518,8 @@ class WebViewDriver(
         eventTime: Long,
         px: Float,
         py: Float,
+        contactPx: Float,
     ): Boolean {
-        val densityDpi = view.resources.displayMetrics.densityDpi
-        val major = FingerTouchSpec.contactPx(FingerTouchSpec.CONTACT_MAJOR_MM, densityDpi)
-        val minor = FingerTouchSpec.contactPx(FingerTouchSpec.CONTACT_MINOR_MM, densityDpi)
         val properties = arrayOf(
             MotionEvent.PointerProperties().apply {
                 id = 0
@@ -1544,11 +1530,11 @@ class WebViewDriver(
             MotionEvent.PointerCoords().apply {
                 x = px
                 y = py
-                pressure = if (action == MotionEvent.ACTION_UP) 0f else FingerTouchSpec.PRESSURE
-                size = (major / maxOf(view.width, view.height).coerceAtLeast(1))
+                pressure = FingerTouchSpec.PRESSURE
+                size = (contactPx / maxOf(view.width, view.height).coerceAtLeast(1))
                     .coerceIn(0f, 1f)
-                touchMajor = if (action == MotionEvent.ACTION_UP) 0f else major
-                touchMinor = if (action == MotionEvent.ACTION_UP) 0f else minor
+                touchMajor = contactPx
+                touchMinor = contactPx
                 orientation = 0f
             },
         )

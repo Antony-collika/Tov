@@ -66,24 +66,25 @@ class BrowserCoreTest {
     }
 
     @Test
-    fun fingerTouchParametersStayInResearchedHumanRanges() {
+    fun fingerTouchParametersStayInLoggedHumanRanges() {
         assertEquals("finger", FingerTouchSpec.TOOL_TYPE)
         assertEquals("touchscreen", FingerTouchSpec.SOURCE)
-        assertEquals(listOf("ACTION_DOWN", "ACTION_MOVE", "ACTION_UP"), FingerTouchSpec.ACTIONS)
-        for (x in listOf(0, 123, 500, 999, 1000)) {
-            for (y in listOf(0, 250, 777, 1000)) {
-                assertTrue(FingerTouchSpec.holdMs(x, y) in 90L..160L)
-                val (dx, dy) = FingerTouchSpec.driftCssPx(x, y)
-                assertTrue(dx in 2f..4f)
-                assertTrue(dy in 2f..4f)
-            }
+        // Real taps: down then up at the same point, no MOVE, no drift.
+        assertEquals(listOf("ACTION_DOWN", "ACTION_UP"), FingerTouchSpec.ACTIONS)
+        assertEquals(1.0f, FingerTouchSpec.PRESSURE, 0.001f)
+        val random = kotlin.random.Random(20261215)
+        val holds = mutableSetOf<Long>()
+        val contacts = mutableSetOf<Float>()
+        repeat(500) {
+            val sample = FingerTouchSpec.sample(random)
+            assertTrue(sample.holdMs in 50L..110L)
+            assertTrue(sample.contactPx in 3f..8f)
+            holds += sample.holdMs
+            contacts += sample.contactPx
         }
-        assertEquals(0.5f, FingerTouchSpec.PRESSURE, 0.001f)
-        assertTrue(FingerTouchSpec.CONTACT_MAJOR_MM in 8f..12f)
-        assertTrue(FingerTouchSpec.CONTACT_MINOR_MM in 8f..12f)
-        // 10mm at 440dpi is about 173 device px; density converts, not a fixed px count.
-        assertEquals(173.2f, FingerTouchSpec.contactPx(10f, 440), 1f)
-        assertEquals(63f, FingerTouchSpec.contactPx(10f, 160), 1f)
+        // Parameters oscillate inside the range, never one fixed pattern.
+        assertTrue(holds.size > 20)
+        assertTrue(contacts.size > 3)
     }
 
     @Test

@@ -90,40 +90,32 @@ fun relativePointToVisualCss(
 data class TapTarget(val label: String, val locked: Boolean)
 
 /**
- * Finger-touch parameters for a coordinate tap (15/12/2026).
- * Researched human ranges: a deliberate tap holds about
- * 90-160ms, drifts only a few CSS pixels, presses at roughly
- * half the normalised pressure range, and contacts the glass
- * over an 8-12mm fingertip patch. Pure values so unit tests can
- * pin the ranges without Android MotionEvent stubs.
+ * Finger-touch parameters for a coordinate tap, taken from real
+ * Browser logs on two devices (15/12/2026): real taps report
+ * pressure 1.0 on both down and up, a small square contact patch
+ * of a few device pixels, a hold of a few dozen milliseconds, no
+ * drift and no MOVE event. Each tap randomises hold and contact
+ * inside those human ranges instead of repeating one fixed
+ * pattern. Pure values so unit tests can pin the ranges without
+ * Android MotionEvent stubs.
  */
 object FingerTouchSpec {
-    const val MIN_HOLD_MS = 90L
-    const val MAX_HOLD_MS = 160L
-    const val PRESSURE = 0.5f
-    const val CONTACT_MAJOR_MM = 10f
-    const val CONTACT_MINOR_MM = 8f
-    const val MAX_DRIFT_CSS_PX = 3f
+    const val MIN_HOLD_MS = 50L
+    const val MAX_HOLD_MS = 110L
+    const val PRESSURE = 1.0f
+    const val MIN_CONTACT_PX = 3
+    const val MAX_CONTACT_PX = 8
     const val TOOL_TYPE = "finger"
     const val SOURCE = "touchscreen"
-    val ACTIONS = listOf("ACTION_DOWN", "ACTION_MOVE", "ACTION_UP")
+    val ACTIONS = listOf("ACTION_DOWN", "ACTION_UP")
 
-    /** Deterministic slight variation inside the human hold range. */
-    fun holdMs(x: Int, y: Int): Long =
-        MIN_HOLD_MS + ((x * 31 + y * 17) % (MAX_HOLD_MS - MIN_HOLD_MS + 1))
+    /** One tap's randomised parameters, inside the logged human ranges. */
+    data class Sample(val holdMs: Long, val contactPx: Float)
 
-    /** Drift stays inside 2-4 CSS px and never reaches scroll slop. */
-    fun driftCssPx(x: Int, y: Int): Pair<Float, Float> {
-        val dx = 2f + ((x + y) % 2)
-        val dy = 2f + ((x * 3 + y) % 2)
-        return dx.coerceAtMost(MAX_DRIFT_CSS_PX) to dy.coerceAtMost(MAX_DRIFT_CSS_PX)
-    }
-
-    /** Millimetres to device pixels at the display's physical density. */
-    fun contactPx(mm: Float, densityDpi: Int): Float {
-        val dpi = if (densityDpi > 0) densityDpi else 160
-        return mm / 25.4f * dpi
-    }
+    fun sample(random: kotlin.random.Random): Sample = Sample(
+        holdMs = random.nextLong(MIN_HOLD_MS, MAX_HOLD_MS + 1),
+        contactPx = random.nextInt(MIN_CONTACT_PX, MAX_CONTACT_PX + 1).toFloat(),
+    )
 }
 
 enum class SearchEngine(val label: String) {
