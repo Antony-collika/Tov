@@ -1590,9 +1590,26 @@ class BrowserSession(
     fun activeFavicon(): android.graphics.Bitmap? =
         viewedTab()?.let { (drivers[it.id] as? WebViewDriver)?.favicon }
 
+    /** True while the viewed tab's WebView is in the virtual Presentation. */
+    fun isViewedWebViewVirtualHosted(): Boolean {
+        val tab = viewedTab() ?: return false
+        return drivers[tab.id]?.virtualHostedNow == true
+    }
+
+    /**
+     * Browser foreground reclaim: BrowserScreen needs the WebView on
+     * the real window, so any virtual screen still holding it (for
+     * any reason) is released first. One WebView, one home.
+     */
+    fun reclaimViewedWebView() {
+        val tab = viewedTab() ?: return
+        runCatching { drivers[tab.id]?.releaseVirtualScreen() }
+    }
+
     /** The active tab's WebView for the UI wave to show with AndroidView, or null before first use / with a non-WebView driver (tests). */
     suspend fun activeWebView(): WebView? {
         val tab = viewedTab() ?: return null
+        reclaimViewedWebView()
         val driver = driverFor(tab)
         val wv = if (driver is WebViewDriver) driver.ensureCreated() else null
         val pending = tab.pendingRestoreUrl

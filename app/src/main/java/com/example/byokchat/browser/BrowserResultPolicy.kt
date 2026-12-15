@@ -1,5 +1,8 @@
 package com.example.byokchat.browser
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+
 /**
  * How the AI tab is presented right now. This is deliberately separate
  * from viewport size: an offscreen WebView can have a full-size layout
@@ -160,7 +163,11 @@ object PresentationClassifier {
  */
 object CoordinateGrid {
     val lineUnits: List<Int> = (100..900 step 100).toList()
-    val labelUnits: List<Int> = (0..1000 step 100).toList()
+
+    /** Exactly one origin label; axes start at 100 (Duy, 15/12/2026). */
+    const val originLabelUnit: Int = 0
+    val topLabelUnits: List<Int> = (100..1000 step 100).toList()
+    val leftLabelUnits: List<Int> = (100..1000 step 100).toList()
 
     /** Pixel position of a 0-1000 unit along an axis of [sizePx]. */
     fun positionPx(unit: Int, sizePx: Int): Float =
@@ -169,4 +176,31 @@ object CoordinateGrid {
     /** Label anchor clamped so edge labels (0 / 1000) stay inside. */
     fun labelAnchorPx(unit: Int, sizePx: Int, labelHalfPx: Float): Float =
         positionPx(unit, sizePx).coerceIn(labelHalfPx, (sizePx - labelHalfPx).coerceAtLeast(labelHalfPx))
+}
+
+/**
+ * Touch lock on the real BrowserScreen. It must never consume or
+ * forward touches while the WebView is hosted in the virtual
+ * Presentation: real-screen coordinates do not belong to that
+ * half-scale window (Duy, 15/12/2026).
+ */
+object TouchLockPolicy {
+    fun shouldShow(agentDriving: Boolean, selecting: Boolean, virtualHosted: Boolean): Boolean =
+        agentDriving && !selecting && !virtualHosted
+}
+
+/**
+ * Short virtual-screen lifecycle: capture, then always release —
+ * success, failure or cancellation — so the WebView returns home
+ * immediately instead of living in the Presentation for the task.
+ */
+object VirtualScreenLifecycle {
+    suspend fun <T> capture(
+        release: suspend () -> Unit,
+        block: suspend () -> T,
+    ): T = try {
+        block()
+    } finally {
+        withContext(NonCancellable) { release() }
+    }
 }

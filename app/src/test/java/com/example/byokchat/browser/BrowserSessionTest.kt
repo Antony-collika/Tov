@@ -89,6 +89,8 @@ private class FakeDriver : BrowserDriver {
     var screenshotCheckedCalls = 0
     var screenshotVirtualCalls = 0
     var virtualReleased = false
+    var virtualHostedValue = false
+    override val virtualHostedNow: Boolean get() = virtualHostedValue
     var probeValue = ActionProbe()
     var probeAfterClick: ActionProbe? = null
 
@@ -212,7 +214,7 @@ private class FakeDriver : BrowserDriver {
             captureMethod = "virtual",
         )
     }
-    override fun releaseVirtualScreen() { virtualReleased = true }
+    override fun releaseVirtualScreen() { virtualReleased = true; virtualHostedValue = false }
     override suspend fun actionProbe(): ActionProbe = probeValue
     override suspend fun destroy() {
         destroyed = true
@@ -716,6 +718,23 @@ class BrowserSessionTest {
         assertNotNull(error)
         assertTrue(error!!.message!!.contains("PixelCopy could not capture"))
         assertEquals(0, fakeDriver.screenshotVirtualCalls)
+    }
+
+    @Test
+    fun `browser reclaim releases virtual screen before attach`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        fakeDriver.virtualHostedValue = true
+        assertTrue(session.isViewedWebViewVirtualHosted())
+        session.reclaimViewedWebView()
+        assertTrue(fakeDriver.virtualReleased)
+        assertFalse(session.isViewedWebViewVirtualHosted())
+        // activeWebView (BrowserScreen entry) reclaims too.
+        fakeDriver.virtualReleased = false
+        fakeDriver.virtualHostedValue = true
+        session.activeWebView()
+        assertTrue(fakeDriver.virtualReleased)
     }
 
     @Test

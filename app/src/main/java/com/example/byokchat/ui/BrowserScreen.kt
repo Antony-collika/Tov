@@ -169,6 +169,7 @@ import com.example.byokchat.browser.SearchEngine
 import com.example.byokchat.browser.SiteApproval
 import com.example.byokchat.browser.SitePermissionKind
 import com.example.byokchat.browser.TabMode
+import com.example.byokchat.browser.TouchLockPolicy
 import androidx.core.content.FileProvider
 import com.example.byokchat.chat.temporaryTitle
 import com.example.byokchat.container
@@ -521,7 +522,22 @@ fun BrowserScreen(
     // same tab id (incognito toggle / renderer crash), not only
     // when the active tab changes.
     LaunchedEffect(activeTabId, webViewGeneration) {
+        // activeWebView() reclaims the WebView from any virtual
+        // screen first, so AndroidView never tries to attach a
+        // WebView whose parent is the Presentation window (blank
+        // browser screen, Duy 15/12/2026).
         webView = runCatching { session.activeWebView() }.getOrNull()
+    }
+    // Touch lock must not consume/forward real-screen touches while
+    // the WebView is virtual-hosted. Poll the cheap flag while the
+    // agent drives; the virtual screen now lives only for a capture.
+    var viewedVirtualHosted by remember { mutableStateOf(false) }
+    LaunchedEffect(activeTabId, agentDriving) {
+        viewedVirtualHosted = session.isViewedWebViewVirtualHosted()
+        while (agentDriving) {
+            delay(200)
+            viewedVirtualHosted = session.isViewedWebViewVirtualHosted()
+        }
     }
 
     // Contextual title row (re-layout v3, Duy 13/12/2026): browsing
@@ -1634,7 +1650,7 @@ fun BrowserScreen(
                     // drags are forwarded to the WebView so the user
                     // can scroll and watch. Not shown while picking,
                     // where taps go to the page's own picker.
-                    if (agentDriving && !selecting) {
+                    if (TouchLockPolicy.shouldShow(agentDriving, selecting, viewedVirtualHosted)) {
                         Box(
                             Modifier.fillMaxSize().pointerInput(wv) {
                                 awaitPointerEventScope {

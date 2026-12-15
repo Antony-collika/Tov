@@ -223,8 +223,11 @@ interface BrowserDriver {
         throw IllegalStateException("A virtual screen is not available in this browser session.")
     }
 
-    /** Release the virtual screen (task end / agent stop / destroy). */
+    /** Release the virtual screen (after capture / reclaim / destroy). */
     fun releaseVirtualScreen() {}
+
+    /** True only while the WebView is hosted in the virtual Presentation. */
+    val virtualHostedNow: Boolean get() = false
 
     /**
      * Safe action-effect probe: media playing state, focused element
@@ -1813,6 +1816,17 @@ class WebViewDriver(
     @Volatile
     private var virtualHosted: Boolean = false
 
+    override val virtualHostedNow: Boolean
+        get() = virtualHosted && virtualPresentation?.isShowing == true
+
+    // Original home restored on release: one WebView, one home.
+    private var virtualOriginalParent: ViewGroup? = null
+    private var virtualOriginalLayoutParams: ViewGroup.LayoutParams? = null
+    private var virtualOriginalScaleX: Float = 1f
+    private var virtualOriginalScaleY: Float = 1f
+    private var virtualOriginalPivotX: Float = 0f
+    private var virtualOriginalPivotY: Float = 0f
+
     override fun releaseVirtualScreen() {
         val run: () -> Unit = {
             virtualHosted = false
@@ -1823,18 +1837,34 @@ class WebViewDriver(
             virtualDisplay = null
             virtualReader = null
             virtualPlan = null
-            // Detach the WebView from the dead presentation window and
-            // undo the half-size scale so BrowserScreen can re-attach
-            // it to the real window at full size.
+            // Detach from the dead presentation and restore the
+            // original parent (when it is still on the real window),
+            // scale, pivot and layout. A detached original home stays
+            // detached; BrowserScreen re-attaches on reclaim.
+            val originalParent = virtualOriginalParent
+            val originalLayoutParams = virtualOriginalLayoutParams
             webView?.let { wv ->
                 (wv.parent as? ViewGroup)?.removeView(wv)
-                wv.scaleX = 1f
-                wv.scaleY = 1f
-                wv.layoutParams = ViewGroup.LayoutParams(
+                wv.scaleX = virtualOriginalScaleX
+                wv.scaleY = virtualOriginalScaleY
+                wv.pivotX = virtualOriginalPivotX
+                wv.pivotY = virtualOriginalPivotY
+                wv.layoutParams = originalLayoutParams ?: ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 )
+                if (originalParent != null && originalParent.isAttachedToWindow &&
+                    wv.parent == null
+                ) {
+                    runCatching { originalParent.addView(wv) }
+                }
             }
+            virtualOriginalParent = null
+            virtualOriginalLayoutParams = null
+            virtualOriginalScaleX = 1f
+            virtualOriginalScaleY = 1f
+            virtualOriginalPivotX = 0f
+            virtualOriginalPivotY = 0f
         }
         if (Looper.myLooper() == Looper.getMainLooper()) run() else webView?.post(run)
             ?: Handler(Looper.getMainLooper()).post(run)
@@ -1876,6 +1906,12 @@ class WebViewDriver(
             "The virtual screen could not be created on this device, so no screenshot was taken.",
         )
         val presentation = android.app.Presentation(context, display.display)
+        virtualOriginalParent = wv.parent as? ViewGroup
+        virtualOriginalLayoutParams = wv.layoutParams
+        virtualOriginalScaleX = wv.scaleX
+        virtualOriginalScaleY = wv.scaleY
+        virtualOriginalPivotX = wv.pivotX
+        virtualOriginalPivotY = wv.pivotY
         (wv.parent as? ViewGroup)?.removeView(wv)
         // Original layout size, scaled as a whole frame into the
         // half-size surface: uniform scale, no crop, CSS viewport
@@ -1894,18 +1930,32 @@ class WebViewDriver(
             clipToPadding = false
             addView(wv)
         }
-        presentation.setContentView(host)
-        presentation.show()
-        presentation.window?.setLayout(plan.surfaceWidthPx, plan.surfaceHeightPx)
         virtualReader = reader
         virtualDisplay = display
         virtualPresentation = presentation
         virtualPlan = plan
         virtualHosted = true
+        presentation.setContentView(host)
+        presentation.show()
+        presentation.window?.setLayout(plan.surfaceWidthPx, plan.surfaceHeightPx)
         return plan
     }
 
     override suspend fun screenshotVirtual(): DriverScreenshot {
+        // Short lifecycle (Duy, 15/12/2026): the virtual screen
+        // exists only for this capture. Keeping it for the whole
+        // task made BrowserScreen fight the Presentation for the
+        // WebView (blank screen, overlay feel). Release on success,
+        // failure and cancellation alike; same WebView, page, login
+        // and scroll are preserved, nothing reloads.
+        return VirtualScreenLifecycle.capture(
+            release = {
+                withContext(Dispatchers.Main) { releaseVirtualScreen() }
+            },
+        ) { screenshotVirtualOnce() }
+    }
+
+    private suspend fun screenshotVirtualOnce(): DriverScreenshot {
         ensureViewport()
         val started = System.currentTimeMillis()
         val wv = withContext(Dispatchers.Main) { getOrCreate() }
@@ -2017,11 +2067,19 @@ class WebViewDriver(
             isAntiAlias = true
             setShadowLayer(2f, 0f, 0f, Color.argb(200, 255, 255, 255))
         }
-        for (unit in CoordinateGrid.labelUnits) {
+        // Exactly one "0" at the origin corner; both axes then run
+        // 100..1000 (two overlapping zeroes made the model hesitate).
+        canvas.drawText(
+            CoordinateGrid.originLabelUnit.toString(), 2f, textSize + 2f, labelPaint,
+        )
+        for (unit in CoordinateGrid.topLabelUnits) {
             val text = unit.toString()
             val half = labelPaint.measureText(text) / 2f
             val x = CoordinateGrid.labelAnchorPx(unit, bitmap.width, half)
             canvas.drawText(text, x - half, textSize + 2f, labelPaint)
+        }
+        for (unit in CoordinateGrid.leftLabelUnits) {
+            val text = unit.toString()
             val y = CoordinateGrid.labelAnchorPx(unit, bitmap.height, textSize / 2f)
             canvas.drawText(text, 2f, y + textSize / 3f, labelPaint)
         }

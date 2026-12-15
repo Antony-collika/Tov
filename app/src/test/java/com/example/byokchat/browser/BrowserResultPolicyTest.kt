@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 
 class BrowserResultPolicyTest {
     @Test
@@ -116,7 +118,12 @@ class BrowserResultPolicyTest {
     @Test
     fun coordinateGridLinesAndLabels() {
         assertEquals(listOf(100, 200, 300, 400, 500, 600, 700, 800, 900), CoordinateGrid.lineUnits)
-        assertEquals((0..1000 step 100).toList(), CoordinateGrid.labelUnits)
+        // Exactly one origin label; axes run 100..1000.
+        assertEquals(0, CoordinateGrid.originLabelUnit)
+        assertEquals((100..1000 step 100).toList(), CoordinateGrid.topLabelUnits)
+        assertEquals((100..1000 step 100).toList(), CoordinateGrid.leftLabelUnits)
+        assertFalse(0 in CoordinateGrid.topLabelUnits)
+        assertFalse(0 in CoordinateGrid.leftLabelUnits)
         assertEquals(0f, CoordinateGrid.positionPx(0, 540), 0.01f)
         assertEquals(270f, CoordinateGrid.positionPx(500, 540), 0.01f)
         assertEquals(540f, CoordinateGrid.positionPx(1000, 540), 0.01f)
@@ -124,5 +131,35 @@ class BrowserResultPolicyTest {
         assertEquals(12f, CoordinateGrid.labelAnchorPx(0, 540, 12f), 0.01f)
         assertEquals(528f, CoordinateGrid.labelAnchorPx(1000, 540, 12f), 0.01f)
         assertEquals(270f, CoordinateGrid.labelAnchorPx(500, 540, 12f), 0.01f)
+    }
+
+    @Test
+    fun touchLockNeverShowsWhileVirtualHosted() {
+        assertTrue(TouchLockPolicy.shouldShow(agentDriving = true, selecting = false, virtualHosted = false))
+        assertFalse(TouchLockPolicy.shouldShow(agentDriving = true, selecting = false, virtualHosted = true))
+        assertFalse(TouchLockPolicy.shouldShow(agentDriving = false, selecting = false, virtualHosted = false))
+        assertFalse(TouchLockPolicy.shouldShow(agentDriving = true, selecting = true, virtualHosted = false))
+    }
+
+    @Test
+    fun virtualScreenReleasedAfterCaptureSuccessFailureAndCancellation() = runBlocking {
+        var releases = 0
+        val ok = VirtualScreenLifecycle.capture(release = { releases++ }) { "shot" }
+        assertEquals("shot", ok)
+        assertEquals(1, releases)
+        val failed = runCatching {
+            VirtualScreenLifecycle.capture(release = { releases++ }) {
+                throw IllegalStateException("no frame")
+            }
+        }.exceptionOrNull()
+        assertTrue(failed is IllegalStateException)
+        assertEquals(2, releases)
+        val cancelled = runCatching {
+            VirtualScreenLifecycle.capture(release = { releases++ }) {
+                throw CancellationException("cancelled")
+            }
+        }.exceptionOrNull()
+        assertTrue(cancelled is CancellationException)
+        assertEquals(3, releases)
     }
 }
