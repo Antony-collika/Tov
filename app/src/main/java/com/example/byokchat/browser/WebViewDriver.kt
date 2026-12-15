@@ -82,7 +82,7 @@ data class DriverScreenshot(
     val stateLine: String = "",
     /** pixelcopy | redraw | wireframe — never present one as another. */
     val captureMethod: String = "redraw",
-    /** Snapshot lines matching a wireframe's ref badges; empty for real images. */
+    /** Legacy field; wireframe v2 carries no snapshot/ref table. */
     val snapshotText: String = "",
 )
 
@@ -166,6 +166,44 @@ interface BrowserDriver {
      *  not answer within [timeoutMs] (A04: no unbounded waits). */
     suspend fun evaluateJs(script: String, timeoutMs: Long = 10_000): String
     suspend fun scanPage(): DistilledPage
+
+    /**
+     * AI view for wireframe v2: visible text + hit regions +
+     * placeholders, measured in the page. Default derives a rough
+     * view from the distiller scan so test fakes keep working; the
+     * real driver runs the dedicated AI-view scanner.
+     */
+    suspend fun scanAiView(): AiViewPage {
+        val page = scanPage()
+        return AiViewPage(
+            elements = page.elements.filter { it.inView && !it.compact }.mapIndexed { index, el ->
+                AiViewElement(
+                    bounds = el.bounds,
+                    text = el.label,
+                    kind = when (el.role) {
+                        "video", "audio" -> "video"
+                        "img" -> "image"
+                        "iframe" -> "frame"
+                        "canvas" -> "canvas"
+                        "textbox", "combobox" -> "input"
+                        "button", "link", "checkbox", "radio" -> "action"
+                        else -> "text"
+                    },
+                    actionable = el.role in setOf(
+                        "button", "link", "textbox", "combobox", "checkbox", "radio",
+                    ),
+                    selected = el.selected == true || el.checked == true,
+                    disabled = el.disabled,
+                    locked = el.isLocked,
+                    sensitiveKind = el.sensitiveKind,
+                    layer = index,
+                )
+            },
+            viewportWidth = page.viewportWidth,
+            viewportHeight = page.viewportHeight,
+        )
+    }
+
     suspend fun getPageText(): String
     suspend fun getElementText(selector: String): String
     suspend fun clickElement(selector: String)
@@ -1175,6 +1213,9 @@ class WebViewDriver(
     override suspend fun scanPage(): DistilledPage =
         WebDomDistiller.parse(evaluateJs(WebDomDistiller.DISTILLER_JS))
 
+    override suspend fun scanAiView(): AiViewPage =
+        AiViewScanner.parse(evaluateJs(AiViewScanner.SCAN_JS))
+
     override suspend fun getPageText(): String =
         unquoteJsResult(evaluateJs("(function(){return document.body ? (document.body.innerText || '') : '';})()"))
 
@@ -1545,7 +1586,7 @@ class WebViewDriver(
                             "The AI tab presentation is ${presentation.label}; the page may still be " +
                             "rendering or its video/canvas layer may not draw offscreen. " +
                             "Do not repeat screenshot unchanged and do not ask the user to open " +
-                            "or switch tabs. Use mode=wireframe with the snapshot refs to keep " +
+                            "or switch tabs. Use mode=wireframe to keep " +
                             "working autonomously; only ask the user if real image content is " +
                             "essential to the task and every autonomous path is exhausted, " +
                             "stating this specific cause.",

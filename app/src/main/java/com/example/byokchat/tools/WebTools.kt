@@ -532,11 +532,11 @@ object WebTools {
             webTool(
                 "web.screenshot", Risk.READ,
                 "See the page layout as an attached image. Default mode=auto: real pixels when the AI tab " +
-                    "is on screen, otherwise a light UI wireframe drawn from the page structure. " +
-                    "Use mode=wireframe for layout and element positions; mode=image only when you must " +
-                    "judge real image/video content. A wireframe is not a screenshot: boxes show layout, " +
-                    "number badges match snapshot refs, the text table gives names/states, and VIDEO/IMAGE/" +
-                    "CANVAS placeholders show only where content sits — never infer what the content shows. " +
+                    "is on screen, otherwise a light UI wireframe of the visible page surface. " +
+                    "Use mode=wireframe for layout and positions; mode=image only when you must " +
+                    "judge real image/video content. A wireframe is not a screenshot: it shows visible " +
+                    "text and hit regions as boxes, with Video/Image/Frame placeholders where heavy " +
+                    "content sits — never infer what placeholder content shows. " +
                     "Use element refs first; if a ref fails or is ambiguous, use this image " +
                     "for relative position and tap by coordinates. Never ask the user to open " +
                     "or switch tabs just to screenshot. Only ask the user when real image " +
@@ -924,7 +924,21 @@ object WebTools {
         }
         return buildString {
             val wireframe = capture.captureMethod == "wireframe"
-            append(if (wireframe) "Wireframe attached (not a screenshot). " else "Screenshot attached. ")
+            if (wireframe) {
+                // Wireframe v2 stands alone: picture + one short
+                // coordinate instruction. No ref table, no ref-first
+                // reminder, no routine diagnostics — any of those
+                // would pull the model back to ref-clicking.
+                append("Wireframe attached. ")
+                if (capture.viewportCssWidth > 0 && capture.viewportCssHeight > 0) {
+                    append("Viewport ${capture.viewportCssWidth}x${capture.viewportCssHeight}; coordinates 0-1000. ")
+                } else {
+                    append("Coordinates 0-1000. ")
+                }
+                append("Use the visible layout and text to tap by coordinates.")
+                return@buildString
+            }
+            append("Screenshot attached. ")
             if (capture.viewportCssWidth > 0 && capture.viewportCssHeight > 0) {
                 append("Viewport ${capture.viewportCssWidth}x${capture.viewportCssHeight}; coordinates 0-1000. ")
             } else {
@@ -934,18 +948,13 @@ object WebTools {
             // would send the model back to re-read/retry refs.
             append(
                 "If a ref click failed or the ref is ambiguous, use this " +
-                    (if (wireframe) "wireframe" else "image") +
-                    " for relative position and tap by coordinates.",
+                    "image for relative position and tap by coordinates.",
             )
-            if (wireframe) append(" Do not infer placeholder content.")
             if (capture.presentation != "full screen") {
                 append(" The tab is offscreen; do not ask the user to open it.")
             }
             if (capture.maskedFieldCount > 0) {
                 append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
-            }
-            if (capture.snapshotText.isNotBlank()) {
-                append("\nRefs in the wireframe:\n").append(capture.snapshotText)
             }
         }
     }

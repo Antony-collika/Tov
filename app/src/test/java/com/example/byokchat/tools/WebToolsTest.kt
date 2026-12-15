@@ -604,25 +604,26 @@ class WebToolsTest {
     }
 
     @Test
-    fun wireframeResultIsLabelledAndCarriesRefs() = runBlocking {
+    fun wireframeResultStandsAloneWithoutRefs() = runBlocking {
         val gateway = FakeGateway()
         gateway.screenshotCapture = ScreenshotCapture(
-            byteArrayOf(1), viewportCssWidth = 392, viewportCssHeight = 708,
+            byteArrayOf(1), viewportCssWidth = 392, viewportCssHeight = 621,
             maskedFieldCount = 0, captureMethod = "wireframe",
             snapshotText = "- button \"Search\" [ref=3]",
         )
         val result = WebTools.executeScreenshot(
             gateway, saveImage = { "/tmp/w.jpg" }, attach = { true }, mode = "wireframe",
         )
-        assertTrue(result.startsWith("Wireframe attached (not a screenshot). Viewport 392x708; coordinates 0-1000."))
-        assertTrue(result.contains("If a ref click failed or the ref is ambiguous"))
-        assertFalse(result.contains("Use element refs first"))
-        assertTrue(result.contains("tap by coordinates"))
-        assertTrue(result.contains("The tab is offscreen; do not ask the user to open it."))
-        assertTrue(result.contains("[ref=3]"))
-        // No routine diagnostics in a successful result.
+        assertEquals(
+            "Wireframe attached. Viewport 392x621; coordinates 0-1000. " +
+                "Use the visible layout and text to tap by coordinates.",
+            result,
+        )
+        assertFalse(result.contains("[ref="))
+        assertFalse(result.contains("ref click"))
         assertFalse(result.contains("attempts"))
-        assertFalse(result.contains("presentation:"))
+        assertFalse(result.contains("presentation"))
+        assertFalse(result.contains("offscreen"))
     }
 
     // ---------- web.done ----------

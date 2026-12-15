@@ -384,8 +384,8 @@ class BrowserSession(
     private val settlePollMs: Long = SETTLE_POLL_MS,
     private val settleLoadedAcceptMs: Long = SETTLE_LOADED_ACCEPT_MS,
     /** Wireframe bitmap seam so unit tests avoid Android graphics stubs. */
-    private val wireframeRenderer: (List<RefEntry>, Int, Int) -> ByteArray =
-        { entries, w, h -> WireframeRenderer.renderPng(entries, w, h) },
+    private val wireframeRenderer: (AiViewPage) -> ByteArray =
+        { page -> WireframeRenderer.renderPng(page) },
     /** How long an unreadable probe may stay unknown before the
      *  result returns as still-loading (A04: unknown is not settled). */
     private val settleUnknownMs: Long = SETTLE_UNKNOWN_MS,
@@ -3290,7 +3290,7 @@ class BrowserSession(
     /**
      * Agent page image. Modes:
      * - auto: PixelCopy when the AI tab is on screen; UI wireframe
-     *   when it is hidden (light, reliable for layout/refs).
+     *   when it is hidden (light AI view for layout/coordinates).
      * - wireframe: always the DOM wireframe.
      * - image: real pixels only — PixelCopy visible, WebView redraw
      *   hidden as last resort; circuit breaker applies here.
@@ -3334,7 +3334,7 @@ class BrowserSession(
                 BrowserCircuitBreaker.refusal(
                     "screenshot",
                     "the redrawn image stayed blank or incomplete",
-                ) + " Use mode=wireframe with the snapshot refs instead; do not ask the " +
+                ) + " Use mode=wireframe instead; do not ask the " +
                     "user to open or switch tabs unless real image content is essential " +
                     "and every autonomous path is exhausted.",
             )
@@ -3369,7 +3369,11 @@ class BrowserSession(
         }
     }
 
-    /** DOM wireframe from a fresh scan; refs match the snapshot table returned with it. */
+    /**
+     * Wireframe v2: AI view from a fresh visible-surface scan.
+     * No refs, no snapshot table — the picture stands alone so the
+     * model reads layout/text and taps by coordinates.
+     */
     private suspend fun wireframeForAgent(
         tab: TabState,
         settle: SettleOutcome?,
@@ -3377,25 +3381,35 @@ class BrowserSession(
         reason: String?,
     ): DriverScreenshot {
         val started = System.currentTimeMillis()
-        val scan = scanEntries()
-            ?: throw IllegalStateException(
-                "Could not draw a UI wireframe: the AI tab could not be read. " +
+        val driver = driverFor(tab)
+        runCatching { driver.ensureViewport() }
+        val page = try {
+            withTimeoutOrNull(SCAN_TIMEOUT_MS) { driver.scanAiView() }
+                ?: throw IllegalStateException(
+                    "Could not draw a UI wireframe: the page did not answer within " +
+                        "${SCAN_TIMEOUT_MS / 1000} seconds. Next step: web_read_page, " +
+                        "or web_navigate to open a page.",
+                )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalStateException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "Could not draw a UI wireframe: ${e.message ?: e.javaClass.simpleName}. " +
                     "Next step: web_read_page, or web_navigate to open a page.",
             )
-        val vw = scan.pageState?.viewportWidth ?: 0
-        val vh = scan.pageState?.viewportHeight ?: 0
+        }
+        val vw = page.viewportWidth
+        val vh = page.viewportHeight
         if (vw <= 0 || vh <= 0) {
             throw IllegalStateException(
                 "Could not draw a UI wireframe: the page viewport has no size " +
                     "(${vw}x$vh). Next step: web_read_page after the page loads.",
             )
         }
-        val boxes = WireframePlanner.plan(scan.entries, vw, vh)
-        val drawnRefs = boxes.map { it.ref }.toSet()
-        val bytes = wireframeRenderer(scan.entries, vw, vh)
-        val snapshotText = scan.entries
-            .filter { it.ref in drawnRefs }
-            .joinToString("\n") { SnapshotBuilder.renderLine(it.ref, it.element) }
+        val boxes = WireframePlanner.plan(page)
+        val bytes = wireframeRenderer(page)
         return DriverScreenshot(
             bytes = bytes,
             viewportCssWidth = vw,
@@ -3412,7 +3426,7 @@ class BrowserSession(
                 if (reason != null) append(" · real capture failed: $reason")
             },
             captureMethod = "wireframe",
-            snapshotText = snapshotText,
+            snapshotText = "",
         )
     }
 

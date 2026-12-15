@@ -215,7 +215,7 @@ class BrowserSessionTest {
             settleQuietMs = settleQuietMs,
             settleUnknownMs = settleUnknownMs,
             settleLoadedAcceptMs = settleLoadedAcceptMs,
-            wireframeRenderer = { _, _, _ -> byteArrayOf(7, 7, 7) },
+            wireframeRenderer = { _ -> byteArrayOf(7, 7, 7) },
         )
     }
 
@@ -634,7 +634,7 @@ class BrowserSessionTest {
         val shot = session.screenshotForAgent()
         assertEquals(3, shot.bytes.size)
         assertEquals("wireframe", shot.captureMethod)
-        assertTrue(shot.snapshotText.contains("[ref="))
+        assertEquals("", shot.snapshotText)
         // Explicit image mode still returns the driver's capture.
         val image = session.screenshotForAgent("image")
         assertEquals(3, image.bytes.size)
