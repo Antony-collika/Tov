@@ -282,10 +282,11 @@ object WebTools {
             "An \"overlay:\" line means a full-screen overlay covers the page: take a " +
             "screenshot and judge by its content \u2014 close only ads or notices, leave " +
             "navigation menus and login or payment dialogs alone, never accept consent. When the page has a player, a \"media:\" " +
-            "line right under the state line reports playing, paused, loading, unavailable " +
-            "or error with the cause. A media task is done only when that line says " +
-            "playing; unavailable or error means it is not done \u2014 choose other " +
-            "content or report the failure."
+            "line right under the state line reports playing, paused, loading, not initialized, " +
+            "unavailable or error with the cause. Not initialized means a lazy player has " +
+            "no source connected yet and usually needs its play control triggered; it is " +
+            "not proof the stream is broken. A media task is done only when that line says " +
+            "playing."
 
     const val POPUP_LINE: String =
         "If the page opens a popup, the result includes a \"popup:\" line with the new " +
@@ -467,7 +468,7 @@ object WebTools {
                 "Click on the page by ref, or by point (x and y) — not both. " +
                     "Always try ref first. " +
                     "If a ref click fails or changes nothing, or the target is unclear, call web_screenshot to learn coordinates and click by coordinates. " +
-                    "If clicking fails about twice, stop and report instead of trying workarounds. " +
+                    "If clicking fails about twice, stop repeating clicks. When the target or page structure is unclear, use web_script to investigate the element and its event path; script approval still applies. " +
                     "Coordinates are x,y on a 0-1000 scale across the viewport. " +
                     POPUP_LINE,
                 schema {
@@ -574,7 +575,7 @@ object WebTools {
             // any code executes; nothing runs without the user.
             webTool(
                 "web.script", Risk.READ,
-                "Run a short JavaScript snippet on the current page. The script is checked first and the user is asked before it runs, so prefer the page tools when they can do the job.",
+                "Run a short JavaScript snippet on the current page. The script is checked first and the user is asked before it runs. Use it to investigate page structure and event paths when refs and coordinate clicks cannot explain or reach the target.",
                 schema { str("code", "JavaScript code to run on the current page", required = true) },
             ) { _, a ->
                 executeScript(session, interpreter, audit, auditSessionId, taskProvider(), a.reqStr("code"))
@@ -905,12 +906,7 @@ object WebTools {
             return "Could not take a screenshot: the image could not be attached to the tool result."
         }
         return buildString {
-            append("Screenshot attached. ")
-            if (capture.viewportCssWidth > 0 && capture.viewportCssHeight > 0) {
-                append("Viewport ${capture.viewportCssWidth}x${capture.viewportCssHeight}; coordinates 0-1000.")
-            } else {
-                append("Coordinates 0-1000.")
-            }
+            append("Screenshot attached. Coordinates 0-1000.")
             if (capture.maskedFieldCount > 0) {
                 append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
             }

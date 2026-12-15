@@ -149,14 +149,16 @@ object MediaStatusLine {
                 1 -> "playback was aborted"
                 2 -> "a network error stopped the download"
                 3 -> "the media could not be decoded"
-                4 -> "no playable source"
+                4 -> "the player reports no playable source"
                 else -> "player error code $code"
             }
             return "media: error, $cause"
         }
-        if (page.mediaNetworkState == 3) return "media: error, no playable source"
-        if (!page.mediaHasSource && page.mediaReadyState == 0) {
-            return "media: error, no playable source"
+        if (page.mediaNetworkState == 3 ||
+            (!page.mediaHasSource && page.mediaReadyState == 0)
+        ) {
+            return "media: not initialized yet; no source is connected. " +
+                "This idle state is not proof the stream is broken"
         }
         val times = times(page)
         return when {
@@ -667,8 +669,10 @@ object WebDomDistiller {
               return Math.floor(v / 10) * 10;
             }
             return {
-              state: el.error || el.networkState === 3 ? 'error'
-                : (el.ended ? 'ended' : (el.paused ? 'paused' : 'playing')),
+              state: el.error ? 'error'
+                : (el.networkState === 3 || (!el.currentSrc && !el.src && el.readyState === 0)
+                  ? 'not initialized'
+                  : (el.ended ? 'ended' : (el.paused ? 'paused' : 'playing'))),
               time: bucket(el.currentTime),
               duration: bucket(el.duration)
             };

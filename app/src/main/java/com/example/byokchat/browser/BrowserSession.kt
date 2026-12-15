@@ -800,6 +800,12 @@ class BrowserSession(
     fun saveBrowserSettings(settings: BrowserSettings) {
         store?.saveSettings(settings)
         if (!settings.backgroundPlayback) backgroundMedia?.stopAll()
+        drivers.entries.forEach { (tabId, driver) ->
+            val mode = tabsMap[tabId]?.mode ?: TabMode.USER
+            driver.setMediaAutoplayAllowed(
+                !mediaPlaybackRequiresUserGesture(mode, settings.videoAutoplay),
+            )
+        }
         drivers.values.filterIsInstance<WebViewDriver>().forEach { d ->
             d.textZoom = settings.textZoom
             d.thirdPartyCookies = settings.thirdPartyCookies
@@ -843,7 +849,9 @@ class BrowserSession(
             // C1: the media rule follows the tab mode and is set on
             // every driver hand-out, which always happens before a
             // load (navigate/reload/restore all go through here).
-            driver.setMediaAutoplayAllowed(!mediaPlaybackRequiresUserGesture(tab.mode))
+            driver.setMediaAutoplayAllowed(
+                !mediaPlaybackRequiresUserGesture(tab.mode, browserSettings().videoAutoplay),
+            )
             if (driver is WebViewDriver) {
                 val settings = browserSettings()
                 driver.desktopSite = tab.desktopSite || settings.desktopDefault
@@ -1981,8 +1989,10 @@ class BrowserSession(
         val effect = effectHint ?: when {
             actionKey == null -> BrowserEffect.READ
             navigated -> BrowserEffect.NAVIGATED
-            changed -> BrowserEffect.PAGE_CHANGED
             actionEvents.isNotEmpty() -> BrowserEffect.EVENT
+            changed && actionKey?.first in setOf("click", "click_point") ->
+                BrowserEffect.UNVERIFIED
+            changed -> BrowserEffect.PAGE_CHANGED
             actionKey != null -> BrowserEffect.UNVERIFIED
             else -> BrowserEffect.READ
         }
@@ -2380,7 +2390,10 @@ class BrowserSession(
     fun setAdBlockAllowlisted(host: String, allowlisted: Boolean) {
         store?.setAdBlockAllowlisted(host, allowlisted)
         adBlockAllowlistCache = store?.adBlockAllowlist() ?: emptySet()
-        drivers.values.filterIsInstance<WebViewDriver>().forEach { it.applyAdBlock() }
+        drivers.values.filterIsInstance<WebViewDriver>().forEach {
+            it.applyAdBlock()
+            it.applyYouTubeAdBlock()
+        }
     }
 
     /** Ad/tracker requests blocked on the active tab's current page. */
@@ -2696,6 +2709,7 @@ class BrowserSession(
         return ActionEventBaseline(
             clipboardToken = clipboardToken(),
             mediaPlaying = probe.mediaPlaying,
+            mediaState = probe.mediaState,
             downloads = store?.downloads()?.associate { it.id to it.status.name } ?: emptyMap(),
             tabIds = tabsMap.keys.toSet(),
             dialogOpen = _jsDialogAsk.value != null,
@@ -3819,7 +3833,9 @@ class BrowserSession(
         // C1: a mode change applies the matching media rule at once,
         // before the next load (the profile-change reload below and
         // every later navigate go through driverFor, which re-applies).
-        drivers[id]?.setMediaAutoplayAllowed(!mediaPlaybackRequiresUserGesture(mode))
+        drivers[id]?.setMediaAutoplayAllowed(
+            !mediaPlaybackRequiresUserGesture(mode, browserSettings().videoAutoplay),
+        )
         if (profileChanges) {
             val url = tab.url
             runCatching { drivers.remove(id)?.destroy() }

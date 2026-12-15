@@ -15,6 +15,10 @@ enum class BrowserEventType(val label: String) {
     FOCUS_CHANGED("focus changed"),
     MEDIA_PLAYING("media playing"),
     MEDIA_PAUSED("media paused"),
+    MEDIA_LOADING("media loading"),
+    MEDIA_NOT_INITIALIZED("media not initialized"),
+    MEDIA_ENDED("media ended"),
+    MEDIA_ERROR("media error"),
     DOWNLOAD_STARTED("download started"),
     DOWNLOAD_FINISHED("download finished"),
     DOWNLOAD_FAILED("download failed"),
@@ -43,6 +47,7 @@ data class BrowserActionEvent(
 data class ActionEventBaseline(
     val clipboardToken: String? = null,
     val mediaPlaying: Boolean? = null,
+    val mediaState: String? = null,
     val downloads: Map<String, String> = emptyMap(),
     val tabIds: Set<String> = emptySet(),
     val dialogOpen: Boolean = false,
@@ -64,7 +69,20 @@ object ActionEventDiff {
         ) {
             events += BrowserActionEvent(BrowserEventType.CLIPBOARD_CHANGED)
         }
-        if (before.mediaPlaying != null && after.mediaPlaying != null &&
+        if (before.mediaState != null && after.mediaState != null &&
+            before.mediaState != after.mediaState
+        ) {
+            val type = when (after.mediaState) {
+                "playing" -> BrowserEventType.MEDIA_PLAYING
+                "paused" -> BrowserEventType.MEDIA_PAUSED
+                "loading" -> BrowserEventType.MEDIA_LOADING
+                "not initialized" -> BrowserEventType.MEDIA_NOT_INITIALIZED
+                "ended" -> BrowserEventType.MEDIA_ENDED
+                "error" -> BrowserEventType.MEDIA_ERROR
+                else -> null
+            }
+            if (type != null) events += BrowserActionEvent(type)
+        } else if (before.mediaPlaying != null && after.mediaPlaying != null &&
             before.mediaPlaying != after.mediaPlaying
         ) {
             events += BrowserActionEvent(
@@ -125,7 +143,13 @@ object ActionEventDiff {
             parts += BrowserEventType.NAVIGATED.label
         }
         if (pageChanged && events.none { it.type == BrowserEventType.PAGE_CHANGED }) {
-            parts += BrowserEventType.PAGE_CHANGED.label
+            // Movement/layout shift alone does not prove the target
+            // was hit; destination state is reported separately.
+            parts += if (events.isEmpty() && !navigated) {
+                "page changed; no destination-state change observed"
+            } else {
+                BrowserEventType.PAGE_CHANGED.label
+            }
         }
         if (!pageChanged && !navigated) parts += "page unchanged"
         if (events.isEmpty() && !pageChanged && !navigated) {

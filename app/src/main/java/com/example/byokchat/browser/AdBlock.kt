@@ -117,8 +117,12 @@ object AdBlock {
         enabled: Boolean,
         domains: Set<String>,
         allowlist: Set<String>,
+        pageUrl: String = "",
     ): Boolean {
         if (!enabled || isMainFrame) return false
+        if (CloudflareChallenge.isChallengeHost(pageHost) ||
+            CloudflareChallenge.isChallengeUrl(pageUrl)
+        ) return false
         val host = requestHost.lowercase().trimEnd('.')
         if (host.isBlank() || !host.contains('.')) return false
         if (NEVER_BLOCK.any { hostMatches(host, it) }) return false
@@ -156,8 +160,16 @@ object AdBlock {
     ): String {
         val allowed = allowlist.joinToString(",") { "\"${it.lowercase()}\"" }
         val selectors = (if (includeAds) COSMETIC_SELECTORS else emptyList()) + noticeSelectors
-        if (selectors.isEmpty()) return ""
-        val css = AnnoyanceBlock.cssRules(selectors)
+        if (selectors.isEmpty() && !includeAds) return ""
+        val containmentCss = if (includeAds) {
+            "iframe,ins,object,embed{max-width:100%!important}" +
+                ".ad-overlay,[class*=\"ad-overlay\" i],[id*=\"ad-overlay\" i]" +
+                "{display:none!important}"
+        } else {
+            ""
+        }
+        val css = AnnoyanceBlock.cssRules(selectors) + containmentCss
+        val adGuard = if (includeAds) AdGuardScript.JS else ""
         val scrollRestore = if (noticeSelectors.isNotEmpty()) {
             ScrollRestore.JS + "\n" + NavSafeguard.JS
         } else {
@@ -173,12 +185,15 @@ object AdBlock {
                   var h=host.replace(/^www\./,'');
                   if(h===a||h.endsWith('.'+a)||a.endsWith('.'+h))return;
                 }
+                if(${CloudflareChallenge.JS_CHECK})return;
                 if(document.getElementById('tov-cosmetic'))return;
                 var s=document.createElement('style');
                 s.id='tov-cosmetic';
                 s.textContent=${AnnoyanceBlock.jsString(css)};
                 (document.head||document.documentElement).appendChild(s);
                 $scrollRestore
+                $adGuard
+                ${CloudflareChallenge.JS_GUARD}
               }catch(e){}
             })();
         """.trimIndent()

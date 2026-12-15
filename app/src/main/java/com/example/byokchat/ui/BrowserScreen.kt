@@ -3785,6 +3785,23 @@ fun BrowserScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
+                        Text("Video autoplay", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Let video with sound start by itself. Ad videos can autoplay too.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = draft.videoAutoplay,
+                        onCheckedChange = { saveSettings(draft.copy(videoAutoplay = it)) },
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
                         Text("Block YouTube ads", style = MaterialTheme.typography.bodyMedium)
                         Text(
                             "Skip ads in YouTube videos so playback is not interrupted",

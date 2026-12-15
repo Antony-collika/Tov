@@ -68,6 +68,7 @@ private const val SCREENSHOT_RETRY_MS = 350L
 
 data class ActionProbe(
     val mediaPlaying: Boolean? = null,
+    val mediaState: String? = null,
     val focusedLabel: String? = null,
     val chosenFileCount: Int? = null,
 )
@@ -628,6 +629,9 @@ class WebViewDriver(
     @Volatile
     private var currentPageHost: String = ""
 
+    @Volatile
+    private var currentPageUrl: String = ""
+
     /** Last main-frame load failure, for the error page's Retry. */
     @Volatile
     private var lastFailedUrl: String = ""
@@ -712,11 +716,26 @@ class WebViewDriver(
      */
     private fun applyHostNoticeRules(view: WebView, url: String) {
         if (!hideNotices) return
+        if (CloudflareChallenge.isChallengeUrl(url)) return
         val host = AddressInput.hostOf(url)
         if (host.isBlank()) return
         if (AdBlock.isAllowlisted(host, adBlockAllowlistProvider())) return
         val selectors = AnnoyanceBlock.selectorsForHost(AnnoyanceBlock.rules(context), host)
         val script = AnnoyanceBlock.hostScript(selectors)
+        if (script.isNotEmpty()) runCatching { view.evaluateJavascript(script, null) }
+    }
+
+    /**
+     * EasyList per-site cosmetic ad rules for the page's own host.
+     * Allowlisted sites and Cloudflare challenge pages are exempt.
+     */
+    private fun applyHostAdRules(view: WebView, url: String) {
+        if (!adBlockEnabled) return
+        if (CloudflareChallenge.isChallengeUrl(url)) return
+        val host = AddressInput.hostOf(url)
+        if (host.isBlank()) return
+        if (AdBlock.isAllowlisted(host, adBlockAllowlistProvider())) return
+        val script = AdCosmeticRules.hostScript(AdCosmeticRules.rules(context), host)
         if (script.isNotEmpty()) runCatching { view.evaluateJavascript(script, null) }
     }
 
@@ -775,13 +794,16 @@ class WebViewDriver(
 
     private fun applyYouTubeAdBlock(wv: WebView) {
         if (!documentStartSupported) return
-        if (youtubeAdBlock && adBlockHandler == null) {
+        val youtubeAllowlisted = YoutubeAdBlock.YOUTUBE_HOSTS.any {
+            AdBlock.isAllowlisted(it, adBlockAllowlistProvider())
+        }
+        if (youtubeAdBlock && !youtubeAllowlisted && adBlockHandler == null) {
             adBlockHandler = runCatching {
                 WebViewCompat.addDocumentStartJavaScript(
                     wv, YoutubeAdBlock.SCRIPT, YoutubeAdBlock.ORIGIN_RULES,
                 )
             }.getOrNull()
-        } else if (!youtubeAdBlock && adBlockHandler != null) {
+        } else if ((!youtubeAdBlock || youtubeAllowlisted) && adBlockHandler != null) {
             runCatching { adBlockHandler?.remove() }
             adBlockHandler = null
         }
@@ -906,11 +928,15 @@ class WebViewDriver(
         wv.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 currentPageHost = AddressInput.hostOf(url)
+                currentPageUrl = url
                 blockedOnPage.set(0)
                 // Fallback only: no document-start support on this
                 // WebView, so inject at the earliest callback we get.
                 if (youtubeAdBlock && !documentStartSupported &&
-                    YoutubeAdBlock.isYouTubeUrl(url)
+                    YoutubeAdBlock.isYouTubeUrl(url) &&
+                    !AdBlock.isAllowlisted(
+                        AddressInput.hostOf(url), adBlockAllowlistProvider(),
+                    )
                 ) {
                     runCatching { view.evaluateJavascript(YoutubeAdBlock.SCRIPT, null) }
                 }
@@ -918,6 +944,7 @@ class WebViewDriver(
                     runCatching { view.evaluateJavascript(cosmeticScript(), null) }
                 }
                 applyHostNoticeRules(view, url)
+                applyHostAdRules(view, url)
                 if (!documentStartSupported) {
                     runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
                 }
@@ -937,6 +964,7 @@ class WebViewDriver(
                     enabled = true,
                     domains = AdBlock.domains(context),
                     allowlist = adBlockAllowlistProvider(),
+                    pageUrl = currentPageUrl,
                 )
                 if (!block) return null
                 blockedOnPage.incrementAndGet()
@@ -945,7 +973,9 @@ class WebViewDriver(
 
             override fun onPageFinished(view: WebView, url: String) {
                 currentPageHost = AddressInput.hostOf(url)
+                currentPageUrl = url
                 applyHostNoticeRules(view, url)
+                applyHostAdRules(view, url)
                 // Generic state probe: records taps and panel/drawer
                 // state through the console path, so a page that
                 // breaks silently still leaves a diagnosable trace.
@@ -960,6 +990,7 @@ class WebViewDriver(
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                 currentPageHost = AddressInput.hostOf(url)
+                currentPageUrl = url
                 emit(DriverEvent.HistoryChanged(url))
             }
 
@@ -1439,9 +1470,12 @@ class WebViewDriver(
         try {
             withContext(Dispatchers.Main) {
                 if (view.width <= 0 || view.height <= 0) throw noViewportSizeError()
-                val startX = relativePointToViewPx(x, innerWidth, dpr, scale)
+                // Screenshot fraction -> same fraction of the view
+                // bitmap. innerWidth/visual scale describe the page
+                // box, not the image, and drift under ad overflow.
+                val startX = relativePointToViewPx(x, view.width.toDouble())
                     .coerceIn(0.0, (view.width - 1).toDouble()).toFloat()
-                val startY = relativePointToViewPx(y, innerHeight, dpr, scale)
+                val startY = relativePointToViewPx(y, view.height.toDouble())
                     .coerceIn(0.0, (view.height - 1).toDouble()).toFloat()
                 val (driftCssX, driftCssY) = FingerTouchSpec.driftCssPx(x, y)
                 val driftX = cssToViewPx(driftCssX.toDouble(), dpr, scale).toFloat()
@@ -2272,6 +2306,7 @@ class WebViewDriver(
         val json = org.json.JSONObject(unquoteJsResult(evaluateJs(ACTION_PROBE_JS, 2_000)))
         ActionProbe(
             mediaPlaying = if (json.isNull("playing")) null else json.optBoolean("playing"),
+            mediaState = json.optString("mediaState", "").ifBlank { null },
             focusedLabel = json.optString("focus", "").ifBlank { null },
             chosenFileCount = if (json.isNull("files")) null else json.optInt("files"),
         )
@@ -2297,9 +2332,8 @@ class WebViewDriver(
     private fun tapTargetJs(x: Int, y: Int): String = """
         (function() {
           var vv = window.visualViewport;
-          var scale = vv ? vv.scale : 1;
-          var px = $x / 1000 * (window.innerWidth / scale);
-          var py = $y / 1000 * (window.innerHeight / scale);
+          var px = (vv ? vv.offsetLeft : 0) + $x / 1000 * (vv ? vv.width : window.innerWidth);
+          var py = (vv ? vv.offsetTop : 0) + $y / 1000 * (vv ? vv.height : window.innerHeight);
           var el = document.elementFromPoint(px, py);
           if (!el) return JSON.stringify({ label: '', locked: false });
           var interactive = el.closest('a,button,input,select,textarea,[role="button"],[role="link"],label');
@@ -2409,11 +2443,24 @@ class WebViewDriver(
             (function() {
               var media = document.querySelectorAll('video,audio');
               var playing = null;
+              var mediaState = null;
               if (media.length) {
                 playing = false;
+                var primary = media[0], primaryArea = -1;
                 for (var i = 0; i < media.length; i++) {
-                  if (!media[i].paused && !media[i].ended) { playing = true; break; }
+                  var r = media[i].getBoundingClientRect();
+                  var area = Math.max(0, r.width) * Math.max(0, r.height);
+                  if (!media[i].paused && !media[i].ended) { primary = media[i]; playing = true; break; }
+                  if (area > primaryArea) { primaryArea = area; primary = media[i]; }
                 }
+                mediaState = primary.error ? 'error'
+                  : (primary.networkState === 3 ||
+                     (!primary.currentSrc && !primary.src && primary.readyState === 0)
+                    ? 'not initialized'
+                    : (primary.ended ? 'ended'
+                      : (!primary.paused && primary.readyState >= 2 ? 'playing'
+                        : (!primary.paused || primary.readyState < 2 ? 'loading' : 'paused'))));
+                playing = mediaState === 'playing';
               }
               var a = document.activeElement;
               var focus = '';
@@ -2426,7 +2473,7 @@ class WebViewDriver(
               for (var j = 0; j < inputs.length; j++) {
                 if (inputs[j].files) files += inputs[j].files.length;
               }
-              return JSON.stringify({ playing: playing, focus: focus, files: files });
+              return JSON.stringify({ playing: playing, mediaState: mediaState, focus: focus, files: files });
             })()
         """
 

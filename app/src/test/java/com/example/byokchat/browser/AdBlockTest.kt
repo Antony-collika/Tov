@@ -125,4 +125,111 @@ class AdBlockTest {
         assertTrue(script.contains("ins.adsbygoogle"))
         assertTrue(script.contains("display:none!important"))
     }
+
+    @Test
+    fun cloudflareChallengePagesAreFullyExempt() {
+        assertTrue(CloudflareChallenge.isChallengeHost("challenges.cloudflare.com"))
+        assertTrue(
+            CloudflareChallenge.isChallengeUrl(
+                "https://example.com/cdn-cgi/challenge-platform/h/b/orchestrate",
+            ),
+        )
+        assertFalse(CloudflareChallenge.isChallengeUrl("https://example.com/article"))
+        // Network layer: nothing blocked from a challenge page.
+        assertFalse(
+            AdBlock.shouldBlock(
+                requestHost = "doubleclick.net",
+                pageHost = "example.com",
+                isMainFrame = false,
+                enabled = true,
+                domains = domains,
+                allowlist = emptySet(),
+                pageUrl = "https://example.com/cdn-cgi/challenge-platform/x",
+            ),
+        )
+        // Cosmetic/host layers carry the challenge guard and the
+        // style-cleanup observer.
+        val cosmetic = AdBlock.cosmeticScript(emptySet())
+        assertTrue(cosmetic.contains("challenges.cloudflare.com"))
+        assertTrue(cosmetic.contains("tov-cosmetic"))
+        val host = AnnoyanceBlock.hostScript(
+            AnnoyanceBlock.parseRules(sequenceOf("example.com##.cookie-banner")),
+            "example.com",
+        )
+        assertTrue(host.contains("challenges.cloudflare.com"))
+    }
+
+    @Test
+    fun perSiteCosmeticRulesApplyOnlyToTheirHost() {
+        val rules = AnnoyanceBlock.parseRules(
+            sequenceOf(
+                "news.example.com##.sponsored-box",
+                "example.com##.house-ad",
+                "filecrypt.*##.banner-ad",
+                "www.google.*##.promo",
+            ),
+        )
+        val script = AdCosmeticRules.hostScript(rules, "news.example.com")
+        assertTrue(script.contains(".sponsored-box"))
+        assertTrue(script.contains(".house-ad"))
+        assertTrue(script.contains("tov-ad-host"))
+        assertEquals("", AdCosmeticRules.hostScript(rules, "other.example.net"))
+        // Wildcard-TLD hosts match any TLD, not lookalike domains.
+        assertTrue(
+            AnnoyanceBlock.selectorsForHost(rules, "filecrypt.cc")
+                .contains(".banner-ad"),
+        )
+        assertTrue(
+            AnnoyanceBlock.selectorsForHost(rules, "www.google.co.uk")
+                .contains(".promo"),
+        )
+        assertFalse(
+            AnnoyanceBlock.selectorsForHost(rules, "notfilecrypt.cc")
+                .contains(".banner-ad"),
+        )
+    }
+
+    @Test
+    fun adGuardContainsRemovesAndSkipsWithinBounds() {
+        val script = AdBlock.cosmeticScript(setOf("allowed.example.com"))
+        // Whitelist is baked in ahead of every ad layer.
+        assertTrue(script.contains("\"allowed.example.com\""))
+        assertTrue(
+            script.indexOf("allowed.example.com") < script.indexOf("__tovAdGuard"),
+        )
+        // Containment: frames clipped, wide elements capped at the
+        // viewport width instead of widening the document.
+        assertTrue(script.contains("max-width:100%!important"))
+        assertTrue(script.contains("data-tov-contained"))
+        assertTrue(script.contains("100vw"))
+        assertTrue(script.contains("overflow-x"))
+        // Selective removal: certain ad frames only, hard caps.
+        assertTrue(AdGuardScript.CERTAIN_AD_SELECTORS.contains("ins.adsbygoogle"))
+        assertTrue(script.contains("removals>=100"))
+        assertTrue(script.contains("signatures[sig]>5"))
+        assertTrue(script.contains("checks>=5000"))
+        // Pre-roll: skip detection, one click per control, mute
+        // while present and restore afterwards.
+        assertTrue(script.contains("skip"))
+        assertTrue(script.contains("mutedSaved"))
+        assertTrue(script.contains("clickedSkip"))
+        assertTrue(script.contains("restoreMute"))
+        // Ad overlays hidden.
+        assertTrue(script.contains("ad-overlay"))
+    }
+
+    @Test
+    fun adGuardOffWhenAdsOff() {
+        val noticesOnly = AdBlock.cosmeticScript(
+            emptySet(),
+            includeAds = false,
+            noticeSelectors = listOf(".cookie-banner"),
+        )
+        assertFalse(noticesOnly.contains("__tovAdGuard"))
+        assertFalse(noticesOnly.contains("ad-overlay"))
+        assertEquals(
+            "",
+            AdBlock.cosmeticScript(emptySet(), includeAds = false),
+        )
+    }
 }

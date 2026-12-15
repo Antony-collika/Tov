@@ -64,6 +64,37 @@ class BrowserActionEventsTest {
     }
 
     @Test
+    fun `page movement alone is not proof the click hit`() {
+        assertEquals(
+            "effect: click delivered; page changed; " +
+                "no destination-state change observed.",
+            ActionEventDiff.renderEffect(
+                "click", emptyList(), pageChanged = true, navigated = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `media idle to loading and playing are destination events`() {
+        val loading = ActionEventDiff.diff(
+            ActionEventBaseline(mediaState = "not initialized"),
+            ActionEventBaseline(mediaState = "loading"),
+        )
+        assertEquals(listOf(BrowserEventType.MEDIA_LOADING), loading.map { it.type })
+        assertEquals(
+            "effect: click delivered; media loading; page changed.",
+            ActionEventDiff.renderEffect(
+                "click", loading, pageChanged = true, navigated = false,
+            ),
+        )
+        val playing = ActionEventDiff.diff(
+            ActionEventBaseline(mediaState = "loading"),
+            ActionEventBaseline(mediaState = "playing"),
+        )
+        assertEquals(listOf(BrowserEventType.MEDIA_PLAYING), playing.map { it.type })
+    }
+
+    @Test
     fun `virtual screen plan is idempotent from original size`() {
         // 392x708 CSS at dpr 2.75 = 1078x1947 view px. Planning
         // repeatedly from the ORIGINAL size gives the same half
