@@ -373,16 +373,16 @@ private fun shareLink(context: Context, url: String, title: String?) {
 
 /** Write the page log to a cache file and share it as a .txt attachment
  *  (long logs are impractical to copy/paste). Same content as Copy. */
-private fun exportPageLog(context: Context, log: String) {
+private fun exportPageLog(context: Context, log: String, name: String = "page-log", title: String = "Export page log") {
     val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
     val dir = File(context.cacheDir, "page-log").apply { mkdirs() }
-    val file = File(dir, "page-log-$stamp.txt")
+    val file = File(dir, "$name-$stamp.txt")
     val uri = runCatching {
         file.writeText(log)
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     }.getOrNull()
     if (uri == null) {
-        toast(context, "Could not export page log.")
+        toast(context, "Could not export log.")
         return
     }
     val intent = Intent(Intent.ACTION_SEND).apply {
@@ -391,7 +391,7 @@ private fun exportPageLog(context: Context, log: String) {
         clipData = ClipData.newUri(context.contentResolver, file.name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    runCatching { context.startActivity(Intent.createChooser(intent, "Export page log")) }
+    runCatching { context.startActivity(Intent.createChooser(intent, title)) }
         .onFailure { toast(context, "No app found to share with.") }
 }
 
@@ -594,6 +594,7 @@ fun BrowserScreen(
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var showDownloadsSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showBrowserLogSheet by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by rememberSaveable { mutableStateOf("") }
@@ -3617,6 +3618,28 @@ fun BrowserScreen(
         }
     }
 
+    if (showBrowserLogSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showBrowserLogSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+            ) {
+                Text("Browser log", style = MaterialTheme.typography.titleMedium)
+                val logText = session.browserLogText()
+                Text(
+                    if (logText.isBlank()) "No browser log yet. Turn Browser log on, then tap a page."
+                    else logText,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 8.dp),
+                )
+            }
+        }
+    }
     // ---------- Browser settings sheet ----------
     if (showSettingsSheet) {
         var draft by remember { mutableStateOf(session.browserSettings()) }
@@ -3807,6 +3830,44 @@ fun BrowserScreen(
                         checked = draft.hideNotices,
                         onCheckedChange = { saveSettings(draft.copy(hideNotices = it)) },
                     )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Browser log", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Record touch behaviour, yours and the agent's, to compare. " +
+                                "Metadata only, never page content. Stays on this device.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = draft.browserLog,
+                        onCheckedChange = { saveSettings(draft.copy(browserLog = it)) },
+                    )
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { showBrowserLogSheet = true }) { Text("View log") }
+                    TextButton(onClick = {
+                        val log = session.browserLogText()
+                        if (log.isBlank()) toast(context, "No browser log yet")
+                        else {
+                            clipboard.setText(AnnotatedString(log))
+                            toast(context, "Browser log copied")
+                        }
+                    }) { Text("Copy") }
+                    TextButton(onClick = {
+                        val log = session.browserLogText()
+                        if (log.isBlank()) toast(context, "No browser log yet")
+                        else exportPageLog(context, log, "browser-log", "Export browser log")
+                    }) { Text("Export") }
+                    TextButton(onClick = {
+                        session.clearBrowserLog()
+                        toast(context, "Browser log cleared")
+                    }) { Text("Clear") }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Downloads", style = MaterialTheme.typography.titleSmall)

@@ -486,6 +486,17 @@ class BrowserSession(
     /** Whole page-log buffer as plain text, for the copy action. */
     fun pageLogText(): String = pageLog.text()
 
+    /**
+     * Browser log (Duy, 15/12/2026): touch behaviour, user vs
+     * agent, metadata only — never page content. Bounded ring
+     * buffer; stays on device until the user copies/exports it.
+     */
+    private val browserLog = BrowserLogBuffer()
+
+    fun browserLogText(): String = browserLog.text()
+
+    fun clearBrowserLog() = browserLog.clear()
+
     private fun onPageConsole(
         tab: TabState,
         level: String,
@@ -796,6 +807,8 @@ class BrowserSession(
             d.youtubeAdBlock = settings.youtubeAdBlock
             d.adBlockEnabled = settings.adBlock
             d.hideNotices = settings.hideNotices
+            d.browserLogEnabled = settings.browserLog
+            d.applyBrowserLog()
             d.applyDisplaySettings()
             d.applyYouTubeAdBlock()
             d.applyAdBlock()
@@ -840,6 +853,15 @@ class BrowserSession(
                 driver.youtubeAdBlock = settings.youtubeAdBlock
                 driver.adBlockEnabled = settings.adBlock
                 driver.hideNotices = settings.hideNotices
+                driver.browserLogEnabled = settings.browserLog
+                driver.onBrowserLogInteraction = { who, block ->
+                    val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                    val header = BrowserLogFormat.header(
+                        time, who, tab.mode.name.lowercase(),
+                        BrowserLogFormat.hostOnly(tab.url),
+                    )
+                    browserLog.add(header + "\n" + block)
+                }
                 driver.adBlockAllowlistProvider = { adBlockAllowlist() }
                 driver.onCreatePopupTab = { userGesture ->
                     createPopupTab(tab, userGesture)

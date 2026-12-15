@@ -562,6 +562,7 @@ class BrowserStore(context: Context) {
             youtubeAdBlock = o.optBoolean("youtubeAdBlock", defaults.youtubeAdBlock),
             adBlock = o.optBoolean("adBlock", defaults.adBlock),
             hideNotices = o.optBoolean("hideNotices", defaults.hideNotices),
+            browserLog = o.optBoolean("browserLog", defaults.browserLog),
         )
     }
 
@@ -578,6 +579,7 @@ class BrowserStore(context: Context) {
             .put("youtubeAdBlock", s.youtubeAdBlock)
             .put("adBlock", s.adBlock)
             .put("hideNotices", s.hideNotices)
+            .put("browserLog", s.browserLog)
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }
 

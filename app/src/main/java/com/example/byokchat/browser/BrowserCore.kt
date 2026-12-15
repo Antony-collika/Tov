@@ -147,6 +147,8 @@ data class BrowserSettings(
     val adBlock: Boolean = true,
     /** Hide cookie / pop-up notices by rule list (Brave-style, never clicks). */
     val hideNotices: Boolean = true,
+    /** Record touch behaviour (user vs agent) for comparison; metadata only, no page content. */
+    val browserLog: Boolean = false,
 )
 
 data class PersistedTab(

@@ -484,6 +484,142 @@ class WebViewDriver(
     /** Hide cookie / pop-up notices by rule list (Brave-style). */
     var hideNotices: Boolean = true
 
+    /**
+     * Browser log (Duy, 15/12/2026): record touch behaviour,
+     * user vs agent, metadata only. Default off; no page
+     * instrumentation is injected while off.
+     */
+    var browserLogEnabled: Boolean = false
+
+    /** One recorded interaction block (who, android lines, page lines). */
+    var onBrowserLogInteraction: ((who: String, block: String) -> Unit)? = null
+
+    @Volatile
+    private var agentTouchActive: Boolean = false
+    private var logTouchSamples = mutableListOf<String>()
+    private var logTouchWho: String = "user"
+    private var logTouchDownTime: Long = 0
+    private var logTouchStartX: Float = 0f
+    private var logTouchStartY: Float = 0f
+    private val browserLogHandler = Handler(Looper.getMainLooper())
+
+    /** Install/remove page observation to match the setting. Fail-open. */
+    fun applyBrowserLog() {
+        val wv = webView ?: return
+        val run = {
+            runCatching {
+                wv.evaluateJavascript(
+                    if (browserLogEnabled) BrowserLogProbe.INSTALL_JS
+                    else BrowserLogProbe.REMOVE_JS,
+                    null,
+                )
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run() else wv.post(run)
+    }
+
+    private fun recordAndroidTouch(event: MotionEvent) {
+        if (!browserLogEnabled) return
+        runCatching {
+            val action = when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> "down"
+                MotionEvent.ACTION_MOVE -> "move"
+                MotionEvent.ACTION_UP -> "up"
+                MotionEvent.ACTION_CANCEL -> "cancel"
+                else -> return
+            }
+            if (action == "down") {
+                logTouchSamples = mutableListOf()
+                logTouchWho = if (agentTouchActive) "agent" else "user"
+                logTouchDownTime = event.eventTime
+                logTouchStartX = event.x
+                logTouchStartY = event.y
+            }
+            val tool = when (event.getToolType(0)) {
+                MotionEvent.TOOL_TYPE_FINGER -> "finger"
+                MotionEvent.TOOL_TYPE_MOUSE -> "mouse"
+                MotionEvent.TOOL_TYPE_STYLUS -> "stylus"
+                else -> "unknown"
+            }
+            val source = if (event.source and InputDevice.SOURCE_TOUCHSCREEN != 0) {
+                "touchscreen"
+            } else {
+                "other"
+            }
+            logTouchSamples += "android $action t=+${event.eventTime - logTouchDownTime}ms" +
+                " x=${event.x.toInt()} y=${event.y.toInt()}" +
+                " pressure=${"%.2f".format(event.pressure)}" +
+                " touchMajor=${event.touchMajor.toInt()} touchMinor=${event.touchMinor.toInt()}" +
+                " tool=$tool source=$source"
+            if (action == "up" || action == "cancel") {
+                val hold = event.eventTime - logTouchDownTime
+                val drift = kotlin.math.hypot(
+                    (event.x - logTouchStartX).toDouble(),
+                    (event.y - logTouchStartY).toDouble(),
+                ).toInt()
+                val samples = logTouchSamples.toList() +
+                    "android summary hold=${hold}ms drift=${drift}px"
+                val who = logTouchWho
+                logTouchSamples = mutableListOf()
+                // Let compatibility mouse/click land before draining.
+                browserLogHandler.postDelayed({ drainBrowserLog(who, samples) }, 400)
+            }
+        }
+    }
+
+    private fun drainBrowserLog(who: String, androidLines: List<String>) {
+        if (!browserLogEnabled) return
+        val wv = webView ?: return
+        runCatching {
+            wv.evaluateJavascript(BrowserLogProbe.DRAIN_JS) { raw ->
+                runCatching {
+                    val pageLines = formatBrowserLogPageEvents(raw)
+                    val block = (androidLines + pageLines).joinToString("\n")
+                    onBrowserLogInteraction?.invoke(who, block)
+                }
+            }
+        }
+    }
+
+    private fun formatBrowserLogPageEvents(raw: String?): List<String> {
+        val json = unquoteJsResult(raw ?: "[]")
+        val array = runCatching { org.json.JSONArray(json) }.getOrNull()
+            ?: return listOf("page (no events drained)")
+        if (array.length() == 0) return listOf("page (no events drained)")
+        val lines = mutableListOf<String>()
+        var viewportLine: String? = null
+        for (i in 0 until array.length()) {
+            val e = array.optJSONObject(i) ?: continue
+            fun num(key: String): String =
+                if (e.isNull(key)) "-" else e.optDouble(key).let {
+                    if (it == it.toLong().toDouble()) it.toLong().toString()
+                    else "%.2f".format(it)
+                }
+            fun desc(key: String): String {
+                val o = e.optJSONObject(key) ?: return "unknown"
+                return BrowserLogFormat.element(
+                    o.optString("tag"), o.optString("type"), o.optString("role"),
+                )
+            }
+            lines += "page ${e.optString("type")} t=${e.optLong("t")}ms" +
+                " client=(${num("clientX")},${num("clientY")})" +
+                " page=(${num("pageX")},${num("pageY")})" +
+                " pointerType=${e.optString("pointerType").ifBlank { "-" }}" +
+                " trusted=${e.optBoolean("isTrusted")}" +
+                " pressure=${num("pressure")} contact=${num("width")}x${num("height")}" +
+                " target=${desc("target")} top=${desc("top")}"
+            val vp = e.optJSONObject("viewport")
+            if (vp != null && viewportLine == null) {
+                viewportLine = "viewport inner=${vp.optInt("innerW")}x${vp.optInt("innerH")}" +
+                    " docClient=${vp.optInt("docClientW")}x${vp.optInt("docClientH")}" +
+                    " visualScale=${"%.3f".format(vp.optDouble("vvScale", 1.0))}" +
+                    " visualOffset=(${vp.optInt("vvOffsetX")},${vp.optInt("vvOffsetY")})" +
+                    " scroll=(${vp.optInt("scrollX")},${vp.optInt("scrollY")})"
+            }
+        }
+        return listOfNotNull(viewportLine) + lines
+    }
+
     private var cosmeticHandler: ScriptHandler? = null
     private var mediaSignalHandler: ScriptHandler? = null
     private var cosmeticKey: String? = null
@@ -750,6 +886,14 @@ class WebViewDriver(
         applyYouTubeAdBlock(wv)
         applyAdBlock(wv)
         applyMediaSignal(wv)
+        // Browser log: observation only, never consumes the touch.
+        wv.setOnTouchListener { _, event ->
+            recordAndroidTouch(event)
+            false
+        }
+        if (browserLogEnabled) {
+            runCatching { wv.evaluateJavascript(BrowserLogProbe.INSTALL_JS, null) }
+        }
         runCatching {
             CookieManager.getInstance().setAcceptThirdPartyCookies(wv, thirdPartyCookies)
         }
@@ -806,6 +950,9 @@ class WebViewDriver(
                 // state through the console path, so a page that
                 // breaks silently still leaves a diagnosable trace.
                 runCatching { view.evaluateJavascript(PageProbe.SCRIPT, null) }
+                if (browserLogEnabled) {
+                    runCatching { view.evaluateJavascript(BrowserLogProbe.INSTALL_JS, null) }
+                }
                 runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
                 emit(DriverEvent.Finished(url, view.title ?: ""))
                 pendingLoad.getAndSet(null)?.complete(LoadResult(url, view.title ?: "", true, null))
@@ -1234,7 +1381,14 @@ class WebViewDriver(
                 "el.click(); return 'ok';})()",
         )
         when (unquoteJsResult(result)) {
-            "ok" -> Unit
+            "ok" -> {
+                if (browserLogEnabled) {
+                    browserLogHandler.postDelayed(
+                        { drainBrowserLog("agent-ref", listOf("android (ref click, no touch sequence)")) },
+                        400,
+                    )
+                }
+            }
             "disabled" -> throw IllegalStateException(
                 "That element is disabled, so it cannot be clicked. " +
                     "Something else on the page must be done first.",
@@ -1281,6 +1435,7 @@ class WebViewDriver(
         val dpr = metrics.optDouble("dpr", 1.0)
         val scale = metrics.optDouble("scale", 1.0)
         val presentation = presentation()
+        agentTouchActive = true
         try {
             withContext(Dispatchers.Main) {
                 if (view.width <= 0 || view.height <= 0) throw noViewportSizeError()
@@ -1328,6 +1483,8 @@ class WebViewDriver(
                     "at ($x, $y) (${e.message ?: e.javaClass.simpleName}); " +
                     "no synthetic click was sent instead.",
             )
+        } finally {
+            agentTouchActive = false
         }
     }
 
