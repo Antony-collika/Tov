@@ -153,8 +153,10 @@ class AdBlockTest {
         assertTrue(cosmetic.contains("challenges.cloudflare.com"))
         assertTrue(cosmetic.contains("tov-cosmetic"))
         val host = AnnoyanceBlock.hostScript(
-            AnnoyanceBlock.parseRules(sequenceOf("example.com##.cookie-banner")),
-            "example.com",
+            AnnoyanceBlock.selectorsForHost(
+                AnnoyanceBlock.parseRules(sequenceOf("example.com##.cookie-banner")),
+                "example.com",
+            ),
         )
         assertTrue(host.contains("challenges.cloudflare.com"))
     }
