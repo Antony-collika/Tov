@@ -27,17 +27,163 @@ object AgentRunEndPolicy {
 }
 
 /**
- * Whether media with sound needs a real finger tap before it may play
- * (C1, Duy 12/12/2026). An AI-collab tab drops the requirement: the
- * agent's click is a command sent into the page, not a real touch, so
- * with the requirement on a video the agent starts can never play.
- * User-only and incognito tabs keep the normal browser rule, so a
- * page the user opens by hand cannot start sound by itself.
+ * Whether media may start by itself, and with sound or not
+ * (C1, Duy 12/12/2026; Chrome-like muted autoplay, audit 16/12/2026).
+ *
+ * WebView's mediaPlaybackRequiresUserGesture is all-or-nothing: on,
+ * even a muted video cannot start (players spin forever); off, a
+ * page can blast sound unasked. Chrome splits it: muted autoplay is
+ * always allowed, sound needs a gesture. Tov mirrors that — the
+ * WebView flag stays off and [MutedAutoplay] enforces MUTED_ONLY in
+ * the page (mute before play until the first real gesture).
+ *
+ * An AI-collab tab allows sound: the agent's click is a command sent
+ * into the page, not a real touch, so a video the agent starts could
+ * never play with sound otherwise. The Video autoplay setting
+ * allows sound on every tab, as its label says.
  */
-fun mediaPlaybackRequiresUserGesture(
+enum class MediaAutoplayPolicy { SOUND_ALLOWED, MUTED_ONLY }
+
+fun mediaAutoplayPolicy(
     mode: TabMode,
     videoAutoplay: Boolean = false,
-): Boolean = !videoAutoplay && mode != TabMode.AI_COLLAB
+): MediaAutoplayPolicy =
+    if (videoAutoplay || mode == TabMode.AI_COLLAB) {
+        MediaAutoplayPolicy.SOUND_ALLOWED
+    } else {
+        MediaAutoplayPolicy.MUTED_ONLY
+    }
+
+/**
+ * Via-style user-agent choices (audit 16/12/2026). DEFAULT is this
+ * device's real Chrome-like mobile UA with the "; wv" WebView marker
+ * stripped, so sites stop serving the reduced WebView player.
+ * The named choices borrow the device's real Chrome major version
+ * where they claim to be Chrome, so the string never goes stale.
+ */
+enum class UserAgentChoice(val label: String) {
+    DEFAULT("Default"),
+    ANDROID_PHONE("Android (Phone)"),
+    ANDROID_TABLET("Android (Tablet)"),
+    WINDOWS_CHROME("Windows (Chrome)"),
+    MACOS("macOS"),
+    IPHONE("iPhone"),
+    IPAD("iPad");
+
+    companion object {
+        /** Stored name -> choice; unknown/absent (old settings) = Default. */
+        fun fromName(name: String?): UserAgentChoice =
+            entries.firstOrNull { it.name == name } ?: DEFAULT
+    }
+}
+
+object UserAgents {
+
+    /** Chrome major version claimed by [defaultUserAgent], else a safe fallback. */
+    fun chromeMajorVersion(defaultUserAgent: String?): String {
+        val match = defaultUserAgent?.let { Regex("Chrome/(\\d+)").find(it) }
+        return match?.groupValues?.get(1) ?: "120"
+    }
+
+    /** Remove the "; wv" WebView marker, keep everything else byte-identical. */
+    fun stripWebViewMarker(userAgent: String): String =
+        userAgent.replace(Regex(";\\s*wv(?=[;)])"), "")
+
+    /**
+     * The UA string for [choice] on a tab.
+     *
+     * Precedence, kept understandable in the UI: the per-tab Desktop
+     * site toggle wins while it is on (Windows Chrome UA, whatever
+     * the picker says); turning it off returns to the picker choice.
+     * The picker is the standing identity, Desktop site is the
+     * per-tab override — a picker that silently killed the Desktop
+     * toggle would be the confusing direction.
+     */
+    fun resolve(
+        choice: UserAgentChoice,
+        desktopSite: Boolean,
+        defaultUserAgent: String?,
+    ): String {
+        val chrome = chromeMajorVersion(defaultUserAgent)
+        if (desktopSite) return windowsChrome(chrome)
+        return when (choice) {
+            UserAgentChoice.DEFAULT ->
+                defaultUserAgent?.let { stripWebViewMarker(it) }
+                    ?.takeIf { it.isNotBlank() }
+                    ?: androidPhone(chrome)
+            UserAgentChoice.ANDROID_PHONE -> androidPhone(chrome)
+            UserAgentChoice.ANDROID_TABLET ->
+                "Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/$chrome.0.0.0 Safari/537.36"
+            UserAgentChoice.WINDOWS_CHROME -> windowsChrome(chrome)
+            UserAgentChoice.MACOS ->
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/$chrome.0.0.0 Safari/537.36"
+            UserAgentChoice.IPHONE ->
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) " +
+                    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 " +
+                    "Mobile/15E148 Safari/604.1"
+            UserAgentChoice.IPAD ->
+                "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) " +
+                    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 " +
+                    "Mobile/15E148 Safari/604.1"
+        }
+    }
+
+    private fun androidPhone(chrome: String): String =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/$chrome.0.0.0 Mobile Safari/537.36"
+
+    private fun windowsChrome(chrome: String): String =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/$chrome.0.0.0 Safari/537.36"
+}
+
+/**
+ * Site permission asks (camera / microphone / DRM), decided purely
+ * so the DRM rule is unit-tested. Resource strings are the values of
+ * android.webkit.PermissionRequest.RESOURCE_* constants.
+ *
+ * Protected-media-id (DRM) is not a device feature the user can
+ * judge: Chrome grants it as part of playing the video. Asking
+ * "allow device features?" only produced a spinning player when
+ * the dialog was missed or timed out (audit 16/12/2026), so a
+ * DRM-only ask is granted at once (and remembered per site, so it
+ * stays visible/revocable in site permissions). Camera/microphone
+ * in the same ask still go through the normal approval dialog.
+ */
+object PermissionAskPolicy {
+    const val RESOURCE_PROTECTED_MEDIA_ID =
+        "android.webkit.resource.PROTECTED_MEDIA_ID"
+
+    enum class Decision { GRANT_ALL, GRANT_PROTECTED_ONLY, DENY, ASK }
+
+    /**
+     * [remembered] maps each requested resource to the stored
+     * per-site answer (null = never asked).
+     */
+    fun decide(
+        resources: List<String>,
+        remembered: Map<String, Boolean?>,
+    ): Decision {
+        val others = resources.filter { it != RESOURCE_PROTECTED_MEDIA_ID }
+        val hasProtected = resources.size != others.size
+        if (others.isEmpty()) {
+            return if (remembered[RESOURCE_PROTECTED_MEDIA_ID] == false) {
+                Decision.DENY
+            } else {
+                Decision.GRANT_ALL
+            }
+        }
+        if (others.any { remembered[it] == false }) {
+            // The user already said no to camera/mic here; DRM for
+            // playback is a separate, harmless grant.
+            return if (hasProtected) Decision.GRANT_PROTECTED_ONLY else Decision.DENY
+        }
+        if (others.all { remembered[it] == true }) return Decision.GRANT_ALL
+        return Decision.ASK
+    }
+}
 
 /** A rectangle in CSS pixels, as getBoundingClientRect reports it. */
 data class CssRect(val x: Double, val y: Double, val width: Double, val height: Double)
@@ -137,7 +283,11 @@ data class BrowserSettings(
     val homePage: String = "",
     val textZoom: Int = 100,
     val desktopDefault: Boolean = false,
-    val thirdPartyCookies: Boolean = false,
+    /** Chrome-like default on: embedded players need their own cookies
+     *  or they spin forever (audit 16/12/2026). Stored choices are kept. */
+    val thirdPartyCookies: Boolean = true,
+    /** Standing user-agent identity; Desktop site overrides per tab. */
+    val userAgent: UserAgentChoice = UserAgentChoice.DEFAULT,
     val blockPopups: Boolean = true,
     /** Keep web media playing with the screen off / while multitasking. */
     val backgroundPlayback: Boolean = true,
@@ -186,7 +336,7 @@ data class DownloadEntry(
     val error: String = "",
 )
 
-enum class SitePermissionKind { CAMERA, MICROPHONE, LOCATION, NOTIFICATIONS }
+enum class SitePermissionKind { CAMERA, MICROPHONE, LOCATION, NOTIFICATIONS, PROTECTED_MEDIA }
 
 data class SitePermissionEntry(
     val host: String,

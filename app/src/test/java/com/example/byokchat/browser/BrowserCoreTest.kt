@@ -9,18 +9,159 @@ import org.junit.Test
 class BrowserCoreTest {
 
     @Test
-    fun mediaGestureRuleOnlyRelaxedOnAiCollabTabs() {
+    fun mediaAutoplayPolicyIsMutedOnlyForUserTabsAndSoundForAgent() {
         // C1: the agent's click is not a real touch, so an AI-collab
-        // tab must not require one for media with sound; the user's
-        // own tabs keep the normal browser rule.
-        assertFalse(mediaPlaybackRequiresUserGesture(TabMode.AI_COLLAB))
-        assertTrue(mediaPlaybackRequiresUserGesture(TabMode.USER))
-        assertTrue(mediaPlaybackRequiresUserGesture(TabMode.INCOGNITO))
-        // Autoplay setting defaults off; on relaxes every tab type.
+        // tab allows sound; the user's own tabs get the Chrome rule
+        // (muted may start, sound needs a gesture).
+        assertEquals(
+            MediaAutoplayPolicy.SOUND_ALLOWED, mediaAutoplayPolicy(TabMode.AI_COLLAB),
+        )
+        assertEquals(
+            MediaAutoplayPolicy.MUTED_ONLY, mediaAutoplayPolicy(TabMode.USER),
+        )
+        assertEquals(
+            MediaAutoplayPolicy.MUTED_ONLY, mediaAutoplayPolicy(TabMode.INCOGNITO),
+        )
+        // Autoplay setting defaults off; on allows sound everywhere.
         assertFalse(BrowserSettings().videoAutoplay)
-        assertFalse(mediaPlaybackRequiresUserGesture(TabMode.USER, videoAutoplay = true))
-        assertFalse(mediaPlaybackRequiresUserGesture(TabMode.INCOGNITO, videoAutoplay = true))
-        assertFalse(mediaPlaybackRequiresUserGesture(TabMode.AI_COLLAB, videoAutoplay = true))
+        assertEquals(
+            MediaAutoplayPolicy.SOUND_ALLOWED,
+            mediaAutoplayPolicy(TabMode.USER, videoAutoplay = true),
+        )
+        assertEquals(
+            MediaAutoplayPolicy.SOUND_ALLOWED,
+            mediaAutoplayPolicy(TabMode.INCOGNITO, videoAutoplay = true),
+        )
+    }
+
+    @Test
+    fun chromeLikeSettingsDefaults() {
+        // Audit 16/12/2026: third-party cookies on like Chrome (a
+        // stored choice is still respected by the store), Default UA.
+        assertTrue(BrowserSettings().thirdPartyCookies)
+        assertEquals(UserAgentChoice.DEFAULT, BrowserSettings().userAgent)
+        assertFalse(BrowserSettings().browserLog)
+    }
+
+    @Test
+    fun userAgentDefaultStripsWebViewMarkerKeepingRealVersion() {
+        val webViewUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A; wv) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 " +
+            "Chrome/131.0.6778.39 Mobile Safari/537.36"
+        val resolved = UserAgents.resolve(
+            UserAgentChoice.DEFAULT, desktopSite = false, defaultUserAgent = webViewUa,
+        )
+        assertFalse(resolved.contains("wv"))
+        assertTrue(resolved.contains("Chrome/131.0.6778.39"))
+        assertTrue(resolved.contains("Mobile Safari"))
+        // No marker / no default UA: still a sane mobile Chrome UA.
+        assertEquals(
+            webViewUa.replace("; wv", ""),
+            UserAgents.stripWebViewMarker(webViewUa),
+        )
+        val fallback = UserAgents.resolve(
+            UserAgentChoice.DEFAULT, desktopSite = false, defaultUserAgent = null,
+        )
+        assertTrue(fallback.contains("Android"))
+        assertTrue(fallback.contains("Mobile"))
+    }
+
+    @Test
+    fun userAgentChoicesAndDesktopPrecedence() {
+        val deviceUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) " +
+            "AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
+        fun resolve(choice: UserAgentChoice, desktop: Boolean = false) =
+            UserAgents.resolve(choice, desktop, deviceUa)
+        // Named Chrome choices borrow the real Chrome major version.
+        assertTrue(resolve(UserAgentChoice.ANDROID_PHONE).contains("Chrome/131."))
+        assertTrue(resolve(UserAgentChoice.ANDROID_PHONE).contains("Mobile"))
+        assertFalse(resolve(UserAgentChoice.ANDROID_TABLET).contains("Mobile"))
+        assertTrue(resolve(UserAgentChoice.WINDOWS_CHROME).contains("Windows NT 10.0"))
+        assertTrue(resolve(UserAgentChoice.MACOS).contains("Macintosh"))
+        assertTrue(resolve(UserAgentChoice.IPHONE).contains("iPhone"))
+        assertTrue(resolve(UserAgentChoice.IPAD).contains("iPad"))
+        // Desktop site wins while on, whatever the picker says;
+        // turning it off returns to the picker choice.
+        assertTrue(resolve(UserAgentChoice.IPHONE, desktop = true).contains("Windows"))
+        assertTrue(resolve(UserAgentChoice.DEFAULT, desktop = true).contains("Windows"))
+        assertTrue(resolve(UserAgentChoice.IPHONE).contains("iPhone"))
+        // Stored names round-trip; unknown/absent (old settings) = Default.
+        assertEquals(
+            UserAgentChoice.IPAD, UserAgentChoice.fromName(UserAgentChoice.IPAD.name),
+        )
+        assertEquals(UserAgentChoice.DEFAULT, UserAgentChoice.fromName(null))
+        assertEquals(UserAgentChoice.DEFAULT, UserAgentChoice.fromName("gone"))
+        assertEquals(
+            listOf(
+                "Default", "Android (Phone)", "Android (Tablet)",
+                "Windows (Chrome)", "macOS", "iPhone", "iPad",
+            ),
+            UserAgentChoice.entries.map { it.label },
+        )
+    }
+
+    @Test
+    fun protectedMediaIdGrantedWithoutDialog() {
+        val drm = PermissionAskPolicy.RESOURCE_PROTECTED_MEDIA_ID
+        val camera = "android.webkit.resource.VIDEO_CAPTURE"
+        // DRM alone: granted at once, no confusing dialog.
+        assertEquals(
+            PermissionAskPolicy.Decision.GRANT_ALL,
+            PermissionAskPolicy.decide(listOf(drm), mapOf(drm to null)),
+        )
+        // ...unless the user revoked it for this site.
+        assertEquals(
+            PermissionAskPolicy.Decision.DENY,
+            PermissionAskPolicy.decide(listOf(drm), mapOf(drm to false)),
+        )
+        // Camera still asks; remembered answers still rule.
+        assertEquals(
+            PermissionAskPolicy.Decision.ASK,
+            PermissionAskPolicy.decide(listOf(camera, drm), mapOf(camera to null, drm to null)),
+        )
+        assertEquals(
+            PermissionAskPolicy.Decision.GRANT_ALL,
+            PermissionAskPolicy.decide(listOf(camera, drm), mapOf(camera to true, drm to null)),
+        )
+        // Camera refused before: DRM for playback still granted alone.
+        assertEquals(
+            PermissionAskPolicy.Decision.GRANT_PROTECTED_ONLY,
+            PermissionAskPolicy.decide(listOf(camera, drm), mapOf(camera to false, drm to null)),
+        )
+        assertEquals(
+            PermissionAskPolicy.Decision.DENY,
+            PermissionAskPolicy.decide(listOf(camera), mapOf(camera to false)),
+        )
+        // Unknown resources still ask rather than slip through.
+        assertEquals(
+            PermissionAskPolicy.Decision.ASK,
+            PermissionAskPolicy.decide(listOf("mystery"), mapOf("mystery" to null)),
+        )
+    }
+
+    @Test
+    fun mutedAutoplayGuardIsEventBasedAndToggleable() {
+        val js = MutedAutoplay.INSTALL_JS
+        assertTrue(js.contains("__tovMutedAutoplay"))
+        assertTrue(js.contains("HTMLMediaElement"))
+        assertTrue(js.contains("addEventListener('play'"))
+        assertTrue(js.contains("volumechange"))
+        assertTrue(js.contains("pointerdown"))
+        // No polling / observers / layout reads in the guard.
+        assertFalse(js.contains("setInterval"))
+        assertFalse(js.contains("MutationObserver"))
+        assertFalse(js.contains("getBoundingClientRect"))
+        assertEquals(
+            MutedAutoplay.INSTALL_JS,
+            MutedAutoplay.scriptFor(MediaAutoplayPolicy.MUTED_ONLY),
+        )
+        assertEquals(
+            MutedAutoplay.DISABLE_JS,
+            MutedAutoplay.scriptFor(MediaAutoplayPolicy.SOUND_ALLOWED),
+        )
+        assertTrue(MutedAutoplay.GESTURE_JS.contains("gestured=true"))
+        // Notification Play counts as a gesture (background resume).
+        assertTrue(mediaControlJs(MediaControl.PLAY).contains("__tovMutedAutoplay"))
     }
 
     @Test

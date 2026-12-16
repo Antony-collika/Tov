@@ -170,6 +170,7 @@ import com.example.byokchat.browser.SiteApproval
 import com.example.byokchat.browser.SitePermissionKind
 import com.example.byokchat.browser.TabMode
 import com.example.byokchat.browser.TouchLockPolicy
+import com.example.byokchat.browser.UserAgentChoice
 import androidx.core.content.FileProvider
 import com.example.byokchat.chat.temporaryTitle
 import com.example.byokchat.container
@@ -2734,7 +2735,14 @@ fun BrowserScreen(
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(12.dp))
-                    Text("Desktop site", modifier = Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        Text("Desktop site")
+                        Text(
+                            "Overrides the user agent setting while on",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Switch(
                         checked = activeTab?.desktopSite == true,
                         onCheckedChange = { enabled ->
@@ -3749,6 +3757,28 @@ fun BrowserScreen(
                         onCheckedChange = { saveSettings(draft.copy(desktopDefault = it)) },
                     )
                 }
+                Text("User agent", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "How sites see this browser. Desktop site overrides " +
+                        "this choice while it is on. Applies to new page " +
+                        "loads — reload a page to see the change there.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                UserAgentChoice.entries.forEach { choice ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { saveSettings(draft.copy(userAgent = choice)) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = draft.userAgent == choice,
+                            onClick = { saveSettings(draft.copy(userAgent = choice)) },
+                        )
+                        Text(choice.label, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -3800,7 +3830,7 @@ fun BrowserScreen(
                     Column(Modifier.weight(1f)) {
                         Text("Video autoplay", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "Let video with sound start by itself. Ad videos can autoplay too.",
+                            "Muted video can start by itself, like Chrome. Turn this on to also let video with sound start by itself. Ad videos can autoplay too.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -4033,6 +4063,7 @@ fun BrowserScreen(
                             SitePermissionKind.MICROPHONE -> "Microphone"
                             SitePermissionKind.LOCATION -> "Location"
                             SitePermissionKind.NOTIFICATIONS -> "Notifications"
+                            SitePermissionKind.PROTECTED_MEDIA -> "Protected media (DRM)"
                         } + if (permission.allowed) " · Allowed" else " · Not allowed",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(vertical = 2.dp),
@@ -4132,6 +4163,9 @@ fun BrowserScreen(
             when (resource) {
                 PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "camera"
                 PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "microphone"
+                PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID ->
+                    "protected media (DRM) for video playback"
+                PermissionRequest.RESOURCE_MIDI_SYSEX -> "MIDI devices"
                 else -> "device features"
             }
         }.distinct()

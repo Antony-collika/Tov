@@ -249,12 +249,13 @@ interface BrowserDriver {
     fun popupWebView(): WebView? = null
 
     /**
-     * C1: allow media with sound to play without a real finger tap
-     * (AI-collab tabs), or restore the normal browser rule
-     * (user-only tabs). Applied before the next page load; the real
-     * driver also applies it to a live WebView at once.
+     * C1: the tab's media autoplay rule — sound allowed (AI-collab
+     * tabs, or the Video autoplay setting) or muted-only until a
+     * real gesture (the Chrome rule for the user's own tabs).
+     * Applied before the next page load; the real driver also
+     * applies it to a live WebView at once.
      */
-    fun setMediaAutoplayAllowed(allowed: Boolean) {}
+    fun setMediaAutoplayPolicy(policy: MediaAutoplayPolicy) {}
 
     /**
      * Give the page a real viewport size before scanning (12/12/2026):
@@ -452,8 +453,8 @@ class WebViewDriver(
     /** Page media started/stopped (playing=true on play/playing). Arms background playback at once. */
     var onMediaPlaybackSignal: ((playing: Boolean) -> Unit)? = null
 
-    /** C1: true only on AI-collab tabs; see [mediaPlaybackRequiresUserGesture]. */
-    var mediaAutoplayAllowed: Boolean = false
+    /** C1: this tab's autoplay rule; see [mediaAutoplayPolicy]. */
+    var mediaAutoplayPolicy: MediaAutoplayPolicy = MediaAutoplayPolicy.MUTED_ONLY
         private set
 
     /** Background playback keep-visible, applied to the WebView when it exists. */
@@ -542,8 +543,10 @@ class WebViewDriver(
     }
 
     var desktopSite: Boolean = false
+    /** Standing UA identity from settings; Desktop site overrides it. */
+    var userAgentChoice: UserAgentChoice = UserAgentChoice.DEFAULT
     var textZoom: Int = 100
-    var thirdPartyCookies: Boolean = false
+    var thirdPartyCookies: Boolean = true
     var blockPopups: Boolean = true
 
     /**
@@ -1063,17 +1066,22 @@ class WebViewDriver(
             useWideViewPort = true
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            // Chrome-like: http media on an https page is upgraded /
+            // allowed in compatibility mode instead of silently
+            // blocked, which left players spinning (audit 16/12/2026).
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             cacheMode = WebSettings.LOAD_DEFAULT
-            // C1: set from the tab mode before any page loads, so an
-            // agent-started video can play; user-only tabs keep true.
-            mediaPlaybackRequiresUserGesture = !mediaAutoplayAllowed
+            // Muted autoplay must be allowed to start; sound before
+            // a gesture is stopped by the MutedAutoplay guard, not
+            // by this all-or-nothing flag (see MutedAutoplay).
+            mediaPlaybackRequiresUserGesture = false
         }
         defaultUserAgent = wv.settings.userAgentString
         applyDisplaySettings(wv)
         applyYouTubeAdBlock(wv)
         applyAdBlock(wv)
         applyMediaSignal(wv)
+        applyMutedAutoplay(wv)
         // Browser log: observation only, never consumes the touch.
         wv.setOnTouchListener { _, event ->
             recordAndroidTouch(event)
@@ -1112,6 +1120,11 @@ class WebViewDriver(
                 applyCosmeticFallback(view, url)
                 if (!documentStartSupported) {
                     runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
+                    if (mediaAutoplayPolicy == MediaAutoplayPolicy.MUTED_ONLY) {
+                        runCatching {
+                            view.evaluateJavascript(MutedAutoplay.INSTALL_JS, null)
+                        }
+                    }
                 }
                 emit(DriverEvent.Started(url))
             }
@@ -1208,6 +1221,7 @@ class WebViewDriver(
                 if (webView === view) {
                     webView = null
                     adBlockHandler = null
+                    mutedAutoplayHandler = null
                     cosmeticHandler = null
                     cosmeticKey = null
                     cosmeticBridgeInstalled = false
@@ -1443,25 +1457,51 @@ class WebViewDriver(
     /**
      * C1: record the tab mode's media rule and apply it to the live
      * WebView when one exists. Called by the session before every
-     * load and at once when a tab changes mode, so the setting in
+     * load and at once when a tab changes mode, so the rule in
      * force for the next load always matches the tab's mode.
-     * WebSettings may only be touched on the main thread; when called
-     * off it, the flag still lands before the next load because
-     * [getOrCreate] and [loadUrl] run on Main and read the flag.
      */
-    override fun setMediaAutoplayAllowed(allowed: Boolean) {
-        mediaAutoplayAllowed = allowed
+    override fun setMediaAutoplayPolicy(policy: MediaAutoplayPolicy) {
+        mediaAutoplayPolicy = policy
         val wv = webView ?: return
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            wv.settings.mediaPlaybackRequiresUserGesture = !allowed
+            applyMutedAutoplay(wv)
         } else {
-            wv.post { wv.settings.mediaPlaybackRequiresUserGesture = !allowed }
+            wv.post { applyMutedAutoplay(wv) }
+        }
+    }
+
+    private var mutedAutoplayHandler: ScriptHandler? = null
+
+    /**
+     * Install/remove the muted-autoplay guard to match the policy
+     * (Main thread). Document-start where supported, so the guard
+     * is in place before any player script runs; the live document
+     * is flipped at once either way. Sound-allowed removes the
+     * handler so later loads carry no guard at all.
+     */
+    private fun applyMutedAutoplay(wv: WebView) {
+        wv.settings.mediaPlaybackRequiresUserGesture = false
+        if (mediaAutoplayPolicy == MediaAutoplayPolicy.MUTED_ONLY) {
+            if (documentStartSupported && mutedAutoplayHandler == null) {
+                mutedAutoplayHandler = runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        wv, MutedAutoplay.INSTALL_JS, setOf("*"),
+                    )
+                }.getOrNull()
+            }
+            runCatching { wv.evaluateJavascript(MutedAutoplay.INSTALL_JS, null) }
+        } else {
+            runCatching { mutedAutoplayHandler?.remove() }
+            mutedAutoplayHandler = null
+            runCatching { wv.evaluateJavascript(MutedAutoplay.DISABLE_JS, null) }
         }
     }
 
     override fun dispatchMediaKey(keyCode: Int) {
         val wv = webView ?: return
         val send = {
+            // A media key is a real user gesture: sound may follow.
+            runCatching { wv.evaluateJavascript(MutedAutoplay.GESTURE_JS, null) }
             wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
             wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
         }
@@ -1476,7 +1516,10 @@ class WebViewDriver(
 
     private fun applyDisplaySettings(wv: WebView) {
         wv.settings.textZoom = textZoom.coerceIn(50, 300)
-        wv.settings.userAgentString = if (desktopSite) DESKTOP_UA else (defaultUserAgent ?: DESKTOP_UA)
+        // Desktop site (per tab) overrides the picker while on;
+        // Default is the real device UA without the "; wv" marker.
+        wv.settings.userAgentString =
+            UserAgents.resolve(userAgentChoice, desktopSite, defaultUserAgent)
         wv.settings.loadWithOverviewMode = true
         wv.settings.useWideViewPort = true
     }
@@ -1493,8 +1536,8 @@ class WebViewDriver(
         withContext(Dispatchers.Main) {
             pendingLoad.set(deferred)
             val wv = getOrCreate()
-            // C1: the media rule for this load, from the tab's mode.
-            wv.settings.mediaPlaybackRequiresUserGesture = !mediaAutoplayAllowed
+            // Muted may start; the guard stops sound pre-gesture.
+            wv.settings.mediaPlaybackRequiresUserGesture = false
             wv.loadUrl(url)
         }
         return awaitLoad(deferred, url)
@@ -1510,7 +1553,7 @@ class WebViewDriver(
         withContext(Dispatchers.Main) {
             pendingLoad.set(deferred)
             val wv = getOrCreate()
-            wv.settings.mediaPlaybackRequiresUserGesture = !mediaAutoplayAllowed
+            wv.settings.mediaPlaybackRequiresUserGesture = false
             wv.reload()
         }
         return awaitLoad(deferred, url).ok
@@ -2677,8 +2720,6 @@ class WebViewDriver(
             android.util.Base64.DEFAULT,
         )
 
-        const val DESKTOP_UA =
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
         val REAL_KEYS = mapOf(
             "enter" to KeyEvent.KEYCODE_ENTER,
             "tab" to KeyEvent.KEYCODE_TAB,

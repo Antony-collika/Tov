@@ -212,7 +212,10 @@ internal fun fakeVisibilityJs(on: Boolean): String = """
 internal fun mediaControlJs(control: MediaControl, seekSec: Double? = null): String {
     val action = when (control) {
         MediaControl.PLAY ->
-            "window.__tovBgPlayError=null;" +
+            // Notification/lock-screen Play is a real user gesture:
+            // the muted-autoplay guard must let sound through.
+            "if(window.__tovMutedAutoplay)window.__tovMutedAutoplay.gestured=true;" +
+                "window.__tovBgPlayError=null;" +
                 "var p=el.play();" +
                 "if(p&&p.catch){p.catch(function(e){" +
                 "window.__tovBgPlayError=String((e&&e.name)||e||'play rejected');" +

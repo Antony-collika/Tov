@@ -104,8 +104,10 @@ private class FakeDriver : BrowserDriver {
     var destroyed = false
     private var doneAdded = false
 
-    override fun setMediaAutoplayAllowed(allowed: Boolean) {
-        autoplayAllowed = allowed
+    override fun setMediaAutoplayPolicy(policy: MediaAutoplayPolicy) {
+        // Records "sound allowed" so C1 tests keep their meaning:
+        // agent tab true, user tab false (muted-only).
+        autoplayAllowed = policy == MediaAutoplayPolicy.SOUND_ALLOWED
     }
 
     override suspend fun loadUrl(url: String): LoadResult {

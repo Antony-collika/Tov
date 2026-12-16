@@ -802,11 +802,12 @@ class BrowserSession(
         if (!settings.backgroundPlayback) backgroundMedia?.stopAll()
         drivers.entries.forEach { (tabId, driver) ->
             val mode = tabsMap[tabId]?.mode ?: TabMode.USER
-            driver.setMediaAutoplayAllowed(
-                !mediaPlaybackRequiresUserGesture(mode, settings.videoAutoplay),
+            driver.setMediaAutoplayPolicy(
+                mediaAutoplayPolicy(mode, settings.videoAutoplay),
             )
         }
         drivers.values.filterIsInstance<WebViewDriver>().forEach { d ->
+            d.userAgentChoice = settings.userAgent
             d.textZoom = settings.textZoom
             d.thirdPartyCookies = settings.thirdPartyCookies
             d.blockPopups = settings.blockPopups
@@ -849,12 +850,13 @@ class BrowserSession(
             // C1: the media rule follows the tab mode and is set on
             // every driver hand-out, which always happens before a
             // load (navigate/reload/restore all go through here).
-            driver.setMediaAutoplayAllowed(
-                !mediaPlaybackRequiresUserGesture(tab.mode, browserSettings().videoAutoplay),
+            driver.setMediaAutoplayPolicy(
+                mediaAutoplayPolicy(tab.mode, browserSettings().videoAutoplay),
             )
             if (driver is WebViewDriver) {
                 val settings = browserSettings()
                 driver.desktopSite = tab.desktopSite || settings.desktopDefault
+                driver.userAgentChoice = settings.userAgent
                 driver.textZoom = settings.textZoom
                 driver.thirdPartyCookies = settings.thirdPartyCookies
                 driver.blockPopups = settings.blockPopups
@@ -914,19 +916,45 @@ class BrowserSession(
 
     private fun onPermissionAsk(tab: TabState, ask: PermissionAsk) {
         val host = AddressInput.hostOf(ask.origin)
-        val kinds = ask.resources.mapNotNull { resourceKind(it) }
-        val remembered = kinds.map { store?.sitePermission(host, it, profileKey(tab)) }
-        when {
-            kinds.isNotEmpty() && remembered.all { it == true } ->
+        val remembered = ask.resources.associateWith { resource ->
+            resourceKind(resource)?.let {
+                store?.sitePermission(host, it, profileKey(tab))
+            }
+        }
+        when (PermissionAskPolicy.decide(ask.resources, remembered)) {
+            PermissionAskPolicy.Decision.GRANT_ALL -> {
+                // DRM-only asks land here without a dialog (Chrome
+                // grants protected-media-id as part of playback).
+                // Remember it per site so it stays visible and
+                // revocable; never store an incognito host.
+                if (tab.mode != TabMode.INCOGNITO && host.isNotBlank() &&
+                    PermissionAskPolicy.RESOURCE_PROTECTED_MEDIA_ID in ask.resources
+                ) {
+                    store?.setSitePermission(
+                        SitePermissionEntry(
+                            host, SitePermissionKind.PROTECTED_MEDIA,
+                            allowed = true, profile = profileKey(tab),
+                        ),
+                    )
+                }
                 ask.grant(ask.resources)
-            remembered.any { it == false } -> ask.deny()
-            else -> enqueuePermissionAsk(ask)
+            }
+            PermissionAskPolicy.Decision.GRANT_PROTECTED_ONLY ->
+                ask.grant(
+                    ask.resources.filter {
+                        it == PermissionAskPolicy.RESOURCE_PROTECTED_MEDIA_ID
+                    },
+                )
+            PermissionAskPolicy.Decision.DENY -> ask.deny()
+            PermissionAskPolicy.Decision.ASK -> enqueuePermissionAsk(ask)
         }
     }
 
     private fun resourceKind(resource: String): SitePermissionKind? = when (resource) {
         android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE -> SitePermissionKind.CAMERA
         android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE -> SitePermissionKind.MICROPHONE
+        android.webkit.PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID ->
+            SitePermissionKind.PROTECTED_MEDIA
         else -> null
     }
 
@@ -3848,8 +3876,8 @@ class BrowserSession(
         // C1: a mode change applies the matching media rule at once,
         // before the next load (the profile-change reload below and
         // every later navigate go through driverFor, which re-applies).
-        drivers[id]?.setMediaAutoplayAllowed(
-            !mediaPlaybackRequiresUserGesture(mode, browserSettings().videoAutoplay),
+        drivers[id]?.setMediaAutoplayPolicy(
+            mediaAutoplayPolicy(mode, browserSettings().videoAutoplay),
         )
         if (profileChanges) {
             val url = tab.url
