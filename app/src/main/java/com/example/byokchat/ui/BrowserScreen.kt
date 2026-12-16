@@ -160,6 +160,7 @@ import com.example.byokchat.AppContainer
 import com.example.byokchat.R
 import com.example.byokchat.ai.ImageStore
 import com.example.byokchat.browser.AddressInput
+import com.example.byokchat.browser.AgentRunEnd
 import com.example.byokchat.browser.BrowserOwnership
 import com.example.byokchat.browser.BrowserSettings
 import com.example.byokchat.browser.DownloadFolder
@@ -430,7 +431,9 @@ private suspend fun sendToMain(
     if (text.isBlank() && imagePaths.isEmpty()) return null
     val cid = conversationId ?: container.conversations.create()
     if (container.engine.isActive(cid)) {
-        container.engine.stop(cid)
+        // Sending a brief supersedes the running turn; it is not a
+        // Stop press, so media keeps playing.
+        container.engine.stop(cid, AgentRunEnd.SUPERSEDED)
         container.engine.awaitSettled()
     }
     val turnId = UUID.randomUUID().toString()

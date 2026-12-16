@@ -1126,6 +1126,7 @@ class BrowserSessionTest {
         assertTrue(AgentRunEndPolicy.stopsMedia(AgentRunEnd.USER_STOP))
         for (kind in listOf(
             AgentRunEnd.NORMAL, AgentRunEnd.CAP, AgentRunEnd.TIMEOUT, AgentRunEnd.ERROR,
+            AgentRunEnd.SUPERSEDED,
         )) {
             assertFalse("kind=$kind", AgentRunEndPolicy.stopsMedia(kind))
         }

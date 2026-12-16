@@ -254,7 +254,14 @@ class ChatEngine(
         start(conversationId, turnId, wakeText = wakeText, wakeTurnNo = turnNo)
     }
 
-    fun stop(conversationId: String) {
+    /**
+     * Stop the running turn. [endKind] distinguishes intent: a real
+     * Stop press is USER_STOP (media silences too), while sending a
+     * new message/brief that supersedes the turn is SUPERSEDED —
+     * the user asked for something new, not for silence, so media
+     * keeps playing.
+     */
+    fun stop(conversationId: String, endKind: AgentRunEnd = AgentRunEnd.USER_STOP) {
         // Courier model: stopping abandons the running turn at once. Drop
         // it from the map and clear the active flag right now, so the
         // button flips back to Send immediately — even while the old
@@ -273,7 +280,7 @@ class ChatEngine(
         _active.update { it - conversationId }
         if (turnId != null) {
             userStoppedTurns += turnId
-            runCatching { onTurnEnded?.invoke(turnId, AgentRunEnd.USER_STOP) }
+            runCatching { onTurnEnded?.invoke(turnId, endKind) }
         }
         if (turnId != null) scope.launch {
             settleTurn(conversationId, turnId)

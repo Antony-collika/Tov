@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.byokchat.AppContainer
+import com.example.byokchat.browser.AgentRunEnd
 import com.example.byokchat.ai.ImageStore
 import com.example.byokchat.ai.MetadataParams
 import com.example.byokchat.ai.ProviderFactory
@@ -528,7 +529,9 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
                 // The stop settles the old turn (Interrupted markers, no
                 // lingering spinner); wait for that settle so the new
                 // request is assembled with the markers already in place.
-                app.engine.stop(conversationId)
+                // Superseded by the new message, not a Stop press:
+                // media keeps playing.
+                app.engine.stop(conversationId, AgentRunEnd.SUPERSEDED)
                 app.engine.awaitSettled()
             }
             val turnId = UUID.randomUUID().toString()

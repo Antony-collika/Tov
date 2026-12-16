@@ -12,13 +12,15 @@ enum class TabMode { USER, INCOGNITO, AI_COLLAB }
  * finish, user stop, round/token cap, timeout, or error. web_done
  * is an optional report, never the only way a task closes.
  */
-enum class AgentRunEnd { NORMAL, USER_STOP, CAP, TIMEOUT, ERROR }
+enum class AgentRunEnd { NORMAL, USER_STOP, CAP, TIMEOUT, ERROR, SUPERSEDED }
 
 /** Pure run-end policy, unit-tested without Android. */
 object AgentRunEndPolicy {
     /** Media follows intent: only a user stop silences it. Caps,
-     *  timeouts and errors are not a request for silence, so media
-     *  keeps playing exactly as after a normal finish. */
+     *  timeouts, errors and a new user message superseding the run
+     *  (sending a brief while Main still works) are not a request
+     *  for silence, so media keeps playing exactly as after a
+     *  normal finish. */
     fun stopsMedia(kind: AgentRunEnd): Boolean = kind == AgentRunEnd.USER_STOP
 
     /** Ownership after any run end is Paused (idle), unless the
