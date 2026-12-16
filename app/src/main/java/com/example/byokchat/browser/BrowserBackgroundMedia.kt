@@ -266,7 +266,9 @@ internal const val MEDIA_SIGNAL_JS = """
   document.addEventListener('pause',function(){send('stopped');},true);
   document.addEventListener('ended',function(){send('stopped');},true);
   document.addEventListener('emptied',function(){send('stopped');},true);
-  document.addEventListener('loadedmetadata',function(){send('metadata');},true);
+  document.addEventListener('loadedmetadata',function(e){
+    if(e.target&&!e.target.paused)send('metadata');
+  },true);
 })()
 """
 

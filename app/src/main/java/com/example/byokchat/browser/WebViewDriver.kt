@@ -1242,6 +1242,7 @@ class WebViewDriver(
                     webView = null
                     adBlockHandler = null
                     mutedAutoplayHandler = null
+                    mutedAutoplayApplied = null
                     cosmeticHandler = null
                     cosmeticKey = null
                     cosmeticBridgeInstalled = false
@@ -1492,6 +1493,11 @@ class WebViewDriver(
 
     private var mutedAutoplayHandler: ScriptHandler? = null
 
+    /** Last (WebView, policy) the guard was applied to; driverFor
+     *  re-asserts the policy on every hand-out, and re-evaluating
+     *  the script each time would be pure overhead. */
+    private var mutedAutoplayApplied: Pair<WebView, MediaAutoplayPolicy>? = null
+
     /**
      * Install/remove the muted-autoplay guard to match the policy
      * (Main thread). Document-start where supported, so the guard
@@ -1500,6 +1506,8 @@ class WebViewDriver(
      * handler so later loads carry no guard at all.
      */
     private fun applyMutedAutoplay(wv: WebView) {
+        if (mutedAutoplayApplied == (wv to mediaAutoplayPolicy)) return
+        mutedAutoplayApplied = wv to mediaAutoplayPolicy
         wv.settings.mediaPlaybackRequiresUserGesture = false
         if (mediaAutoplayPolicy == MediaAutoplayPolicy.MUTED_ONLY) {
             if (documentStartSupported && mutedAutoplayHandler == null) {

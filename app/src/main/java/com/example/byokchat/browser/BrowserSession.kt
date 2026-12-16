@@ -490,6 +490,11 @@ class BrowserSession(
     private var diagnosticsEnabled: Boolean =
         PageDiagnostics.enabled(store?.settings()?.browserLog ?: false)
 
+    /** Cached like [diagnosticsEnabled]: media signals must not parse settings JSON. */
+    @Volatile
+    private var backgroundPlaybackEnabled: Boolean =
+        store?.settings()?.backgroundPlayback ?: true
+
     /** Audit-file writes for console lines, batched (never per line). */
     private val consoleBatcher = PageConsoleBatcher()
     private val consoleFlushLock = Any()
@@ -783,7 +788,7 @@ class BrowserSession(
         appContext?.let { ctx ->
         BrowserBackgroundMedia(
             context = ctx,
-            isEnabled = { browserSettings().backgroundPlayback },
+            isEnabled = { backgroundPlaybackEnabled },
             probeTab = { tabId -> probePageMedia(tabId) },
             probeAllTabs = { probeAllPageMedia() },
             controlTab = { tabId, control, seekSec -> controlPageMedia(tabId, control, seekSec) },
@@ -831,7 +836,7 @@ class BrowserSession(
      * path disarms, so seek/track changes do not flicker.
      */
     private fun onMediaPlaybackSignal(tab: TabState, playing: Boolean) {
-        if (!browserSettings().backgroundPlayback) return
+        if (!backgroundPlaybackEnabled) return
         if (playing) drivers[tab.id]?.setBackgroundPlaybackKeepVisible(true)
         backgroundMedia?.onPlaybackSignal(tab.id, playing)
     }
@@ -852,6 +857,7 @@ class BrowserSession(
         val backgroundWasEnabled = browserSettings().backgroundPlayback
         store?.saveSettings(settings)
         diagnosticsEnabled = PageDiagnostics.enabled(settings.browserLog)
+        backgroundPlaybackEnabled = settings.backgroundPlayback
         if (!diagnosticsEnabled) flushConsoleBatch()
         if (!settings.backgroundPlayback) {
             backgroundMedia?.stopAll()
