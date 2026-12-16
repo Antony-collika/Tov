@@ -1,0 +1,227 @@
+package com.example.byokchat.browser
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** User script store core (16/12/2026): params, scope, persistence codec. */
+class UserScriptsTest {
+
+    private fun seekScript() = UserScript(
+        id = "seek-1",
+        name = "YouTube seek",
+        description = "Seek the YouTube video to an exact second.",
+        code = "var v = document.querySelector('video');\n" +
+            "if (!v) return 'no video';\n" +
+            "v.currentTime = args.seconds;\n" +
+            "return v.currentTime;",
+        params = listOf(
+            UserScriptParam("seconds", "number", required = true, description = "Second to seek to"),
+        ),
+        sites = listOf("youtube.com"),
+        createdAt = 123L,
+    )
+
+    private fun json(text: String): JsonObject =
+        Json.parseToJsonElement(text) as JsonObject
+
+    // ---------------------------------------------------------- params
+
+    @Test
+    fun `valid params pass and keep declared order`() {
+        val script = seekScript().copy(
+            params = listOf(
+                UserScriptParam("seconds", "number", required = true),
+                UserScriptParam("label", "string"),
+                UserScriptParam("play", "boolean"),
+            ),
+        )
+        val check = UserScripts.validateParams(
+            script, json("""{"play":true,"seconds":90,"label":"intro"}"""),
+        )
+        val ok = check as UserScripts.ParamCheck.Ok
+        assertEquals(listOf("seconds", "label", "play"), ok.values.keys.toList())
+        assertEquals("""{"seconds":90,"label":"intro","play":true}""", ok.values.toString())
+    }
+
+    @Test
+    fun `missing required param names the cause`() {
+        val check = UserScripts.validateParams(seekScript(), json("{}"))
+        val error = check as UserScripts.ParamCheck.Error
+        assertTrue(error.cause.contains("\"seconds\""))
+        assertTrue(error.cause.contains("Second to seek to"))
+    }
+
+    @Test
+    fun `unknown param is rejected with the declared list`() {
+        val check = UserScripts.validateParams(seekScript(), json("""{"seconds":5,"speed":2}"""))
+        val error = check as UserScripts.ParamCheck.Error
+        assertTrue(error.cause.contains("\"speed\""))
+        assertTrue(error.cause.contains("seconds (number, required)"))
+    }
+
+    @Test
+    fun `wrong types are rejected, never converted`() {
+        val asText = UserScripts.validateParams(seekScript(), json("""{"seconds":"90"}"""))
+        assertTrue((asText as UserScripts.ParamCheck.Error).cause.contains("must be a number"))
+        val asBool = UserScripts.validateParams(seekScript(), json("""{"seconds":true}"""))
+        assertTrue(asBool is UserScripts.ParamCheck.Error)
+        val asObject = UserScripts.validateParams(seekScript(), json("""{"seconds":{"x":1}}"""))
+        assertTrue((asObject as UserScripts.ParamCheck.Error).cause.contains("not an object or list"))
+    }
+
+    @Test
+    fun `optional param may be omitted or null`() {
+        val script = seekScript().copy(
+            params = listOf(
+                UserScriptParam("seconds", "number", required = true),
+                UserScriptParam("label", "string"),
+            ),
+        )
+        val omitted = UserScripts.validateParams(script, json("""{"seconds":1}"""))
+        assertEquals("""{"seconds":1}""", (omitted as UserScripts.ParamCheck.Ok).values.toString())
+        val nulled = UserScripts.validateParams(script, json("""{"seconds":1,"label":null}"""))
+        assertEquals("""{"seconds":1}""", (nulled as UserScripts.ParamCheck.Ok).values.toString())
+    }
+
+    // ----------------------------------------------------------- scope
+
+    @Test
+    fun `site scope covers bare www and subdomains only`() {
+        val script = seekScript()
+        assertTrue(UserScripts.matchesScope(script, "https://youtube.com/watch?v=x"))
+        assertTrue(UserScripts.matchesScope(script, "https://www.youtube.com/watch?v=x"))
+        assertTrue(UserScripts.matchesScope(script, "https://m.youtube.com/watch?v=x"))
+        assertFalse(UserScripts.matchesScope(script, "https://example.com/"))
+        assertFalse(UserScripts.matchesScope(script, "https://notyoutube.com/"))
+        assertFalse(UserScripts.matchesScope(script, "https://youtube.com.evil.example/"))
+        assertFalse(UserScripts.matchesScope(script, "about:blank"))
+        assertFalse(UserScripts.matchesScope(script, ""))
+    }
+
+    @Test
+    fun `all sites scope still needs a real page`() {
+        val script = seekScript().copy(sites = emptyList(), allSites = true)
+        assertTrue(UserScripts.matchesScope(script, "https://anything.example/page"))
+        assertFalse(UserScripts.matchesScope(script, "about:blank"))
+        assertFalse(UserScripts.matchesScope(script, ""))
+    }
+
+    @Test
+    fun `site entries normalize from urls and wildcards`() {
+        assertEquals("youtube.com", UserScripts.normalizeSite("https://www.youtube.com/watch"))
+        assertEquals("youtube.com", UserScripts.normalizeSite("*.youtube.com"))
+        assertEquals("youtube.com", UserScripts.normalizeSite(" WWW.YouTube.com "))
+        assertNull(UserScripts.normalizeSite("not a host"))
+        assertNull(UserScripts.normalizeSite(""))
+        assertEquals(
+            listOf("youtube.com", "example.com"),
+            UserScripts.normalizeSites(listOf("www.youtube.com", "youtube.com", "example.com")),
+        )
+    }
+
+    // ----------------------------------------------------------- draft
+
+    @Test
+    fun `draft validation names each specific cause`() {
+        val good = UserScriptDraft(
+            name = "YouTube seek", description = "Seek.", code = "return 1;",
+            params = listOf(UserScriptParam("seconds", "number", required = true)),
+            sites = listOf("youtube.com"),
+        )
+        assertNull(UserScripts.validateDraft(good))
+        assertNotNull(UserScripts.validateDraft(good.copy(name = " ")))
+        assertNotNull(UserScripts.validateDraft(good, existingNames = listOf("youtube SEEK")))
+        assertNotNull(UserScripts.validateDraft(good.copy(description = "")))
+        assertNotNull(UserScripts.validateDraft(good.copy(code = "")))
+        assertNotNull(UserScripts.validateDraft(good.copy(sites = emptyList())))
+        assertNull(UserScripts.validateDraft(good.copy(sites = emptyList(), allSites = true)))
+        assertNotNull(UserScripts.validateDraft(good.copy(sites = listOf("not a host"))))
+        assertNotNull(
+            UserScripts.validateDraft(
+                good.copy(params = listOf(UserScriptParam("1bad", "number"))),
+            ),
+        )
+        assertNotNull(
+            UserScripts.validateDraft(
+                good.copy(params = listOf(UserScriptParam("x", "date"))),
+            ),
+        )
+        assertNotNull(
+            UserScripts.validateDraft(
+                good.copy(
+                    params = listOf(
+                        UserScriptParam("x", "number"),
+                        UserScriptParam("x", "string"),
+                    ),
+                ),
+            ),
+        )
+    }
+
+    // ------------------------------------------------------ persistence
+
+    @Test
+    fun `codec round-trips a script exactly`() {
+        val script = seekScript()
+        val decoded = UserScripts.decode(UserScripts.encode(listOf(script)))
+        assertEquals(listOf(script), decoded)
+    }
+
+    @Test
+    fun `codec skips corrupt entries instead of crashing`() {
+        assertEquals(emptyList<UserScript>(), UserScripts.decode(null))
+        assertEquals(emptyList<UserScript>(), UserScripts.decode("not json"))
+        assertEquals(emptyList<UserScript>(), UserScripts.decode("""[{"id":"x"}]"""))
+        val mixed = """[{"bad":true},${UserScripts.encode(listOf(seekScript())).trim('[', ']')}]"""
+        assertEquals(listOf(seekScript()), UserScripts.decode(mixed))
+    }
+
+    @Test
+    fun `in-memory store upserts toggles and deletes`() {
+        val store = InMemoryUserScriptStore()
+        store.upsert(seekScript())
+        assertEquals("YouTube seek", store.find("seek-1")?.name)
+        assertEquals("seek-1", store.find("youtube seek")?.id)
+        store.setEnabled("seek-1", false)
+        assertEquals(false, store.list().single().enabled)
+        store.upsert(seekScript().copy(description = "Edited."))
+        assertEquals(1, store.list().size)
+        assertEquals("Edited.", store.list().single().description)
+        store.delete("seek-1")
+        assertTrue(store.list().isEmpty())
+        assertNull(store.find("YouTube seek"))
+    }
+
+    // --------------------------------------------------------- wrapping
+
+    @Test
+    fun `seek example wraps params as a JSON args object`() {
+        val script = seekScript()
+        val check = UserScripts.validateParams(script, json("""{"seconds":90}"""))
+        val wrapped = UserScripts.wrapCode(script, (check as UserScripts.ParamCheck.Ok).values)
+        assertTrue(wrapped.startsWith("(function (args) {"))
+        assertTrue(wrapped.contains("v.currentTime = args.seconds;"))
+        assertTrue(wrapped.endsWith("""})({"seconds":90});"""))
+    }
+
+    @Test
+    fun `text params stay data inside the JSON object`() {
+        val script = seekScript().copy(
+            code = "return args.label;",
+            params = listOf(UserScriptParam("label", "string", required = true)),
+        )
+        val check = UserScripts.validateParams(
+            script, json("""{"label":"\"; evilCode();//"}"""),
+        )
+        val wrapped = UserScripts.wrapCode(script, (check as UserScripts.ParamCheck.Ok).values)
+        // The quote is JSON-escaped inside the args object, so the value
+        // can never break out and become code.
+        assertTrue(wrapped.contains("""{"label":"\"; evilCode();//"}"""))
+    }
+}

@@ -25,7 +25,7 @@ import org.json.JSONObject
  * This store only owns the data above. Cookies, cache, and downloaded files
  * live in WebView / on disk and are cleared by the caller, not here.
  */
-class BrowserStore(context: Context) {
+class BrowserStore(context: Context) : UserScriptStore {
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -318,6 +318,42 @@ class BrowserStore(context: Context) {
                 readStringList(KEY_ORPHAN_INCOGNITO_PROFILES).filterNot { it == name },
             )
         }
+    }
+
+    // ------------------------------------------------------- user scripts
+
+    /** Saved user scripts, in creation order. */
+    override fun list(): List<UserScript> = synchronized(lock) { readUserScripts() }
+
+    override fun upsert(script: UserScript) {
+        synchronized(lock) {
+            val current = readUserScripts()
+            val next = if (current.any { it.id == script.id }) {
+                current.map { if (it.id == script.id) script else it }
+            } else {
+                current + script
+            }
+            writeUserScripts(next)
+        }
+    }
+
+    override fun delete(id: String) {
+        synchronized(lock) { writeUserScripts(readUserScripts().filterNot { it.id == id }) }
+    }
+
+    override fun setEnabled(id: String, enabled: Boolean) {
+        synchronized(lock) {
+            writeUserScripts(readUserScripts().map {
+                if (it.id == id) it.copy(enabled = enabled) else it
+            })
+        }
+    }
+
+    private fun readUserScripts(): List<UserScript> =
+        UserScripts.decode(prefs.getString(KEY_USER_SCRIPTS, null))
+
+    private fun writeUserScripts(scripts: List<UserScript>) {
+        prefs.edit().putString(KEY_USER_SCRIPTS, UserScripts.encode(scripts)).apply()
     }
 
     // --------------------------------------------------------------- clearing
@@ -638,6 +674,7 @@ class BrowserStore(context: Context) {
         private const val KEY_ADBLOCK_ALLOWLIST = "v1_adblock_allowlist"
         private const val KEY_DOWNLOAD_GRANT_HOSTS = "v1_download_grant_hosts"
         private const val KEY_DOWNLOAD_GRANT_SUBDOMAINS = "v1_download_grant_subdomains"
+        private const val KEY_USER_SCRIPTS = "v1_user_scripts"
 
         const val HISTORY_CAP = 2000
         const val PROFILE_NORMAL = "normal"
