@@ -149,14 +149,16 @@ object MediaStatusLine {
                 1 -> "playback was aborted"
                 2 -> "a network error stopped the download"
                 3 -> "the media could not be decoded"
-                4 -> "no playable source"
+                4 -> "the player reports no playable source"
                 else -> "player error code $code"
             }
             return "media: error, $cause"
         }
-        if (page.mediaNetworkState == 3) return "media: error, no playable source"
-        if (!page.mediaHasSource && page.mediaReadyState == 0) {
-            return "media: error, no playable source"
+        if (page.mediaNetworkState == 3 ||
+            (!page.mediaHasSource && page.mediaReadyState == 0)
+        ) {
+            return "media: not initialized yet; no source is connected. " +
+                "This idle state is not proof the stream is broken"
         }
         val times = times(page)
         return when {
@@ -579,6 +581,7 @@ object WebDomDistiller {
             if (el.isContentEditable) return 'textbox';
             if (tag === 'iframe') return 'iframe';
             if (tag === 'img') return 'img';
+            if (tag === 'canvas') return 'canvas';
             if (/^h[1-6]$/.test(tag)) return 'heading';
             if (tag === 'input') {
               var t = (el.getAttribute('type') || 'text').toLowerCase();
@@ -666,8 +669,10 @@ object WebDomDistiller {
               return Math.floor(v / 10) * 10;
             }
             return {
-              state: el.error || el.networkState === 3 ? 'error'
-                : (el.ended ? 'ended' : (el.paused ? 'paused' : 'playing')),
+              state: el.error ? 'error'
+                : (el.networkState === 3 || (!el.currentSrc && !el.src && el.readyState === 0)
+                  ? 'not initialized'
+                  : (el.ended ? 'ended' : (el.paused ? 'paused' : 'playing'))),
               time: bucket(el.currentTime),
               duration: bucket(el.duration)
             };
@@ -686,7 +691,7 @@ object WebDomDistiller {
             if (!root || depth > 4) return;
             var found;
             try {
-              found = root.querySelectorAll(INTERACTIVE + ',h1,h2,h3,h4,h5,h6,img[alt],video,audio,iframe');
+              found = root.querySelectorAll(INTERACTIVE + ',h1,h2,h3,h4,h5,h6,img,video,audio,iframe,canvas');
             } catch (e) { return; }
             for (var j = 0; j < found.length; j++) {
               collected.push({ el: found[j], prefix: prefix });
@@ -745,7 +750,7 @@ object WebDomDistiller {
             var sens = sensitive(el);
             var role = roleOf(el);
             var label = labelOf(el, role);
-            if (!label && role !== 'textbox' && role !== 'checkbox' && role !== 'radio' && !media) continue;
+            if (!label && role !== 'textbox' && role !== 'checkbox' && role !== 'radio' && role !== 'img' && role !== 'canvas' && role !== 'iframe' && !media) continue;
             var r = el.getBoundingClientRect();
             var fst = fieldState(el, sens);
             out.push({

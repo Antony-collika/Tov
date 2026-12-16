@@ -171,10 +171,25 @@ object AnnoyanceBlock {
         var h = host.lowercase().trimEnd('.')
         if (h.isBlank()) return emptyList()
         val out = LinkedHashSet<String>()
+        val full = h
         while (true) {
             rules.hostSelectors[h]?.let { out += it }
             if (!h.contains('.')) break
             h = h.substringAfter('.')
+        }
+        // EasyList wildcard hosts (filecrypt.*, www.google.*): the
+        // star stands for any top-level domain. Accept the prefix
+        // plus one or two trailing labels (co.uk style suffixes),
+        // on the host itself or a subdomain of it.
+        for ((ruleHost, selectors) in rules.hostSelectors) {
+            if (!ruleHost.endsWith(".*")) continue
+            val prefix = ruleHost.dropLast(2)
+            val labels = full.split('.')
+            val prefixLabels = prefix.split('.')
+            val direct = labels.size in (prefixLabels.size + 1)..(prefixLabels.size + 2) &&
+                labels.take(prefixLabels.size) == prefixLabels
+            val subdomain = full.contains(".$prefix.")
+            if (direct || subdomain) out += selectors
         }
         return out.toList()
     }
@@ -190,6 +205,7 @@ object AnnoyanceBlock {
         return """
             (function(){
               try{
+                if(${CloudflareChallenge.JS_CHECK})return;
                 if(document.getElementById('tov-annoyance-host'))return;
                 var s=document.createElement('style');
                 s.id='tov-annoyance-host';

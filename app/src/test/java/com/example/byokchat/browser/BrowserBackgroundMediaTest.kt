@@ -167,6 +167,28 @@ class BrowserBackgroundMediaTest {
     }
 
     @Test
+    fun playingTabParksInWindowInsteadOfDetaching() {
+        // Detach alone pauses video (surface destroyed), so a playing
+        // tab leaving Browser parks invisibly in the window. A paused
+        // tab detaches normally; a virtual-hosted tab is left alone.
+        assertTrue(shouldParkForPlayback(keepVisible = true, virtualHosted = false))
+        assertFalse(shouldParkForPlayback(keepVisible = false, virtualHosted = false))
+        assertFalse(shouldParkForPlayback(keepVisible = true, virtualHosted = true))
+    }
+
+    @Test
+    fun mediaSignalScriptReportsPlayingAndStoppedOncePerDocument() {
+        assertTrue(MEDIA_SIGNAL_JS.contains("__tovMediaSignal"))
+        assertTrue(MEDIA_SIGNAL_JS.contains("addEventListener('playing'"))
+        assertTrue(MEDIA_SIGNAL_JS.contains("addEventListener('pause'"))
+        assertTrue(MEDIA_SIGNAL_JS.contains("addEventListener('ended'"))
+        assertTrue(MEDIA_SIGNAL_JS.contains("postMessage"))
+        // Enum only: no page data crosses the bridge.
+        assertFalse(MEDIA_SIGNAL_JS.contains("document.title"))
+        assertFalse(MEDIA_SIGNAL_JS.contains("location"))
+    }
+
+    @Test
     fun playControlCapturesPromiseRejection() {
         val js = mediaControlJs(MediaControl.PLAY)
         assertTrue(js.contains("el.play()"))

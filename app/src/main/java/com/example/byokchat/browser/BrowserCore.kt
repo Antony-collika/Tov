@@ -34,7 +34,10 @@ object AgentRunEndPolicy {
  * User-only and incognito tabs keep the normal browser rule, so a
  * page the user opens by hand cannot start sound by itself.
  */
-fun mediaPlaybackRequiresUserGesture(mode: TabMode): Boolean = mode != TabMode.AI_COLLAB
+fun mediaPlaybackRequiresUserGesture(
+    mode: TabMode,
+    videoAutoplay: Boolean = false,
+): Boolean = !videoAutoplay && mode != TabMode.AI_COLLAB
 
 /** A rectangle in CSS pixels, as getBoundingClientRect reports it. */
 data class CssRect(val x: Double, val y: Double, val width: Double, val height: Double)
@@ -61,25 +64,59 @@ fun isValidRelativePoint(x: Int, y: Int): Boolean = x in 0..1000 && y in 0..1000
 
 /**
  * C4: relative point (0..1000) to view pixels along one axis.
- * The chain is relative -> visual-viewport CSS pixels -> view
- * pixels: the visual viewport is innerCss / visualScale CSS pixels
- * wide, and one CSS pixel is devicePixelRatio * visualScale view
- * pixels, so pinch zoom cancels out and the point lands at the same
- * fraction of the view the screenshot showed.
+ * A screenshot is the WebView bitmap itself, so the point is the
+ * same fraction of the view size. Layout-viewport CSS size must
+ * not enter this conversion: when an oversized ad widens the
+ * document (layout 480 CSS px in a 392 CSS px screen, visual scale
+ * 0.818), multiplying by innerWidth lands the tap a fraction of
+ * the layout box instead of the fraction of the image the AI saw.
  */
-fun relativePointToViewPx(
+fun relativePointToViewPx(relative: Int, viewSizePx: Double): Double =
+    relative / 1000.0 * viewSizePx.coerceAtLeast(0.0)
+
+/**
+ * Relative point to the CSS coordinate elementFromPoint expects:
+ * the visual viewport's own offset and size, not innerWidth/scale.
+ * In the overflow case visualViewport.width is the 480 CSS px box
+ * shown scaled into the screenshot, so its centre is 240 CSS px.
+ */
+fun relativePointToVisualCss(
     relative: Int,
-    innerCssSize: Double,
-    devicePixelRatio: Double,
-    visualScale: Double,
-): Double {
-    val scale = if (visualScale > 0) visualScale else 1.0
-    val cssVisual = relative / 1000.0 * (innerCssSize / scale)
-    return cssToViewPx(cssVisual, devicePixelRatio, scale)
-}
+    visualOffsetCss: Double,
+    visualSizeCss: Double,
+): Double = visualOffsetCss + relative / 1000.0 * visualSizeCss.coerceAtLeast(0.0)
 
 /** What a point tap would land on (C4): its label for the sensitive-action checkpoint, and whether it is a locked field. Never a field value. */
 data class TapTarget(val label: String, val locked: Boolean)
+
+/**
+ * Finger-touch parameters for a coordinate tap, taken from real
+ * Browser logs on two devices (15/12/2026): real taps report
+ * pressure 1.0 on both down and up, a small square contact patch
+ * of a few device pixels, a hold of a few dozen milliseconds, no
+ * drift and no MOVE event. Each tap randomises hold and contact
+ * inside those human ranges instead of repeating one fixed
+ * pattern. Pure values so unit tests can pin the ranges without
+ * Android MotionEvent stubs.
+ */
+object FingerTouchSpec {
+    const val MIN_HOLD_MS = 50L
+    const val MAX_HOLD_MS = 110L
+    const val PRESSURE = 1.0f
+    const val MIN_CONTACT_PX = 3
+    const val MAX_CONTACT_PX = 8
+    const val TOOL_TYPE = "finger"
+    const val SOURCE = "touchscreen"
+    val ACTIONS = listOf("ACTION_DOWN", "ACTION_UP")
+
+    /** One tap's randomised parameters, inside the logged human ranges. */
+    data class Sample(val holdMs: Long, val contactPx: Float)
+
+    fun sample(random: kotlin.random.Random): Sample = Sample(
+        holdMs = random.nextLong(MIN_HOLD_MS, MAX_HOLD_MS + 1),
+        contactPx = random.nextInt(MIN_CONTACT_PX, MAX_CONTACT_PX + 1).toFloat(),
+    )
+}
 
 enum class SearchEngine(val label: String) {
     GOOGLE("Google"),
@@ -110,6 +147,10 @@ data class BrowserSettings(
     val adBlock: Boolean = true,
     /** Hide cookie / pop-up notices by rule list (Brave-style, never clicks). */
     val hideNotices: Boolean = true,
+    /** Record touch behaviour (user vs agent) for comparison; metadata only, no page content. */
+    val browserLog: Boolean = false,
+    /** Let video with sound autoplay without a tap (normal tabs). */
+    val videoAutoplay: Boolean = false,
 )
 
 data class PersistedTab(

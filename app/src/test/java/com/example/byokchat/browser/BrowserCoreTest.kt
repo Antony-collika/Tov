@@ -16,6 +16,11 @@ class BrowserCoreTest {
         assertFalse(mediaPlaybackRequiresUserGesture(TabMode.AI_COLLAB))
         assertTrue(mediaPlaybackRequiresUserGesture(TabMode.USER))
         assertTrue(mediaPlaybackRequiresUserGesture(TabMode.INCOGNITO))
+        // Autoplay setting defaults off; on relaxes every tab type.
+        assertFalse(BrowserSettings().videoAutoplay)
+        assertFalse(mediaPlaybackRequiresUserGesture(TabMode.USER, videoAutoplay = true))
+        assertFalse(mediaPlaybackRequiresUserGesture(TabMode.INCOGNITO, videoAutoplay = true))
+        assertFalse(mediaPlaybackRequiresUserGesture(TabMode.AI_COLLAB, videoAutoplay = true))
     }
 
     @Test
@@ -35,13 +40,51 @@ class BrowserCoreTest {
         assertTrue(isValidRelativePoint(500, 250))
         assertFalse(isValidRelativePoint(-1, 500))
         assertFalse(isValidRelativePoint(500, 1001))
-        // Centre of a 360 CSS px viewport at density 2 = 360 view px,
-        // with or without pinch zoom — the point is a fraction of
-        // what the screenshot showed.
-        assertEquals(360.0, relativePointToViewPx(500, 360.0, 2.0, 1.0), 0.001)
-        assertEquals(360.0, relativePointToViewPx(500, 360.0, 2.0, 2.0), 0.001)
-        assertEquals(0.0, relativePointToViewPx(0, 360.0, 2.0, 1.0), 0.001)
-        assertEquals(720.0, relativePointToViewPx(1000, 360.0, 2.0, 1.0), 0.001)
+        // The point is the same fraction of the view bitmap the
+        // screenshot showed: centre of a 720px-wide view is 360px.
+        assertEquals(360.0, relativePointToViewPx(500, 720.0), 0.001)
+        assertEquals(0.0, relativePointToViewPx(0, 720.0), 0.001)
+        assertEquals(720.0, relativePointToViewPx(1000, 720.0), 0.001)
+        // Ad-overflow evidence: 640px ad pushed the document to
+        // 480 CSS px in a 392 CSS px layout, visual scale 0.818.
+        // The screenshot centre must tap the view centre (not 61%
+        // across, as innerWidth mapping did) and hit-test at the
+        // visual-viewport centre, 240 CSS px.
+        val viewWidthPx = 392.0 * 2.75
+        assertEquals(viewWidthPx / 2, relativePointToViewPx(500, viewWidthPx), 0.001)
+        assertEquals(
+            240.0,
+            relativePointToVisualCss(500, visualOffsetCss = 0.0, visualSizeCss = 480.0),
+            0.001,
+        )
+        // Scrolled visual viewport: offset shifts the CSS point.
+        assertEquals(
+            340.0,
+            relativePointToVisualCss(500, visualOffsetCss = 100.0, visualSizeCss = 480.0),
+            0.001,
+        )
+    }
+
+    @Test
+    fun fingerTouchParametersStayInLoggedHumanRanges() {
+        assertEquals("finger", FingerTouchSpec.TOOL_TYPE)
+        assertEquals("touchscreen", FingerTouchSpec.SOURCE)
+        // Real taps: down then up at the same point, no MOVE, no drift.
+        assertEquals(listOf("ACTION_DOWN", "ACTION_UP"), FingerTouchSpec.ACTIONS)
+        assertEquals(1.0f, FingerTouchSpec.PRESSURE, 0.001f)
+        val random = kotlin.random.Random(20261215)
+        val holds = mutableSetOf<Long>()
+        val contacts = mutableSetOf<Float>()
+        repeat(500) {
+            val sample = FingerTouchSpec.sample(random)
+            assertTrue(sample.holdMs in 50L..110L)
+            assertTrue(sample.contactPx in 3f..8f)
+            holds += sample.holdMs
+            contacts += sample.contactPx
+        }
+        // Parameters oscillate inside the range, never one fixed pattern.
+        assertTrue(holds.size > 20)
+        assertTrue(contacts.size > 3)
     }
 
     @Test

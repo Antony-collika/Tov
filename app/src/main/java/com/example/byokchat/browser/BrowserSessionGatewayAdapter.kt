@@ -144,6 +144,8 @@ class BrowserSessionGatewayAdapter(
             attempts = shot.attempts,
             waitedMs = shot.waitedMs,
             stateLine = shot.stateLine,
+            captureMethod = shot.captureMethod,
+            snapshotText = shot.snapshotText,
         )
     }
 

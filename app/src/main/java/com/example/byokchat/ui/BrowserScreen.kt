@@ -169,6 +169,7 @@ import com.example.byokchat.browser.SearchEngine
 import com.example.byokchat.browser.SiteApproval
 import com.example.byokchat.browser.SitePermissionKind
 import com.example.byokchat.browser.TabMode
+import com.example.byokchat.browser.TouchLockPolicy
 import androidx.core.content.FileProvider
 import com.example.byokchat.chat.temporaryTitle
 import com.example.byokchat.container
@@ -372,16 +373,16 @@ private fun shareLink(context: Context, url: String, title: String?) {
 
 /** Write the page log to a cache file and share it as a .txt attachment
  *  (long logs are impractical to copy/paste). Same content as Copy. */
-private fun exportPageLog(context: Context, log: String) {
+private fun exportPageLog(context: Context, log: String, name: String = "page-log", title: String = "Export page log") {
     val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
     val dir = File(context.cacheDir, "page-log").apply { mkdirs() }
-    val file = File(dir, "page-log-$stamp.txt")
+    val file = File(dir, "$name-$stamp.txt")
     val uri = runCatching {
         file.writeText(log)
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     }.getOrNull()
     if (uri == null) {
-        toast(context, "Could not export page log.")
+        toast(context, "Could not export log.")
         return
     }
     val intent = Intent(Intent.ACTION_SEND).apply {
@@ -390,7 +391,7 @@ private fun exportPageLog(context: Context, log: String) {
         clipData = ClipData.newUri(context.contentResolver, file.name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    runCatching { context.startActivity(Intent.createChooser(intent, "Export page log")) }
+    runCatching { context.startActivity(Intent.createChooser(intent, title)) }
         .onFailure { toast(context, "No app found to share with.") }
 }
 
@@ -521,7 +522,22 @@ fun BrowserScreen(
     // same tab id (incognito toggle / renderer crash), not only
     // when the active tab changes.
     LaunchedEffect(activeTabId, webViewGeneration) {
+        // activeWebView() reclaims the WebView from any virtual
+        // screen first, so AndroidView never tries to attach a
+        // WebView whose parent is the Presentation window (blank
+        // browser screen, Duy 15/12/2026).
         webView = runCatching { session.activeWebView() }.getOrNull()
+    }
+    // Touch lock must not consume/forward real-screen touches while
+    // the WebView is virtual-hosted. Poll the cheap flag while the
+    // agent drives; the virtual screen now lives only for a capture.
+    var viewedVirtualHosted by remember { mutableStateOf(false) }
+    LaunchedEffect(activeTabId, agentDriving) {
+        viewedVirtualHosted = session.isViewedWebViewVirtualHosted()
+        while (agentDriving) {
+            delay(200)
+            viewedVirtualHosted = session.isViewedWebViewVirtualHosted()
+        }
     }
 
     // Contextual title row (re-layout v3, Duy 13/12/2026): browsing
@@ -573,18 +589,17 @@ fun BrowserScreen(
     var webAreaSize by remember { mutableStateOf(IntSize.Zero) }
     var briefTarget by remember { mutableStateOf<BriefTarget?>(null) }
     var briefInput by rememberSaveable { mutableStateOf("") }
-    var showScriptDetails by remember { mutableStateOf(false) }
     var clipboardText by remember { mutableStateOf<String?>(null) }
     var showHistorySheet by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var showDownloadsSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showBrowserLogSheet by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by rememberSaveable { mutableStateOf("") }
     var libraryTick by remember { mutableStateOf(0) }
     var longPressLink by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
-    var includeSubdomains by remember { mutableStateOf(false) }
     var jsPromptValue by remember { mutableStateOf("") }
     // Pending "allow" answers waiting on the Android runtime permission.
     var pendingPermissionRemember by remember { mutableStateOf<Boolean?>(null) }
@@ -757,8 +772,6 @@ fun BrowserScreen(
         jsPromptValue = jsDialogAsk?.defaultValue ?: ""
     }
 
-    LaunchedEffect(pendingSite) { includeSubdomains = false }
-
     // Long-press on a link or image offers a small menu. Only link /
     // image hits are handled, so normal text selection still works.
     LaunchedEffect(webView) {
@@ -838,6 +851,9 @@ fun BrowserScreen(
             return
         }
         scope.launch {
+            // Let the selection rectangle leave the composited frame
+            // before PixelCopy, so it is not baked into the crop.
+            delay(80)
             // User's own capture (B01): this exact tab, no agent task.
             val bytes = runCatching { session.screenshotForUser() }.getOrElse { e ->
                 toast(context, e.message ?: "Could not take a picture of the page.")
@@ -943,9 +959,6 @@ fun BrowserScreen(
             delay(400)
         }
     }
-
-    // A new script request starts with its details collapsed.
-    LaunchedEffect(pendingScript) { showScriptDetails = false }
 
     Scaffold(
         topBar = {
@@ -1626,7 +1639,20 @@ fun BrowserScreen(
                 if (wv != null) {
                     key(wv) {
                         AndroidView(
-                            factory = { wv },
+                            factory = {
+                                // Reclaim from the playback parking
+                                // spot behind Chat, if it was parked.
+                                (wv.parent as? ViewGroup)?.removeView(wv)
+                                wv.alpha = 1f
+                                wv
+                            },
+                            onRelease = { view ->
+                                // Leaving Browser for Chat while media
+                                // plays: park the WebView in the window
+                                // instead of detaching it, or Chromium
+                                // pauses the video (Duy, 15/12/2026).
+                                session.parkWebViewForPlayback(view)
+                            },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -1638,7 +1664,7 @@ fun BrowserScreen(
                     // drags are forwarded to the WebView so the user
                     // can scroll and watch. Not shown while picking,
                     // where taps go to the page's own picker.
-                    if (agentDriving && !selecting) {
+                    if (TouchLockPolicy.shouldShow(agentDriving, selecting, viewedVirtualHosted)) {
                         Box(
                             Modifier.fillMaxSize().pointerInput(wv) {
                                 awaitPointerEventScope {
@@ -2363,6 +2389,9 @@ fun BrowserScreen(
                     onClick = {
                         showFabSheet = false
                         scope.launch {
+                            // Let the sheet leave the composited frame
+                            // before PixelCopy captures the page region.
+                            delay(400)
                             val bytes = runCatching { session.screenshotForUser() }.getOrElse { e ->
                                 toast(context, e.message ?: "Could not take a picture of the page.")
                                 return@launch
@@ -3067,137 +3096,6 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Script approval dialog (brief §4) ----------
-    pendingScript?.let { req ->
-        AlertDialog(
-            onDismissRequest = { /* the user must choose Run or Skip */ },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    // Unverified fallback (tools wave, 11/12/2026): a blank
-                    // explanation shows the reason instead, so this is
-                    // never empty.
-                    Text(BrowserUiText.scriptDialogText(req.explanation, req.reason))
-                    if (!req.verdictClean) {
-                        Text(
-                            "Checked independently — this step looks risky, so it can't run.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    } else {
-                        Text(
-                            "Checked independently — nothing looks harmful.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(
-                        Modifier.clickable { showScriptDetails = !showScriptDetails },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "See technical details",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    if (showScriptDetails) {
-                        Text(
-                            req.code,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.fillMaxWidth()
-                                .height(160.dp)
-                                .verticalScroll(rememberScrollState()),
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                // A flagged verdict is blocked: only Skip is offered.
-                if (BrowserUiText.isScriptRunAllowed(req.verdictClean)) {
-                    Button(onClick = {
-                        showScriptDetails = false
-                        session.resolveScriptApproval(true)
-                    }) { Text("Run it") }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showScriptDetails = false
-                    session.resolveScriptApproval(false)
-                }) { Text("Skip this step") }
-            },
-        )
-    }
-
-    // ---------- Site approval dialog (brief §5 layer 5) ----------
-    pendingSite?.let { req ->
-        AlertDialog(
-            onDismissRequest = {
-                session.resolveSiteApproval(SiteApproval.Denied, includeSubdomains)
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Let the web agent use ${req.host}?")
-                    if (req.isLookalike) {
-                        Text(
-                            "This address looks very similar to a site you already trust. Double-check it before allowing it.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable { includeSubdomains = !includeSubdomains },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(
-                            checked = includeSubdomains,
-                            onCheckedChange = { includeSubdomains = it },
-                        )
-                        Text(
-                            "Also allow subdomains of this site",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    Column(
-                        Modifier.fillMaxWidth().padding(top = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Button(
-                            onClick = {
-                                session.resolveSiteApproval(
-                                    SiteApproval.ApprovedOnce,
-                                    includeSubdomains,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Approve once") }
-                        Button(
-                            onClick = {
-                                session.resolveSiteApproval(
-                                    SiteApproval.ApprovedAlways,
-                                    includeSubdomains,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Always allow") }
-                        TextButton(
-                            onClick = {
-                                session.resolveSiteApproval(
-                                    SiteApproval.Denied,
-                                    includeSubdomains,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Don't allow") }
-                    }
-                }
-            },
-            confirmButton = {},
-        )
-    }
-
     // ---------- Login sheet (brief §5): masked account only, never a password. ----------
     // While the user types it themselves the sheet stays away and a
     // slim banner (below) carries Done/Skip, so the page + keyboard
@@ -3733,6 +3631,28 @@ fun BrowserScreen(
         }
     }
 
+    if (showBrowserLogSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showBrowserLogSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+            ) {
+                Text("Browser log", style = MaterialTheme.typography.titleMedium)
+                val logText = session.browserLogText()
+                Text(
+                    if (logText.isBlank()) "No browser log yet. Turn Browser log on, then tap a page."
+                    else logText,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 8.dp),
+                )
+            }
+        }
+    }
     // ---------- Browser settings sheet ----------
     if (showSettingsSheet) {
         var draft by remember { mutableStateOf(session.browserSettings()) }
@@ -3878,6 +3798,23 @@ fun BrowserScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
+                        Text("Video autoplay", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Let video with sound start by itself. Ad videos can autoplay too.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = draft.videoAutoplay,
+                        onCheckedChange = { saveSettings(draft.copy(videoAutoplay = it)) },
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
                         Text("Block YouTube ads", style = MaterialTheme.typography.bodyMedium)
                         Text(
                             "Skip ads in YouTube videos so playback is not interrupted",
@@ -3923,6 +3860,44 @@ fun BrowserScreen(
                         checked = draft.hideNotices,
                         onCheckedChange = { saveSettings(draft.copy(hideNotices = it)) },
                     )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Browser log", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Record touch behaviour, yours and the agent's, to compare. " +
+                                "Metadata only, never page content. Stays on this device.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = draft.browserLog,
+                        onCheckedChange = { saveSettings(draft.copy(browserLog = it)) },
+                    )
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { showBrowserLogSheet = true }) { Text("View log") }
+                    TextButton(onClick = {
+                        val log = session.browserLogText()
+                        if (log.isBlank()) toast(context, "No browser log yet")
+                        else {
+                            clipboard.setText(AnnotatedString(log))
+                            toast(context, "Browser log copied")
+                        }
+                    }) { Text("Copy") }
+                    TextButton(onClick = {
+                        val log = session.browserLogText()
+                        if (log.isBlank()) toast(context, "No browser log yet")
+                        else exportPageLog(context, log, "browser-log", "Export browser log")
+                    }) { Text("Export") }
+                    TextButton(onClick = {
+                        session.clearBrowserLog()
+                        toast(context, "Browser log cleared")
+                    }) { Text("Clear") }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Downloads", style = MaterialTheme.typography.titleSmall)
@@ -4146,25 +4121,6 @@ fun BrowserScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearDataDialog = false }) { Text("Cancel") }
-            },
-        )
-    }
-
-    // ---------- Sensitive action approval ----------
-    pendingSensitive?.let { req ->
-        AlertDialog(
-            onDismissRequest = { session.resolveSensitiveApproval(false) },
-            title = { Text("Allow this step?") },
-            text = { Text(req.actionLabel) },
-            confirmButton = {
-                Button(onClick = { session.resolveSensitiveApproval(true) }) {
-                    Text("Allow")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { session.resolveSensitiveApproval(false) }) {
-                    Text("Don't allow")
-                }
             },
         )
     }

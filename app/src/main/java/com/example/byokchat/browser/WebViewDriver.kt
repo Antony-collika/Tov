@@ -1,20 +1,27 @@
 package com.example.byokchat.browser
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Message
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.ActionMode
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
@@ -56,7 +63,15 @@ import kotlin.coroutines.resume
 
 const val LOAD_TIMEOUT_MS = 30_000L
 private const val SCREENSHOT_ATTEMPTS = 6
+private const val VIRTUAL_SCREENSHOT_ATTEMPTS = 3
 private const val SCREENSHOT_RETRY_MS = 350L
+
+data class ActionProbe(
+    val mediaPlaying: Boolean? = null,
+    val mediaState: String? = null,
+    val focusedLabel: String? = null,
+    val chosenFileCount: Int? = null,
+)
 
 data class LoadResult(val url: String, val title: String, val ok: Boolean, val error: String?)
 
@@ -74,6 +89,10 @@ data class DriverScreenshot(
     val attempts: Int = 1,
     val waitedMs: Long = 0,
     val stateLine: String = "",
+    /** pixelcopy | virtual | redraw — never present one as another. */
+    val captureMethod: String = "redraw",
+    /** Legacy field; agent screenshots carry no snapshot/ref table. */
+    val snapshotText: String = "",
 )
 
 /** Real page events from the WebView — the session's source of truth for tab state. */
@@ -156,6 +175,7 @@ interface BrowserDriver {
      *  not answer within [timeoutMs] (A04: no unbounded waits). */
     suspend fun evaluateJs(script: String, timeoutMs: Long = 10_000): String
     suspend fun scanPage(): DistilledPage
+
     suspend fun getPageText(): String
     suspend fun getElementText(selector: String): String
     suspend fun clickElement(selector: String)
@@ -170,10 +190,10 @@ interface BrowserDriver {
     suspend fun screenshot(): ByteArray?
 
     /**
-     * C4: a real tap (MotionEvent down/up) at a relative viewport
-     * point (0..1000 across width/height, the screenshot scale).
-     * Only lands when the tab is actually on screen; otherwise
-     * throws with that cause. Defaults keep test fakes compiling.
+     * C4: a finger touch at a relative viewport point (0..1000
+     * across width/height, the screenshot scale), dispatched into
+     * the WebView whether the tab is visible or hidden. Defaults
+     * keep test fakes compiling.
      */
     suspend fun tapRelativePoint(x: Int, y: Int) {
         throw IllegalStateException("A real tap is not available in this browser session.")
@@ -187,11 +207,35 @@ interface BrowserDriver {
      * thrown [IllegalStateException] whose message names the real
      * cause. Default wraps [screenshot] for test fakes.
      */
-    suspend fun screenshotChecked(): DriverScreenshot {
+    suspend fun screenshotChecked(allowRedraw: Boolean = true, drawGrid: Boolean = false): DriverScreenshot {
         val bytes = screenshot()
             ?: throw IllegalStateException("The drawn screenshot was blank or incomplete, so no image was sent.")
         return DriverScreenshot(bytes, 0, 0, 0)
     }
+
+    /**
+     * Hidden-tab agent screenshot on a half-size virtual screen
+     * (VirtualDisplay + Presentation). Replaces the wireframe: the
+     * real page renders on a smaller surface, viewport CSS size and
+     * 0-1000 coordinates unchanged, sensitive fields masked, fail
+     * closed with the specific cause. No wireframe/redraw fallback.
+     */
+    suspend fun screenshotVirtual(): DriverScreenshot {
+        throw IllegalStateException("A virtual screen is not available in this browser session.")
+    }
+
+    /** Release the virtual screen (after capture / reclaim / destroy). */
+    fun releaseVirtualScreen() {}
+
+    /** True only while the WebView is hosted in the virtual Presentation. */
+    val virtualHostedNow: Boolean get() = false
+
+    /**
+     * Safe action-effect probe: media playing state, focused element
+     * label (never its value), chosen-file count (never names).
+     * Nulls mean "could not observe", never a guessed value.
+     */
+    suspend fun actionProbe(): ActionProbe = ActionProbe()
 
     suspend fun destroy()
 
@@ -281,6 +325,16 @@ internal fun windowVisibilityToForward(keepVisible: Boolean, visibility: Int): I
 
 /** Detach is forwarded to the engine only when not keeping playback alive. */
 internal fun shouldForwardDetach(keepVisible: Boolean): Boolean = !keepVisible
+
+/**
+ * Suppressing the detach callback is not enough for video: removing
+ * the WebView from the window still destroys its video surface and
+ * Chromium pauses. A playing tab leaving the Browser screen must
+ * therefore stay attached to the window, parked invisibly behind
+ * Chat, until playback stops or Browser reclaims it.
+ */
+internal fun shouldParkForPlayback(keepVisible: Boolean, virtualHosted: Boolean): Boolean =
+    keepVisible && !virtualHosted
 
 class TovWebView(context: Context) : WebView(context) {
     var onSendSelectedText: ((String) -> Unit)? = null
@@ -394,6 +448,9 @@ class WebViewDriver(
     /** Page console line: level, message, source file, source line. */
     var onConsoleMessage: ((level: String, message: String, source: String, line: Int) -> Unit)? = null
 
+    /** Page media started/stopped (playing=true on play/playing). Arms background playback at once. */
+    var onMediaPlaybackSignal: ((playing: Boolean) -> Unit)? = null
+
     /** C1: true only on AI-collab tabs; see [mediaPlaybackRequiresUserGesture]. */
     var mediaAutoplayAllowed: Boolean = false
         private set
@@ -402,14 +459,85 @@ class WebViewDriver(
     var backgroundKeepVisible: Boolean = false
         private set
 
+    /** True while the WebView is parked invisibly in the activity window for playback. */
+    @Volatile
+    var parkedForPlayback: Boolean = false
+        private set
+
     override fun setBackgroundPlaybackKeepVisible(keep: Boolean) {
         backgroundKeepVisible = keep
         val wv = webView as? TovWebView ?: return
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+        val apply = {
             wv.keepWindowVisible = keep
-        } else {
-            wv.post { wv.keepWindowVisible = keep }
+            if (keep) {
+                // Armed while detached (resume from notification, or
+                // an agent tab playing behind Chat): park it in the
+                // window before play() so the video surface lives.
+                // While Browser shows it, it has a parent and stays.
+                if (wv.parent == null) parkForPlayback(wv)
+            } else if (parkedForPlayback && !virtualHostedNow) {
+                // Playback stopped: hand the view back to detached
+                // life so the renderer is not kept awake for nothing.
+                // While virtual-hosted, releaseVirtualScreen unparks.
+                unparkForPlayback()
+            }
         }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            apply()
+        } else {
+            wv.post { apply() }
+        }
+    }
+
+    private fun activityDecorView(wv: WebView): ViewGroup? {
+        var ctx: Context? = wv.context
+        while (ctx is ContextWrapper && ctx !is Activity) ctx = ctx.baseContext
+        val activity = (ctx as? Activity)
+            ?: (WebViewActivityContext.current() as? Activity)
+            ?: return null
+        if (activity.isFinishing || activity.isDestroyed) return null
+        return activity.window?.decorView as? ViewGroup
+    }
+
+    /**
+     * Browser is leaving (or the viewed tab changed) while media
+     * plays: move the WebView into the activity window behind Chat
+     * instead of letting AndroidView detach it. Invisible,
+     * unfocusable, hidden from accessibility, full-size so the CSS
+     * viewport does not change. Returns false when not playing, so
+     * the caller lets the normal detach happen.
+     */
+    fun parkForPlayback(view: WebView): Boolean {
+        if (view !== webView) return false
+        if (!shouldParkForPlayback(backgroundKeepVisible, virtualHostedNow)) return false
+        val decor = activityDecorView(view) ?: return false
+        if (parkedForPlayback && view.parent === decor && decor.indexOfChild(view) == 0) {
+            return true
+        }
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        )
+        view.alpha = 0f
+        view.isFocusable = false
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        view.clearFocus()
+        // Index 0: behind every app screen, never over Chat.
+        decor.addView(view, 0)
+        parkedForPlayback = true
+        return true
+    }
+
+    /** Browser reclaims the WebView (or playback stopped): undo parking. */
+    fun unparkForPlayback() {
+        val wv = webView ?: run { parkedForPlayback = false; return }
+        if (!parkedForPlayback) return
+        parkedForPlayback = false
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        wv.alpha = 1f
+        wv.isFocusable = true
+        wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
     }
 
     var desktopSite: Boolean = false
@@ -438,12 +566,152 @@ class WebViewDriver(
     /** Hide cookie / pop-up notices by rule list (Brave-style). */
     var hideNotices: Boolean = true
 
+    /**
+     * Browser log (Duy, 15/12/2026): record touch behaviour,
+     * user vs agent, metadata only. Default off; no page
+     * instrumentation is injected while off.
+     */
+    var browserLogEnabled: Boolean = false
+
+    /** One recorded interaction block (who, android lines, page lines). */
+    var onBrowserLogInteraction: ((who: String, block: String) -> Unit)? = null
+
+    @Volatile
+    private var agentTouchActive: Boolean = false
+    private var logTouchSamples = mutableListOf<String>()
+    private var logTouchWho: String = "user"
+    private var logTouchDownTime: Long = 0
+    private var logTouchStartX: Float = 0f
+    private var logTouchStartY: Float = 0f
+    private val browserLogHandler = Handler(Looper.getMainLooper())
+
+    /** Install/remove page observation to match the setting. Fail-open. */
+    fun applyBrowserLog() {
+        val wv = webView ?: return
+        val run: () -> Unit = {
+            runCatching {
+                wv.evaluateJavascript(
+                    if (browserLogEnabled) BrowserLogProbe.INSTALL_JS
+                    else BrowserLogProbe.REMOVE_JS,
+                    null,
+                )
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run() else wv.post(run)
+    }
+
+    private fun recordAndroidTouch(event: MotionEvent) {
+        if (!browserLogEnabled) return
+        runCatching {
+            val action = when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> "down"
+                MotionEvent.ACTION_MOVE -> "move"
+                MotionEvent.ACTION_UP -> "up"
+                MotionEvent.ACTION_CANCEL -> "cancel"
+                else -> return
+            }
+            if (action == "down") {
+                logTouchSamples = mutableListOf()
+                logTouchWho = if (agentTouchActive) "agent" else "user"
+                logTouchDownTime = event.eventTime
+                logTouchStartX = event.x
+                logTouchStartY = event.y
+            }
+            val tool = when (event.getToolType(0)) {
+                MotionEvent.TOOL_TYPE_FINGER -> "finger"
+                MotionEvent.TOOL_TYPE_MOUSE -> "mouse"
+                MotionEvent.TOOL_TYPE_STYLUS -> "stylus"
+                else -> "unknown"
+            }
+            val source = if (event.source and InputDevice.SOURCE_TOUCHSCREEN != 0) {
+                "touchscreen"
+            } else {
+                "other"
+            }
+            logTouchSamples += "android $action t=+${event.eventTime - logTouchDownTime}ms" +
+                " x=${event.x.toInt()} y=${event.y.toInt()}" +
+                " pressure=${"%.2f".format(event.pressure)}" +
+                " touchMajor=${event.touchMajor.toInt()} touchMinor=${event.touchMinor.toInt()}" +
+                " tool=$tool source=$source"
+            if (action == "up" || action == "cancel") {
+                val hold = event.eventTime - logTouchDownTime
+                val drift = kotlin.math.hypot(
+                    (event.x - logTouchStartX).toDouble(),
+                    (event.y - logTouchStartY).toDouble(),
+                ).toInt()
+                val samples = logTouchSamples.toList() +
+                    "android summary hold=${hold}ms drift=${drift}px"
+                val who = logTouchWho
+                logTouchSamples = mutableListOf()
+                // Let compatibility mouse/click land before draining.
+                browserLogHandler.postDelayed({ drainBrowserLog(who, samples) }, 400)
+            }
+        }
+    }
+
+    private fun drainBrowserLog(who: String, androidLines: List<String>) {
+        if (!browserLogEnabled) return
+        val wv = webView ?: return
+        runCatching {
+            wv.evaluateJavascript(BrowserLogProbe.DRAIN_JS) { raw ->
+                runCatching {
+                    val pageLines = formatBrowserLogPageEvents(raw)
+                    val block = (androidLines + pageLines).joinToString("\n")
+                    onBrowserLogInteraction?.invoke(who, block)
+                }
+            }
+        }
+    }
+
+    private fun formatBrowserLogPageEvents(raw: String?): List<String> {
+        val json = unquoteJsResult(raw ?: "[]")
+        val array = runCatching { org.json.JSONArray(json) }.getOrNull()
+            ?: return listOf("page (no events drained)")
+        if (array.length() == 0) return listOf("page (no events drained)")
+        val lines = mutableListOf<String>()
+        var viewportLine: String? = null
+        for (i in 0 until array.length()) {
+            val e = array.optJSONObject(i) ?: continue
+            fun num(key: String): String =
+                if (e.isNull(key)) "-" else e.optDouble(key).let {
+                    if (it == it.toLong().toDouble()) it.toLong().toString()
+                    else "%.2f".format(it)
+                }
+            fun desc(key: String): String {
+                val o = e.optJSONObject(key) ?: return "unknown"
+                return BrowserLogFormat.element(
+                    o.optString("tag"), o.optString("type"), o.optString("role"),
+                )
+            }
+            lines += "page ${e.optString("type")} t=${e.optLong("t")}ms" +
+                " client=(${num("clientX")},${num("clientY")})" +
+                " page=(${num("pageX")},${num("pageY")})" +
+                " pointerType=${e.optString("pointerType").ifBlank { "-" }}" +
+                " trusted=${e.optBoolean("isTrusted")}" +
+                " pressure=${num("pressure")} contact=${num("width")}x${num("height")}" +
+                " target=${desc("target")} top=${desc("top")}"
+            val vp = e.optJSONObject("viewport")
+            if (vp != null && viewportLine == null) {
+                viewportLine = "viewport inner=${vp.optInt("innerW")}x${vp.optInt("innerH")}" +
+                    " docClient=${vp.optInt("docClientW")}x${vp.optInt("docClientH")}" +
+                    " visualScale=${"%.3f".format(vp.optDouble("vvScale", 1.0))}" +
+                    " visualOffset=(${vp.optInt("vvOffsetX")},${vp.optInt("vvOffsetY")})" +
+                    " scroll=(${vp.optInt("scrollX")},${vp.optInt("scrollY")})"
+            }
+        }
+        return listOfNotNull(viewportLine) + lines
+    }
+
     private var cosmeticHandler: ScriptHandler? = null
+    private var mediaSignalHandler: ScriptHandler? = null
     private var cosmeticKey: String? = null
 
     /** Host of the page currently loaded; read by the request filter. */
     @Volatile
     private var currentPageHost: String = ""
+
+    @Volatile
+    private var currentPageUrl: String = ""
 
     /** Last main-frame load failure, for the error page's Retry. */
     @Volatile
@@ -497,17 +765,58 @@ class WebViewDriver(
     }
 
     /**
+     * Media playing/stopped signal bridge: document-start script +
+     * web-message listener carrying only an enum word. Where the
+     * platform lacks either feature the 2s poll remains the path.
+     */
+    private fun applyMediaSignal(wv: WebView) {
+        if (runCatching {
+                WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+            }.getOrDefault(false)
+        ) {
+            runCatching {
+                WebViewCompat.addWebMessageListener(wv, "tovMedia", setOf("*")) { _, message, _, _, _ ->
+                    when (message.data) {
+                        "playing" -> onMediaPlaybackSignal?.invoke(true)
+                        "stopped" -> onMediaPlaybackSignal?.invoke(false)
+                    }
+                }
+            }
+        }
+        if (documentStartSupported && mediaSignalHandler == null) {
+            mediaSignalHandler = runCatching {
+                WebViewCompat.addDocumentStartJavaScript(wv, MEDIA_SIGNAL_JS, setOf("*"))
+            }.getOrNull()
+        }
+    }
+
+    /**
      * Host-scoped notice rules for the page's own host, applied
      * from the parsed asset (the document-start script carries
      * only the generic rules). Allowlisted sites are left alone.
      */
     private fun applyHostNoticeRules(view: WebView, url: String) {
         if (!hideNotices) return
+        if (CloudflareChallenge.isChallengeUrl(url)) return
         val host = AddressInput.hostOf(url)
         if (host.isBlank()) return
         if (AdBlock.isAllowlisted(host, adBlockAllowlistProvider())) return
         val selectors = AnnoyanceBlock.selectorsForHost(AnnoyanceBlock.rules(context), host)
         val script = AnnoyanceBlock.hostScript(selectors)
+        if (script.isNotEmpty()) runCatching { view.evaluateJavascript(script, null) }
+    }
+
+    /**
+     * EasyList per-site cosmetic ad rules for the page's own host.
+     * Allowlisted sites and Cloudflare challenge pages are exempt.
+     */
+    private fun applyHostAdRules(view: WebView, url: String) {
+        if (!adBlockEnabled) return
+        if (CloudflareChallenge.isChallengeUrl(url)) return
+        val host = AddressInput.hostOf(url)
+        if (host.isBlank()) return
+        if (AdBlock.isAllowlisted(host, adBlockAllowlistProvider())) return
+        val script = AdCosmeticRules.hostScript(AdCosmeticRules.rules(context), host)
         if (script.isNotEmpty()) runCatching { view.evaluateJavascript(script, null) }
     }
 
@@ -566,13 +875,16 @@ class WebViewDriver(
 
     private fun applyYouTubeAdBlock(wv: WebView) {
         if (!documentStartSupported) return
-        if (youtubeAdBlock && adBlockHandler == null) {
+        val youtubeAllowlisted = YoutubeAdBlock.YOUTUBE_HOSTS.any {
+            AdBlock.isAllowlisted(it, adBlockAllowlistProvider())
+        }
+        if (youtubeAdBlock && !youtubeAllowlisted && adBlockHandler == null) {
             adBlockHandler = runCatching {
                 WebViewCompat.addDocumentStartJavaScript(
                     wv, YoutubeAdBlock.SCRIPT, YoutubeAdBlock.ORIGIN_RULES,
                 )
             }.getOrNull()
-        } else if (!youtubeAdBlock && adBlockHandler != null) {
+        } else if ((!youtubeAdBlock || youtubeAllowlisted) && adBlockHandler != null) {
             runCatching { adBlockHandler?.remove() }
             adBlockHandler = null
         }
@@ -607,12 +919,19 @@ class WebViewDriver(
 
     override suspend fun presentation(): BrowserPresentation = withContext(Dispatchers.Main) {
         val wv = webView ?: return@withContext BrowserPresentation.DETACHED
-        when {
-            wv.isShown && wv.windowVisibility == View.VISIBLE && wv.width > 0 && wv.height > 0 ->
-                BrowserPresentation.FULL
-            wv.width > 0 && wv.height > 0 -> BrowserPresentation.OFFSCREEN_LAYOUT
-            else -> BrowserPresentation.DETACHED
-        }
+        // Parked behind Chat for playback: attached and window-visible
+        // on paper, but NOT on screen — never the PixelCopy path.
+        if (parkedForPlayback) return@withContext BrowserPresentation.OFFSCREEN_LAYOUT
+        // Virtual hosting first: a WebView in the Presentation window
+        // looks shown/visible, but it is NOT on the real display and
+        // must never take the PixelCopy path (chat-capture defect).
+        PresentationClassifier.classify(
+            virtualHosted = virtualHosted && virtualPresentation?.isShowing == true,
+            shown = wv.isShown,
+            windowVisible = wv.windowVisibility == View.VISIBLE,
+            widthPx = wv.width,
+            heightPx = wv.height,
+        )
     }
 
     private fun emit(event: DriverEvent) {
@@ -672,6 +991,15 @@ class WebViewDriver(
         applyDisplaySettings(wv)
         applyYouTubeAdBlock(wv)
         applyAdBlock(wv)
+        applyMediaSignal(wv)
+        // Browser log: observation only, never consumes the touch.
+        wv.setOnTouchListener { _, event ->
+            recordAndroidTouch(event)
+            false
+        }
+        if (browserLogEnabled) {
+            runCatching { wv.evaluateJavascript(BrowserLogProbe.INSTALL_JS, null) }
+        }
         runCatching {
             CookieManager.getInstance().setAcceptThirdPartyCookies(wv, thirdPartyCookies)
         }
@@ -684,11 +1012,15 @@ class WebViewDriver(
         wv.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 currentPageHost = AddressInput.hostOf(url)
+                currentPageUrl = url
                 blockedOnPage.set(0)
                 // Fallback only: no document-start support on this
                 // WebView, so inject at the earliest callback we get.
                 if (youtubeAdBlock && !documentStartSupported &&
-                    YoutubeAdBlock.isYouTubeUrl(url)
+                    YoutubeAdBlock.isYouTubeUrl(url) &&
+                    !AdBlock.isAllowlisted(
+                        AddressInput.hostOf(url), adBlockAllowlistProvider(),
+                    )
                 ) {
                     runCatching { view.evaluateJavascript(YoutubeAdBlock.SCRIPT, null) }
                 }
@@ -696,6 +1028,10 @@ class WebViewDriver(
                     runCatching { view.evaluateJavascript(cosmeticScript(), null) }
                 }
                 applyHostNoticeRules(view, url)
+                applyHostAdRules(view, url)
+                if (!documentStartSupported) {
+                    runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
+                }
                 emit(DriverEvent.Started(url))
             }
 
@@ -712,6 +1048,7 @@ class WebViewDriver(
                     enabled = true,
                     domains = AdBlock.domains(context),
                     allowlist = adBlockAllowlistProvider(),
+                    pageUrl = currentPageUrl,
                 )
                 if (!block) return null
                 blockedOnPage.incrementAndGet()
@@ -720,17 +1057,24 @@ class WebViewDriver(
 
             override fun onPageFinished(view: WebView, url: String) {
                 currentPageHost = AddressInput.hostOf(url)
+                currentPageUrl = url
                 applyHostNoticeRules(view, url)
+                applyHostAdRules(view, url)
                 // Generic state probe: records taps and panel/drawer
                 // state through the console path, so a page that
                 // breaks silently still leaves a diagnosable trace.
                 runCatching { view.evaluateJavascript(PageProbe.SCRIPT, null) }
+                if (browserLogEnabled) {
+                    runCatching { view.evaluateJavascript(BrowserLogProbe.INSTALL_JS, null) }
+                }
+                runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
                 emit(DriverEvent.Finished(url, view.title ?: ""))
                 pendingLoad.getAndSet(null)?.complete(LoadResult(url, view.title ?: "", true, null))
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                 currentPageHost = AddressInput.hostOf(url)
+                currentPageUrl = url
                 emit(DriverEvent.HistoryChanged(url))
             }
 
@@ -1130,6 +1474,7 @@ class WebViewDriver(
     override suspend fun scanPage(): DistilledPage =
         WebDomDistiller.parse(evaluateJs(WebDomDistiller.DISTILLER_JS))
 
+
     override suspend fun getPageText(): String =
         unquoteJsResult(evaluateJs("(function(){return document.body ? (document.body.innerText || '') : '';})()"))
 
@@ -1151,7 +1496,14 @@ class WebViewDriver(
                 "el.click(); return 'ok';})()",
         )
         when (unquoteJsResult(result)) {
-            "ok" -> Unit
+            "ok" -> {
+                if (browserLogEnabled) {
+                    browserLogHandler.postDelayed(
+                        { drainBrowserLog("agent-ref", listOf("android (ref click, no touch sequence)")) },
+                        400,
+                    )
+                }
+            }
             "disabled" -> throw IllegalStateException(
                 "That element is disabled, so it cannot be clicked. " +
                     "Something else on the page must be done first.",
@@ -1161,14 +1513,19 @@ class WebViewDriver(
     }
 
     /**
-     * C4: real tap at a relative viewport point. The viewport size
-     * is read fresh right before the tap (never from the scan or
-     * screenshot that suggested the point), the relative point is
-     * converted through CSS pixels with devicePixelRatio and the
-     * visual-viewport scale, and a MotionEvent down/up pair is
-     * dispatched straight to the WebView — bypassing the touch-lock
-     * overlay, so it never triggers take-over. Only a tab actually
-     * on screen can be tapped this way.
+     * C4: finger touch at a relative viewport point. The viewport
+     * size is read fresh right before the touch, the relative point
+     * is converted through CSS pixels with devicePixelRatio and the
+     * visual-viewport scale, and an Android touch sequence
+     * (ACTION_DOWN -> ACTION_UP at the same point, no MOVE,
+     * TOOL_TYPE_FINGER,
+     * touchscreen source) is dispatched straight into the WebView
+     * — visible or hidden, bypassing the touch-lock overlay so it
+     * never triggers take-over. No synthetic PointerEvent,
+     * MouseEvent or click is dispatched in the page; the WebView
+     * generates pointer/touch/click from the touch sequence itself,
+     * and the topmost element at the point receives it. Ref click
+     * stays a direct element click; finger touch is coordinate-only.
      */
     override suspend fun tapRelativePoint(x: Int, y: Int) {
         if (!isValidRelativePoint(x, y)) {
@@ -1176,45 +1533,103 @@ class WebViewDriver(
                 "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height.",
             )
         }
-        val view = shownWebViewOrThrow()
+        val view = sizedWebViewOrThrow()
         val metrics = try {
             org.json.JSONObject(unquoteJsResult(evaluateJs(VIEWPORT_METRICS_JS)))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             throw IllegalStateException(
-                "Could not read the page viewport size, so the tap was not sent (${e.message ?: e.javaClass.simpleName}).",
+                "Could not read the page viewport size, so the finger touch was not sent (${e.message ?: e.javaClass.simpleName}).",
             )
         }
         val innerWidth = metrics.optDouble("w", 0.0)
         val innerHeight = metrics.optDouble("h", 0.0)
         if (innerWidth <= 0 || innerHeight <= 0) {
-            throw IllegalStateException("The page viewport has no size yet, so the tap was not sent.")
+            throw IllegalStateException("The page viewport has no size yet, so the finger touch was not sent.")
         }
-        val dpr = metrics.optDouble("dpr", 1.0)
-        val scale = metrics.optDouble("scale", 1.0)
-        withContext(Dispatchers.Main) {
-            // The tab may have been hidden while metrics were read.
-            if (!view.isShown || view.width <= 0 || view.height <= 0 ||
-                view.windowVisibility != View.VISIBLE
-            ) throw notOnScreenError()
-            val px = relativePointToViewPx(x, innerWidth, dpr, scale)
-                .coerceIn(0.0, (view.width - 1).toDouble()).toFloat()
-            val py = relativePointToViewPx(y, innerHeight, dpr, scale)
-                .coerceIn(0.0, (view.height - 1).toDouble()).toFloat()
-            val downTime = SystemClock.uptimeMillis()
-            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, px, py, 0)
-            try {
-                view.dispatchTouchEvent(down)
-            } finally {
-                down.recycle()
+        val presentation = presentation()
+        agentTouchActive = true
+        try {
+            withContext(Dispatchers.Main) {
+                if (view.width <= 0 || view.height <= 0) throw noViewportSizeError()
+                // Screenshot fraction -> same fraction of the view
+                // bitmap. innerWidth/visual scale describe the page
+                // box, not the image, and drift under ad overflow.
+                val startX = relativePointToViewPx(x, view.width.toDouble())
+                    .coerceIn(0.0, (view.width - 1).toDouble()).toFloat()
+                val startY = relativePointToViewPx(y, view.height.toDouble())
+                    .coerceIn(0.0, (view.height - 1).toDouble()).toFloat()
+                val sample = FingerTouchSpec.sample(kotlin.random.Random)
+                val downTime = SystemClock.uptimeMillis()
+                val downAccepted = dispatchFingerTouch(
+                    view, MotionEvent.ACTION_DOWN, downTime, downTime, startX, startY,
+                    sample.contactPx,
+                )
+                delay(sample.holdMs)
+                dispatchFingerTouch(
+                    view, MotionEvent.ACTION_UP, downTime,
+                    SystemClock.uptimeMillis(), startX, startY, sample.contactPx,
+                )
+                if (!downAccepted) {
+                    throw IllegalStateException(
+                        "The ${presentation.label} WebView did not accept the finger-touch " +
+                            "ACTION_DOWN at ($x, $y), so the coordinate tap cannot be confirmed; " +
+                            "no synthetic click was sent instead.",
+                    )
+                }
             }
-            delay(TAP_DURATION_MS)
-            val upTime = SystemClock.uptimeMillis()
-            val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, px, py, 0)
-            try {
-                view.dispatchTouchEvent(up)
-            } finally {
-                up.recycle()
-            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalStateException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "The finger touch could not be delivered to the ${presentation.label} WebView " +
+                    "at ($x, $y) (${e.message ?: e.javaClass.simpleName}); " +
+                    "no synthetic click was sent instead.",
+            )
+        } finally {
+            agentTouchActive = false
+        }
+    }
+
+    /** One MotionEvent of a finger touch: finger tool, touchscreen source, human pressure/contact. */
+    private fun dispatchFingerTouch(
+        view: WebView,
+        action: Int,
+        downTime: Long,
+        eventTime: Long,
+        px: Float,
+        py: Float,
+        contactPx: Float,
+    ): Boolean {
+        val properties = arrayOf(
+            MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            },
+        )
+        val coords = arrayOf(
+            MotionEvent.PointerCoords().apply {
+                x = px
+                y = py
+                pressure = FingerTouchSpec.PRESSURE
+                size = (contactPx / maxOf(view.width, view.height).coerceAtLeast(1))
+                    .coerceIn(0f, 1f)
+                touchMajor = contactPx
+                touchMinor = contactPx
+                orientation = 0f
+            },
+        )
+        val event = MotionEvent.obtain(
+            downTime, eventTime, action, 1, properties, coords,
+            0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+        )
+        return try {
+            view.dispatchTouchEvent(event)
+        } finally {
+            event.recycle()
         }
     }
 
@@ -1222,8 +1637,8 @@ class WebViewDriver(
      * C4: label/locked state of what a relative-point tap would hit,
      * read fresh from the page. Only label text leaves the page —
      * never a field value (a submit button's own caption excepted,
-     * it is the label). Throws when the tab is not on screen or the
-     * page cannot be checked, so the checkpoint fails closed.
+     * it is the label). Works while the tab is offscreen; throws
+     * when the page cannot be checked, so the checkpoint fails closed.
      */
     override suspend fun tapTargetAt(x: Int, y: Int): TapTarget {
         if (!isValidRelativePoint(x, y)) {
@@ -1231,7 +1646,7 @@ class WebViewDriver(
                 "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height.",
             )
         }
-        shownWebViewOrThrow()
+        sizedWebViewOrThrow()
         val result = try {
             org.json.JSONObject(unquoteJsResult(evaluateJs(tapTargetJs(x, y))))
         } catch (e: Exception) {
@@ -1245,21 +1660,19 @@ class WebViewDriver(
         )
     }
 
-    private fun notOnScreenError() = IllegalStateException(
-        "Point tap unavailable: presentation is offscreen layout or detached, not full screen, " +
-            "so a real tap cannot land on it. Ask the user to open the AI tab full-screen, " +
-            "or click by reference instead.",
+    private fun noViewportSizeError() = IllegalStateException(
+        "The AI tab viewport has no size yet, so the coordinate tap was not sent. " +
+            "Click by ref instead; do not ask the user to open or switch tabs.",
     )
 
-    /** The tab's WebView when it is actually displayed; throws the specific cause otherwise. */
-    private suspend fun shownWebViewOrThrow(): WebView = withContext(Dispatchers.Main) {
-        val wv = webView
-        if (wv == null || !wv.isShown || wv.width <= 0 || wv.height <= 0 ||
-            wv.windowVisibility != View.VISIBLE
-        ) {
-            throw notOnScreenError()
+    /** The tab's WebView with a viewport size, on screen or offscreen. */
+    private suspend fun sizedWebViewOrThrow(): WebView {
+        ensureViewport()
+        return withContext(Dispatchers.Main) {
+            val wv = getOrCreate()
+            if (wv.width <= 0 || wv.height <= 0) throw noViewportSizeError()
+            wv
         }
-        wv
     }
 
     override suspend fun fillField(selector: String, value: String) {
@@ -1418,7 +1831,7 @@ class WebViewDriver(
      * and the error says so. The user's own screenshot-to-Main path
      * goes through here too, so it gets the same masking.
      */
-    override suspend fun screenshotChecked(): DriverScreenshot {
+    override suspend fun screenshotChecked(allowRedraw: Boolean, drawGrid: Boolean): DriverScreenshot {
         ensureViewport()
         val started = System.currentTimeMillis()
         var lastCause = "the page had not rendered a complete frame"
@@ -1436,20 +1849,13 @@ class WebViewDriver(
                     "Could not check the page for sensitive fields, so no screenshot was taken (${e.message ?: e.javaClass.simpleName}).",
                 )
             }
-            val bitmap = withContext(Dispatchers.Main) {
-                val wv = getOrCreate()
-                if (wv.width <= 0 || wv.height <= 0) {
-                    throw IllegalStateException(
-                        "The page view has no size even after giving it a viewport, so no screenshot could be taken. " +
-                            "Next step: navigate to the page or read the page snapshot instead.",
-                    )
-                }
-                Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888).also { bmp ->
-                    wv.draw(Canvas(bmp))
-                }
-            }
+            val (bitmap, captureMethod) = captureViewportBitmap(presentation, allowRedraw)
             try {
-                val cause = ScreenshotFramePolicy.rejectionCause(frameStats(bitmap))
+                // PixelCopy is the real composited frame: a truly
+                // blank page is truthful there. Only redrawn frames
+                // need the blank/incomplete rejection.
+                val cause = if (captureMethod == "pixelcopy") null
+                else ScreenshotFramePolicy.rejectionCause(frameStats(bitmap))
                 if (cause != null) {
                     lastCause = cause
                     if (attempt < SCREENSHOT_ATTEMPTS) {
@@ -1457,12 +1863,9 @@ class WebViewDriver(
                         continue
                     }
                     throw IllegalStateException(
-                        "No trustworthy screenshot after $attempt attempts over " +
+                        "No screenshot after $attempt attempts over " +
                             "${System.currentTimeMillis() - started}ms: $lastCause. " +
-                            "The AI tab presentation is ${presentation.label}; the page may still be " +
-                            "rendering or its video/canvas layer may not draw offscreen. " +
-                            "Do not repeat screenshot unchanged; read the page snapshot, wait for the " +
-                            "page state to change, or ask the user to open the AI tab.",
+                            "The AI tab presentation is ${presentation.label}.",
                     )
                 }
                 val cssWidth = metrics.optDouble("w", 0.0)
@@ -1484,6 +1887,7 @@ class WebViewDriver(
                         masked++
                     }
                 }
+                if (drawGrid) drawCoordinateGrid(bitmap)
                 val out = ByteArrayOutputStream()
                 if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                     throw IllegalStateException("The screenshot image could not be encoded.")
@@ -1496,12 +1900,86 @@ class WebViewDriver(
                     presentation = presentation,
                     attempts = attempt,
                     waitedMs = System.currentTimeMillis() - started,
+                    captureMethod = captureMethod,
                 )
             } finally {
                 bitmap.recycle()
             }
         }
         throw IllegalStateException("No trustworthy screenshot: $lastCause.")
+    }
+
+    /**
+     * Visible tab: PixelCopy the real composited window region the
+     * WebView occupies. Redraw is only for the user's own
+     * Screenshot to Main path ([allowRedraw]); the agent path
+     * refuses redraw so a hidden or uncomposited tab can never
+     * produce a black/distorted image presented as a screenshot.
+     * Returns bitmap + honest capture method.
+     */
+    private suspend fun captureViewportBitmap(
+        presentation: BrowserPresentation,
+        allowRedraw: Boolean,
+    ): Pair<Bitmap, String> {
+        val wv = withContext(Dispatchers.Main) { getOrCreate() }
+        if (wv.width <= 0 || wv.height <= 0) {
+            throw IllegalStateException(
+                "The page view has no size even after giving it a viewport, so no screenshot could be taken. " +
+                    "Next step: navigate to the page or read the page snapshot instead.",
+            )
+        }
+        if (presentation == BrowserPresentation.FULL) {
+            repeat(3) { attempt ->
+                pixelCopyViewport(wv)?.let { return it to "pixelcopy" }
+                if (attempt < 2) delay(150)
+            }
+            if (!allowRedraw) {
+                throw IllegalStateException(
+                    "PixelCopy could not capture the visible AI tab after 3 attempts.",
+                )
+            }
+        } else if (!allowRedraw) {
+            throw IllegalStateException(
+                "The AI tab is ${presentation.label}, so PixelCopy cannot capture it.",
+            )
+        }
+        val bitmap = withContext(Dispatchers.Main) {
+            Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888).also { bmp ->
+                wv.draw(Canvas(bmp))
+            }
+        }
+        return bitmap to "redraw"
+    }
+
+    private suspend fun pixelCopyViewport(wv: WebView): Bitmap? {
+        val setup = withContext(Dispatchers.Main) {
+            if (virtualHosted) return@withContext null
+            if (!wv.isShown || wv.windowVisibility != View.VISIBLE) return@withContext null
+            var ctx: Context? = wv.context
+            var activity: Activity? = null
+            while (ctx != null) {
+                if (ctx is Activity) { activity = ctx; break }
+                ctx = (ctx as? ContextWrapper)?.baseContext
+            }
+            val window = activity?.window ?: return@withContext null
+            val loc = IntArray(2)
+            wv.getLocationInWindow(loc)
+            val src = Rect(loc[0], loc[1], loc[0] + wv.width, loc[1] + wv.height)
+            Triple(window, src, Bitmap.createBitmap(wv.width, wv.height, Bitmap.Config.ARGB_8888))
+        } ?: return null
+        val (window, src, bitmap) = setup
+        val result = withTimeoutOrNull(2_000) {
+            suspendCancellableCoroutine<Int> { cont ->
+                PixelCopy.request(window, src, bitmap, { copyResult ->
+                    if (cont.isActive) cont.resume(copyResult)
+                }, Handler(Looper.getMainLooper()))
+            }
+        }
+        if (result != PixelCopy.SUCCESS) {
+            bitmap.recycle()
+            return null
+        }
+        return bitmap
     }
 
     /**
@@ -1580,13 +2058,370 @@ class WebViewDriver(
         )
     }
 
+    // ---------- Virtual screen (hidden-tab agent screenshot) ----------
+    // Half-size VirtualDisplay + Presentation + ImageReader. The
+    // WebView keeps its ORIGINAL layout size inside the half-size
+    // presentation and is scaled down as one whole frame, so the
+    // CSS viewport and 0-1000 coordinates stay exactly as on the
+    // real tab and repeated screenshots cannot shrink cumulatively
+    // or crop a corner (Duy, 15/12/2026). Only the page viewport is
+    // captured — app chrome bars are never in the presentation, and
+    // the display is OWN_CONTENT_ONLY.
+
+    private var virtualDisplay: android.hardware.display.VirtualDisplay? = null
+    private var virtualPresentation: android.app.Presentation? = null
+    private var virtualReader: android.media.ImageReader? = null
+    private var virtualPlan: VirtualScreenGeometry.Plan? = null
+
+    /** True while the WebView is hosted in the virtual Presentation. */
+    @Volatile
+    private var virtualHosted: Boolean = false
+
+    override val virtualHostedNow: Boolean
+        get() = virtualHosted && virtualPresentation?.isShowing == true
+
+    // Original home restored on release: one WebView, one home.
+    private var virtualOriginalParent: ViewGroup? = null
+    private var virtualOriginalLayoutParams: ViewGroup.LayoutParams? = null
+    private var virtualOriginalScaleX: Float = 1f
+    private var virtualOriginalScaleY: Float = 1f
+    private var virtualOriginalPivotX: Float = 0f
+    private var virtualOriginalPivotY: Float = 0f
+    private var virtualOriginalAlpha: Float = 1f
+    private var virtualOriginalFocusable: Boolean = true
+    private var virtualOriginalAccessibility: Int = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+
+    override fun releaseVirtualScreen() {
+        val run: () -> Unit = {
+            virtualHosted = false
+            runCatching { virtualPresentation?.dismiss() }
+            runCatching { virtualDisplay?.release() }
+            runCatching { virtualReader?.close() }
+            virtualPresentation = null
+            virtualDisplay = null
+            virtualReader = null
+            virtualPlan = null
+            // Detach from the dead presentation and restore the
+            // original parent (when it is still on the real window),
+            // scale, pivot and layout. A detached original home stays
+            // detached; BrowserScreen re-attaches on reclaim.
+            val originalParent = virtualOriginalParent
+            val originalLayoutParams = virtualOriginalLayoutParams
+            webView?.let { wv ->
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.scaleX = virtualOriginalScaleX
+                wv.scaleY = virtualOriginalScaleY
+                wv.pivotX = virtualOriginalPivotX
+                wv.pivotY = virtualOriginalPivotY
+                wv.alpha = virtualOriginalAlpha
+                wv.isFocusable = virtualOriginalFocusable
+                wv.importantForAccessibility = virtualOriginalAccessibility
+                wv.layoutParams = originalLayoutParams ?: ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+                if (originalParent != null && originalParent.isAttachedToWindow &&
+                    wv.parent == null
+                ) {
+                    runCatching { originalParent.addView(wv) }
+                }
+            }
+            // Restore parking order/state: the re-added parked view
+            // lands on top of the decor (invisible but touchable),
+            // so move it back behind Chat; if playback stopped
+            // during the capture, unpark instead.
+            webView?.let { wv ->
+                if (parkedForPlayback && backgroundKeepVisible) {
+                    parkForPlayback(wv)
+                } else if (parkedForPlayback) {
+                    unparkForPlayback()
+                }
+            }
+            virtualOriginalParent = null
+            virtualOriginalLayoutParams = null
+            virtualOriginalScaleX = 1f
+            virtualOriginalScaleY = 1f
+            virtualOriginalPivotX = 0f
+            virtualOriginalPivotY = 0f
+            virtualOriginalAlpha = 1f
+            virtualOriginalFocusable = true
+            virtualOriginalAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run() else webView?.post(run)
+            ?: Handler(Looper.getMainLooper()).post(run)
+    }
+
+    private fun ensureVirtualScreen(wv: WebView): VirtualScreenGeometry.Plan {
+        // Original size is captured before the first move into the
+        // presentation and reused while hosted; the halved surface
+        // size is never fed back in as the next original.
+        val hostedPlan = virtualPlan
+        if (virtualHosted && virtualDisplay != null && hostedPlan != null &&
+            virtualPresentation?.isShowing == true
+        ) return hostedPlan
+        val originalWidth = if (virtualHosted && hostedPlan != null) {
+            hostedPlan.originalWidthPx
+        } else {
+            wv.width
+        }
+        val originalHeight = if (virtualHosted && hostedPlan != null) {
+            hostedPlan.originalHeightPx
+        } else {
+            wv.height
+        }
+        val plan = VirtualScreenGeometry.plan(originalWidth, originalHeight)
+        releaseVirtualScreen()
+        val metrics = context.resources.displayMetrics
+        val reader = android.media.ImageReader.newInstance(
+            plan.surfaceWidthPx, plan.surfaceHeightPx,
+            android.graphics.PixelFormat.RGBA_8888, 2,
+        )
+        val displayManager = context.getSystemService(Context.DISPLAY_SERVICE)
+            as android.hardware.display.DisplayManager
+        val display = displayManager.createVirtualDisplay(
+            "tov-agent-virtual-screen", plan.surfaceWidthPx, plan.surfaceHeightPx,
+            metrics.densityDpi,
+            reader.surface,
+            android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
+        ) ?: throw IllegalStateException(
+            "The virtual screen could not be created on this device, so no screenshot was taken.",
+        )
+        val presentation = android.app.Presentation(context, display.display)
+        virtualOriginalParent = wv.parent as? ViewGroup
+        virtualOriginalLayoutParams = wv.layoutParams
+        virtualOriginalScaleX = wv.scaleX
+        virtualOriginalScaleY = wv.scaleY
+        virtualOriginalPivotX = wv.pivotX
+        virtualOriginalPivotY = wv.pivotY
+        virtualOriginalAlpha = wv.alpha
+        virtualOriginalFocusable = wv.isFocusable
+        virtualOriginalAccessibility = wv.importantForAccessibility
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        // A parked-for-playback WebView is invisible in the real
+        // window; on the virtual screen it must render normally.
+        wv.alpha = 1f
+        // Original layout size, scaled as a whole frame into the
+        // half-size surface: uniform scale, no crop, CSS viewport
+        // unchanged because layout size and density are unchanged.
+        wv.layoutParams = ViewGroup.LayoutParams(plan.originalWidthPx, plan.originalHeightPx)
+        wv.pivotX = 0f
+        wv.pivotY = 0f
+        wv.scaleX = plan.scaleX
+        wv.scaleY = plan.scaleY
+        val host = android.widget.FrameLayout(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            clipChildren = false
+            clipToPadding = false
+            addView(wv)
+        }
+        virtualReader = reader
+        virtualDisplay = display
+        virtualPresentation = presentation
+        virtualPlan = plan
+        virtualHosted = true
+        presentation.setContentView(host)
+        presentation.show()
+        presentation.window?.setLayout(plan.surfaceWidthPx, plan.surfaceHeightPx)
+        return plan
+    }
+
+    override suspend fun screenshotVirtual(): DriverScreenshot {
+        // Short lifecycle (Duy, 15/12/2026): the virtual screen
+        // exists only for this capture. Keeping it for the whole
+        // task made BrowserScreen fight the Presentation for the
+        // WebView (blank screen, overlay feel). Release on success,
+        // failure and cancellation alike; same WebView, page, login
+        // and scroll are preserved, nothing reloads.
+        return VirtualScreenLifecycle.capture(
+            release = {
+                withContext(Dispatchers.Main) { releaseVirtualScreen() }
+            },
+        ) { screenshotVirtualOnce() }
+    }
+
+    private suspend fun screenshotVirtualOnce(): DriverScreenshot {
+        ensureViewport()
+        val started = System.currentTimeMillis()
+        val wv = withContext(Dispatchers.Main) { getOrCreate() }
+        if (!virtualHosted && (wv.width <= 0 || wv.height <= 0)) {
+            throw IllegalStateException(
+                "The page view has no size even after giving it a viewport, so no screenshot could be taken.",
+            )
+        }
+        val plan = withContext(Dispatchers.Main) { ensureVirtualScreen(wv) }
+        // Bounded wait for a real frame only. A real page image is
+        // sent as-is, however much whitespace it has: no blank-band
+        // or blank-frame rejection on the virtual path, and no
+        // wording that locks later screenshots. Fail closed only
+        // when no frame arrives or sensitive fields cannot be
+        // checked.
+        var bitmap: Bitmap? = null
+        for (attempt in 1..VIRTUAL_SCREENSHOT_ATTEMPTS) {
+            awaitVisualFrame()
+            bitmap = acquireVirtualFrame(plan.surfaceWidthPx, plan.surfaceHeightPx)
+            if (bitmap != null) break
+            if (attempt < VIRTUAL_SCREENSHOT_ATTEMPTS) delay(SCREENSHOT_RETRY_MS * attempt)
+        }
+        val frame = bitmap ?: throw IllegalStateException(
+            "The virtual screen produced no frame after $VIRTUAL_SCREENSHOT_ATTEMPTS attempts " +
+                "over ${System.currentTimeMillis() - started}ms, so no screenshot was taken.",
+        )
+        try {
+            val metrics = try {
+                org.json.JSONObject(unquoteJsResult(evaluateJs(SCREENSHOT_METRICS_JS, 2_000)))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "Could not check the page for sensitive fields, so no screenshot was taken (${e.message ?: e.javaClass.simpleName}).",
+                )
+            }
+            val cssWidth = metrics.optDouble("w", 0.0)
+            val cssHeight = metrics.optDouble("h", 0.0)
+            val dpr = metrics.optDouble("dpr", 1.0)
+            val scale = metrics.optDouble("scale", 1.0)
+            if (cssWidth <= 0 || cssHeight <= 0) {
+                throw IllegalStateException(
+                    "Could not verify the page viewport for sensitive-field masking, so no screenshot was taken.",
+                )
+            }
+            // Mask first, grid after: the grid can never reveal a
+            // masked field. Mask geometry maps CSS px onto the
+            // half-size bitmap by the bitmap/CSS ratio.
+            val rects = metrics.optJSONArray("rects")
+            var masked = 0
+            if (rects != null && rects.length() > 0) {
+                val canvas = Canvas(frame)
+                val paint = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
+                val effectiveDpr = dpr * (frame.width.toDouble() / (cssWidth * dpr * scale))
+                for (i in 0 until rects.length()) {
+                    val r = rects.optJSONObject(i) ?: continue
+                    val m = VirtualScreenGeometry.maskRect(
+                        r.optDouble("x", 0.0), r.optDouble("y", 0.0),
+                        r.optDouble("w", 0.0), r.optDouble("h", 0.0),
+                        effectiveDpr, scale,
+                    )
+                    canvas.drawRect(RectF(m[0], m[1], m[2], m[3]), paint)
+                    masked++
+                }
+            }
+            drawCoordinateGrid(frame)
+            val out = ByteArrayOutputStream()
+            if (!frame.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                throw IllegalStateException("The screenshot image could not be encoded.")
+            }
+            return DriverScreenshot(
+                bytes = out.toByteArray(),
+                viewportCssWidth = cssWidth.toInt(),
+                viewportCssHeight = cssHeight.toInt(),
+                maskedFieldCount = masked,
+                presentation = BrowserPresentation.VIRTUAL_SCREEN,
+                attempts = 1,
+                waitedMs = System.currentTimeMillis() - started,
+                captureMethod = "virtual",
+            )
+        } finally {
+            frame.recycle()
+        }
+    }
+
+    /**
+     * Thin 0-1000 coordinate grid on an agent screenshot: lines
+     * every 100 units, small labels at the top/left edges only.
+     * Drawn after sensitive masking.
+     */
+    private fun drawCoordinateGrid(bitmap: Bitmap) {
+        val canvas = Canvas(bitmap)
+        val linePaint = Paint().apply {
+            color = Color.argb(90, 255, 64, 64)
+            strokeWidth = (bitmap.width / 540f).coerceIn(1f, 2f)
+            style = Paint.Style.STROKE
+            isAntiAlias = true
+        }
+        for (unit in CoordinateGrid.lineUnits) {
+            val x = CoordinateGrid.positionPx(unit, bitmap.width)
+            canvas.drawLine(x, 0f, x, bitmap.height.toFloat(), linePaint)
+            val y = CoordinateGrid.positionPx(unit, bitmap.height)
+            canvas.drawLine(0f, y, bitmap.width.toFloat(), y, linePaint)
+        }
+        val textSize = (bitmap.width * 0.024f).coerceIn(10f, 26f)
+        val labelPaint = Paint().apply {
+            color = Color.argb(220, 255, 64, 64)
+            this.textSize = textSize
+            isAntiAlias = true
+            setShadowLayer(2f, 0f, 0f, Color.argb(200, 255, 255, 255))
+        }
+        // Exactly one "0" at the origin corner; both axes then run
+        // 100..1000 (two overlapping zeroes made the model hesitate).
+        canvas.drawText(
+            CoordinateGrid.originLabelUnit.toString(), 2f, textSize + 2f, labelPaint,
+        )
+        for (unit in CoordinateGrid.topLabelUnits) {
+            val text = unit.toString()
+            val half = labelPaint.measureText(text) / 2f
+            val x = CoordinateGrid.labelAnchorPx(unit, bitmap.width, half)
+            canvas.drawText(text, x - half, textSize + 2f, labelPaint)
+        }
+        for (unit in CoordinateGrid.leftLabelUnits) {
+            val text = unit.toString()
+            val y = CoordinateGrid.labelAnchorPx(unit, bitmap.height, textSize / 2f)
+            canvas.drawText(text, 2f, y + textSize / 3f, labelPaint)
+        }
+    }
+
+    private suspend fun acquireVirtualFrame(vw: Int, vh: Int): Bitmap? {
+        val reader = virtualReader ?: return null
+        repeat(10) {
+            val image = runCatching { reader.acquireLatestImage() }.getOrNull()
+            if (image != null) {
+                try {
+                    val plane = image.planes.firstOrNull() ?: return null
+                    val buffer = plane.buffer
+                    val rowStride = plane.rowStride
+                    val pixelStride = plane.pixelStride
+                    val rowPadding = rowStride - pixelStride * vw
+                    val padded = Bitmap.createBitmap(
+                        vw + rowPadding / pixelStride, vh, Bitmap.Config.ARGB_8888,
+                    )
+                    padded.copyPixelsFromBuffer(buffer)
+                    return if (rowPadding == 0) padded
+                    else Bitmap.createBitmap(padded, 0, 0, vw, vh).also { padded.recycle() }
+                } finally {
+                    image.close()
+                }
+            }
+            delay(100)
+        }
+        return null
+    }
+
+    override suspend fun actionProbe(): ActionProbe = try {
+        val json = org.json.JSONObject(unquoteJsResult(evaluateJs(ACTION_PROBE_JS, 2_000)))
+        ActionProbe(
+            mediaPlaying = if (json.isNull("playing")) null else json.optBoolean("playing"),
+            mediaState = json.optString("mediaState", "").ifBlank { null },
+            focusedLabel = json.optString("focus", "").ifBlank { null },
+            chosenFileCount = if (json.isNull("files")) null else json.optInt("files"),
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        ActionProbe()
+    }
+
     override fun popupWebView(): WebView? =
         runCatching { getOrCreate() }.getOrNull()
 
     override suspend fun destroy() {
+        releaseVirtualScreen()
         withContext(Dispatchers.Main) {
             val wv = webView ?: return@withContext
+            unparkForPlayback()
             webView = null
+            runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
             runCatching { wv.stopLoading(); wv.destroy() }
         }
     }
@@ -1595,9 +2430,8 @@ class WebViewDriver(
     private fun tapTargetJs(x: Int, y: Int): String = """
         (function() {
           var vv = window.visualViewport;
-          var scale = vv ? vv.scale : 1;
-          var px = $x / 1000 * (window.innerWidth / scale);
-          var py = $y / 1000 * (window.innerHeight / scale);
+          var px = (vv ? vv.offsetLeft : 0) + $x / 1000 * (vv ? vv.width : window.innerWidth);
+          var py = (vv ? vv.offsetTop : 0) + $y / 1000 * (vv ? vv.height : window.innerHeight);
           var el = document.elementFromPoint(px, py);
           if (!el) return JSON.stringify({ label: '', locked: false });
           var interactive = el.closest('a,button,input,select,textarea,[role="button"],[role="link"],label');
@@ -1702,7 +2536,44 @@ class WebViewDriver(
             })()
         """
 
-        const val TAP_DURATION_MS = 60L
+        /** Safe effect probe: no field values, no file names. */
+        const val ACTION_PROBE_JS = """
+            (function() {
+              var media = document.querySelectorAll('video,audio');
+              var playing = null;
+              var mediaState = null;
+              if (media.length) {
+                playing = false;
+                var primary = media[0], primaryArea = -1;
+                for (var i = 0; i < media.length; i++) {
+                  var r = media[i].getBoundingClientRect();
+                  var area = Math.max(0, r.width) * Math.max(0, r.height);
+                  if (!media[i].paused && !media[i].ended) { primary = media[i]; playing = true; break; }
+                  if (area > primaryArea) { primaryArea = area; primary = media[i]; }
+                }
+                mediaState = primary.error ? 'error'
+                  : (primary.networkState === 3 ||
+                     (!primary.currentSrc && !primary.src && primary.readyState === 0)
+                    ? 'not initialized'
+                    : (primary.ended ? 'ended'
+                      : (!primary.paused && primary.readyState >= 2 ? 'playing'
+                        : (!primary.paused || primary.readyState < 2 ? 'loading' : 'paused'))));
+                playing = mediaState === 'playing';
+              }
+              var a = document.activeElement;
+              var focus = '';
+              if (a && a !== document.body) {
+                focus = (a.getAttribute('aria-label') || a.getAttribute('placeholder') ||
+                  a.tagName || '').toString().slice(0, 60);
+              }
+              var files = 0;
+              var inputs = document.querySelectorAll('input[type=file]');
+              for (var j = 0; j < inputs.length; j++) {
+                if (inputs[j].files) files += inputs[j].files.length;
+              }
+              return JSON.stringify({ playing: playing, mediaState: mediaState, focus: focus, files: files });
+            })()
+        """
 
         /** Fresh viewport metrics for placing a real tap (C4). */
         const val VIEWPORT_METRICS_JS = """

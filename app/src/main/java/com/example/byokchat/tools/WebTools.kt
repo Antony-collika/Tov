@@ -83,6 +83,8 @@ data class ScreenshotCapture(
     val attempts: Int = 1,
     val waitedMs: Long = 0,
     val stateLine: String = "",
+    val captureMethod: String = "redraw",
+    val snapshotText: String = "",
 )
 
 /** One open tab, as the harness reports it. */
@@ -280,10 +282,11 @@ object WebTools {
             "An \"overlay:\" line means a full-screen overlay covers the page: take a " +
             "screenshot and judge by its content \u2014 close only ads or notices, leave " +
             "navigation menus and login or payment dialogs alone, never accept consent. When the page has a player, a \"media:\" " +
-            "line right under the state line reports playing, paused, loading, unavailable " +
-            "or error with the cause. A media task is done only when that line says " +
-            "playing; unavailable or error means it is not done \u2014 choose other " +
-            "content or report the failure."
+            "line right under the state line reports playing, paused, loading, not initialized, " +
+            "unavailable or error with the cause. Not initialized means a lazy player has " +
+            "no source connected yet and usually needs its play control triggered; it is " +
+            "not proof the stream is broken. A media task is done only when that line says " +
+            "playing."
 
     const val POPUP_LINE: String =
         "If the page opens a popup, the result includes a \"popup:\" line with the new " +
@@ -462,13 +465,11 @@ object WebTools {
             ) { _, a -> session.readDownload(a.reqStr("download_id")).cap() },
             webTool(
                 "web.click", Risk.READ,
-                "Click on the page. Give either ref or a point (x and y), not both. " +
-                    "Prefer ref: click an element by its reference number from the snapshot — that is the default way. " +
-                    "Use a point only as a visual fallback: when you can see the target in a screenshot but it has no " +
-                    "reference, or clicking by reference did not work. A point is a real tap at x,y on a 0-1000 scale " +
-                    "across the viewport width and height (the same scale as the screenshot image: x=0 left edge, " +
-                    "x=1000 right edge, y=0 top, y=1000 bottom), and it only lands while the browser tab is on screen. " +
-                    "The snapshot shows whether a video or audio is playing or paused, so check that before tapping Play again. " +
+                "Click on the page by ref, or by point (x and y) — not both. " +
+                    "Always try ref first. " +
+                    "If a ref click fails or changes nothing, or the target is unclear, call web_screenshot to learn coordinates and click by coordinates. " +
+                    "If clicking fails about twice, stop repeating clicks. When the target or page structure is unclear, use web_script to investigate the element and its event path; script approval still applies. " +
+                    "Coordinates are x,y on a 0-1000 scale across the viewport. " +
                     POPUP_LINE,
                 schema {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
@@ -528,12 +529,7 @@ object WebTools {
             ) { _, a -> renderSnapshot(session.wait(a.int("seconds") ?: throw ToolException("Missing parameter 'seconds'."))) },
             webTool(
                 "web.screenshot", Risk.READ,
-                "Take a screenshot of the visible part of the page (the viewport) and attach the image so you can see it. " +
-                    "When the user asks for a screenshot or an image of the page, call this directly — " +
-                    "do not probe with web_list_tabs or web_read_page first. Otherwise use it when the " +
-                    "text snapshot is ambiguous: layout, a popup covering the page, icon-only buttons, " +
-                    "or whether a video is playing. Do not screenshot every step; the snapshot is cheaper. " +
-                    "Positions in the image use a 0-1000 scale across its width and height.",
+                "See the page layout as an attached image with coordinates on a 0-1000 scale.",
                 schema {},
             ) { env, _ ->
                 executeScreenshot(
@@ -579,7 +575,7 @@ object WebTools {
             // any code executes; nothing runs without the user.
             webTool(
                 "web.script", Risk.READ,
-                "Run a short JavaScript snippet on the current page. The script is checked first and the user is asked before it runs, so prefer the page tools when they can do the job.",
+                "Run a short JavaScript snippet on the current page. The script is checked first and the user is asked before it runs. Use it to investigate page structure and event paths when refs and coordinate clicks cannot explain or reach the target.",
                 schema { str("code", "JavaScript code to run on the current page", required = true) },
             ) { _, a ->
                 executeScript(session, interpreter, audit, auditSessionId, taskProvider(), a.reqStr("code"))
@@ -639,7 +635,7 @@ object WebTools {
     internal fun renderSnapshot(snapshot: Snapshot, tabs: List<TabInfo>? = null): String {
         val effectiveTabs = tabs ?: snapshot.tabs
         return buildString {
-            val effectiveOk = snapshot.ok && snapshot.effect !in setOf("no_effect", "refused")
+            val effectiveOk = snapshot.ok && snapshot.effect != "refused"
             append("ok=$effectiveOk")
             append(" effect=${snapshot.effect}")
             append(" presentation=${snapshot.presentation}")
@@ -910,21 +906,9 @@ object WebTools {
             return "Could not take a screenshot: the image could not be attached to the tool result."
         }
         return buildString {
-            append("Screenshot taken and attached as an image in the next message. ")
-            if (capture.viewportCssWidth > 0 && capture.viewportCssHeight > 0) {
-                append("The viewport is ${capture.viewportCssWidth}x${capture.viewportCssHeight} CSS pixels. ")
-            }
-            append("Positions in the image use a 0-1000 scale across its width and height. ")
-            if (capture.stateLine.isNotBlank()) {
-                append(capture.stateLine).append(". ")
-            } else {
-                append("presentation: ${capture.presentation}; attempts: ${capture.attempts}. ")
-            }
+            append("Screenshot attached. Coordinates 0-1000.")
             if (capture.maskedFieldCount > 0) {
-                append(
-                    " ${capture.maskedFieldCount} sensitive field(s) with a value were covered " +
-                        "with a black box before the image was taken, so their content is not in the image.",
-                )
+                append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
             }
         }
     }

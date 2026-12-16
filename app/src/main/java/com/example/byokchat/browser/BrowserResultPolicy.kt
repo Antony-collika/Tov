@@ -1,5 +1,8 @@
 package com.example.byokchat.browser
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+
 /**
  * How the AI tab is presented right now. This is deliberately separate
  * from viewport size: an offscreen WebView can have a full-size layout
@@ -8,6 +11,7 @@ package com.example.byokchat.browser
  */
 enum class BrowserPresentation(val label: String) {
     FULL("full screen"),
+    VIRTUAL_SCREEN("virtual screen"),
     MINI("mini frame"),
     OFFSCREEN_LAYOUT("offscreen layout"),
     DETACHED("detached"),
@@ -19,6 +23,7 @@ enum class BrowserEffect(val label: String) {
     READ("read"),
     NAVIGATED("navigated"),
     PAGE_CHANGED("page changed"),
+    EVENT("event"),
     NO_EFFECT("no effect"),
     UNVERIFIED("effect unverified"),
     REFUSED("refused"),
@@ -39,9 +44,7 @@ object SnapshotDelta {
         }
         if (previous == current) {
             return Delivery(
-                "No change since the previous snapshot. The page, refs and state are unchanged; " +
-                    "do not repeat the same action. Choose a different element/action, wait only if " +
-                    "the state line says the page is still loading, or report the blocker.",
+                "No change since the previous snapshot. The page, refs and state are unchanged.",
                 changed = false,
                 delta = true,
             )
@@ -127,4 +130,77 @@ object HandbackPolicy {
         mode == TabMode.AI_COLLAB && taskActive && takeoverActive &&
             (ownership == BrowserOwnership.UserDriving ||
                 (ownership == BrowserOwnership.Paused && takeoverExpired))
+}
+
+/**
+ * Presentation classification. A WebView hosted in the virtual
+ * Presentation window reports itself shown with a visible window,
+ * exactly like a tab on the real display — classifying that as FULL
+ * made the next screenshot PixelCopy the main app window (chat)
+ * instead of the page (Duy, 15/12/2026). Virtual hosting is checked
+ * first and can never classify as FULL.
+ */
+object PresentationClassifier {
+    fun classify(
+        virtualHosted: Boolean,
+        shown: Boolean,
+        windowVisible: Boolean,
+        widthPx: Int,
+        heightPx: Int,
+    ): BrowserPresentation = when {
+        virtualHosted -> BrowserPresentation.VIRTUAL_SCREEN
+        shown && windowVisible && widthPx > 0 && heightPx > 0 -> BrowserPresentation.FULL
+        widthPx > 0 && heightPx > 0 -> BrowserPresentation.OFFSCREEN_LAYOUT
+        else -> BrowserPresentation.DETACHED
+    }
+}
+
+/**
+ * Thin coordinate grid drawn on agent screenshots: lines every 100
+ * units on the 0-1000 scale, labels at the edges only, so the model
+ * can read coordinates off the image without the grid covering the
+ * page centre.
+ */
+object CoordinateGrid {
+    val lineUnits: List<Int> = (100..900 step 100).toList()
+
+    /** Exactly one origin label; axes start at 100 (Duy, 15/12/2026). */
+    const val originLabelUnit: Int = 0
+    val topLabelUnits: List<Int> = (100..1000 step 100).toList()
+    val leftLabelUnits: List<Int> = (100..1000 step 100).toList()
+
+    /** Pixel position of a 0-1000 unit along an axis of [sizePx]. */
+    fun positionPx(unit: Int, sizePx: Int): Float =
+        unit.coerceIn(0, 1000) / 1000f * sizePx.coerceAtLeast(1)
+
+    /** Label anchor clamped so edge labels (0 / 1000) stay inside. */
+    fun labelAnchorPx(unit: Int, sizePx: Int, labelHalfPx: Float): Float =
+        positionPx(unit, sizePx).coerceIn(labelHalfPx, (sizePx - labelHalfPx).coerceAtLeast(labelHalfPx))
+}
+
+/**
+ * Touch lock on the real BrowserScreen. It must never consume or
+ * forward touches while the WebView is hosted in the virtual
+ * Presentation: real-screen coordinates do not belong to that
+ * half-scale window (Duy, 15/12/2026).
+ */
+object TouchLockPolicy {
+    fun shouldShow(agentDriving: Boolean, selecting: Boolean, virtualHosted: Boolean): Boolean =
+        agentDriving && !selecting && !virtualHosted
+}
+
+/**
+ * Short virtual-screen lifecycle: capture, then always release —
+ * success, failure or cancellation — so the WebView returns home
+ * immediately instead of living in the Presentation for the task.
+ */
+object VirtualScreenLifecycle {
+    suspend fun <T> capture(
+        release: suspend () -> Unit,
+        block: suspend () -> T,
+    ): T = try {
+        block()
+    } finally {
+        withContext(NonCancellable) { release() }
+    }
 }

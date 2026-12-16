@@ -57,8 +57,14 @@ private class FakeHostPolicy : BrowserHostPolicy {
 
 private class FakeDriver : BrowserDriver {
     var pageElements: List<DistilledElement> = listOf(
-        DistilledElement(selector = "button:nth-of-type(1)", role = "button", label = "Search", type = "button"),
-        DistilledElement(selector = "h1:nth-of-type(1)", role = "heading", label = "Welcome", type = "h1"),
+        DistilledElement(
+            selector = "button:nth-of-type(1)", role = "button", label = "Search", type = "button",
+            bounds = com.example.byokchat.tools.DistilledBounds(10, 10, 120, 44),
+        ),
+        DistilledElement(
+            selector = "h1:nth-of-type(1)", role = "heading", label = "Welcome", type = "h1",
+            bounds = com.example.byokchat.tools.DistilledBounds(10, 70, 300, 40),
+        ),
     )
     var pageUrl = "https://example.com"
     var pageTitle = "Example"
@@ -71,11 +77,22 @@ private class FakeDriver : BrowserDriver {
     var probeCalls = 0
     var hangProbe = false
     var hangScan = false
-    var scanReadyState = ""
+    var scanReadyState = "complete"
+    var scanViewportWidth = 392
+    var scanViewportHeight = 708
     val selects = mutableListOf<Pair<String, List<String>>>()
     val scrolls = mutableListOf<Pair<String, Int>>()
     val keysPressed = mutableListOf<String>()
     var screenshotBytes: ByteArray? = byteArrayOf(1, 2, 3)
+    var presentationValue: BrowserPresentation = BrowserPresentation.OFFSCREEN_LAYOUT
+    var screenshotError: Exception? = null
+    var screenshotCheckedCalls = 0
+    var screenshotVirtualCalls = 0
+    var virtualReleased = false
+    var virtualHostedValue = false
+    override val virtualHostedNow: Boolean get() = virtualHostedValue
+    var probeValue = ActionProbe()
+    var probeAfterClick: ActionProbe? = null
 
     var autoplayAllowed = false
     val mediaAutoplayAtLoad = mutableListOf<Boolean>()
@@ -116,7 +133,7 @@ private class FakeDriver : BrowserDriver {
 
     override suspend fun scanPage(): DistilledPage {
         if (hangScan) delay(Long.MAX_VALUE)
-        return DistilledPage(pageElements, readyState = scanReadyState)
+        return DistilledPage(pageElements, viewportWidth = scanViewportWidth, viewportHeight = scanViewportHeight, readyState = scanReadyState)
     }
     override suspend fun getPageText(): String = pageText
 
@@ -128,6 +145,7 @@ private class FakeDriver : BrowserDriver {
             throw IllegalStateException("Element not found on the page.")
         }
         clicks += selector
+        probeAfterClick?.let { probeValue = it }
         if (!doneAdded) {
             doneAdded = true
             pageElements = pageElements + DistilledElement(
@@ -166,6 +184,38 @@ private class FakeDriver : BrowserDriver {
     override suspend fun canGoBack(): Boolean = false
     override suspend fun canGoForward(): Boolean = false
     override suspend fun screenshot(): ByteArray? = screenshotBytes
+    override suspend fun presentation(): BrowserPresentation = presentationValue
+    override suspend fun screenshotChecked(allowRedraw: Boolean, drawGrid: Boolean): DriverScreenshot {
+        screenshotCheckedCalls++
+        screenshotError?.let { throw it }
+        val bytes = screenshotBytes
+            ?: throw IllegalStateException("The drawn screenshot was blank or incomplete, so no image was sent.")
+        if (!allowRedraw && presentationValue != BrowserPresentation.FULL) {
+            throw IllegalStateException("The AI tab is ${presentationValue.label}, so PixelCopy cannot capture it.")
+        }
+        return DriverScreenshot(
+            bytes = bytes,
+            viewportCssWidth = scanViewportWidth,
+            viewportCssHeight = scanViewportHeight,
+            maskedFieldCount = 0,
+            presentation = presentationValue,
+            captureMethod = if (presentationValue == BrowserPresentation.FULL) "pixelcopy" else "redraw",
+        )
+    }
+    override suspend fun screenshotVirtual(): DriverScreenshot {
+        screenshotVirtualCalls++
+        screenshotError?.let { throw it }
+        return DriverScreenshot(
+            bytes = screenshotBytes ?: byteArrayOf(1),
+            viewportCssWidth = scanViewportWidth,
+            viewportCssHeight = scanViewportHeight,
+            maskedFieldCount = 1,
+            presentation = presentationValue,
+            captureMethod = "virtual",
+        )
+    }
+    override fun releaseVirtualScreen() { virtualReleased = true; virtualHostedValue = false }
+    override suspend fun actionProbe(): ActionProbe = probeValue
     override suspend fun destroy() {
         destroyed = true
     }
@@ -617,12 +667,85 @@ class BrowserSessionTest {
     }
 
     @Test
-    fun `agent screenshot after navigating returns the capture`() = runBlocking {
+    fun `agent screenshot hidden tab returns virtual visible tab returns pixelcopy`() = runBlocking {
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com")
-        val shot = session.screenshotForAgent()
-        assertEquals(3, shot.bytes.size)
+        val hidden = session.screenshotForAgent()
+        assertEquals("virtual", hidden.captureMethod)
+        assertEquals(1, fakeDriver.screenshotVirtualCalls)
+        assertEquals(0, fakeDriver.screenshotCheckedCalls)
+        fakeDriver.presentationValue = BrowserPresentation.FULL
+        val visible = session.screenshotForAgent()
+        assertEquals("pixelcopy", visible.captureMethod)
+        assertEquals(1, fakeDriver.screenshotCheckedCalls)
+    }
+
+    @Test
+    fun `repeated screenshot while virtual hosted never takes pixelcopy path`() = runBlocking {
+        // Device defect 15/12/2026: after the first virtual
+        // screenshot the WebView sits in the Presentation window
+        // and looked shown, so the next screenshot PixelCopied the
+        // main app window (chat). Virtual hosting must stay on the
+        // virtual path every time.
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        assertEquals("virtual", session.screenshotForAgent().captureMethod)
+        fakeDriver.presentationValue = BrowserPresentation.VIRTUAL_SCREEN
+        val second = session.screenshotForAgent()
+        assertEquals("virtual", second.captureMethod)
+        assertEquals(392, second.viewportCssWidth)
+        assertEquals(708, second.viewportCssHeight)
+        val third = session.screenshotForAgent()
+        assertEquals("virtual", third.captureMethod)
+        assertEquals(second.viewportCssWidth, third.viewportCssWidth)
+        assertEquals(second.viewportCssHeight, third.viewportCssHeight)
+        assertEquals(3, fakeDriver.screenshotVirtualCalls)
+        assertEquals(0, fakeDriver.screenshotCheckedCalls)
+    }
+
+    @Test
+    fun `pixelcopy failure is honest error without fallback`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        fakeDriver.presentationValue = BrowserPresentation.FULL
+        fakeDriver.screenshotError = IllegalStateException(
+            "PixelCopy could not capture the visible AI tab after 3 attempts.",
+        )
+        val error = runCatching { session.screenshotForAgent() }.exceptionOrNull()
+        assertNotNull(error)
+        assertTrue(error!!.message!!.contains("PixelCopy could not capture"))
+        assertEquals(0, fakeDriver.screenshotVirtualCalls)
+    }
+
+    @Test
+    fun `browser reclaim releases virtual screen before attach`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        session.switchTabByUser(session.agentTabId.value!!)
+        fakeDriver.virtualHostedValue = true
+        assertTrue(session.isViewedWebViewVirtualHosted())
+        session.reclaimViewedWebView()
+        assertTrue(fakeDriver.virtualReleased)
+        assertFalse(session.isViewedWebViewVirtualHosted())
+        // activeWebView (BrowserScreen entry) reclaims too.
+        fakeDriver.virtualReleased = false
+        fakeDriver.virtualHostedValue = true
+        session.activeWebView()
+        assertTrue(fakeDriver.virtualReleased)
+    }
+
+    @Test
+    fun `virtual screen released when task ends`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        session.screenshotForAgent()
+        session.endTask()
+        assertTrue(fakeDriver.virtualReleased)
     }
 
     // ---------- C1: media plays on AI-collab tabs ----------
@@ -675,7 +798,7 @@ class BrowserSessionTest {
         val snap = session.clickPoint(500, 250)
         assertTrue(snap.ok)
         assertEquals(listOf(500 to 250), fakeDriver.taps)
-        // The simulated tap is the agent acting, not the user taking over.
+        // The finger touch is the agent acting, not the user taking over.
         assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
         assertEquals("Play", session.tapTargetAt(500, 250).label)
     }
@@ -689,11 +812,11 @@ class BrowserSessionTest {
         assertFalse(outside.ok)
         assertTrue(outside.error!!.contains("0-1000"))
         fakeDriver.tapError = IllegalStateException(
-            "The browser tab is not on screen right now, so a real tap cannot land on it.",
+            "No element at that point on the page, so the coordinate tap was not sent.",
         )
         val notShown = session.clickPoint(500, 500)
         assertFalse(notShown.ok)
-        assertTrue(notShown.error!!.contains("not on screen"))
+        assertTrue(notShown.error!!.contains("No element at that point"))
         assertTrue(fakeDriver.taps.isEmpty())
     }
 
@@ -733,7 +856,12 @@ class BrowserSessionTest {
         session.navigate("https://example.com")
         val snap = session.click(1)
         assertTrue(snap.ok)
-        assertTrue((snap.note ?: "").contains("effect: page changed"))
+        assertTrue(
+            (snap.note ?: "").contains(
+                "effect: click delivered; page changed; " +
+                    "no destination-state change observed.",
+            ),
+        )
         assertTrue(snap.stateLine.startsWith("state: loaded · presentation: offscreen layout · 3 elements in view"))
     }
 
@@ -850,6 +978,7 @@ class BrowserSessionTest {
         val session = newSession(settleTimeoutMs = 600L, settleUnknownMs = 200L)
         approveExample(session)
         fakeDriver.hangProbe = true
+        fakeDriver.scanReadyState = "loading"
         session.startTask("search")
         val started = System.currentTimeMillis()
         val snap = session.navigate("https://example.com")
@@ -874,6 +1003,8 @@ class BrowserSessionTest {
         val session = newSession(settleTimeoutMs = 300L)
         approveExample(session)
         fakeDriver.pageElements = emptyList()
+        fakeDriver.scanViewportWidth = 0
+        fakeDriver.scanViewportHeight = 0
         fakeDriver.evaluateResult =
             "\"{\\\"ready\\\":\\\"complete\\\",\\\"quietMs\\\":5000,\\\"w\\\":0,\\\"h\\\":0}\""
         session.startTask("look")
@@ -1333,33 +1464,58 @@ class BrowserSessionTest {
     }
 
     @Test
-    fun `click no change is no effect and third identical click is refused`() = runBlocking {
+    fun `click delivered without page change is not failure`() = runBlocking {
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com")
         assertTrue(session.click(1).changed)
         val second = session.click(1)
-        assertEquals(BrowserEffect.NO_EFFECT, second.effect)
+        assertTrue(second.ok)
+        assertEquals(BrowserEffect.UNVERIFIED, second.effect)
         assertFalse(second.changed)
+        assertTrue((second.note ?: "").contains("click delivered"))
+        assertTrue((second.note ?: "").contains("no observable change"))
+        // No hard-coded refusal: repeated-failure guidance is in
+        // the tool description, not a circuit breaker here.
         val third = session.click(1)
-        assertEquals(BrowserEffect.NO_EFFECT, third.effect)
-        val fourth = session.click(1)
-        assertFalse(fourth.ok)
-        assertTrue(fourth.error!!.contains("Circuit breaker"))
+        assertTrue(third.ok)
+        assertNull(third.error)
     }
 
     @Test
-    fun `repeated blank screenshot failures circuit break`() = runBlocking {
+    fun `click causing media event reports event as success`() = runBlocking {
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com")
-        fakeDriver.screenshotBytes = null
-        repeat(2) {
-            val error = runCatching { session.screenshotForAgent() }.exceptionOrNull()
-            assertTrue(error!!.message!!.contains("blank"))
+        session.click(1)
+        fakeDriver.probeValue = ActionProbe(mediaPlaying = false)
+        fakeDriver.probeAfterClick = ActionProbe(mediaPlaying = true)
+        val clicked = session.click(1)
+        assertTrue(clicked.ok)
+        assertEquals(BrowserEffect.EVENT, clicked.effect)
+        assertTrue((clicked.note ?: "").contains("media playing"))
+        assertTrue((clicked.note ?: "").contains("page unchanged"))
+    }
+
+    @Test
+    fun `screenshot failures never lock later screenshots`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        fakeDriver.presentationValue = BrowserPresentation.FULL
+        fakeDriver.screenshotError = IllegalStateException(
+            "PixelCopy could not capture the visible AI tab after 3 attempts.",
+        )
+        repeat(4) {
+            assertNotNull(runCatching { session.screenshotForAgent() }.exceptionOrNull())
         }
-        val third = runCatching { session.screenshotForAgent() }.exceptionOrNull()
-        assertTrue(third!!.message!!.contains("Circuit breaker"))
+        session.scroll("down", 600)
+        session.navigate("https://example.com/other")
+        fakeDriver.screenshotError = null
+        fakeDriver.presentationValue = BrowserPresentation.OFFSCREEN_LAYOUT
+        assertEquals("virtual", session.screenshotForAgent().captureMethod)
+        fakeDriver.presentationValue = BrowserPresentation.FULL
+        assertEquals("pixelcopy", session.screenshotForAgent().captureMethod)
     }
 
     @Test

@@ -405,10 +405,16 @@ class WebToolsTest {
     @Test
     fun clickDescriptionExplainsRefDefaultAndPointFallback() {
         val tool = tools().first { it.uid == "web.click" }
-        assertTrue(tool.defaultDescription.contains("Prefer ref"))
-        assertTrue(tool.defaultDescription.contains("visual fallback"))
+        assertTrue(
+            tool.defaultDescription.contains(
+                "If a ref click fails or changes nothing, or the target is unclear, call web_screenshot to learn coordinates and click by coordinates.",
+            ),
+        )
         assertTrue(tool.defaultDescription.contains("0-1000"))
-        assertTrue(tool.defaultDescription.contains("playing or paused"))
+        assertTrue(tool.defaultDescription.contains("Always try ref first."))
+        assertTrue(tool.defaultDescription.contains("stop repeating clicks"))
+        assertTrue(tool.defaultDescription.contains("use web_script to investigate"))
+        assertFalse(tool.defaultDescription.contains("instead of trying workarounds"))
     }
 
     @Test
@@ -546,7 +552,7 @@ class WebToolsTest {
     // ---------- web.screenshot (C2) ----------
 
     @Test
-    fun screenshotAttachesImageAndReportsViewportAndMasking() = runBlocking {
+    fun screenshotAttachesImageWithoutViewportSize() = runBlocking {
         val gateway = FakeGateway()
         gateway.screenshotCapture = ScreenshotCapture(
             byteArrayOf(9, 9), viewportCssWidth = 360, viewportCssHeight = 640, maskedFieldCount = 1,
@@ -560,10 +566,11 @@ class WebToolsTest {
         )
         assertTrue(savedBytes!!.contentEquals(byteArrayOf(9, 9)))
         assertEquals("/tmp/shot.jpg", attachedPath)
-        assertTrue(result.contains("attached as an image"))
-        assertTrue(result.contains("360x640"))
+        assertTrue(result.startsWith("Screenshot attached. Coordinates 0-1000."))
+        assertFalse(result.contains("360x640"))
+        assertFalse(result.contains("Viewport"))
         assertTrue(result.contains("0-1000"))
-        assertTrue(result.contains("black box"))
+        assertTrue(result.contains("sensitive field(s) were covered"))
     }
 
     @Test
@@ -582,12 +589,46 @@ class WebToolsTest {
     }
 
     @Test
-    fun screenshotDescriptionSaysViewportAndWhenToUse() {
+    fun screenshotDescriptionIsOneSentenceAndToolHasNoModeParam() {
         val tool = tools().first { it.uid == "web.screenshot" }
-        assertTrue(tool.defaultDescription.contains("visible part of the page"))
-        assertTrue(tool.defaultDescription.contains("call this directly"))
-        assertTrue(tool.defaultDescription.contains("text snapshot is ambiguous"))
-        assertTrue(tool.defaultDescription.contains("Do not screenshot every step"))
+        assertEquals(
+            "See the page layout as an attached image with coordinates on a 0-1000 scale.",
+            tool.defaultDescription,
+        )
+        assertFalse(tool.schema.toString().contains("\"mode\""))
+        assertTrue(tool.schema.toString().contains("\"properties\":{}"))
+    }
+
+    @Test
+    fun clickDescriptionCarriesRefFailureGuidance() {
+        val tool = tools().first { it.uid == "web.click" }
+        assertTrue(
+            tool.defaultDescription.contains(
+                "If a ref click fails or changes nothing, or the target is unclear, call web_screenshot to learn coordinates and click by coordinates.",
+            ),
+        )
+        assertFalse(tool.defaultDescription.contains("mode="))
+        assertFalse(tool.defaultDescription.contains("wireframe"))
+    }
+
+    @Test
+    fun virtualScreenshotResultStandsAloneWithoutRefs() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.screenshotCapture = ScreenshotCapture(
+            byteArrayOf(1), viewportCssWidth = 392, viewportCssHeight = 621,
+            maskedFieldCount = 1, captureMethod = "virtual",
+            snapshotText = "- button \"Search\" [ref=3]",
+        )
+        val result = WebTools.executeScreenshot(
+            gateway, saveImage = { "/tmp/v.jpg" }, attach = { true },
+        )
+        assertEquals(
+            "Screenshot attached. Coordinates 0-1000. " +
+                "1 sensitive field(s) were covered before capture.",
+            result,
+        )
+        assertFalse(result.contains("[ref="))
+        assertFalse(result.contains("wireframe"))
     }
 
     // ---------- web.done ----------
