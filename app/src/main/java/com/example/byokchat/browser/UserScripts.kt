@@ -205,6 +205,9 @@ object UserScripts {
      * page to run on.
      */
     fun matchesScope(script: UserScript, url: String): Boolean {
+        // No scheme = no real page (about:blank reads as host "about"
+        // through hostOf, so the scheme check has to come first).
+        if ("://" !in url) return false
         val host = AddressInput.hostOf(url)
         if (host.isBlank()) return false
         if (script.allSites) return true
