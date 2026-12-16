@@ -2247,7 +2247,19 @@ class WebViewDriver(
     private var virtualOriginalAccessibility: Int = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
 
     override fun releaseVirtualScreen() {
-        val run: () -> Unit = {
+        val run: () -> Unit = run@{
+
+            // Idempotent: a capture's finally-release may run after
+            // Browser reclaimed the WebView mid-capture. Releasing
+            // again must not detach it from the Browser screen
+            // (blank page area, Duy 16/12/2026).
+            if (!VirtualScreenReleasePolicy.needed(
+                    hosted = virtualHosted,
+                    hasPresentation = virtualPresentation != null,
+                    hasDisplay = virtualDisplay != null,
+                    hasReader = virtualReader != null,
+                )
+            ) return@run
             virtualHosted = false
             runCatching { virtualPresentation?.dismiss() }
             runCatching { virtualDisplay?.release() }

@@ -1654,6 +1654,15 @@ fun BrowserScreen(
                                 // pauses the video (Duy, 15/12/2026).
                                 session.parkWebViewForPlayback(view)
                             },
+                            update = { view ->
+                                // Re-attached after Chat / parking /
+                                // virtual capture: make sure it is
+                                // visible and paints a fresh frame
+                                // instead of a blank surface
+                                // (Duy, 16/12/2026).
+                                if (view.alpha != 1f) view.alpha = 1f
+                                view.invalidate()
+                            },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }

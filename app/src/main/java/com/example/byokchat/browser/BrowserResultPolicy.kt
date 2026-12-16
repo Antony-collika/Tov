@@ -194,6 +194,24 @@ object TouchLockPolicy {
  * success, failure or cancellation — so the WebView returns home
  * immediately instead of living in the Presentation for the task.
  */
+/**
+ * Releasing the virtual screen must be idempotent. A capture's
+ * finally-release can run after Browser already reclaimed the
+ * WebView (user switched back mid-capture): a second release that
+ * still detaches the WebView from its parent steals it out of the
+ * Browser screen and leaves a blank page area with nothing to
+ * trigger a re-attach (Duy, 16/12/2026). Nothing hosted and no
+ * presentation/display/reader left means nothing to release.
+ */
+object VirtualScreenReleasePolicy {
+    fun needed(
+        hosted: Boolean,
+        hasPresentation: Boolean,
+        hasDisplay: Boolean,
+        hasReader: Boolean,
+    ): Boolean = hosted || hasPresentation || hasDisplay || hasReader
+}
+
 object VirtualScreenLifecycle {
     suspend fun <T> capture(
         release: suspend () -> Unit,

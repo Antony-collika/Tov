@@ -142,6 +142,31 @@ class BrowserResultPolicyTest {
     }
 
     @Test
+    fun virtualScreenReleaseIsIdempotent() {
+        // Nothing hosted, nothing left: a second release (capture
+        // finally after Browser reclaimed mid-capture) is a no-op
+        // and must not detach the WebView from the Browser screen.
+        assertFalse(
+            VirtualScreenReleasePolicy.needed(
+                hosted = false, hasPresentation = false,
+                hasDisplay = false, hasReader = false,
+            ),
+        )
+        assertTrue(
+            VirtualScreenReleasePolicy.needed(
+                hosted = true, hasPresentation = false,
+                hasDisplay = false, hasReader = false,
+            ),
+        )
+        assertTrue(
+            VirtualScreenReleasePolicy.needed(
+                hosted = false, hasPresentation = true,
+                hasDisplay = false, hasReader = false,
+            ),
+        )
+    }
+
+    @Test
     fun virtualScreenReleasedAfterCaptureSuccessFailureAndCancellation() = runBlocking {
         var releases = 0
         val ok = VirtualScreenLifecycle.capture(release = { releases++ }) { "shot" }

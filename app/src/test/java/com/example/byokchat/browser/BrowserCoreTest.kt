@@ -159,6 +159,12 @@ class BrowserCoreTest {
             MutedAutoplay.DISABLE_JS,
             MutedAutoplay.scriptFor(MediaAutoplayPolicy.SOUND_ALLOWED),
         )
+        // Disabling the guard restores sound on exactly the
+        // elements it forced muted; a flag flip alone left an
+        // already-muted video muted forever (Duy, 16/12/2026).
+        assertTrue(js.contains("forced"))
+        assertTrue(MutedAutoplay.DISABLE_JS.contains("forced"))
+        assertTrue(MutedAutoplay.DISABLE_JS.contains("muted=false"))
         assertTrue(MutedAutoplay.GESTURE_JS.contains("gestured=true"))
         // Notification Play counts as a gesture (background resume).
         assertTrue(mediaControlJs(MediaControl.PLAY).contains("__tovMutedAutoplay"))

@@ -27,8 +27,12 @@ package com.example.byokchat.browser
  * capture listeners and one prototype wrap, installed once per
  * document at document start. Turning the policy to
  * SOUND_ALLOWED (Video autoplay on, or an AI-collab tab) flips
- * the in-page flag off and removes the document-start handler,
- * so agent-started video and the YouTube ad block are untouched.
+ * the in-page flag off, removes the document-start handler and
+ * unmutes exactly the elements the guard itself forced muted —
+ * flipping the flag alone left an already-muted video muted
+ * forever (Duy, 16/12/2026: AI opens YouTube while he watches
+ * the Browser and it stays muted). Elements the page or the
+ * user muted on their own are never touched.
  * Known limit: WebAudio (AudioContext) is not guarded — wrapping
  * it risks breaking players/games, and media elements are where
  * page sound overwhelmingly lives.
@@ -41,9 +45,9 @@ object MutedAutoplay {
   try{
     var state=window.__tovMutedAutoplay;
     if(state){state.on=true;return;}
-    state={on:true,gestured:false};
+    state={on:true,gestured:false,forced:[]};
     window.__tovMutedAutoplay=state;
-    var forced=(typeof WeakSet!=='undefined')?new WeakSet():null;
+    var forced=state.forced;
     var watched=(typeof WeakSet!=='undefined')?new WeakSet():null;
     function isMedia(el){
       return !!el&&(el.tagName==='VIDEO'||el.tagName==='AUDIO');
@@ -59,7 +63,7 @@ object MutedAutoplay {
       if(hasActivation()){state.gestured=true;return;}
       if(!audible(el))return;
       try{el.muted=true;}catch(e){}
-      if(forced)forced.add(el);
+      if(forced.indexOf(el)<0)forced.push(el);
       if(watched&&!watched.has(el)){
         watched.add(el);
         el.addEventListener('volumechange',function(){
@@ -96,11 +100,24 @@ object MutedAutoplay {
 })()
 """
 
-    /** Policy switched to sound-allowed: guard off in this document. */
+    /**
+     * Policy switched to sound-allowed: guard off in this document
+     * and every element the guard forced muted gets its sound
+     * back. Only those elements — a mute the page or user chose
+     * is not ours to undo.
+     */
     const val DISABLE_JS = """
 (function(){
   try{
-    if(window.__tovMutedAutoplay)window.__tovMutedAutoplay.on=false;
+    var state=window.__tovMutedAutoplay;
+    if(!state)return;
+    state.on=false;
+    var forced=state.forced||[];
+    var restore=forced.slice();
+    forced.length=0;
+    for(var i=0;i<restore.length;i++){
+      try{if(restore[i].muted)restore[i].muted=false;}catch(e){}
+    }
   }catch(e){}
 })()
 """
