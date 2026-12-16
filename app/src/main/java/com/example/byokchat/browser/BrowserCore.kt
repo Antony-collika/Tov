@@ -228,11 +228,48 @@ fun relativePointToViewPx(relative: Int, viewSizePx: Double): Double =
  * In the overflow case visualViewport.width is the 480 CSS px box
  * shown scaled into the screenshot, so its centre is 240 CSS px.
  */
+/**
+ * App-side media gate tap point as a relative 0-1000 point
+ * (not a ref-click mechanism — ref clicks are plain clicks).
+ * Random inside a circle around the player centre, radius
+ * [radiusFraction] of the width (default a quarter: the inner
+ * half, far from edges), capped by height — human tap scatter,
+ * never the same point twice. Near-centre fallback passes a
+ * 5-10% ring. Null when the rect is degenerate or offscreen.
+ */
+fun mediaTapRelativePoint(
+    rect: CssRect,
+    visualOffsetX: Double,
+    visualOffsetY: Double,
+    visualWidth: Double,
+    visualHeight: Double,
+    random: kotlin.random.Random = kotlin.random.Random,
+    radiusFraction: ClosedFloatingPointRange<Double> = 0.0..0.25,
+): Pair<Int, Int>? {
+    if (rect.width <= 0 || rect.height <= 0) return null
+    if (visualWidth <= 0 || visualHeight <= 0) return null
+    val maxRadius = minOf(rect.width, rect.height) / 2 * 0.9
+    val radius = (radiusFraction.start +
+        random.nextDouble() * (radiusFraction.endInclusive - radiusFraction.start)) *
+        rect.width
+    val capped = minOf(radius, maxRadius)
+    val angle = random.nextDouble() * 2 * Math.PI
+    val cx = rect.x + rect.width / 2 + capped * kotlin.math.cos(angle)
+    val cy = rect.y + rect.height / 2 + capped * kotlin.math.sin(angle)
+    val rx = (cx - visualOffsetX) / visualWidth * 1000
+    val ry = (cy - visualOffsetY) / visualHeight * 1000
+    if (rx < 0 || rx > 1000 || ry < 0 || ry > 1000) return null
+    return rx.toInt().coerceIn(0, 1000) to ry.toInt().coerceIn(0, 1000)
+}
+
 fun relativePointToVisualCss(
     relative: Int,
     visualOffsetCss: Double,
     visualSizeCss: Double,
 ): Double = visualOffsetCss + relative / 1000.0 * visualSizeCss.coerceAtLeast(0.0)
+
+/** Live agent-tap indicator event: relative 0-1000 point on a tab. */
+data class AgentTapIndicator(val tabId: String, val x: Int, val y: Int, val seq: Long, val atMs: Long)
 
 /** What a point tap would land on (C4): its label for the sensitive-action checkpoint, and whether it is a locked field. Never a field value. */
 data class TapTarget(val label: String, val locked: Boolean)

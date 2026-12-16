@@ -438,6 +438,9 @@ class BrowserSession(
     val viewedTabId: StateFlow<String?> = _activeTabId.asStateFlow()
     private val _agentTabId = MutableStateFlow<String?>(null)
     val agentTabId: StateFlow<String?> = _agentTabId.asStateFlow()
+    private val _agentTapIndicator = MutableStateFlow<AgentTapIndicator?>(null)
+    val agentTapIndicator: StateFlow<AgentTapIndicator?> = _agentTapIndicator.asStateFlow()
+    private var agentTapSeq = 0L
     private val _taskActive = MutableStateFlow(false)
     val taskActive: StateFlow<Boolean> = _taskActive.asStateFlow()
     /** When the last browser task finished normally; drives the topbar globe check. */
@@ -866,6 +869,9 @@ class BrowserSession(
     /** Notification / lock-screen control into the page. */
     private suspend fun controlPageMedia(tabId: String, control: MediaControl, seekSec: Double?) {
         val driver = drivers[tabId] ?: return
+        if (control == MediaControl.PAUSE || control == MediaControl.STOP) {
+            driver.noteExplicitUserMediaPause()
+        }
         when (control) {
             MediaControl.NEXT ->
                 driver.dispatchMediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT)
@@ -952,6 +958,10 @@ class BrowserSession(
                 driver.adBlockEnabled = settings.adBlock
                 driver.hideNotices = settings.hideNotices
                 driver.browserLogEnabled = settings.browserLog
+                driver.onAgentTap = { x, y ->
+                    _agentTapIndicator.value =
+                        AgentTapIndicator(tab.id, x, y, ++agentTapSeq, System.currentTimeMillis())
+                }
                 driver.onBrowserLogInteraction = { who, block ->
                     val time = SharedLogTime.now()
                     val header = BrowserLogFormat.header(
@@ -2011,9 +2021,11 @@ class BrowserSession(
     fun reclaimViewedWebView() {
         val tab = viewedTab() ?: return
         runCatching { drivers[tab.id]?.releaseVirtualScreen() }
-        // Browser is showing the tab again: unpark it from behind
-        // Chat so AndroidView can attach it visibly.
-        runCatching { (drivers[tab.id] as? WebViewDriver)?.unparkForPlayback() }
+        // Browser is showing the tab again: prepare reclaim from
+        // behind Chat without detaching it first (the detached
+        // gap hitched playing media); AndroidView's factory
+        // removes + re-adds in the same frame.
+        runCatching { (drivers[tab.id] as? WebViewDriver)?.prepareReclaimFromPark() }
     }
 
     /**
@@ -3066,11 +3078,15 @@ class BrowserSession(
                 else -> Unit
             }
         }
-        val note = if (reportNavigation &&
+        val navigated = reportNavigation &&
             urlAfterAction.isNotBlank() && urlAfterAction != urlBefore
-        ) {
-            "navigated: $urlBefore -> $urlAfterAction"
+        val mediaNote = if (navigated) {
+            runCatching { driverFor(tab).autoPlayGatedMedia() }.getOrNull()
         } else null
+        val note = listOfNotNull(
+            if (navigated) "navigated: $urlBefore -> $urlAfterAction" else null,
+            mediaNote,
+        ).joinToString("\n").ifBlank { null }
         val eventAfter = captureActionBaseline(tab)
         val actionEvents = ActionEventDiff.diff(
             eventBaseline, eventAfter,
@@ -3282,7 +3298,11 @@ class BrowserSession(
         handleUnsettled(tab, settle)
         tab.loading = !settle.settled && settle.pageState?.loaded != true
         updateTabsFlow()
-        return scanCurrentTab("navigate" to null, settle = settle, forceFull = true, effectHint = BrowserEffect.NAVIGATED)
+        val mediaNote = runCatching { driver.autoPlayGatedMedia() }.getOrNull()
+        return scanCurrentTab(
+            "navigate" to null, settle = settle, forceFull = true,
+            effectHint = BrowserEffect.NAVIGATED, note = mediaNote,
+        )
     }
 
     suspend fun back(agentDriven: Boolean = true): BrowserSnapshot {
@@ -3369,10 +3389,14 @@ class BrowserSession(
         tab.loading = !settle.settled && settle.pageState?.loaded != true
         updateTabsFlow()
         tab.lastDeliveredSnapshotText = null
+        val mediaNote = runCatching { driver.autoPlayGatedMedia() }.getOrNull()
         return scanCurrentTab(
             "navigate" to null, settle = settle, forceFull = true,
             effectHint = BrowserEffect.PAGE_CHANGED,
-            note = if (stillLoading) "Reload is still loading; snapshot may be incomplete." else "Page reloaded.",
+            note = listOfNotNull(
+                if (stillLoading) "Reload is still loading; snapshot may be incomplete." else "Page reloaded.",
+                mediaNote,
+            ).joinToString("\n"),
         )
     }
 
@@ -3486,9 +3510,10 @@ class BrowserSession(
         handleUnsettled(tab, settle)
         tab.loading = !settle.settled && settle.pageState?.loaded != true
         updateTabsFlow()
+        val mediaNote = runCatching { driver.autoPlayGatedMedia() }.getOrNull()
         return scanCurrentTab(
             "navigate" to null, settle = settle, forceFull = true,
-            effectHint = BrowserEffect.NAVIGATED,
+            effectHint = BrowserEffect.NAVIGATED, note = mediaNote,
         )
     }
 

@@ -358,4 +358,31 @@ class BrowserCoreTest {
         assertTrue(SensitiveAction.isSensitive("Send"))
         assertFalse(SensitiveAction.isSensitive("Search"))
     }
+
+    @Test
+    fun mediaTapRelativePointVariesInsideElement() {
+        // Element centred in a 392x708 visual viewport: tap point
+        // varies inside its inner region, never exact centre fixed.
+        val points = (1..50).map {
+            mediaTapRelativePoint(
+                CssRect(146.0, 304.0, 100.0, 100.0), 0.0, 0.0, 392.0, 708.0,
+                kotlin.random.Random(it),
+            )!!
+        }
+        assertTrue(points.all { it.first in 436..563 && it.second in 464..535 })
+        assertTrue(points.distinct().size > 10)
+        // Visual viewport offset (pinch pan) shifts the fraction.
+        val shifted = mediaTapRelativePoint(
+            CssRect(246.0, 304.0, 100.0, 100.0), 100.0, 0.0, 392.0, 708.0,
+            kotlin.random.Random(7),
+        )!!
+        assertTrue(shifted.first in 436..563)
+    }
+
+    @Test
+    fun mediaTapRelativePointRejectsDegenerateAndOffscreen() {
+        assertNull(mediaTapRelativePoint(CssRect(10.0, 10.0, 0.0, 40.0), 0.0, 0.0, 392.0, 708.0))
+        assertNull(mediaTapRelativePoint(CssRect(10.0, 900.0, 40.0, 40.0), 0.0, 0.0, 392.0, 708.0))
+        assertNull(mediaTapRelativePoint(CssRect(10.0, 10.0, 40.0, 40.0), 0.0, 0.0, 0.0, 708.0))
+    }
 }

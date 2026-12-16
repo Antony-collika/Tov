@@ -180,6 +180,19 @@ interface BrowserDriver {
     suspend fun getPageText(): String
     suspend fun getElementText(selector: String): String
     suspend fun clickElement(selector: String)
+
+    /**
+     * After an agent navigation: if the page's main media is held
+     * by the site's autoplay gate (paused and/or muted at open),
+     * tap it to play with sound. Returns a specific-cause note
+     * only when gated media could not be started; null when no
+     * gated media or it now plays. Never overrides an explicit
+     * user pause/mute. Default no-op for test fakes.
+     */
+    suspend fun autoPlayGatedMedia(): String? = null
+
+    /** User explicitly paused/muted via notification/media keys. */
+    fun noteExplicitUserMediaPause() {}
     suspend fun fillField(selector: String, value: String)
     suspend fun selectOptions(selector: String, values: List<String>)
     suspend fun scroll(direction: String, amount: Int)
@@ -505,8 +518,10 @@ class WebViewDriver(
      * Browser is leaving (or the viewed tab changed) while media
      * plays: move the WebView into the activity window behind Chat
      * instead of letting AndroidView detach it. Invisible,
-     * unfocusable, hidden from accessibility, full-size so the CSS
-     * viewport does not change. Returns false when not playing, so
+     * unfocusable, hidden from accessibility, at the exact size
+     * and position it had in Browser so the CSS viewport does not
+     * change on park or reclaim (a resize makes the player hitch
+     * one beat, Duy 16/12/2026). Returns false when not playing, so
      * the caller lets the normal detach happen.
      */
     fun parkForPlayback(view: WebView, fromRelease: Boolean = false): Boolean {
@@ -530,11 +545,22 @@ class WebViewDriver(
         if (parkedForPlayback && view.parent === decor && decor.indexOfChild(view) == 0) {
             return true
         }
+        val parkWidth = view.width
+        val parkHeight = view.height
+        val parkLocation = IntArray(2)
+        runCatching { view.getLocationInWindow(parkLocation) }
         (view.parent as? ViewGroup)?.removeView(view)
-        view.layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        )
+        view.layoutParams = if (parkWidth > 0 && parkHeight > 0) {
+            android.widget.FrameLayout.LayoutParams(parkWidth, parkHeight).apply {
+                leftMargin = parkLocation[0]
+                topMargin = parkLocation[1]
+            }
+        } else {
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
         view.alpha = 0f
         view.isFocusable = false
         view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -556,6 +582,26 @@ class WebViewDriver(
                 "alpha=${wv?.alpha} attached=${wv?.isAttachedToWindow} " +
                 "parent=${wv?.parent?.javaClass?.simpleName}",
         )
+    }
+
+    /**
+     * Browser is about to reclaim the parked WebView into its
+     * AndroidView: clear the parked state WITHOUT removing it
+     * from the window first. Removing it here left it detached
+     * until composition attached it — the video surface died in
+     * that gap and media hitched pause-then-play on every
+     * Chat -> Browser switch (Duy, 16/12/2026). The AndroidView
+     * factory removes + re-adds in the same frame instead.
+     */
+    fun prepareReclaimFromPark() {
+        if (!parkedForPlayback) return
+        parkedForPlayback = false
+        webView?.let { wv ->
+            wv.alpha = 1f
+            wv.isFocusable = true
+            wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        }
+        logViewState("reclaim-prepared")
     }
 
     /** Browser reclaims the WebView (or playback stopped): undo parking. */
@@ -610,6 +656,20 @@ class WebViewDriver(
 
     @Volatile
     private var agentTouchActive: Boolean = false
+
+    /**
+     * Page where the user explicitly paused/muted the player
+     * themselves (Duy, 16/12/2026): auto-play at page open must
+     * never override that. Cleared when the user plays again.
+     */
+    @Volatile
+    private var userMediaPauseUrl: String? = null
+    private var userTouchDownX = 0f
+    private var userTouchDownY = 0f
+    private var userTouchDownTime = 0L
+
+    /** Live indicator hook: relative point of each agent finger tap. */
+    var onAgentTap: ((Int, Int) -> Unit)? = null
     private var logTouchSamples = mutableListOf<String>()
     private var logTouchWho: String = "user"
     private var logTouchDownTime: Long = 0
@@ -693,6 +753,72 @@ class WebViewDriver(
             }
         }
     }
+
+
+    /**
+     * Explicit user media intent: a real user tap (never the
+     * agent's finger tap) landing on the player, after which the
+     * media is paused/muted, marks this page as user-paused so
+     * page-open auto-play never restarts it. A tap after which
+     * media plays with sound clears the mark. Other user actions
+     * (switching screens/tabs, backgrounding) never touch this.
+     */
+    private fun trackUserMediaTouch(event: MotionEvent) {
+        if (agentTouchActive) return
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                userTouchDownX = event.x
+                userTouchDownY = event.y
+                userTouchDownTime = event.eventTime
+            }
+            MotionEvent.ACTION_UP -> {
+                val drift = kotlin.math.hypot(
+                    (event.x - userTouchDownX).toDouble(),
+                    (event.y - userTouchDownY).toDouble(),
+                )
+                if (drift > 40 || event.eventTime - userTouchDownTime > 600) return
+                val wv = webView ?: return
+                if (wv.width <= 0 || wv.height <= 0) return
+                val fx = event.x / wv.width
+                val fy = event.y / wv.height
+                val urlAtTap = currentPageUrl
+                // Let the tap land and the player react first.
+                browserLogHandler.postDelayed({
+                    runCatching {
+                        wv.evaluateJavascript(userMediaTouchJs(fx, fy)) { raw ->
+                            when (unquoteJsResult(raw ?: "")) {
+                                "user-paused" -> userMediaPauseUrl = urlAtTap
+                                "user-playing" ->
+                                    if (userMediaPauseUrl == urlAtTap) userMediaPauseUrl = null
+                            }
+                        }
+                    }
+                }, 400)
+            }
+        }
+    }
+
+    private fun userMediaTouchJs(fx: Float, fy: Float): String = """
+        (function(){
+          var vv = window.visualViewport;
+          var px = (vv ? vv.offsetLeft : 0) + $fx * (vv ? vv.width : window.innerWidth);
+          var py = (vv ? vv.offsetTop : 0) + $fy * (vv ? vv.height : window.innerHeight);
+          var hit = document.elementFromPoint(px, py);
+          if (!hit) return 'none';
+          var media = document.querySelectorAll('video,audio');
+          for (var i = 0; i < media.length; i++) {
+            var el = media[i];
+            var scope = el.parentElement || el;
+            if (hit === el || el.contains(hit) || scope.contains(hit)) {
+              var r = el.getBoundingClientRect();
+              if (px < r.x - 8 || px > r.x + r.width + 8 ||
+                  py < r.y - 8 || py > r.y + r.height + 8) continue;
+              return (!el.paused && !el.muted) ? 'user-playing' : 'user-paused';
+            }
+          }
+          return 'none';
+        })()
+    """.trimIndent()
 
     private fun drainBrowserLog(who: String, androidLines: List<String>) {
         if (!browserLogEnabled) return
@@ -1129,6 +1255,7 @@ class WebViewDriver(
         // Browser log: observation only, never consumes the touch.
         wv.setOnTouchListener { _, event ->
             recordAndroidTouch(event)
+            trackUserMediaTouch(event)
             false
         }
         if (browserLogEnabled) {
@@ -1669,16 +1796,28 @@ class WebViewDriver(
             ),
         )
 
+    /**
+     * Ref click: plain JS click (Duy, 16/12/2026 — measuring and
+     * finger-tapping every ref cost a scroll+measure+convert per
+     * click and hurt efficiency on long pages, where coordinates
+     * belong to the viewport, not the page). The one exception is
+     * media: a paused/muted player sits behind the site's
+     * autoplay gate, which only a trusted finger tap opens, so a
+     * media ref goes through [tapMediaToPlay]. Coordinate click
+     * remains the fallback for targets with no ref.
+     */
     override suspend fun clickElement(selector: String) {
-        val result = evaluateJs(
+        val prepared = unquoteJsResult(evaluateJs(
             "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
                 "if(!el) return 'not-found';" +
                 "if(el.disabled) return 'disabled';" +
+                "var isMedia=(el.tagName==='VIDEO'||el.tagName==='AUDIO');" +
+                "if(isMedia) return (!el.paused&&!el.muted)?'media-playing':'media-gated';" +
                 "el.scrollIntoView({block:'center'});" +
                 "if(el.focus) el.focus();" +
                 "el.click(); return 'ok';})()",
-        )
-        when (unquoteJsResult(result)) {
+        ))
+        when (prepared) {
             "ok" -> {
                 if (browserLogEnabled) {
                     browserLogHandler.postDelayed(
@@ -1687,13 +1826,185 @@ class WebViewDriver(
                     )
                 }
             }
+            // Already playing with sound: never tap, a tap could
+            // toggle it to pause. State is in the snapshot.
+            "media-playing" -> Unit
+            "media-gated" -> tapMediaToPlay(selector)
             "disabled" -> throw IllegalStateException(
                 "That element is disabled, so it cannot be clicked. " +
                     "Something else on the page must be done first.",
             )
-            else -> throw IllegalStateException("Element not found on the page.")
+            else -> throw IllegalStateException(
+                "That reference is stale: the element is no longer on the page. " +
+                    "Re-read the page to get fresh references.",
+            )
         }
     }
+
+    /**
+     * Media gate chain (Duy): detect state before touching, tap
+     * the safe region, check, one near-centre tap with slight
+     * offset, check again, then hand back to the AI with the
+     * specific cause. Bounded, no loop. An explicit user
+     * pause/mute on this page is never overridden.
+     */
+    private suspend fun tapMediaToPlay(selector: String) {
+        if (userMediaPauseUrl != null && userMediaPauseUrl == currentPageUrl) {
+            throw IllegalStateException(
+                "The user paused or muted this media themselves, so it was not " +
+                    "restarted. Ask the user before playing it again.",
+            )
+        }
+        val measured = try {
+            org.json.JSONObject(unquoteJsResult(evaluateJs(measureElementJs(selector))))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "Could not measure that media element on the page, so it was not tapped " +
+                    "(${e.message ?: e.javaClass.simpleName}). Re-read the page, or " +
+                    "screenshot and click by coordinates.",
+            )
+        }
+        if (measured.optString("state") == "not-found") {
+            throw IllegalStateException(
+                "That reference is stale: the element is no longer on the page. " +
+                    "Re-read the page to get fresh references.",
+            )
+        }
+        if (!measured.optBoolean("paused", true) && !measured.optBoolean("muted", true)) return
+        fun pointIn(rect: CssRect, inner: Boolean = true): Pair<Int, Int> =
+            mediaTapRelativePoint(
+                rect,
+                measured.optDouble("vox", 0.0), measured.optDouble("voy", 0.0),
+                measured.optDouble("vw", 0.0), measured.optDouble("vh", 0.0),
+                radiusFraction = if (inner) 0.0..0.25 else 0.05..0.10,
+            ) ?: throw IllegalStateException(
+                "That media element has no tappable area in the viewport, so it was not " +
+                    "tapped. Screenshot to see the page, then click by coordinates " +
+                    "or re-read the page for a fresh reference.",
+            )
+        val safeRect = CssRect(
+            measured.optDouble("x", 0.0), measured.optDouble("y", 0.0),
+            measured.optDouble("w", 0.0), measured.optDouble("h", 0.0),
+        )
+        val first = pointIn(safeRect)
+        tapRelativePoint(first.first, first.second)
+        delay(600)
+        if (mediaPlayingWithSound(selector)) return
+        if (userMediaPauseUrl != null && userMediaPauseUrl == currentPageUrl) return
+        val videoRect = CssRect(
+            measured.optDouble("vx", 0.0), measured.optDouble("vy", 0.0),
+            measured.optDouble("vwid", 0.0), measured.optDouble("vhei", 0.0),
+        )
+        val second = pointIn(videoRect, inner = false)
+        tapRelativePoint(second.first, second.second)
+        delay(600)
+        if (mediaPlayingWithSound(selector)) return
+        throw IllegalStateException(
+            "The media is still paused or muted after two taps. " +
+                "Screenshot to see the player, then click by coordinates " +
+                "on its play or unmute control, or re-read the page.",
+        )
+    }
+
+    /**
+     * Page-open media gate (Duy, 16/12/2026): right after an
+     * agent navigation, if the main media is held paused/muted
+     * by the site's autoplay gate, tap it to play with sound.
+     * Only at open — never a standing watcher. An explicit user
+     * pause/mute is respected; playing-with-sound is untouched.
+     */
+    override suspend fun autoPlayGatedMedia(): String? {
+        if (userMediaPauseUrl != null && userMediaPauseUrl == currentPageUrl) return null
+        // The player may mount a beat after settle; probe a few
+        // times, bounded, only on this navigation.
+        repeat(6) { attempt ->
+            val found = runCatching {
+                unquoteJsResult(evaluateJs(FIND_GATED_MEDIA_JS, 3_000))
+            }.getOrDefault("none")
+            when (found) {
+                "playing" -> return null
+                "gated" -> {
+                    return try {
+                        tapMediaToPlay("#__tov_auto_media")
+                        null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        e.message
+                    }
+                }
+                else -> if (attempt < 5) delay(800)
+            }
+        }
+        return null
+    }
+
+    override fun noteExplicitUserMediaPause() {
+        userMediaPauseUrl = currentPageUrl
+    }
+
+    /** True only when the media element is playing and not muted. */
+    private suspend fun mediaPlayingWithSound(selector: String): Boolean = try {
+        unquoteJsResult(evaluateJs(
+            "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
+                "if(!el) return 'gone';" +
+                "return (!el.paused && !el.muted) ? 'playing' : 'not';})()",
+        )) == "playing"
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
+    }
+
+    /** Media geometry; only numbers and a state word leave the page. */
+    private fun measureElementJs(selector: String): String = """
+        (function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});
+          if (!el) return JSON.stringify({state:'not-found'});
+          var r = el.getBoundingClientRect();
+          var isMedia = (el.tagName === 'VIDEO' || el.tagName === 'AUDIO');
+          var vr = {x:r.x, y:r.y, w:r.width, h:r.height};
+          // Media safe region (Duy): players put settings/controls
+          // at the top and bottom edges; the play triangle sits in
+          // the middle band, and some players only play when the
+          // exact play button is hit. Prefer an identifiable
+          // play/unmute button inside the player container;
+          // otherwise tap the video's middle band, never the
+          // top/bottom control strips.
+          if (el.tagName === 'VIDEO' || el.tagName === 'AUDIO') {
+            var scope = el.parentElement || el;
+            var btns = scope.querySelectorAll('button,[role="button"]');
+            var playBtn = null;
+            for (var i = 0; i < btns.length; i++) {
+              var lab = ((btns[i].getAttribute('aria-label') || '') + ' ' +
+                (btns[i].getAttribute('title') || '')).toLowerCase();
+              if (/play|unmute|tap to/.test(lab)) {
+                var br = btns[i].getBoundingClientRect();
+                if (br.width > 0 && br.height > 0 &&
+                    br.x >= r.x - 4 && br.y >= r.y - 4 &&
+                    br.x + br.width <= r.x + r.width + 4 &&
+                    br.y + br.height <= r.y + r.height + 4) { playBtn = br; break; }
+              }
+            }
+            if (playBtn) { r = playBtn; }
+            else {
+              r = { x: r.x + r.width * 0.3, y: r.y + r.height * 0.35,
+                    width: r.width * 0.4, height: r.height * 0.3 };
+            }
+          }
+          var vv = window.visualViewport;
+          var vw = vv ? vv.width : window.innerWidth;
+          var vh = vv ? vv.height : window.innerHeight;
+          var vox = vv ? vv.offsetLeft : 0;
+          var voy = vv ? vv.offsetTop : 0;
+          return JSON.stringify({state: 'ok',
+            x:r.x, y:r.y, w:r.width, h:r.height, vox:vox, voy:voy, vw:vw, vh:vh,
+            isMedia:isMedia, paused:isMedia ? !!el.paused : false,
+            muted:isMedia ? !!el.muted : false,
+            vx:vr.x, vy:vr.y, vwid:vr.w, vhei:vr.h});
+        })()
+    """.trimIndent()
 
     /**
      * C4: finger touch at a relative viewport point. The viewport
@@ -1707,8 +2018,8 @@ class WebViewDriver(
      * never triggers take-over. No synthetic PointerEvent,
      * MouseEvent or click is dispatched in the page; the WebView
      * generates pointer/touch/click from the touch sequence itself,
-     * and the topmost element at the point receives it. Ref click
-     * stays a direct element click; finger touch is coordinate-only.
+     * and the topmost element at the point receives it. Media
+     * gate taps measure the player and land here too.
      */
     override suspend fun tapRelativePoint(x: Int, y: Int) {
         if (!isValidRelativePoint(x, y)) {
@@ -1749,6 +2060,7 @@ class WebViewDriver(
                     view, MotionEvent.ACTION_DOWN, downTime, downTime, startX, startY,
                     sample.contactPx,
                 )
+                if (downAccepted) onAgentTap?.invoke(x, y)
                 delay(sample.holdMs)
                 dispatchFingerTouch(
                     view, MotionEvent.ACTION_UP, downTime,
@@ -2666,6 +2978,41 @@ class WebViewDriver(
          * ::tov-nth(n) picks the nth identical selector (duplicate
          * cards). Returns the element or null.
          */
+
+        /**
+         * Main gated media at page open: playing-but-muted (the
+         * tap-to-unmute gate), or a large paused-at-start player.
+         * Tags it #__tov_auto_media for the tap chain. Small or
+         * below-fold media and ended media are left alone.
+         */
+        const val FIND_GATED_MEDIA_JS = """
+            (function(){
+              var media = document.querySelectorAll('video,audio');
+              var best = null, bestScore = -1, anyPlaying = false;
+              for (var i = 0; i < media.length; i++) {
+                var el = media[i];
+                if (el.ended) continue;
+                if (!el.paused && !el.muted) { anyPlaying = true; continue; }
+                var r = el.getBoundingClientRect();
+                var vw = window.innerWidth, vh = window.innerHeight;
+                var visW = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+                var visH = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+                var visArea = visW * visH;
+                if (visArea <= 0) continue;
+                var gated = (!el.paused && el.muted) ||
+                  (el.paused && el.currentTime < 2 &&
+                   (el.currentSrc || el.src) &&
+                   (el.tagName === 'AUDIO' || visArea >= vw * vh * 0.08));
+                if (!gated) continue;
+                var score = visArea + (!el.paused ? vw * vh : 0);
+                if (score > bestScore) { bestScore = score; best = el; }
+              }
+              if (!best) return anyPlaying ? 'playing' : 'none';
+              best.id = '__tov_auto_media';
+              return 'gated';
+            })()
+        """
+
         const val RESOLVE_JS = """
             function __tovResolve(sel) {
               var parts = sel.split(' >>> ');

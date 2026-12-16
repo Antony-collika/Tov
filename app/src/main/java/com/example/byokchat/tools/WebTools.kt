@@ -467,7 +467,7 @@ object WebTools {
                 "web.click", Risk.READ,
                 "Click on the page by ref, or by point (x and y) — not both. " +
                     "Always try ref first. " +
-                    "If a ref click fails or changes nothing, or the target is unclear, call web_screenshot to learn coordinates and click by coordinates. " +
+                    "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates. " +
                     "If clicking fails about twice, stop repeating clicks. When the target or page structure is unclear, use web_script to investigate the element and its event path; script approval still applies. " +
                     "Coordinates are x,y on a 0-1000 scale across the viewport. " +
                     POPUP_LINE,

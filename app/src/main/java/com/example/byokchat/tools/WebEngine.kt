@@ -672,7 +672,8 @@ object WebDomDistiller {
               state: el.error ? 'error'
                 : (el.networkState === 3 || (!el.currentSrc && !el.src && el.readyState === 0)
                   ? 'not initialized'
-                  : (el.ended ? 'ended' : (el.paused ? 'paused' : 'playing'))),
+                  : (el.ended ? 'ended' : (el.paused ? 'paused' : 'playing')))
+                + (el.muted ? ', muted' : ''),
               time: bucket(el.currentTime),
               duration: bucket(el.duration)
             };

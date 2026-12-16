@@ -158,6 +158,16 @@ class SubAgentRunner(
     private val _activeSubs = MutableStateFlow<Map<SubRunKey, ActiveSubRun>>(emptyMap())
     val activeSubs: StateFlow<Map<SubRunKey, ActiveSubRun>> = _activeSubs.asStateFlow()
 
+    /**
+     * Latest per-round narration text per conversation (text to
+     * update time), for surfaces watching the agent work — the
+     * Browser screen card (Duy, 16/12/2026). Round text was
+     * never persisted, so without this the Web agent's words
+     * were invisible outside Chat. In-memory only.
+     */
+    private val _narration = MutableStateFlow<Map<String, Pair<String, Long>>>(emptyMap())
+    val narration: StateFlow<Map<String, Pair<String, Long>>> = _narration.asStateFlow()
+
     /** The run currently in progress for one agent in a conversation, if any (recall refusal, 24/11/2026). */
     fun activeRun(conversationId: String, agentId: String): ActiveSubRun? =
         _activeSubs.value[SubRunKey(conversationId, agentId)]
@@ -581,6 +591,13 @@ class SubAgentRunner(
                             is AiEvent.Text -> {
                                 text.append(ev.delta)
                                 ev.signature?.let { textSignature = it }
+                                val narrationText = text.toString().trim()
+                                if (narrationText.isNotBlank()) {
+                                    _narration.update {
+                                        it + (conversationId to
+                                            (narrationText to System.currentTimeMillis()))
+                                    }
+                                }
                             }
                             is AiEvent.Reasoning -> reasoning.append(ev.delta)
                             is AiEvent.Replay -> replayJson = ev.json

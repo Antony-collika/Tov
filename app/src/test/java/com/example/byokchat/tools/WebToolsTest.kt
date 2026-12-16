@@ -407,7 +407,7 @@ class WebToolsTest {
         val tool = tools().first { it.uid == "web.click" }
         assertTrue(
             tool.defaultDescription.contains(
-                "If a ref click fails or changes nothing, or the target is unclear, call web_screenshot to learn coordinates and click by coordinates.",
+                "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates.",
             ),
         )
         assertTrue(tool.defaultDescription.contains("0-1000"))
@@ -604,7 +604,7 @@ class WebToolsTest {
         val tool = tools().first { it.uid == "web.click" }
         assertTrue(
             tool.defaultDescription.contains(
-                "If a ref click fails or changes nothing, or the target is unclear, call web_screenshot to learn coordinates and click by coordinates.",
+                "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates.",
             ),
         )
         assertFalse(tool.defaultDescription.contains("mode="))

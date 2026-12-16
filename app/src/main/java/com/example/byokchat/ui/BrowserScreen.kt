@@ -113,6 +113,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -480,6 +483,7 @@ fun BrowserScreen(
     val activeTabId by session.activeTabId.collectAsState()
     val taskBrief by session.taskBrief.collectAsState()
     val taskActive by session.taskActive.collectAsState()
+    val agentTap by session.agentTapIndicator.collectAsState()
     val takeoverActive by session.takeoverActiveFlow.collectAsState()
     val takeoverRemaining by session.takeoverSecondsRemaining.collectAsState()
     val takeoverExpired by session.takeoverExpired.collectAsState()
@@ -577,10 +581,37 @@ fun BrowserScreen(
     val mainGenerating = resolvedCid != null && resolvedCid in generatingCids
     var lastSentAt by remember { mutableStateOf(0L) }
     var replyDismissed by remember { mutableStateOf(false) }
-    val latestReply = replyMessages.lastOrNull {
-        it.role == "assistant" && it.sender == null && it.text.isNotBlank() &&
-            it.createdAt >= lastSentAt && lastSentAt > 0L
+    // Agent narration on the Browser screen (restored, Duy
+    // 16/12/2026): the latest agent text — streamed live or
+    // settled — floats over the page while the agent works, no
+    // matter whether the task was sent from Chat or Browser.
+    // Before, only replies to sends made from this screen showed
+    // (lastSentAt gate) and streaming text never did, so watching
+    // the agent drive meant switching to Chat to read it.
+    val liveText by container.engine.liveText.collectAsState()
+    val subNarration by container.subRunner.narration.collectAsState()
+    var dismissedNarrationId by remember { mutableStateOf<String?>(null) }
+    val narrationMessage = replyMessages.lastOrNull {
+        it.role == "assistant" &&
+            (it.text.isNotBlank() || !liveText[it.id].isNullOrBlank())
     }
+    val mainNarrationText = narrationMessage?.let {
+        liveText[it.id]?.takeIf { t -> t.isNotBlank() } ?: it.text
+    }?.takeIf { it.isNotBlank() }
+    val subNarrationEntry = resolvedCid?.let { subNarration[it] }
+    val narrationText = when {
+        subNarrationEntry != null && (taskActive || agentDriving) &&
+            subNarrationEntry.second >= (narrationMessage?.createdAt ?: 0L) ->
+            subNarrationEntry.first
+        else -> mainNarrationText
+    }
+    val narrationKey = if (narrationText == subNarrationEntry?.first) {
+        "sub:${subNarrationEntry?.second}"
+    } else narrationMessage?.id
+    val showNarration = narrationText != null &&
+        narrationKey != dismissedNarrationId &&
+        (taskActive || agentDriving || mainGenerating ||
+            (lastSentAt > 0L && (narrationMessage?.createdAt ?: 0L) >= lastSentAt))
 
     var messageText by rememberSaveable { mutableStateOf("") }
     var showFabSheet by remember { mutableStateOf(false) }
@@ -1686,6 +1717,13 @@ fun BrowserScreen(
                         wv.addOnAttachStateChangeListener(listener)
                         onDispose { wv.removeOnAttachStateChangeListener(listener) }
                     }
+                    LaunchedEffect(agentDriving, wv) {
+                        // Driving handover (agent done -> user):
+                        // surface can be white until Chromium is
+                        // resumed and asked for a fresh frame.
+                        wv.onResume()
+                        wv.post { wv.invalidate() }
+                    }
                     key(wv, webViewHealTick) {
                         AndroidView(
                             factory = {
@@ -1719,15 +1757,69 @@ fun BrowserScreen(
                                 if (view.visibility != View.VISIBLE) {
                                     view.visibility = View.VISIBLE
                                 }
-                                // Driving handover (agent done ->
-                                // user) recomposes here; the surface
-                                // can be white until Chromium is
-                                // resumed and asked for a fresh frame.
-                                view.onResume()
-                                view.post { view.invalidate() }
+                                // No onResume here: update runs on
+                                // every recomposition, and poking
+                                // Chromium that often can hitch
+                                // playing media. Attach and the
+                                // driving-handover effect below
+                                // resume + repaint instead.
                             },
                             modifier = Modifier.fillMaxSize(),
                         )
+                    }
+                    // Agent touch indicator (Duy): a small circle
+                    // ripple at each agent finger tap on the viewed
+                    // tab, expanding and fading ~0.5s. Drawn only,
+                    // no pointer input, so it never blocks touches
+                    // or covers the target. Hidden-tab taps are
+                    // filtered out by tab id; nothing replays later.
+                    agentTap?.takeIf {
+                        it.tabId == activeTabId &&
+                            System.currentTimeMillis() - it.atMs < 600
+                    }?.let { tap ->
+                        key(tap.seq) {
+                            val progress = remember { Animatable(0f) }
+                            val context = LocalContext.current
+                            val reducedMotion = remember {
+                                android.provider.Settings.Global.getFloat(
+                                    context.contentResolver,
+                                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                                    1f,
+                                ) == 0f
+                            }
+                            LaunchedEffect(tap.seq) {
+                                progress.animateTo(
+                                    1f,
+                                    tween(if (reducedMotion) 1 else 500),
+                                )
+                            }
+                            if (progress.value < 1f) {
+                                val ringColor = MaterialTheme.colorScheme.primary
+                                Canvas(Modifier.fillMaxSize()) {
+                                    val centre = Offset(
+                                        size.width * tap.x / 1000f,
+                                        size.height * tap.y / 1000f,
+                                    )
+                                    val radius = 10.dp.toPx() +
+                                        progress.value * 26.dp.toPx()
+                                    drawCircle(
+                                        color = ringColor.copy(
+                                            alpha = 0.55f * (1f - progress.value),
+                                        ),
+                                        radius = radius,
+                                        center = centre,
+                                        style = Stroke(width = 2.5.dp.toPx()),
+                                    )
+                                    drawCircle(
+                                        color = ringColor.copy(
+                                            alpha = 0.35f * (1f - progress.value),
+                                        ),
+                                        radius = 4.dp.toPx(),
+                                        center = centre,
+                                    )
+                                }
+                            }
+                        }
                     }
                     // Touch lock while the agent drives (Duy,
                     // 12/12/2026): touching the page never takes
@@ -2259,7 +2351,7 @@ fun BrowserScreen(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (latestReply != null && !replyDismissed) {
+                    if (showNarration && narrationText != null) {
                         Surface(
                             color = MaterialTheme.colorScheme
                                 .surfaceContainerLow,
@@ -2269,7 +2361,7 @@ fun BrowserScreen(
                         ) {
                             Column(Modifier.padding(12.dp)) {
                                 Text(
-                                    latestReply.text,
+                                    narrationText,
                                     style = MaterialTheme.typography
                                         .bodyMedium,
                                     maxLines = 4,
@@ -2291,7 +2383,10 @@ fun BrowserScreen(
                                     }
                                     Spacer(Modifier.weight(1f))
                                     TextButton(
-                                        onClick = { replyDismissed = true },
+                                        onClick = {
+                                            dismissedNarrationId = narrationKey
+                                            replyDismissed = true
+                                        },
                                     ) { Text("Stay on page") }
                                     TextButton(onClick = onOpenChat) {
                                         Text("Open chat")
