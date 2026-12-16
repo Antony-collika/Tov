@@ -42,6 +42,7 @@ fun BrowserApprovalHost() {
     val pendingScript by session.pendingScriptApproval.collectAsState()
     val pendingSite by session.pendingSiteApproval.collectAsState()
     val pendingSensitive by session.pendingSensitiveApproval.collectAsState()
+    val pendingDownload by session.pendingDownloadApproval.collectAsState()
 
     pendingScript?.let { req ->
         var showDetails by remember(req) { mutableStateOf(false) }
@@ -153,6 +154,76 @@ fun BrowserApprovalHost() {
                         TextButton(
                             onClick = {
                                 session.resolveSiteApproval(
+                                    SiteApproval.Denied, includeSubdomains,
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Don't allow") }
+                    }
+                }
+            },
+            confirmButton = {},
+        )
+    }
+
+    pendingDownload?.let { req ->
+        var includeSubdomains by remember(req) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = {
+                session.resolveDownloadApproval(SiteApproval.Denied, includeSubdomains)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Let the web agent download from ${req.host}?")
+                    Text(
+                        buildString {
+                            append(req.fileName)
+                            if (req.mimeType.isNotBlank()) append(" · ${req.mimeType}")
+                            if (req.contentLength > 0) {
+                                append(" · ${req.contentLength / 1024} KB")
+                            }
+                            append("\nTab: ${req.tabName}")
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { includeSubdomains = !includeSubdomains },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = includeSubdomains,
+                            onCheckedChange = { includeSubdomains = it },
+                        )
+                        Text(
+                            "Also allow subdomains of this site",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                session.resolveDownloadApproval(
+                                    SiteApproval.ApprovedOnce, includeSubdomains,
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Approve once") }
+                        Button(
+                            onClick = {
+                                session.resolveDownloadApproval(
+                                    SiteApproval.ApprovedAlways, includeSubdomains,
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Always allow downloads") }
+                        TextButton(
+                            onClick = {
+                                session.resolveDownloadApproval(
                                     SiteApproval.Denied, includeSubdomains,
                                 )
                             },

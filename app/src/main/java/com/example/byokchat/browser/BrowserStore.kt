@@ -221,6 +221,38 @@ class BrowserStore(context: Context) {
         }
     }
 
+    // --------------------------------------------------- download grants
+
+    /** Hosts where the user always allows agent downloads (exact, www/bare). */
+    fun downloadGrantHosts(): Set<String> = synchronized(lock) {
+        readStringList(KEY_DOWNLOAD_GRANT_HOSTS).toSet()
+    }
+
+    fun setDownloadGrantHost(host: String, enabled: Boolean) {
+        val variants = HostFamily.variants(host.trim())
+        if (variants.isEmpty()) return
+        synchronized(lock) {
+            val current = readStringList(KEY_DOWNLOAD_GRANT_HOSTS).toMutableSet()
+            if (enabled) current.addAll(variants) else current.removeAll(variants)
+            writeStringList(KEY_DOWNLOAD_GRANT_HOSTS, current.toList())
+        }
+    }
+
+    /** Roots where the user always allows agent downloads incl. subdomains. */
+    fun downloadGrantSubdomainRoots(): Set<String> = synchronized(lock) {
+        readStringList(KEY_DOWNLOAD_GRANT_SUBDOMAINS).toSet()
+    }
+
+    fun setDownloadGrantSubdomains(host: String, enabled: Boolean) {
+        val root = HostFamily.bare(host.trim())
+        if (root.isBlank()) return
+        synchronized(lock) {
+            val current = readStringList(KEY_DOWNLOAD_GRANT_SUBDOMAINS).toMutableSet()
+            if (enabled) current.add(root) else current.remove(root)
+            writeStringList(KEY_DOWNLOAD_GRANT_SUBDOMAINS, current.toList())
+        }
+    }
+
     // --------------------------------------------------- ad-block allowlist
 
     /** Sites where the user turned ad blocking off (bare hosts). */
@@ -604,6 +636,8 @@ class BrowserStore(context: Context) {
         private const val KEY_LOGIN_SKIP_KEYS = "v1_login_skip_keys"
         private const val KEY_ORPHAN_INCOGNITO_PROFILES = "v1_orphan_incognito_profiles"
         private const val KEY_ADBLOCK_ALLOWLIST = "v1_adblock_allowlist"
+        private const val KEY_DOWNLOAD_GRANT_HOSTS = "v1_download_grant_hosts"
+        private const val KEY_DOWNLOAD_GRANT_SUBDOMAINS = "v1_download_grant_subdomains"
 
         const val HISTORY_CAP = 2000
         const val PROFILE_NORMAL = "normal"

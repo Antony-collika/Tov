@@ -470,6 +470,12 @@ object AddressInput {
  * Allowlist host families: approving a site covers the www + bare pair.
  * Subdomains are only covered when the user explicitly opted that site in.
  */
+/** Download grants: exact host (www/bare pair) or host + subdomains. */
+object DownloadApprovalPolicy {
+    fun isCovered(host: String, exactHosts: Set<String>, subdomainRoots: Set<String>): Boolean =
+        HostFamily.matches(host, exactHosts, subdomainRoots)
+}
+
 object HostFamily {
     fun bare(host: String): String = host.lowercase().trimEnd('.').removePrefix("www.")
 

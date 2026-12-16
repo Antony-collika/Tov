@@ -281,6 +281,17 @@ data class SiteApprovalRequest(
     @Volatile var includeSubdomains: Boolean = false,
 )
 
+/** An agent-download approval waiting for the user (Duy, 16/12/2026). */
+data class DownloadApprovalRequest(
+    val fileName: String,
+    val host: String,
+    val mimeType: String,
+    val contentLength: Long,
+    val tabName: String,
+    val result: CompletableDeferred<SiteApproval> = CompletableDeferred(),
+    @Volatile var includeSubdomains: Boolean = false,
+)
+
 /** A login pause waiting for the user (brief §5): what the login sheet shows. The password itself is never here — only the masked account name. */
 data class LoginNeededEvent(
     val host: String,
@@ -585,6 +596,9 @@ class BrowserSession(
     val fileChooserAsk: StateFlow<FileChooserAsk?> = _fileChooserAsk.asStateFlow()
     private val _jsDialogAsk = MutableStateFlow<JsDialogAsk?>(null)
     val jsDialogAsk: StateFlow<JsDialogAsk?> = _jsDialogAsk.asStateFlow()
+    private val _pendingDownloadApproval = MutableStateFlow<DownloadApprovalRequest?>(null)
+    val pendingDownloadApproval: StateFlow<DownloadApprovalRequest?> =
+        _pendingDownloadApproval.asStateFlow()
     private val _downloadFolderAsk = MutableStateFlow<DownloadFolderAsk?>(null)
     val downloadFolderAsk: StateFlow<DownloadFolderAsk?> = _downloadFolderAsk.asStateFlow()
     private val downloadAskMutex = Mutex()
@@ -739,8 +753,10 @@ class BrowserSession(
                 ) { login, script, site, sensitive, js ->
                     listOf(login, script, site, sensitive, js)
                 },
-                _downloadFolderAsk,
-            ) { parts, downloadAsk ->
+                combine(_downloadFolderAsk, _pendingDownloadApproval) { a, b -> a to b },
+            ) { parts, downloadPair ->
+                val downloadAsk = downloadPair.first
+                val downloadApproval = downloadPair.second
                 val login = parts[0] as LoginNeededEvent?
                 val script = parts[1] as ScriptApprovalRequest?
                 val site = parts[2] as SiteApprovalRequest?
@@ -750,6 +766,11 @@ class BrowserSession(
                     downloadAsk != null -> BrowserWaiting(
                         "A download is waiting for you to choose where to save " +
                             "\"${downloadAsk.fileName}\".",
+                        currentConversationId,
+                    )
+                    downloadApproval != null -> BrowserWaiting(
+                        "The web agent is waiting for your approval to download " +
+                            "\"${downloadApproval.fileName}\" from ${downloadApproval.host}.",
                         currentConversationId,
                     )
                     login != null -> BrowserWaiting(
@@ -1345,6 +1366,111 @@ class BrowserSession(
         val guessed = DownloadNames.fromContentDisposition(event.contentDisposition)
             ?: URLUtil.guessFileName(event.url, event.contentDisposition, event.mimeType)
         val fileName = DownloadNames.safeFileName(guessed, event.mimeType)
+        if (tab.mode == TabMode.AI_COLLAB) {
+            // Agent downloads ask first (Duy, 16/12/2026), like site
+            // access: once / always / always incl. subdomains / deny.
+            // User downloads never ask.
+            scope.launch {
+                if (requestDownloadApproval(tab, event, fileName)) {
+                    beginDownload(tab, event, fileName)
+                } else {
+                    val host = downloadHost(tab, event)
+                    val cause = "The user did not approve downloading \"$fileName\" " +
+                        "from $host, so the file was not downloaded. " +
+                        "Do not retry this download; ask the user, or continue without it."
+                    synchronized(downloadLines) {
+                        downloadLines.addLast("download: refused file=\"$fileName\" cause=\"$cause\"")
+                    }
+                    _notice.value = BrowserNotice("Download not approved: $fileName")
+                }
+            }
+            return
+        }
+        beginDownload(tab, event, fileName)
+    }
+
+    private fun downloadHost(tab: TabState, event: DriverEvent.Download): String {
+        val fromUrl = runCatching { java.net.URI(event.url).host }.getOrNull()
+        val raw = fromUrl?.takeIf { it.isNotBlank() }
+            ?: AddressInput.hostOf(tab.url)
+        return normalizeBrowserHost(raw).ifBlank { "this page" }
+    }
+
+    /** True when a remembered grant covers it or the user approves now. */
+    private suspend fun requestDownloadApproval(
+        tab: TabState,
+        event: DriverEvent.Download,
+        fileName: String,
+    ): Boolean {
+        val host = downloadHost(tab, event)
+        if (DownloadApprovalPolicy.isCovered(
+                host,
+                store?.downloadGrantHosts() ?: emptySet(),
+                store?.downloadGrantSubdomainRoots() ?: emptySet(),
+            )
+        ) return true
+        val generation = taskGeneration
+        val deadline = System.currentTimeMillis() + approvalTimeoutMs
+        var includeSubdomains = false
+        val decision = withTimeoutOrNull(approvalTimeoutMs) {
+            approvalMutex.withLock {
+                if (generation != taskGeneration) return@withLock SiteApproval.Denied
+                val req = DownloadApprovalRequest(
+                    fileName = fileName,
+                    host = host,
+                    mimeType = event.mimeType,
+                    contentLength = event.contentLength,
+                    tabName = tab.title.ifBlank { host },
+                )
+                _pendingDownloadApproval.value = req
+                auditLog.log(
+                    sessionId, "download_approval_requested",
+                    mapOf("host" to host, "file" to fileName),
+                )
+                try {
+                    val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1)
+                    awaitingUser { withTimeoutOrNull(remaining) { req.result.await() } }
+                        ?: SiteApproval.Denied
+                } finally {
+                    includeSubdomains = req.includeSubdomains
+                    if (_pendingDownloadApproval.value == req) {
+                        _pendingDownloadApproval.value = null
+                    }
+                }
+            }
+        } ?: SiteApproval.Denied
+        if (decision == SiteApproval.ApprovedAlways) {
+            store?.setDownloadGrantHost(host, true)
+            if (includeSubdomains) store?.setDownloadGrantSubdomains(host, true)
+        }
+        auditLog.log(
+            sessionId, "download_approval_answered",
+            mapOf(
+                "host" to host, "decision" to decision.name,
+                "subdomains" to includeSubdomains.toString(),
+            ),
+        )
+        return decision != SiteApproval.Denied
+    }
+
+    fun resolveDownloadApproval(decision: SiteApproval, includeSubdomains: Boolean = false) {
+        _pendingDownloadApproval.value?.let { req ->
+            req.includeSubdomains = includeSubdomains
+            req.result.complete(decision)
+        }
+    }
+
+    /** Remembered download grants for Browser settings (exact hosts, subdomain roots). */
+    fun downloadGrants(): Pair<Set<String>, Set<String>> =
+        (store?.downloadGrantHosts() ?: emptySet()) to
+            (store?.downloadGrantSubdomainRoots() ?: emptySet())
+
+    fun revokeDownloadGrant(host: String) {
+        store?.setDownloadGrantHost(host, false)
+        store?.setDownloadGrantSubdomains(host, false)
+    }
+
+    private fun beginDownload(tab: TabState, event: DriverEvent.Download, fileName: String) {
         val entry = DownloadEntry(
             id = UUID.randomUUID().toString().take(8),
             // Incognito downloads keep no source URL in the list.
@@ -4279,6 +4405,8 @@ class BrowserSession(
         _pendingSiteApproval.value = null
         _pendingSensitiveApproval.value?.result?.complete(false)
         _pendingSensitiveApproval.value = null
+        _pendingDownloadApproval.value?.result?.complete(SiteApproval.Denied)
+        _pendingDownloadApproval.value = null
         timerJob?.cancel()
         _takeoverExpired.value = false
         stepCounter = 0
@@ -4361,6 +4489,8 @@ class BrowserSession(
         _pendingSiteApproval.value = null
         _pendingSensitiveApproval.value?.result?.complete(false)
         _pendingSensitiveApproval.value = null
+        _pendingDownloadApproval.value?.result?.complete(SiteApproval.Denied)
+        _pendingDownloadApproval.value = null
         // Agent stopped for any reason: takeover ends with the task.
         // There is no Hand back when nobody is working; the next
         // explicit user message gives driving rights to the agent.

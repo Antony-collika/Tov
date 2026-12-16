@@ -3958,6 +3958,41 @@ fun BrowserScreen(
                         Text("Change…")
                     }
                 }
+                Text(
+                    "Sites the web agent may download from",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                val downloadGrants = remember(libraryTick) { session.downloadGrants() }
+                val grantHosts = downloadGrants.first
+                    .map { it.removePrefix("www.") }.toSortedSet()
+                if (grantHosts.isEmpty()) {
+                    Text(
+                        "No download sites approved yet. The agent asks before each download.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                grantHosts.forEach { host ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(host, style = MaterialTheme.typography.bodyMedium)
+                            if (host in downloadGrants.second) {
+                                Text(
+                                    "Including subdomains",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        TextButton(onClick = {
+                            session.revokeDownloadGrant(host)
+                            libraryTick++
+                        }) { Text("Remove") }
+                    }
+                }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Sites the web agent may use", style = MaterialTheme.typography.titleSmall)
                 val approved = remember(libraryTick) { session.approvedHosts().sorted() }

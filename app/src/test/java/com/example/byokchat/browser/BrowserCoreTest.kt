@@ -283,6 +283,26 @@ class BrowserCoreTest {
     }
 
     @Test
+    fun downloadApprovalScopesExactVsSubdomains() {
+        val exact = setOf("example.com", "www.example.com")
+        assertTrue(DownloadApprovalPolicy.isCovered("example.com", exact, emptySet()))
+        assertTrue(DownloadApprovalPolicy.isCovered("www.example.com", exact, emptySet()))
+        // Exact grant does not cover subdomains; subdomain grant does.
+        assertFalse(DownloadApprovalPolicy.isCovered("files.example.com", exact, emptySet()))
+        assertTrue(
+            DownloadApprovalPolicy.isCovered("files.example.com", exact, setOf("example.com")),
+        )
+        assertTrue(
+            DownloadApprovalPolicy.isCovered("deep.files.example.com", exact, setOf("example.com")),
+        )
+        // Lookalikes never match; no grant (deny / approve-once) covers nothing.
+        assertFalse(
+            DownloadApprovalPolicy.isCovered("example.com.evil.com", exact, setOf("example.com")),
+        )
+        assertFalse(DownloadApprovalPolicy.isCovered("example.com", emptySet(), emptySet()))
+    }
+
+    @Test
     fun hostListTextParsesAndReportsInvalid() {
         val parsed = HostListText.parse(
             "example.com\nhttps://www.wikipedia.org/wiki/X\n*.google.com\nnot a site\n\n# comment\nbad..host\nlocalhost:8080",
