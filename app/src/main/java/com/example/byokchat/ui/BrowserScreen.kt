@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.PermissionRequest
 import android.webkit.WebView
@@ -113,6 +114,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -518,6 +520,12 @@ fun BrowserScreen(
         currentUrl.isNotBlank() && session.store?.isBookmarked(currentUrl) == true
     }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    // Self-heal tick: bumped when the viewed WebView is detached
+    // or hidden behind our back while Browser is on screen, so
+    // AndroidView re-attaches and repaints instead of leaving a
+    // white page area (Duy, 16/12/2026).
+    var webViewHealTick by remember { mutableStateOf(0) }
+    var webViewReleasing by remember { mutableStateOf(false) }
     val webViewGeneration by session.webViewGeneration.collectAsState()
     // B05: also re-fetch when the WebView is recreated under the
     // same tab id (incognito toggle / renderer crash), not only
@@ -1638,16 +1646,53 @@ fun BrowserScreen(
             ) {
                 val wv = webView
                 if (wv != null) {
-                    key(wv) {
+                    // Self-healing invariant: while Browser is on
+                    // screen the viewed WebView must stay attached
+                    // and opaque. Anything that detaches/hides it
+                    // outside the release path (parking steal,
+                    // virtual-screen race, renderer hiccup) bumps
+                    // the heal tick and AndroidView re-attaches it.
+                    DisposableEffect(wv) {
+                        val listener = object : View.OnAttachStateChangeListener {
+                            override fun onViewAttachedToWindow(v: View) {
+                                if (v.alpha != 1f) v.alpha = 1f
+                                v.invalidate()
+                            }
+
+                            override fun onViewDetachedFromWindow(v: View) {
+                                if (!webViewReleasing) {
+                                    // Only heal if still homeless when
+                                    // the post runs — a normal
+                                    // re-attach (key change) must not
+                                    // loop the tick.
+                                    v.post {
+                                        if (v.parent == null && !webViewReleasing) {
+                                            webViewHealTick++
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        wv.addOnAttachStateChangeListener(listener)
+                        onDispose { wv.removeOnAttachStateChangeListener(listener) }
+                    }
+                    key(wv, webViewHealTick) {
                         AndroidView(
                             factory = {
+                                webViewReleasing = false
                                 // Reclaim from the playback parking
                                 // spot behind Chat, if it was parked.
                                 (wv.parent as? ViewGroup)?.removeView(wv)
                                 wv.alpha = 1f
+                                wv.visibility = View.VISIBLE
+                                if (!session.isViewedWebViewVirtualHosted()) {
+                                    wv.scaleX = 1f
+                                    wv.scaleY = 1f
+                                }
                                 wv
                             },
                             onRelease = { view ->
+                                webViewReleasing = true
                                 // Leaving Browser for Chat while media
                                 // plays: park the WebView in the window
                                 // instead of detaching it, or Chromium
@@ -1661,6 +1706,9 @@ fun BrowserScreen(
                                 // instead of a blank surface
                                 // (Duy, 16/12/2026).
                                 if (view.alpha != 1f) view.alpha = 1f
+                                if (view.visibility != View.VISIBLE) {
+                                    view.visibility = View.VISIBLE
+                                }
                                 view.invalidate()
                             },
                             modifier = Modifier.fillMaxSize(),

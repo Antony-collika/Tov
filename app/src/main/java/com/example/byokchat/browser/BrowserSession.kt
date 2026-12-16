@@ -2025,7 +2025,7 @@ class BrowserSession(
     fun parkWebViewForPlayback(view: android.webkit.WebView) {
         val driver = drivers.values.filterIsInstance<WebViewDriver>()
             .firstOrNull { it.webViewOrNull() === view } ?: return
-        runCatching { driver.parkForPlayback(view) }
+        runCatching { driver.parkForPlayback(view, fromRelease = true) }
     }
 
     /** The active tab's WebView for the UI wave to show with AndroidView, or null before first use / with a non-WebView driver (tests). */

@@ -368,6 +368,12 @@ object CosmeticBridge {
                 it.isNotEmpty() && it.length <= 512 &&
                     it.none { c -> c == '{' || c == '}' || c == '<' || c == '>' || c == '\n' }
             }
+            // A selector that can only match the document root
+            // (html/body/:root/* with no descendant step) would
+            // white out the whole page; community hide rules
+            // target ad containers, never the root (Duy,
+            // 16/12/2026). "body > .ad" style rules still pass.
+            .filterNot { ROOT_ONLY_SELECTOR.matches(it) }
             .distinct()
             .take(MAX_SELECTORS)
             .toList()
@@ -420,4 +426,9 @@ object CosmeticBridge {
             .toList()
 
     private val TYPE_PATTERN = Regex("\"type\"\\s*:\\s*\"([a-z-]+)\"")
+
+    /** html/body/:root/* as the whole selector (classes/attrs allowed). */
+    private val ROOT_ONLY_SELECTOR = Regex(
+        "(?i)^(html|body|:root|\\*)([.#\\[:][^\\s>+~]*)?$",
+    )
 }

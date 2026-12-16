@@ -182,6 +182,13 @@ object CosmeticScript {
             }
 
             function applyAction(el,action){
+              // Never hide/remove/style the page root itself: a
+              // procedural rule whose :upward climb (or plain match)
+              // lands on html/body would white out the whole page
+              // while the browser chrome stays visible (Duy,
+              // 16/12/2026). Community rules target ad containers,
+              // never the document root.
+              if(!el||el===document.documentElement||el===document.body)return;
               if(!action){
                 el.style.setProperty('display','none','important');
                 return;
@@ -228,7 +235,9 @@ object CosmeticScript {
                     }else if(op.type==='upward'){
                       var levels=parseInt(op.arg,10);
                       if(!isNaN(levels)&&String(levels)===String(op.arg).trim()){
-                        for(var up=0;up<levels&&target.parentElement;up++){
+                        for(var up=0;up<levels&&target.parentElement&&
+                            target.parentElement!==document.body&&
+                            target.parentElement!==document.documentElement;up++){
                           target=target.parentElement;
                         }
                       }else if(target.parentElement){

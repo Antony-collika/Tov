@@ -509,10 +509,24 @@ class WebViewDriver(
      * viewport does not change. Returns false when not playing, so
      * the caller lets the normal detach happen.
      */
-    fun parkForPlayback(view: WebView): Boolean {
+    fun parkForPlayback(view: WebView, fromRelease: Boolean = false): Boolean {
         if (view !== webView) return false
         if (!shouldParkForPlayback(backgroundKeepVisible, virtualHostedNow)) return false
         val decor = activityDecorView(view) ?: return false
+        // Invariant: parking must never steal a WebView that is
+        // visibly attached in the Browser screen. Only the
+        // AndroidView release path (leaving Browser / viewed tab
+        // changed) may hand over an attached view; every other
+        // caller parks a detached or already-parked view. A steal
+        // here leaves the page area white with nothing to
+        // re-attach it (Duy, 16/12/2026).
+        val parent = view.parent as? ViewGroup
+        if (!fromRelease && parent != null && parent !== decor &&
+            parent.isAttachedToWindow
+        ) {
+            logViewState("park-refused attached-in-browser")
+            return false
+        }
         if (parkedForPlayback && view.parent === decor && decor.indexOfChild(view) == 0) {
             return true
         }
@@ -528,7 +542,20 @@ class WebViewDriver(
         // Index 0: behind every app screen, never over Chat.
         decor.addView(view, 0)
         parkedForPlayback = true
+        logViewState("parked fromRelease=$fromRelease")
         return true
+    }
+
+    /** View-state diagnostics for the Browser log; no page content. */
+    internal fun logViewState(event: String) {
+        if (!browserLogEnabled) return
+        val wv = webView
+        onBrowserLogInteraction?.invoke(
+            "view",
+            "event=$event parked=$parkedForPlayback " +
+                "alpha=${wv?.alpha} attached=${wv?.isAttachedToWindow} " +
+                "parent=${wv?.parent?.javaClass?.simpleName}",
+        )
     }
 
     /** Browser reclaims the WebView (or playback stopped): undo parking. */
@@ -538,6 +565,7 @@ class WebViewDriver(
         parkedForPlayback = false
         (wv.parent as? ViewGroup)?.removeView(wv)
         wv.alpha = 1f
+        logViewState("unparked")
         wv.isFocusable = true
         wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
     }
