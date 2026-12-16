@@ -45,18 +45,7 @@ android {
         // ABIs the native adblock engine is built for
         // (rust/adblock-jni via tools/build-native.sh).
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-        }
-    }
-
-    // One APK per ABI plus a universal APK, so a phone only carries
-    // its own copy of the native engine instead of all three.
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a", "x86_64")
-            isUniversalApk = true
+            abiFilters += listOf("arm64-v8a")
         }
     }
 
@@ -170,12 +159,12 @@ dependencies {
 // missing .so fails loudly instead of shipping an APK that silently
 // stops blocking. Local builds without Rust/cargo-ndk still work:
 // unit tests run, and the app falls back to no native blocking.
-val nativeAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+val nativeAbis = listOf("arm64-v8a")
 val requireNative = providers.gradleProperty("tov.requireNative")
     .map { it.toBoolean() }.getOrElse(false)
 
 tasks.register<Exec>("buildNativeAdblock") {
-    description = "Build libtov_adblock.so for all ABIs (needs Rust + cargo-ndk + NDK)"
+    description = "Build libtov_adblock.so for arm64-v8a (needs Rust + cargo-ndk + NDK)"
     group = "build"
     workingDir = rootProject.projectDir
     commandLine("bash", "tools/build-native.sh")

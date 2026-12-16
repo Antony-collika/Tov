@@ -39,11 +39,11 @@ jobs:
       # built from crates.io through our own JNI bridge in
       # rust/adblock-jni. A release APK without the native library
       # would silently stop blocking, so this step must fail the
-      # whole build when any ABI is missing.
+      # whole build when the arm64-v8a library is missing.
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: aarch64-linux-android
 
       - name: Cache Cargo registry and native build
         uses: actions/cache@v4
@@ -70,7 +70,7 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
           ./tools/build-native.sh
-          for abi in arm64-v8a armeabi-v7a x86_64; do
+          for abi in arm64-v8a; do
             test -s "app/src/main/jniLibs/$abi/libtov_adblock.so"
           done
           ls -la app/src/main/jniLibs/*/libtov_adblock.so
@@ -98,7 +98,7 @@ jobs:
           mkdir -p build
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > build/release-keystore.p12
           # tov.requireNative makes Gradle refuse a release build
-          # whose native adblock library is missing for any ABI.
+          # whose native adblock library is missing.
           gradle --no-daemon assembleRelease -Ptov.requireNative=true
           ls -la app/build/outputs/apk/release/*.apk
 

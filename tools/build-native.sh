@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the adblock-rust JNI library for every shipped ABI and drop
+# Build the adblock-rust JNI library for the shipped ABI (arm64-v8a only) and drop
 # the .so files where Gradle packages them (app/src/main/jniLibs).
 # Used by CI; also runnable locally with Rust + cargo-ndk + an NDK.
 # Fails loudly when any ABI is missing: a release APK without the
@@ -8,7 +8,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-ABIS=(arm64-v8a armeabi-v7a x86_64)
+ABIS=(arm64-v8a)
 OUT="$PWD/app/src/main/jniLibs"
 
 if ! command -v cargo >/dev/null 2>&1; then
