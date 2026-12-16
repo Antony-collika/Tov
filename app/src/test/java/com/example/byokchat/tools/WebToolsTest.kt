@@ -411,7 +411,10 @@ class WebToolsTest {
             ),
         )
         assertTrue(tool.defaultDescription.contains("0-1000"))
-        assertTrue(tool.defaultDescription.contains("playing or paused"))
+        assertTrue(tool.defaultDescription.contains("Always try ref first."))
+        assertTrue(tool.defaultDescription.contains("stop repeating clicks"))
+        assertTrue(tool.defaultDescription.contains("use web_script to investigate"))
+        assertFalse(tool.defaultDescription.contains("instead of trying workarounds"))
     }
 
     @Test
@@ -549,7 +552,7 @@ class WebToolsTest {
     // ---------- web.screenshot (C2) ----------
 
     @Test
-    fun screenshotAttachesImageAndReportsViewportAndMasking() = runBlocking {
+    fun screenshotAttachesImageWithoutViewportSize() = runBlocking {
         val gateway = FakeGateway()
         gateway.screenshotCapture = ScreenshotCapture(
             byteArrayOf(9, 9), viewportCssWidth = 360, viewportCssHeight = 640, maskedFieldCount = 1,
@@ -563,8 +566,9 @@ class WebToolsTest {
         )
         assertTrue(savedBytes!!.contentEquals(byteArrayOf(9, 9)))
         assertEquals("/tmp/shot.jpg", attachedPath)
-        assertTrue(result.startsWith("Screenshot attached. Viewport 360x640; coordinates 0-1000."))
-        assertTrue(result.contains("360x640"))
+        assertTrue(result.startsWith("Screenshot attached. Coordinates 0-1000."))
+        assertFalse(result.contains("360x640"))
+        assertFalse(result.contains("Viewport"))
         assertTrue(result.contains("0-1000"))
         assertTrue(result.contains("sensitive field(s) were covered"))
     }
@@ -608,25 +612,23 @@ class WebToolsTest {
     }
 
     @Test
-    fun wireframeResultStandsAloneWithoutRefs() = runBlocking {
+    fun virtualScreenshotResultStandsAloneWithoutRefs() = runBlocking {
         val gateway = FakeGateway()
         gateway.screenshotCapture = ScreenshotCapture(
             byteArrayOf(1), viewportCssWidth = 392, viewportCssHeight = 621,
-            maskedFieldCount = 0, captureMethod = "wireframe",
+            maskedFieldCount = 1, captureMethod = "virtual",
             snapshotText = "- button \"Search\" [ref=3]",
         )
         val result = WebTools.executeScreenshot(
-            gateway, saveImage = { "/tmp/w.jpg" }, attach = { true },
+            gateway, saveImage = { "/tmp/v.jpg" }, attach = { true },
         )
         assertEquals(
-            "Wireframe attached. Viewport 392x621; coordinates 0-1000.",
+            "Screenshot attached. Coordinates 0-1000. " +
+                "1 sensitive field(s) were covered before capture.",
             result,
         )
         assertFalse(result.contains("[ref="))
-        assertFalse(result.contains("ref click"))
-        assertFalse(result.contains("attempts"))
-        assertFalse(result.contains("presentation"))
-        assertFalse(result.contains("offscreen"))
+        assertFalse(result.contains("wireframe"))
     }
 
     // ---------- web.done ----------

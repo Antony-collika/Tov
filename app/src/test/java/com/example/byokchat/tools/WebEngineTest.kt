@@ -580,18 +580,19 @@ class WebEngineTest {
 
     @Test
     fun mediaLineReportsErrorAndNoSource() {
+        // A real MEDIA_ERR_SRC_NOT_SUPPORTED is an error, worded as
+        // the player's report, not a stream verdict.
         assertEquals(
-            "media: error, no playable source",
+            "media: error, the player reports no playable source",
             MediaStatusLine.line(mediaPage(errorCode = 4)),
         )
-        assertEquals(
-            "media: error, no playable source",
-            MediaStatusLine.line(mediaPage(networkState = 3)),
-        )
-        assertEquals(
-            "media: error, no playable source",
-            mediaLineNoSource(),
-        )
+        // NO_SOURCE / no source connected is a lazy player awaiting
+        // its trigger: not initialized, never an error headline.
+        val idle = MediaStatusLine.line(mediaPage(networkState = 3))!!
+        assertTrue(idle.startsWith("media: not initialized yet"))
+        assertFalse(idle.contains("error"))
+        assertTrue(mediaLineNoSource()!!.startsWith("media: not initialized yet"))
+        assertTrue(WebDomDistiller.DISTILLER_JS.contains("'not initialized'"))
         assertTrue(
             MediaStatusLine.line(mediaPage(errorCode = 2))!!
                 .startsWith("media: error, a network error"),

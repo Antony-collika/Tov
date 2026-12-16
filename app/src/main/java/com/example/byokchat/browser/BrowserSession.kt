@@ -1,5 +1,6 @@
 package com.example.byokchat.browser
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.webkit.CookieManager
@@ -45,6 +46,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URI
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -383,9 +385,6 @@ class BrowserSession(
     private val settleQuietMs: Long = SETTLE_QUIET_MS,
     private val settlePollMs: Long = SETTLE_POLL_MS,
     private val settleLoadedAcceptMs: Long = SETTLE_LOADED_ACCEPT_MS,
-    /** Wireframe bitmap seam so unit tests avoid Android graphics stubs. */
-    private val wireframeRenderer: (AiViewPage) -> ByteArray =
-        { page -> WireframeRenderer.renderPng(page) },
     /** How long an unreadable probe may stay unknown before the
      *  result returns as still-loading (A04: unknown is not settled). */
     private val settleUnknownMs: Long = SETTLE_UNKNOWN_MS,
@@ -486,6 +485,17 @@ class BrowserSession(
 
     /** Whole page-log buffer as plain text, for the copy action. */
     fun pageLogText(): String = pageLog.text()
+
+    /**
+     * Browser log (Duy, 15/12/2026): touch behaviour, user vs
+     * agent, metadata only — never page content. Bounded ring
+     * buffer; stays on device until the user copies/exports it.
+     */
+    private val browserLog = BrowserLogBuffer()
+
+    fun browserLogText(): String = browserLog.text()
+
+    fun clearBrowserLog() = browserLog.clear()
 
     private fun onPageConsole(
         tab: TabState,
@@ -790,6 +800,12 @@ class BrowserSession(
     fun saveBrowserSettings(settings: BrowserSettings) {
         store?.saveSettings(settings)
         if (!settings.backgroundPlayback) backgroundMedia?.stopAll()
+        drivers.entries.forEach { (tabId, driver) ->
+            val mode = tabsMap[tabId]?.mode ?: TabMode.USER
+            driver.setMediaAutoplayAllowed(
+                !mediaPlaybackRequiresUserGesture(mode, settings.videoAutoplay),
+            )
+        }
         drivers.values.filterIsInstance<WebViewDriver>().forEach { d ->
             d.textZoom = settings.textZoom
             d.thirdPartyCookies = settings.thirdPartyCookies
@@ -797,6 +813,8 @@ class BrowserSession(
             d.youtubeAdBlock = settings.youtubeAdBlock
             d.adBlockEnabled = settings.adBlock
             d.hideNotices = settings.hideNotices
+            d.browserLogEnabled = settings.browserLog
+            d.applyBrowserLog()
             d.applyDisplaySettings()
             d.applyYouTubeAdBlock()
             d.applyAdBlock()
@@ -831,7 +849,9 @@ class BrowserSession(
             // C1: the media rule follows the tab mode and is set on
             // every driver hand-out, which always happens before a
             // load (navigate/reload/restore all go through here).
-            driver.setMediaAutoplayAllowed(!mediaPlaybackRequiresUserGesture(tab.mode))
+            driver.setMediaAutoplayAllowed(
+                !mediaPlaybackRequiresUserGesture(tab.mode, browserSettings().videoAutoplay),
+            )
             if (driver is WebViewDriver) {
                 val settings = browserSettings()
                 driver.desktopSite = tab.desktopSite || settings.desktopDefault
@@ -841,6 +861,15 @@ class BrowserSession(
                 driver.youtubeAdBlock = settings.youtubeAdBlock
                 driver.adBlockEnabled = settings.adBlock
                 driver.hideNotices = settings.hideNotices
+                driver.browserLogEnabled = settings.browserLog
+                driver.onBrowserLogInteraction = { who, block ->
+                    val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                    val header = BrowserLogFormat.header(
+                        time, who, tab.mode.name.lowercase(),
+                        BrowserLogFormat.hostOnly(tab.url),
+                    )
+                    browserLog.add(header + "\n" + block)
+                }
                 driver.adBlockAllowlistProvider = { adBlockAllowlist() }
                 driver.onCreatePopupTab = { userGesture ->
                     createPopupTab(tab, userGesture)
@@ -1591,9 +1620,41 @@ class BrowserSession(
     fun activeFavicon(): android.graphics.Bitmap? =
         viewedTab()?.let { (drivers[it.id] as? WebViewDriver)?.favicon }
 
+    /** True while the viewed tab's WebView is in the virtual Presentation. */
+    fun isViewedWebViewVirtualHosted(): Boolean {
+        val tab = viewedTab() ?: return false
+        return drivers[tab.id]?.virtualHostedNow == true
+    }
+
+    /**
+     * Browser foreground reclaim: BrowserScreen needs the WebView on
+     * the real window, so any virtual screen still holding it (for
+     * any reason) is released first. One WebView, one home.
+     */
+    fun reclaimViewedWebView() {
+        val tab = viewedTab() ?: return
+        runCatching { drivers[tab.id]?.releaseVirtualScreen() }
+        // Browser is showing the tab again: unpark it from behind
+        // Chat so AndroidView can attach it visibly.
+        runCatching { (drivers[tab.id] as? WebViewDriver)?.unparkForPlayback() }
+    }
+
+    /**
+     * The Browser screen is releasing [view] (leaving for Chat, or
+     * the viewed tab changed). If its media is playing, park the
+     * WebView invisibly in the activity window so playback continues;
+     * otherwise let the normal detach happen.
+     */
+    fun parkWebViewForPlayback(view: android.webkit.WebView) {
+        val driver = drivers.values.filterIsInstance<WebViewDriver>()
+            .firstOrNull { it.webViewOrNull() === view } ?: return
+        runCatching { driver.parkForPlayback(view) }
+    }
+
     /** The active tab's WebView for the UI wave to show with AndroidView, or null before first use / with a non-WebView driver (tests). */
     suspend fun activeWebView(): WebView? {
         val tab = viewedTab() ?: return null
+        reclaimViewedWebView()
         val driver = driverFor(tab)
         val wv = if (driver is WebViewDriver) driver.ensureCreated() else null
         val pending = tab.pendingRestoreUrl
@@ -1916,6 +1977,7 @@ class BrowserSession(
         note: String? = null,
         forceFull: Boolean = false,
         effectHint: BrowserEffect? = null,
+        actionEvents: List<BrowserActionEvent> = emptyList(),
     ): BrowserSnapshot {
         val tabBefore = agentTab() ?: return noAiTabSnapshot()
         val previousUrl = tabBefore.url
@@ -1937,29 +1999,29 @@ class BrowserSession(
         val pageState = scanned.pageState ?: settle?.pageState
         val loaded = pageState?.loaded ?: !tab.loading
         val presentation = scanned.presentation
+        val navigated = scanned.url.isNotBlank() && previousUrl.isNotBlank() &&
+            scanned.url != previousUrl
         val effect = effectHint ?: when {
             actionKey == null -> BrowserEffect.READ
-            scanned.url.isNotBlank() && previousUrl.isNotBlank() && scanned.url != previousUrl ->
-                BrowserEffect.NAVIGATED
+            navigated -> BrowserEffect.NAVIGATED
+            actionEvents.isNotEmpty() -> BrowserEffect.EVENT
+            changed && actionKey?.first in setOf("click", "click_point") ->
+                BrowserEffect.UNVERIFIED
             changed -> BrowserEffect.PAGE_CHANGED
-            actionKey.first in setOf("fill", "select", "key") -> BrowserEffect.UNVERIFIED
-            actionKey.first in setOf("click", "click_point", "scroll") -> BrowserEffect.NO_EFFECT
+            actionKey != null -> BrowserEffect.UNVERIFIED
             else -> BrowserEffect.READ
         }
         val effectiveNote = listOfNotNull(
             consumeNotice(),
             note,
-            when (effect) {
-                BrowserEffect.NO_EFFECT ->
-                    "effect: no observable page change. Do not repeat this action unchanged; " +
-                        "choose a different element/action or report the blocker."
-                BrowserEffect.UNVERIFIED ->
-                    "effect: dispatched, but no page change verified it. Check the resulting " +
-                        "field/page state before repeating it."
-                BrowserEffect.PAGE_CHANGED -> "effect: page changed."
-                BrowserEffect.NAVIGATED -> "effect: navigated."
-                else -> null
-            },
+            if (actionKey != null) {
+                ActionEventDiff.renderEffect(
+                    action = actionKey.first.replace('_', ' '),
+                    events = actionEvents,
+                    pageChanged = changed,
+                    navigated = navigated,
+                )
+            } else null,
         ).joinToString("\n").ifBlank { null }
         if (pageState != null && SnapshotReadiness.notReady(
                 pageState.viewportWidth, pageState.viewportHeight, scanned.entries.size,
@@ -2343,7 +2405,10 @@ class BrowserSession(
     fun setAdBlockAllowlisted(host: String, allowlisted: Boolean) {
         store?.setAdBlockAllowlisted(host, allowlisted)
         adBlockAllowlistCache = store?.adBlockAllowlist() ?: emptySet()
-        drivers.values.filterIsInstance<WebViewDriver>().forEach { it.applyAdBlock() }
+        drivers.values.filterIsInstance<WebViewDriver>().forEach {
+            it.applyAdBlock()
+            it.applyYouTubeAdBlock()
+        }
     }
 
     /** Ad/tracker requests blocked on the active tab's current page. */
@@ -2583,17 +2648,22 @@ class BrowserSession(
         }
         tab.redirects.reset()
         tab.redirects.record(tab.url)
+        val eventBaseline = captureActionBaseline(tab)
+        val clipboardWatch = ClipboardWatch(appContext)
         val hostBefore = hostOf(tab.url)
         val urlBefore = runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url)
         val actionStartMs = System.currentTimeMillis()
         try {
             withTimeout(ACTION_TIMEOUT_MS) { block(tab) }
         } catch (e: TimeoutCancellationException) {
+            clipboardWatch.stop()
             recordFailure(tab, failureKey)
             return errorSnapshot("Timed out after 30 seconds while trying to $action.")
         } catch (e: CancellationException) {
+            clipboardWatch.stop()
             throw e
         } catch (e: Exception) {
+            clipboardWatch.stop()
             recordFailure(tab, failureKey)
             return errorSnapshot(e.message ?: "Could not $action.")
         }
@@ -2624,15 +2694,77 @@ class BrowserSession(
         ) {
             "navigated: $urlBefore -> $urlAfterAction"
         } else null
-        val snapshot = scanCurrentTab(action to ref, settle = settleOutcome, note = note)
-        if (snapshot.effect == BrowserEffect.NO_EFFECT ||
-            snapshot.effect == BrowserEffect.UNVERIFIED
-        ) {
-            recordFailure(tab, failureKey)
-        } else if (snapshot.ok) {
-            clearFailure(tab, failureKey)
-        }
+        val eventAfter = captureActionBaseline(tab)
+        val actionEvents = ActionEventDiff.diff(
+            eventBaseline, eventAfter,
+            clipboardListenerFired = clipboardWatch.fired,
+        )
+        clipboardWatch.stop()
+        val snapshot = scanCurrentTab(
+            action to ref, settle = settleOutcome, note = note,
+            actionEvents = actionEvents,
+        )
+        // Delivered-but-unobservable is not a failure (Copy writes
+        // the clipboard without changing the page). Only real
+        // errors feed the circuit breaker; repeated-failure
+        // guidance lives in the tool description, not hard code.
+        if (snapshot.ok) clearFailure(tab, failureKey)
         return snapshot
+    }
+
+
+    /**
+     * Baseline for action-scoped effect attribution. Sampled right
+     * before the agent action and again after its settle window;
+     * only differences inside that window are reported, so changes
+     * not caused by the agent are never attributed to it.
+     */
+    private suspend fun captureActionBaseline(tab: TabState): ActionEventBaseline {
+        val probe = runCatching { driverFor(tab).actionProbe() }.getOrDefault(ActionProbe())
+        return ActionEventBaseline(
+            clipboardToken = clipboardToken(),
+            mediaPlaying = probe.mediaPlaying,
+            mediaState = probe.mediaState,
+            downloads = store?.downloads()?.associate { it.id to it.status.name } ?: emptyMap(),
+            tabIds = tabsMap.keys.toSet(),
+            dialogOpen = _jsDialogAsk.value != null,
+            fileChooserOpen = _fileChooserAsk.value != null,
+            focusedLabel = probe.focusedLabel,
+            chosenFileCount = probe.chosenFileCount,
+        )
+    }
+
+    /** Opaque clipboard fingerprint for change detection; content never leaves this function. */
+    private fun clipboardToken(): String? {
+        val ctx = appContext ?: return null
+        return runCatching {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = cm.primaryClip ?: return null
+            val text = clip.getItemAt(0)?.coerceToText(ctx)?.toString() ?: return null
+            MessageDigest.getInstance("SHA-256")
+                .digest(text.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+    }
+
+    /** Watches for a clipboard change during one agent action only. */
+    private class ClipboardWatch(context: Context?) {
+        @Volatile var fired: Boolean = false
+            private set
+        private val manager: ClipboardManager? = context?.let {
+            runCatching {
+                it.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            }.getOrNull()
+        }
+        private val listener = ClipboardManager.OnPrimaryClipChangedListener { fired = true }
+
+        init {
+            runCatching { manager?.addPrimaryClipChangedListener(listener) }
+        }
+
+        fun stop() {
+            runCatching { manager?.removePrimaryClipChangedListener(listener) }
+        }
     }
 
     private fun resolveRef(tab: TabState, ref: Int): RefEntry =
@@ -3290,11 +3422,11 @@ class BrowserSession(
     /**
      * Agent page image. The app chooses the capture from tab
      * visibility, never the AI: visible AI tab -> PixelCopy of the
-     * real composited frame; hidden AI tab -> UI wireframe;
-     * PixelCopy failure -> wireframe with the cause recorded.
-     * There is no hidden-tab WebView-redraw path for the agent:
-     * redraw produced black/distorted images on hidden tabs.
-     * The user's own Screenshot to Main keeps its existing path.
+     * real composited frame; hidden AI tab -> half-size virtual
+     * screen rendering the real page. No wireframe and no
+     * WebView-redraw fallback in this evaluation PR: failure is a
+     * specific-cause error. The user's own Screenshot to Main
+     * keeps its existing path.
      */
     suspend fun screenshotForAgent(): DriverScreenshot {
         agentBlockedReason()?.let { throw IllegalStateException(it) }
@@ -3314,96 +3446,31 @@ class BrowserSession(
         val settle = settleForRead(tab)
         val presentation = runCatching { driverFor(tab).presentation() }
             .getOrDefault(BrowserPresentation.DETACHED)
-        if (presentation != BrowserPresentation.FULL) {
-            return wireframeForAgent(tab, settle, presentation, reason = null)
-        }
-        return try {
-            val shot = driverFor(tab).screenshotChecked(allowRedraw = false)
-            if (shot.captureMethod != "pixelcopy") {
+        // App chooses by visibility, never the AI. Visible tab:
+        // PixelCopy, failure is an honest error. Hidden tab:
+        // virtual screen. No wireframe, no redraw fallback.
+        val shot = if (presentation == BrowserPresentation.FULL) {
+            val captured = driverFor(tab).screenshotChecked(allowRedraw = false, drawGrid = true)
+            if (captured.captureMethod != "pixelcopy") {
                 throw IllegalStateException(
-                    "PixelCopy did not capture the visible AI tab (capture returned ${shot.captureMethod}).",
+                    "PixelCopy did not capture the visible AI tab (capture returned ${captured.captureMethod}).",
                 )
             }
-            shot.copy(
-                stateLine = buildString {
-                    append("capture: ${shot.captureMethod}")
-                    append(" · presentation: ${shot.presentation.label}")
-                    append(" · attempts: ${shot.attempts}")
-                    append(" · visual wait: ${shot.waitedMs}ms")
-                    if (settle != null) {
-                        append(" · readiness: ${settle.reason}")
-                        if (!settle.settled) append("; image may be incomplete")
-                    }
-                },
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            wireframeForAgent(
-                tab, settle, presentation,
-                reason = e.message ?: e.javaClass.simpleName,
-            )
+            captured
+        } else {
+            driverFor(tab).screenshotVirtual()
         }
-    }
-
-    /**
-     * Wireframe v2: AI view from a fresh visible-surface scan.
-     * No refs, no snapshot table — the picture stands alone so the
-     * model reads layout/text and taps by coordinates.
-     */
-    private suspend fun wireframeForAgent(
-        tab: TabState,
-        settle: SettleOutcome?,
-        presentation: BrowserPresentation,
-        reason: String?,
-    ): DriverScreenshot {
-        val started = System.currentTimeMillis()
-        val driver = driverFor(tab)
-        runCatching { driver.ensureViewport() }
-        val page = try {
-            withTimeoutOrNull(SCAN_TIMEOUT_MS) { driver.scanAiView() }
-                ?: throw IllegalStateException(
-                    "Could not draw a UI wireframe: the page did not answer within " +
-                        "${SCAN_TIMEOUT_MS / 1000} seconds. Next step: web_read_page, " +
-                        "or web_navigate to open a page.",
-                )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: IllegalStateException) {
-            throw e
-        } catch (e: Exception) {
-            throw IllegalStateException(
-                "Could not draw a UI wireframe: ${e.message ?: e.javaClass.simpleName}. " +
-                    "Next step: web_read_page, or web_navigate to open a page.",
-            )
-        }
-        val vw = page.viewportWidth
-        val vh = page.viewportHeight
-        if (vw <= 0 || vh <= 0) {
-            throw IllegalStateException(
-                "Could not draw a UI wireframe: the page viewport has no size " +
-                    "(${vw}x$vh). Next step: web_read_page after the page loads.",
-            )
-        }
-        val boxes = WireframePlanner.plan(page)
-        val bytes = wireframeRenderer(page)
-        return DriverScreenshot(
-            bytes = bytes,
-            viewportCssWidth = vw,
-            viewportCssHeight = vh,
-            maskedFieldCount = 0,
-            presentation = presentation,
-            attempts = 1,
-            waitedMs = System.currentTimeMillis() - started,
+        return shot.copy(
             stateLine = buildString {
-                append("capture: wireframe (not a real screenshot)")
+                append("capture: ${shot.captureMethod}")
                 append(" · presentation: ${presentation.label}")
-                append(" · boxes: ${boxes.size}")
-                if (settle != null) append(" · readiness: ${settle.reason}")
-                if (reason != null) append(" · real capture failed: $reason")
+                append(" · attempts: ${shot.attempts}")
+                append(" · visual wait: ${shot.waitedMs}ms")
+                if (settle != null) {
+                    append(" · readiness: ${settle.reason}")
+                    if (!settle.settled) append("; image may be incomplete")
+                }
             },
-            captureMethod = "wireframe",
-            snapshotText = "",
         )
     }
 
@@ -3781,7 +3848,9 @@ class BrowserSession(
         // C1: a mode change applies the matching media rule at once,
         // before the next load (the profile-change reload below and
         // every later navigate go through driverFor, which re-applies).
-        drivers[id]?.setMediaAutoplayAllowed(!mediaPlaybackRequiresUserGesture(mode))
+        drivers[id]?.setMediaAutoplayAllowed(
+            !mediaPlaybackRequiresUserGesture(mode, browserSettings().videoAutoplay),
+        )
         if (profileChanges) {
             val url = tab.url
             runCatching { drivers.remove(id)?.destroy() }
@@ -4072,6 +4141,7 @@ class BrowserSession(
         // A tab closes only when the user closes it (or switches it
         // back to a user tab by hand). Refs are dropped so the next
         // turn re-reads the page instead of trusting stale refs.
+        drivers.values.forEach { runCatching { it.releaseVirtualScreen() } }
         val aiTabs = tabsMap.values.filter { it.mode == TabMode.AI_COLLAB }
         aiTabs.forEach { tab ->
             tab.refMap.reset()
