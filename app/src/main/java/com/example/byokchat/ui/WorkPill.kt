@@ -1,6 +1,7 @@
 package com.example.byokchat.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -440,7 +441,9 @@ private fun WorkStepDetail(
                 is WorkStep.Reasoning -> {
                     Text("Suy nghĩ", style = MaterialTheme.typography.titleMedium)
                     Text("Xong", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Text(step.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SelectionContainer {
+                        Text(step.text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 is WorkStep.Tool -> {
                     val name = displayName(step.call)
@@ -459,16 +462,23 @@ private fun WorkStepDetail(
                     stepTarget(step, agentNameFor)?.let { DetailRow("Nhắm vào", it) }
                     DetailRow("Trạng thái", statusLabel)
                     Text("Tham số", style = MaterialTheme.typography.labelSmall)
-                    Text(
-                        prettyArgs(step.call.argsJson).take(3000),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                    )
+                    // Full content, never truncated (Duy): the sheet
+                    // scrolls, and the text stays selectable so the
+                    // whole args/result can be copied for checking.
+                    SelectionContainer {
+                        Text(
+                            prettyArgs(step.call.argsJson),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
                     Text("Kết quả", style = MaterialTheme.typography.labelSmall)
-                    Text(
-                        res?.text?.take(4000) ?: "Chưa có kết quả",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    SelectionContainer {
+                        Text(
+                            res?.text ?: "Chưa có kết quả",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                     // C2: a screenshot step shows the image it sent to
                     // the model, full width so it stays readable on a
                     // narrow screen; the file is the shrunk JPEG.
