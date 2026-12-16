@@ -1427,20 +1427,33 @@ class BrowserSessionTest {
     }
 
     @Test
-    fun `viewed tab and agent tab stay separate`() = runBlocking {
+    fun `new agent tab becomes viewed but continuing does not yank it back`() = runBlocking {
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com/private", agentDriven = false)
-        val viewedId = session.viewedTabId.value
+        val userTabId = session.viewedTabId.value
         session.beginAgentRun("main:1", "chat-a")
+        // First agent action creates a NEW AI tab: it becomes the
+        // viewed tab so Duy sees what the AI opened (16/12/2026).
         session.navigate("https://example.com/agent")
-        assertEquals(viewedId, session.viewedTabId.value)
-        assertTrue(session.agentTabId.value != viewedId)
         val agentId = session.agentTabId.value
-        session.switchTabByUser(viewedId!!)
+        assertTrue(agentId != userTabId)
+        assertEquals(agentId, session.viewedTabId.value)
+        // Duy goes back to his own tab; the agent continuing on
+        // its existing tab (or switching to it) must not yank the
+        // viewed tab away from him.
+        session.switchTabByUser(userTabId!!)
         assertEquals(agentId, session.agentTabId.value)
+        session.navigate("https://example.com/agent-2")
+        assertEquals(userTabId, session.viewedTabId.value)
         session.switchTab(agentId!!)
-        assertEquals(viewedId, session.viewedTabId.value)
+        assertEquals(userTabId, session.viewedTabId.value)
+        // But an explicit new agent tab is shown again.
+        val created = session.newTab("https://example.com/agent-3")
+        assertTrue(created.ok)
+        assertEquals(session.agentTabId.value, session.viewedTabId.value)
+        assertTrue(session.viewedTabId.value != userTabId)
+        assertTrue(session.viewedTabId.value != agentId)
     }
 
     @Test

@@ -1923,6 +1923,22 @@ class BrowserSession(
     }
 
     /**
+     * A NEW tab the agent just opened becomes the viewed tab too
+     * (Duy, 16/12/2026): he wants to see what the AI opened. This
+     * is only for creation — continuing on an existing AI tab or
+     * the agent switching between its tabs never yanks the viewed
+     * tab away from wherever Duy left it. When he is in Chat the
+     * tab simply becomes current for when he opens Browser.
+     */
+    private fun showNewAgentTab(tab: TabState) {
+        setAgentTab(tab)
+        viewedTabIdInternal = tab.id
+        tab.lastUsedAt = System.currentTimeMillis()
+        _webViewGeneration.value++
+        updateTabsFlow()
+    }
+
+    /**
      * Tabs the agent may see (origin rule, Duy 13/12/2026): every
      * AI-collab tab, whichever chat opened it — an AI-opened tab
      * stays the AI's until the user actively turns AI mode off, and
@@ -2965,9 +2981,9 @@ class BrowserSession(
             val tab = TabState(newTabId(), TabMode.AI_COLLAB)
             tab.ownerConversationId = currentConversationId
             tabsMap[tab.id] = tab
-            setAgentTab(tab)
+            showNewAgentTab(tab)
             appendNotice(
-                "A new AI tab was created for this task; the tab on screen was left untouched.",
+                "A new AI tab was created for this task and shown on screen.",
             )
             updateTabsFlow()
             persistSession()
@@ -3977,7 +3993,7 @@ class BrowserSession(
         tab.desktopSite = browserSettings().desktopDefault
         tabsMap[tab.id] = tab
         if (activate) {
-            if (agentDriven) setAgentTab(tab) else viewedTabIdInternal = tab.id
+            if (agentDriven) showNewAgentTab(tab) else viewedTabIdInternal = tab.id
             tab.lastUsedAt = System.currentTimeMillis()
         }
         updateTabsFlow()
