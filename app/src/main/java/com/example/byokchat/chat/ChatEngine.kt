@@ -256,10 +256,10 @@ class ChatEngine(
 
     /**
      * Stop the running turn. [endKind] distinguishes intent: a real
-     * Stop press is USER_STOP (media silences too), while sending a
-     * new message/brief that supersedes the turn is SUPERSEDED —
-     * the user asked for something new, not for silence, so media
-     * keeps playing.
+     * Stop press is USER_STOP, while sending a new message/brief
+     * that supersedes the turn is SUPERSEDED. Neither silences
+     * media: stopping the agent ends the task only, playback
+     * keeps playing until the user pauses it explicitly.
      */
     fun stop(conversationId: String, endKind: AgentRunEnd = AgentRunEnd.USER_STOP) {
         // Courier model: stopping abandons the running turn at once. Drop

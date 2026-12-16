@@ -4493,8 +4493,8 @@ class BrowserSession(
      * the browser task closes: ownership Paused, brief cleared,
      * pending approvals refused, AI tabs handed to the user. A run
      * that never drove the browser (different runKey) changes
-     * nothing. Media stops only on USER_STOP (intent), never on
-     * cap/timeout/error.
+     * nothing. Media is never stopped by run end: stopping the
+     * agent is not a request for silence.
      */
     fun endAgentRun(runKey: String?, kind: AgentRunEnd) {
         // A different run ending must not close another agent's task.
@@ -4561,16 +4561,10 @@ class BrowserSession(
         }
         _ownership.value = BrowserOwnership.Paused
         updateTabsFlow()
-        if (AgentRunEndPolicy.stopsMedia(kind)) {
-            // User pressed stop somewhere: media stops too.
-            val tabIds = aiTabs.map { it.id }
-            scope.launch {
-                tabIds.forEach { id ->
-                    runCatching { drivers[id]?.evaluateJs(mediaControlJs(MediaControl.PAUSE)) }
-                }
-                runCatching { backgroundMedia?.stopAll() }
-            }
-        }
+        // Media is never paused here: stopping the agent ends the
+        // task only (Duy, 16/12/2026). Playback keeps its own
+        // intent — explicit user media pause, background service
+        // and park state are untouched by run end.
         auditLog.log(sessionId, "task_end", mapOf("kind" to kind.name))
     }
 
@@ -4693,7 +4687,7 @@ class BrowserSession(
     /** Terminates the task (brief §7: Stop ≠ Take over): unblocks any waiting approval/login, clears per-task state, keeps the page visible. */
     /**
      * Stop in the browser screen: ends this run's browser task
-     * (Paused, brief cleared, approvals refused, media paused),
+     * (Paused, brief cleared, approvals refused, media untouched),
      * tells the runner to stop the driving agent run, and blocks
      * only THIS run from retrying — later tasks start clean.
      */

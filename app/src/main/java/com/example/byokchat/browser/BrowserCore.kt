@@ -16,12 +16,12 @@ enum class AgentRunEnd { NORMAL, USER_STOP, CAP, TIMEOUT, ERROR, SUPERSEDED }
 
 /** Pure run-end policy, unit-tested without Android. */
 object AgentRunEndPolicy {
-    /** Media follows intent: only a user stop silences it. Caps,
-     *  timeouts, errors and a new user message superseding the run
-     *  (sending a brief while Main still works) are not a request
-     *  for silence, so media keeps playing exactly as after a
-     *  normal finish. */
-    fun stopsMedia(kind: AgentRunEnd): Boolean = kind == AgentRunEnd.USER_STOP
+    /** Media follows its own intent (Duy, 16/12/2026): stopping
+     *  the agent ends the task only, never the music. No run end
+     *  silences media — not user stop, cap, timeout, error, or a
+     *  superseding brief. Only an explicit media pause/stop from
+     *  the user (player tap, notification, media keys) does. */
+    fun stopsMedia(kind: AgentRunEnd): Boolean = false
 
     /** Ownership after any run end is Paused (idle), unless the
      *  user had taken over — their hands stay on the wheel. */

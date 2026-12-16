@@ -1122,12 +1122,8 @@ class BrowserSessionTest {
     }
 
     @Test
-    fun `media stops only on user stop`() {
-        assertTrue(AgentRunEndPolicy.stopsMedia(AgentRunEnd.USER_STOP))
-        for (kind in listOf(
-            AgentRunEnd.NORMAL, AgentRunEnd.CAP, AgentRunEnd.TIMEOUT, AgentRunEnd.ERROR,
-            AgentRunEnd.SUPERSEDED,
-        )) {
+    fun `stopping the agent never stops media`() {
+        for (kind in AgentRunEnd.entries) {
             assertFalse("kind=$kind", AgentRunEndPolicy.stopsMedia(kind))
         }
     }
