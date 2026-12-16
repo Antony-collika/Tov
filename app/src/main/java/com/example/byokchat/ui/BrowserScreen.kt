@@ -2831,7 +2831,7 @@ fun BrowserScreen(
                     onClick = {
                         val log = session.pageLogText()
                         if (log.isBlank()) {
-                            toast(context, "No page log yet")
+                            toast(context, "No page log yet — turn on Browser log in Browser settings to record it")
                         } else {
                             clipboard.setText(AnnotatedString(log))
                             toast(context, "Page log copied")
@@ -2852,7 +2852,7 @@ fun BrowserScreen(
                     onClick = {
                         val log = session.pageLogText()
                         if (log.isBlank()) {
-                            toast(context, "No page log yet")
+                            toast(context, "No page log yet — turn on Browser log in Browser settings to record it")
                         } else {
                             exportPageLog(context, log)
                         }

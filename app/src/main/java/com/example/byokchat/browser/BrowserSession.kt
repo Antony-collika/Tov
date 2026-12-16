@@ -47,9 +47,6 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URI
 import java.security.MessageDigest
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.UUID
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -124,6 +121,9 @@ import okhttp3.Request
 
 /** How long the user may drive before the session times out (brief §7). */
 const val TAKEOVER_SECONDS = 600
+
+/** Trickle flush for batched page-console audit writes. */
+const val CONSOLE_FLUSH_DELAY_MS = 1_000L
 
 /** How long an approval dialog may wait for the user before answering "no" (brief §4/§5.5). */
 const val APPROVAL_TIMEOUT_MS = 10 * 60 * 1000L
@@ -479,12 +479,48 @@ class BrowserSession(
     /**
      * Page console lines (13/12/2026): ring buffer the user can
      * copy from the browser menu ("Copy page log") to diagnose a
-     * page that misbehaves; every line also lands in the audit log.
+     * page that misbehaves. Diagnostics only (audit 16/12/2026):
+     * recorded only while Browser log is on; off, a console line
+     * costs one volatile read and nothing else. Cached because
+     * reading settings parses JSON — never per console line.
      */
     private val pageLog = PageLogBuffer()
 
+    @Volatile
+    private var diagnosticsEnabled: Boolean =
+        PageDiagnostics.enabled(store?.settings()?.browserLog ?: false)
+
+    /** Audit-file writes for console lines, batched (never per line). */
+    private val consoleBatcher = PageConsoleBatcher()
+    private val consoleFlushLock = Any()
+    private var consoleFlushJob: Job? = null
+
     /** Whole page-log buffer as plain text, for the copy action. */
-    fun pageLogText(): String = pageLog.text()
+    fun pageLogText(): String {
+        flushConsoleBatch()
+        return pageLog.text()
+    }
+
+    /** Write any queued console audit entries in one IO burst. */
+    private fun flushConsoleBatch() {
+        val batch = consoleBatcher.drain()
+        if (batch.isEmpty()) return
+        val id = sessionId
+        scope.launch(Dispatchers.IO) {
+            batch.forEach { auditLog.log(id, "console", it) }
+        }
+    }
+
+    /** One delayed flush for a trickle of lines; coalesced. */
+    private fun scheduleConsoleFlush() {
+        synchronized(consoleFlushLock) {
+            if (consoleFlushJob?.isActive == true) return
+            consoleFlushJob = scope.launch {
+                delay(CONSOLE_FLUSH_DELAY_MS)
+                flushConsoleBatch()
+            }
+        }
+    }
 
     /**
      * Browser log (Duy, 15/12/2026): touch behaviour, user vs
@@ -504,9 +540,10 @@ class BrowserSession(
         source: String,
         line: Int,
     ) {
+        // Diagnostics off (default): near-zero cost per line.
+        if (!diagnosticsEnabled) return
         val host = AddressInput.hostOf(tab.url).ifBlank { AddressInput.hostOf(source) }
-        val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        pageLog.add(time, host, level, message)
+        pageLog.add(SharedLogTime.now(), host, level, message)
         val detail = mapOf(
             "host" to host,
             "level" to level.uppercase(),
@@ -514,9 +551,16 @@ class BrowserSession(
             "source" to PageLogBuffer.cleanSource(source),
             "line" to line.toString(),
         )
-        // File IO off the console callback (which runs on Main).
-        scope.launch(Dispatchers.IO) {
-            auditLog.log(sessionId, "console", detail)
+        // Batched file IO off the console callback (Main): a full
+        // batch writes at once, a trickle flushes on the timer.
+        val full = consoleBatcher.add(detail)
+        if (full != null) {
+            val id = sessionId
+            scope.launch(Dispatchers.IO) {
+                full.forEach { auditLog.log(id, "console", it) }
+            }
+        } else {
+            scheduleConsoleFlush()
         }
     }
 
@@ -799,6 +843,8 @@ class BrowserSession(
 
     fun saveBrowserSettings(settings: BrowserSettings) {
         store?.saveSettings(settings)
+        diagnosticsEnabled = PageDiagnostics.enabled(settings.browserLog)
+        if (!diagnosticsEnabled) flushConsoleBatch()
         if (!settings.backgroundPlayback) backgroundMedia?.stopAll()
         drivers.entries.forEach { (tabId, driver) ->
             val mode = tabsMap[tabId]?.mode ?: TabMode.USER
@@ -865,7 +911,7 @@ class BrowserSession(
                 driver.hideNotices = settings.hideNotices
                 driver.browserLogEnabled = settings.browserLog
                 driver.onBrowserLogInteraction = { who, block ->
-                    val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                    val time = SharedLogTime.now()
                     val header = BrowserLogFormat.header(
                         time, who, tab.mode.name.lowercase(),
                         BrowserLogFormat.hostOnly(tab.url),

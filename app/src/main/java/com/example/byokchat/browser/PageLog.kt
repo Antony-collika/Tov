@@ -1,5 +1,9 @@
 package com.example.byokchat.browser
 
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
 /**
  * In-memory ring buffer of page console lines (13/12/2026).
  *
@@ -55,9 +59,76 @@ class PageLogBuffer(private val capacity: Int = DEFAULT_CAPACITY) {
     }
 }
 
+
+/**
+ * Diagnostics gate (audit 16/12/2026): page console recording and
+ * the PageProbe exist to diagnose broken pages, so they run only
+ * while the Browser log setting is on. Off (the default) means
+ * near-zero cost: no probe injected into pages, no console lines
+ * formatted, buffered or written to file. On means the page log
+ * copy/export feature works exactly as before.
+ */
+object PageDiagnostics {
+    fun enabled(browserLog: Boolean): Boolean = browserLog
+}
+
+/**
+ * One shared time formatter for log lines. Creating a
+ * SimpleDateFormat per console line on the main thread was a
+ * measurable cost on chatty pages; the formatter is not
+ * thread-safe, so access is synchronized (still far cheaper than
+ * constructing one per line).
+ */
+object SharedLogTime {
+    private val format = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+    @Synchronized
+    fun now(): String = format.format(Date())
+
+    @Synchronized
+    fun of(date: Date): String = format.format(date)
+}
+
+/**
+ * Batches page-console audit entries so a chatty page causes one
+ * file write burst per batch instead of one launched IO task per
+ * line. [add] returns the batch to write when it fills; the
+ * caller also drains on a timer / on export via [drain].
+ */
+class PageConsoleBatcher(private val maxBatch: Int = DEFAULT_MAX_BATCH) {
+
+    private val pending = ArrayDeque<Map<String, String>>()
+
+    /** Queue one entry; non-null = write this batch now. */
+    @Synchronized
+    fun add(entry: Map<String, String>): List<Map<String, String>>? {
+        pending.addLast(entry)
+        return if (pending.size >= maxBatch) drainLocked() else null
+    }
+
+    /** Everything queued so far (timer flush / export / toggle off). */
+    @Synchronized
+    fun drain(): List<Map<String, String>> = drainLocked()
+
+    @Synchronized
+    fun pendingCount(): Int = pending.size
+
+    private fun drainLocked(): List<Map<String, String>> {
+        if (pending.isEmpty()) return emptyList()
+        val batch = pending.toList()
+        pending.clear()
+        return batch
+    }
+
+    companion object {
+        const val DEFAULT_MAX_BATCH = 50
+    }
+}
+
 /**
  * Generic page-state probe (13/12/2026), injected when a page
- * finishes loading. It exists for pages that break silently —
+ * finishes loading AND diagnostics are enabled (Browser log on;
+ * see [PageDiagnostics]). It exists for pages that break silently —
  * no console error, just a drawer/menu that does not open — so
  * the state around a tap is still on record.
  *
@@ -70,9 +141,14 @@ class PageLogBuffer(private val capacity: Int = DEFAULT_CAPACITY) {
  */
 object PageProbe {
 
+    /** Toggle-off: an installed probe goes quiet at once (no scan, no log). */
+    const val DISABLE_SCRIPT: String =
+        "(function(){try{window.__tovProbeEnabled=false;}catch(e){}})()"
+
     val SCRIPT: String = """
         (function () {
           try {
+            window.__tovProbeEnabled = true;
             if (window.__tovProbeInstalled) return;
             window.__tovProbeInstalled = true;
 
@@ -105,7 +181,10 @@ object PageProbe {
               } catch (e) { return '(describe failed)'; }
             }
             function log(msg) {
-              try { console.log('[tov-probe] ' + msg); } catch (e) {}
+              try {
+                if (window.__tovProbeEnabled === false) return;
+                console.log('[tov-probe] ' + msg);
+              } catch (e) {}
             }
             function describeShort(el) {
               try {
@@ -249,6 +328,7 @@ object PageProbe {
 
             document.addEventListener('click', function (ev) {
               try {
+                if (window.__tovProbeEnabled === false) return;
                 log('click ' + describe(ev.target));
                 setTimeout(scanPanels, 700);
               } catch (e) {}

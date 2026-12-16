@@ -589,7 +589,12 @@ class WebViewDriver(
     private var logTouchStartY: Float = 0f
     private val browserLogHandler = Handler(Looper.getMainLooper())
 
-    /** Install/remove page observation to match the setting. Fail-open. */
+    /**
+     * Install/remove page observation to match the setting.
+     * Fail-open. Toggling on starts diagnostics (touch probe +
+     * page probe) on the live page without a reload; toggling
+     * off silences both at once.
+     */
     fun applyBrowserLog() {
         val wv = webView ?: return
         val run: () -> Unit = {
@@ -597,6 +602,14 @@ class WebViewDriver(
                 wv.evaluateJavascript(
                     if (browserLogEnabled) BrowserLogProbe.INSTALL_JS
                     else BrowserLogProbe.REMOVE_JS,
+                    null,
+                )
+                wv.evaluateJavascript(
+                    if (PageDiagnostics.enabled(browserLogEnabled)) {
+                        PageProbe.SCRIPT
+                    } else {
+                        PageProbe.DISABLE_SCRIPT
+                    },
                     null,
                 )
             }
@@ -1156,10 +1169,14 @@ class WebViewDriver(
                 currentPageHost = AddressInput.hostOf(url)
                 currentPageUrl = url
                 applyCosmeticFallback(view, url)
-                // Generic state probe: records taps and panel/drawer
-                // state through the console path, so a page that
-                // breaks silently still leaves a diagnosable trace.
-                runCatching { view.evaluateJavascript(PageProbe.SCRIPT, null) }
+                // Generic state probe (diagnostics only): records
+                // taps and panel/drawer state through the console
+                // path. Injected only while Browser log is on —
+                // it scans panels after every tap, which no normal
+                // page should pay for (audit 16/12/2026).
+                if (PageDiagnostics.enabled(browserLogEnabled)) {
+                    runCatching { view.evaluateJavascript(PageProbe.SCRIPT, null) }
+                }
                 if (browserLogEnabled) {
                     runCatching { view.evaluateJavascript(BrowserLogProbe.INSTALL_JS, null) }
                 }

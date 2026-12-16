@@ -82,4 +82,40 @@ class PageLogTest {
         assertFalse(script.contains("XMLHttpRequest"))
         assertFalse(script.lowercase().contains("nguonc"))
     }
+
+    @Test
+    fun diagnosticsGateFollowsBrowserLogSetting() {
+        // Audit 16/12/2026: probe + console recording only while
+        // Browser log is on; default off means neither runs.
+        assertFalse(PageDiagnostics.enabled(browserLog = false))
+        assertTrue(PageDiagnostics.enabled(browserLog = true))
+        assertFalse(PageDiagnostics.enabled(BrowserSettings().browserLog))
+        // An installed probe can be silenced at once on toggle-off,
+        // and re-injecting re-enables it.
+        assertTrue(PageProbe.DISABLE_SCRIPT.contains("__tovProbeEnabled=false"))
+        assertTrue(PageProbe.SCRIPT.contains("__tovProbeEnabled = true"))
+        assertTrue(PageProbe.SCRIPT.contains("__tovProbeEnabled === false"))
+    }
+
+    @Test
+    fun consoleBatcherWritesInBatchesNotPerLine() {
+        val batcher = PageConsoleBatcher(maxBatch = 3)
+        assertEquals(null, batcher.add(mapOf("message" to "a")))
+        assertEquals(null, batcher.add(mapOf("message" to "b")))
+        assertEquals(2, batcher.pendingCount())
+        val full = batcher.add(mapOf("message" to "c"))
+        assertEquals(listOf("a", "b", "c"), full?.map { it["message"] })
+        assertEquals(0, batcher.pendingCount())
+        // Timer/export drain returns the trickle, then nothing.
+        batcher.add(mapOf("message" to "d"))
+        assertEquals(listOf("d"), batcher.drain().map { it["message"] })
+        assertTrue(batcher.drain().isEmpty())
+    }
+
+    @Test
+    fun sharedLogTimeFormatsHms() {
+        val text = SharedLogTime.of(java.util.Date(0L))
+        assertTrue(text.matches(Regex("\\d{2}:\\d{2}:\\d{2}")))
+        assertTrue(SharedLogTime.now().matches(Regex("\\d{2}:\\d{2}:\\d{2}")))
+    }
 }
