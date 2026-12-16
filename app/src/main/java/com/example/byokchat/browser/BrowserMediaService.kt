@@ -46,7 +46,7 @@ class BrowserMediaService : Service() {
         scope.launch {
             media.state
                 .distinctUntilChangedBy {
-                    listOf(it?.tabId, it?.playing, it?.title, it?.artist, it?.showSkipButtons, it?.incognito)
+                    listOf(it?.tabId, it?.playing, it?.title, it?.artist, it?.showSkipButtons, it?.incognito, it?.playError)
                 }
                 .collect { state ->
                     if (state != null) {

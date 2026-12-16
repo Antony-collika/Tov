@@ -894,8 +894,9 @@ class WebViewDriver(
 
     /**
      * Media playing/stopped signal bridge: document-start script +
-     * web-message listener carrying only an enum word. Where the
-     * platform lacks either feature the 2s poll remains the path.
+     * web-message listener carrying only an enum word. This is
+     * the event source for background playback (no polling);
+     * where the platform lacks the bridge it does not arm.
      */
     private fun applyMediaSignal(wv: WebView) {
         if (runCatching {
@@ -906,7 +907,9 @@ class WebViewDriver(
                 WebViewCompat.addWebMessageListener(wv, "tovMedia", setOf("*")) { _, message, _, _, _ ->
                     when (message.data) {
                         "playing" -> onMediaPlaybackSignal?.invoke(true)
-                        "stopped" -> onMediaPlaybackSignal?.invoke(false)
+                        // stopped/metadata: reconcile this tab only,
+                        // never arm keep-visible.
+                        "stopped", "metadata" -> onMediaPlaybackSignal?.invoke(false)
                     }
                 }
             }

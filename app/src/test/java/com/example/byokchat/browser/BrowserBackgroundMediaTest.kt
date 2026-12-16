@@ -221,4 +221,58 @@ class BrowserBackgroundMediaTest {
         assertTrue(text.contains("Could not resume playback"))
         assertTrue(text.contains("NotAllowedError"))
     }
+
+    @Test
+    fun eventFlowDecisionsFollowSignalsWithoutPolling() {
+        // Simulate the controller's known-media map as signals
+        // arrive: each event updates only its own tab, then the
+        // pure decision reconciles. No periodic sweep involved.
+        val known = mutableMapOf<String, PageMedia>()
+        var current: String? = null
+        fun reconcile(dismissed: String? = null): BackgroundMediaDecision {
+            val d = decideBackgroundMedia(true, known.values.toList(), current, dismissed)
+            current = d.target?.tabId
+            return d
+        }
+        // Play signal on A: A becomes the playing target.
+        known["a"] = media("a", playing = true)
+        assertEquals("a", reconcile().target?.tabId)
+        assertTrue(reconcile().holdWakeLock)
+        // Play signal on B while A plays: control stays with A.
+        known["b"] = media("b", playing = true)
+        assertEquals("a", reconcile().target?.tabId)
+        // Pause signal on A: B (still playing) takes over.
+        known["a"] = media("a", playing = false)
+        val afterPause = reconcile()
+        assertEquals("b", afterPause.target?.tabId)
+        assertTrue(afterPause.holdWakeLock)
+        // B pauses: B stays as paused target so Play can resume it,
+        // wake lock released, service kept.
+        known["b"] = media("b", playing = false)
+        val paused = reconcile()
+        assertEquals("b", paused.target?.tabId)
+        assertTrue(paused.runService)
+        assertFalse(paused.holdWakeLock)
+        // Ended/closed/navigation removes B: nothing runs.
+        known.remove("b")
+        known.remove("a")
+        val gone = reconcile()
+        assertNull(gone.target)
+        assertFalse(gone.runService)
+        // Dismissed (Stop) paused target is dropped; playing again
+        // clears the dismissal in the controller before deciding.
+        known["a"] = media("a", playing = false)
+        current = "a"
+        assertNull(reconcile(dismissed = "a").target)
+        known["a"] = media("a", playing = true)
+        assertEquals("a", reconcile(dismissed = null).target?.tabId)
+    }
+
+    @Test
+    fun mediaSignalScriptIsEventOnly() {
+        assertTrue(MEDIA_SIGNAL_JS.contains("loadedmetadata"))
+        assertTrue(MEDIA_SIGNAL_JS.contains("emptied"))
+        assertFalse(MEDIA_SIGNAL_JS.contains("setInterval"))
+        assertFalse(MEDIA_PROBE_JS.contains("setInterval"))
+    }
 }

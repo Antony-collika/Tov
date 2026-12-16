@@ -776,15 +776,16 @@ class BrowserSession(
 
     /**
      * Background playback controller (screen off / multitasking).
-     * Null in unit tests (no app context). Polls loaded tabs for
-     * playing media; never touches ownership.
+     * Null in unit tests (no app context). Event-based: a tab's
+     * media signal probes only that tab; never touches ownership.
      */
     val backgroundMedia: BrowserBackgroundMedia? by lazy {
         appContext?.let { ctx ->
         BrowserBackgroundMedia(
             context = ctx,
             isEnabled = { browserSettings().backgroundPlayback },
-            probeTabs = { probePageMedia() },
+            probeTab = { tabId -> probePageMedia(tabId) },
+            probeAllTabs = { probeAllPageMedia() },
             controlTab = { tabId, control, seekSec -> controlPageMedia(tabId, control, seekSec) },
             setFakeVisibility = { tabId, on ->
                 // JS fake visibility tells the PAGE it is on screen;
@@ -799,29 +800,35 @@ class BrowserSession(
         }
     }
 
-    /** Probe every loaded tab for started media (background playback). */
-    private suspend fun probePageMedia(): List<PageMedia> {
-        val results = mutableListOf<PageMedia>()
-        for (tab in tabsMap.values) {
-            val driver = drivers[tab.id] ?: continue
-            val raw = runCatching { driver.evaluateJs(MEDIA_PROBE_JS) }.getOrNull() ?: continue
-            parsePageMediaProbe(
-                json = unquoteJsResult(raw),
-                tabId = tab.id,
-                incognito = tab.mode == TabMode.INCOGNITO,
-                host = AddressInput.hostOf(tab.url),
-            )?.let { results += it }
-        }
-        return results
+    /** Probe ONE tab for started media (its media signal / control). */
+    private suspend fun probePageMedia(tabId: String): PageMedia? {
+        val tab = tabsMap[tabId] ?: return null
+        val driver = drivers[tabId] ?: return null
+        val raw = runCatching { driver.evaluateJs(MEDIA_PROBE_JS) }.getOrNull()
+            ?: return null
+        return parsePageMediaProbe(
+            json = unquoteJsResult(raw),
+            tabId = tab.id,
+            incognito = tab.mode == TabMode.INCOGNITO,
+            host = AddressInput.hostOf(tab.url),
+        )
     }
 
     /**
-     * Page media just started/stopped. On start, arm keep-visible
-     * synchronously — before any Browser->chat detach can reach
-     * Chromium — then let the controller reconcile (fake visibility,
-     * service, wake lock) with an immediate poll. On stop, only
-     * reconcile: the decision path disarms, so seek/track changes
-     * do not flicker.
+     * Probe every loaded tab once. Only for the setting being
+     * switched on while media may already be playing — the
+     * steady state is per-tab signals, never a periodic sweep.
+     */
+    private suspend fun probeAllPageMedia(): List<PageMedia> =
+        tabsMap.keys.mapNotNull { probePageMedia(it) }
+
+    /**
+     * Page media just started/stopped (or metadata arrived). On
+     * start, arm keep-visible synchronously — before any
+     * Browser->chat detach can reach Chromium — then let the
+     * controller probe this tab and reconcile (fake visibility,
+     * service, wake lock). On stop, only reconcile: the decision
+     * path disarms, so seek/track changes do not flicker.
      */
     private fun onMediaPlaybackSignal(tab: TabState, playing: Boolean) {
         if (!browserSettings().backgroundPlayback) return
@@ -842,10 +849,17 @@ class BrowserSession(
     }
 
     fun saveBrowserSettings(settings: BrowserSettings) {
+        val backgroundWasEnabled = browserSettings().backgroundPlayback
         store?.saveSettings(settings)
         diagnosticsEnabled = PageDiagnostics.enabled(settings.browserLog)
         if (!diagnosticsEnabled) flushConsoleBatch()
-        if (!settings.backgroundPlayback) backgroundMedia?.stopAll()
+        if (!settings.backgroundPlayback) {
+            backgroundMedia?.stopAll()
+        } else if (!backgroundWasEnabled) {
+            // Switched on while media may already be playing:
+            // signals were ignored while off, so reconcile once.
+            backgroundMedia?.refreshAll()
+        }
         drivers.entries.forEach { (tabId, driver) ->
             val mode = tabsMap[tabId]?.mode ?: TabMode.USER
             driver.setMediaAutoplayPolicy(
@@ -1137,6 +1151,8 @@ class BrowserSession(
         val tab = tabsMap[tabId] ?: return
         when (event) {
             is DriverEvent.Started -> {
+                // Full navigation: the old document's media is gone.
+                backgroundMedia?.onTabNavigated(tabId)
                 tab.loading = true; tab.progress = 0; tab.error = null
                 if (event.url.isNotBlank()) {
                     tab.redirects.record(event.url)
@@ -1198,6 +1214,7 @@ class BrowserSession(
                 if (event.url.isNotBlank()) tab.url = event.url
             }
             DriverEvent.RenderGone -> {
+                backgroundMedia?.onTabClosed(tabId)
                 tab.loading = false
                 tab.error = "The page stopped unexpectedly. Reload to try again."
                 drivers.remove(tabId)
@@ -3836,6 +3853,7 @@ class BrowserSession(
         val ids = tabsMap.keys.toList()
         val index = ids.indexOf(id)
         tabsMap.remove(id)
+        backgroundMedia?.onTabClosed(id)
         runCatching { drivers.remove(id)?.destroy() }
         if (tabsMap.isEmpty()) {
             val fresh = TabState(newTabId())
@@ -3927,6 +3945,7 @@ class BrowserSession(
         )
         if (profileChanges) {
             val url = tab.url
+            backgroundMedia?.onTabClosed(id)
             runCatching { drivers.remove(id)?.destroy() }
             // Same tab id, new WebView in the other profile: the UI
             // must re-fetch it or it keeps the destroyed one (B05).
