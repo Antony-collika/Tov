@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 ABIS=(arm64-v8a armeabi-v7a x86_64)
-OUT="app/src/main/jniLibs"
+OUT="$PWD/app/src/main/jniLibs"
 
 if ! command -v cargo >/dev/null 2>&1; then
     echo "error: cargo not found; install Rust first" >&2
@@ -30,8 +30,8 @@ for abi in "${ABIS[@]}"; do
 done
 
 # minSdk 26 matches the app; cargo-ndk takes the platform level.
-cargo ndk "${targets[@]}" --platform 26 -o "$OUT" \
-    build --release --manifest-path rust/adblock-jni/Cargo.toml
+(cd rust/adblock-jni && cargo ndk "${targets[@]}" --platform 26 -o "$OUT" \
+    build --release)
 
 missing=0
 for abi in "${ABIS[@]}"; do
