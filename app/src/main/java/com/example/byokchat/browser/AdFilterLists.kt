@@ -427,7 +427,7 @@ object CosmeticBridge {
 
     private val TYPE_PATTERN = Regex("\"type\"\\s*:\\s*\"([a-z-]+)\"")
 
-    /** html/body/:root/* as the whole selector (classes/attrs allowed). */
+    // html, body, :root or universal as the whole selector.
     private val ROOT_ONLY_SELECTOR = Regex(
         "(?i)^(html|body|:root|\\*)([.#\\[:][^\\s>+~]*)?$",
     )
