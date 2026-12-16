@@ -220,9 +220,9 @@ class AdFilterListsTest {
         // A root-only selector would white out the whole page;
         // descendant rules under body stay legitimate.
         val css = CosmeticBridge.buildHideCss(
-            listOf("body", "html", ":root", "*", "body.dark", "body > .ad", ".ad"),
+            listOf("body", "html", ":root", "*", "body.dark", "body .ad", ".ad"),
         )
-        assertEquals("body > .ad,\n.ad{display:none!important}", css)
+        assertEquals("body .ad,\n.ad{display:none!important}", css)
         // Procedural actions guard the root in-page as well.
         val script = CosmeticScript.script(emptySet())
         assertTrue(script.contains("el===document.body"))
