@@ -57,6 +57,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
@@ -737,18 +738,29 @@ class WebViewDriver(
         }
     }
 
-    /** The combined cosmetic script for the current toggles/allowlist. */
-    private fun cosmeticScript(): String = AdBlock.cosmeticScript(
-        allowlist = adBlockAllowlistProvider(),
-        includeAds = adBlockEnabled,
-        noticeSelectors = if (hideNotices) {
-            AnnoyanceBlock.rules(context).genericSelectors
-        } else {
-            emptyList()
-        },
-    )
+    /** The cosmetic script for the current allowlist. */
+    private fun cosmeticScript(): String =
+        CosmeticScript.script(adBlockAllowlistProvider())
+
+    private var cosmeticBridgeInstalled: Boolean = false
+
+    /** Bridge work runs off the UI thread; replies post back. */
+    private val cosmeticExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "tov-cosmetic").apply { isDaemon = true }
+    }
+
+    private val webMessageListenerSupported: Boolean by lazy {
+        runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        }.getOrDefault(false)
+    }
 
     private fun applyAdBlock(wv: WebView) {
+        if (adBlockEnabled || hideNotices) {
+            AdBlockManager.init(context)
+            AdBlockManager.ensureUpdating()
+            applyCosmeticBridge(wv)
+        }
         if (!documentStartSupported) return
         val key = "$adBlockEnabled|$hideNotices|${adBlockAllowlistProvider().sorted()}"
         if ((adBlockEnabled || hideNotices) && (cosmeticHandler == null || cosmeticKey != key)) {
@@ -761,6 +773,106 @@ class WebViewDriver(
             runCatching { cosmeticHandler?.remove() }
             cosmeticHandler = null
             cosmeticKey = null
+        }
+    }
+
+    /**
+     * Cosmetic bridge: the page sends only class/id tokens, only
+     * CSS comes back (see [CosmeticScript] and [CosmeticBridge]).
+     * Toggles, allowlist and the Cloudflare exemption are re-checked
+     * here on every message, against the message's real origin —
+     * never against data the page claims.
+     */
+    private fun applyCosmeticBridge(wv: WebView) {
+        if (cosmeticBridgeInstalled || !webMessageListenerSupported) return
+        cosmeticBridgeInstalled = runCatching {
+            WebViewCompat.addWebMessageListener(
+                wv, "tovCosmetic", setOf("*"),
+            ) { _, message, sourceOrigin, _, replyProxy ->
+                val data = message.data ?: return@addWebMessageListener
+                if (data.length > 256 * 1024) return@addWebMessageListener
+                val originHost = sourceOrigin.host?.lowercase() ?: ""
+                cosmeticExecutor.execute {
+                    val reply = runCatching {
+                        cosmeticReply(data, originHost)
+                    }.getOrNull()
+                    if (reply != null) {
+                        runCatching { replyProxy.postMessage(reply) }
+                    }
+                }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun cosmeticReply(data: String, originHost: String): String? {
+        if (!adBlockEnabled && !hideNotices) return null
+        if (originHost.isBlank()) return null
+        if (CloudflareChallenge.isChallengeHost(originHost)) return null
+        if (AdBlock.isAllowlisted(originHost, adBlockAllowlistProvider())) return null
+        val msg = runCatching { org.json.JSONObject(data) }.getOrNull() ?: return null
+        // The page URL is only trusted when its host is the real
+        // origin host; otherwise the origin itself is the page.
+        val claimedUrl = msg.optString("u")
+        val pageUrl = if (AddressInput.hostOf(claimedUrl) == originHost) {
+            claimedUrl
+        } else {
+            "https://$originHost/"
+        }
+        if (CloudflareChallenge.isChallengeUrl(pageUrl)) return null
+        return when (msg.optString("k")) {
+            "page" -> {
+                val page = AdBlockManager.cosmeticPage(
+                    pageUrl, adBlockEnabled, hideNotices,
+                )
+                org.json.JSONObject()
+                    .put("k", "page")
+                    .put("ready", page.ready)
+                    .put("css", page.css)
+                    .put("generichide", page.generichide)
+                    .put("procedural", org.json.JSONArray(page.procedural))
+                    .toString()
+            }
+            "generic" -> {
+                fun tokens(name: String): List<String> {
+                    val array = msg.optJSONArray(name) ?: return emptyList()
+                    val raw = ArrayList<String>(array.length())
+                    for (i in 0 until array.length()) {
+                        array.optString(i).takeIf { it.isNotEmpty() }?.let { raw += it }
+                    }
+                    return CosmeticBridge.validateTokens(raw)
+                }
+                val css = AdBlockManager.genericCss(
+                    pageUrl, adBlockEnabled, hideNotices,
+                    tokens("c"), tokens("i"),
+                )
+                org.json.JSONObject()
+                    .put("k", "generic")
+                    .put("css", css)
+                    .toString()
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * Fallback for WebViews without the message-listener bridge:
+     * inject the site-specific CSS directly once the page loads.
+     * No generic class/id matching and no procedural rules there.
+     */
+    private fun applyCosmeticFallback(view: WebView, url: String) {
+        if (webMessageListenerSupported) return
+        if (!adBlockEnabled && !hideNotices) return
+        if (CloudflareChallenge.isChallengeUrl(url)) return
+        val host = AddressInput.hostOf(url)
+        if (host.isBlank()) return
+        if (AdBlock.isAllowlisted(host, adBlockAllowlistProvider())) return
+        cosmeticExecutor.execute {
+            val page = AdBlockManager.cosmeticPage(url, adBlockEnabled, hideNotices)
+            val script = CosmeticScript.fallbackScript(page.css)
+            if (script.isNotEmpty()) {
+                view.post { runCatching { view.evaluateJavascript(script, null) } }
+            }
         }
     }
 
@@ -791,62 +903,32 @@ class WebViewDriver(
     }
 
     /**
-     * Host-scoped notice rules for the page's own host, applied
-     * from the parsed asset (the document-start script carries
-     * only the generic rules). Allowlisted sites are left alone.
+     * Blocked-request response, shaped like a connection error —
+     * not the old empty 200, which left video players waiting
+     * forever for an ad that would never arrive (browser audit
+     * 16/12/2026). Images get a 1x1 transparent GIF so the layout
+     * slot stays an image; everything else gets a null-body error
+     * response, so the page sees the load fail (onerror) and
+     * players skip the ad and play the content.
      */
-    private fun applyHostNoticeRules(view: WebView, url: String) {
-        if (!hideNotices) return
-        if (CloudflareChallenge.isChallengeUrl(url)) return
-        val host = AddressInput.hostOf(url)
-        if (host.isBlank()) return
-        if (AdBlock.isAllowlisted(host, adBlockAllowlistProvider())) return
-        val selectors = AnnoyanceBlock.selectorsForHost(AnnoyanceBlock.rules(context), host)
-        val script = AnnoyanceBlock.hostScript(selectors)
-        if (script.isNotEmpty()) runCatching { view.evaluateJavascript(script, null) }
-    }
-
-    /**
-     * EasyList per-site cosmetic ad rules for the page's own host.
-     * Allowlisted sites and Cloudflare challenge pages are exempt.
-     */
-    private fun applyHostAdRules(view: WebView, url: String) {
-        if (!adBlockEnabled) return
-        if (CloudflareChallenge.isChallengeUrl(url)) return
-        val host = AddressInput.hostOf(url)
-        if (host.isBlank()) return
-        if (AdBlock.isAllowlisted(host, adBlockAllowlistProvider())) return
-        val script = AdCosmeticRules.hostScript(AdCosmeticRules.rules(context), host)
-        if (script.isNotEmpty()) runCatching { view.evaluateJavascript(script, null) }
-    }
-
-    /**
-     * Empty response shaped by resource type, so a blocked script,
-     * image or iframe does not break the page layout.
-     */
-    private fun blockedResponse(request: WebResourceRequest): WebResourceResponse {
-        val path = request.url.path?.lowercase() ?: ""
-        val accept = request.requestHeaders.entries
-            .firstOrNull { it.key.equals("Accept", ignoreCase = true) }?.value ?: ""
-        val (mime, body) = when {
-            path.endsWith(".js") || path.endsWith(".mjs") ->
-                "application/javascript" to ByteArray(0)
-            path.endsWith(".css") -> "text/css" to ByteArray(0)
-            path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg") ||
-                path.endsWith(".gif") || path.endsWith(".webp") || path.endsWith(".svg") ||
-                accept.startsWith("image/") ->
-                // 1x1 transparent GIF: an image slot stays an image.
-                "image/gif" to TRANSPARENT_GIF
-            path.endsWith(".html") || path.endsWith(".htm") || accept.contains("text/html") ->
-                "text/html" to ByteArray(0)
-            path.endsWith(".json") || accept.contains("application/json") ->
-                "application/json" to "{}".toByteArray()
-            else -> "text/plain" to ByteArray(0)
+    private fun blockedResponse(requestType: String): WebResourceResponse {
+        if (requestType == "image") {
+            return WebResourceResponse(
+                "image/gif", null, 200, "OK",
+                mapOf("Cache-Control" to "no-store"),
+                ByteArrayInputStream(TRANSPARENT_GIF),
+            )
+        }
+        val mime = when (requestType) {
+            "script" -> "application/javascript"
+            "stylesheet" -> "text/css"
+            "subdocument" -> "text/html"
+            else -> "text/plain"
         }
         return WebResourceResponse(
-            mime, "utf-8", 200, "OK",
+            mime, "utf-8", 403, "Blocked",
             mapOf("Cache-Control" to "no-store"),
-            ByteArrayInputStream(body),
+            null,
         )
     }
 
@@ -1027,8 +1109,7 @@ class WebViewDriver(
                 if ((adBlockEnabled || hideNotices) && !documentStartSupported) {
                     runCatching { view.evaluateJavascript(cosmeticScript(), null) }
                 }
-                applyHostNoticeRules(view, url)
-                applyHostAdRules(view, url)
+                applyCosmeticFallback(view, url)
                 if (!documentStartSupported) {
                     runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
                 }
@@ -1039,27 +1120,29 @@ class WebViewDriver(
                 view: WebView,
                 request: WebResourceRequest,
             ): WebResourceResponse? {
-                if (!adBlockEnabled) return null
-                val host = request.url.host ?: return null
-                val block = AdBlock.shouldBlock(
-                    requestHost = host,
+                if (!adBlockEnabled || request.isForMainFrame) return null
+                val url = request.url.toString()
+                val requestType = RequestTypeMapper.requestType(
+                    url, request.requestHeaders, request.method ?: "GET",
+                )
+                val block = AdBlockManager.shouldBlock(
+                    url = url,
+                    sourceUrl = currentPageUrl,
                     pageHost = currentPageHost,
-                    isMainFrame = request.isForMainFrame,
-                    enabled = true,
-                    domains = AdBlock.domains(context),
-                    allowlist = adBlockAllowlistProvider(),
                     pageUrl = currentPageUrl,
+                    requestType = requestType,
+                    method = request.method ?: "GET",
+                    allowlist = adBlockAllowlistProvider(),
                 )
                 if (!block) return null
                 blockedOnPage.incrementAndGet()
-                return blockedResponse(request)
+                return blockedResponse(requestType)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 currentPageHost = AddressInput.hostOf(url)
                 currentPageUrl = url
-                applyHostNoticeRules(view, url)
-                applyHostAdRules(view, url)
+                applyCosmeticFallback(view, url)
                 // Generic state probe: records taps and panel/drawer
                 // state through the console path, so a page that
                 // breaks silently still leaves a diagnosable trace.
@@ -1127,6 +1210,7 @@ class WebViewDriver(
                     adBlockHandler = null
                     cosmeticHandler = null
                     cosmeticKey = null
+                    cosmeticBridgeInstalled = false
                 }
                 runCatching { view.destroy() }
                 return true

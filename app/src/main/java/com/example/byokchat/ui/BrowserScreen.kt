@@ -3834,7 +3834,7 @@ fun BrowserScreen(
                     Column(Modifier.weight(1f)) {
                         Text("Block ads and trackers", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "Block known ad and tracker hosts on every site",
+                            "Community filter lists (uBlock Origin, EasyList), updated automatically",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -3851,7 +3851,7 @@ fun BrowserScreen(
                     Column(Modifier.weight(1f)) {
                         Text("Hide cookie and pop-up notices", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "Hide consent banners and pop-up notices; never accepts for you",
+                            "Hide consent banners and pop-up notices by filter list; never accepts for you",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

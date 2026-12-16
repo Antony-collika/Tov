@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.byokchat.browser.AdBlockManager
 import com.example.byokchat.browser.BrowserSession
 import com.example.byokchat.browser.BrowserSessionGatewayAdapter
 import com.example.byokchat.chat.AppVisibility
@@ -56,6 +57,10 @@ class App : Application() {
         super.onCreate()
         installCoroutineDebugProbes()
         container = AppContainer(this)
+        // Load the ad/tracker engines from disk in the background
+        // (host table first, then deserialize). List downloads wait
+        // until the browser first needs filtering.
+        AdBlockManager.init(this)
         CoroutineScope(Dispatchers.IO).launch {
             container.db.messages().markInterrupted()
             container.fs.refresh()
