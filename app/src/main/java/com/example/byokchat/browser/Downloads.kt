@@ -131,6 +131,124 @@ object DownloadNames {
     }
 }
 
+/**
+ * Pure retry/resume decisions for HTTP downloads, unit-tested
+ * without Android or a network. A single dropped stream (the
+ * FRED "stream was reset: INTERNAL_ERROR" case) must not fail a
+ * download outright: transient failures retry with backoff, a
+ * partial file resumes with Range when the server honours it,
+ * and anything else restarts cleanly from byte zero.
+ */
+object DownloadRetry {
+
+    /** Total attempts including the first try. */
+    const val MAX_ATTEMPTS = 4
+
+    /** Backoff before retry [attempt] (1-based retry number). */
+    fun backoffMs(retry: Int): Long =
+        (1000L shl (retry - 1).coerceIn(0, 3)).coerceAtMost(8000L)
+
+    /** HTTP statuses worth retrying; other 4xx are the site's answer. */
+    fun isTransientHttp(code: Int): Boolean =
+        code in setOf(408, 425, 429, 500, 502, 503, 504)
+
+    /**
+     * True when [error] looks like a dropped connection rather
+     * than a definitive answer: stream resets, connection resets,
+     * timeouts, DNS/connect failures, truncated bodies.
+     */
+    fun isTransientError(error: Throwable): Boolean {
+        var e: Throwable? = error
+        while (e != null) {
+            val name = e.javaClass.simpleName
+            val message = (e.message ?: "").lowercase()
+            if (name in setOf(
+                    "StreamResetException", "SocketTimeoutException",
+                    "ConnectException", "UnknownHostException",
+                    "SocketException", "SSLException",
+                    "InterruptedIOException", "EOFException",
+                    "ProtocolException",
+                )
+            ) return true
+            if (message.contains("stream was reset") ||
+                message.contains("connection reset") ||
+                message.contains("broken pipe") ||
+                message.contains("unexpected end") ||
+                message.contains("timed out") ||
+                message.contains("timeout")
+            ) return true
+            e = e.cause
+        }
+        return false
+    }
+
+    /** Plain-words cause for the final failure message. */
+    fun plainCause(error: Throwable): String {
+        val message = (error.message ?: "").lowercase()
+        val name = error.javaClass.simpleName
+        return when {
+            message.contains("stream was reset") ||
+                name == "StreamResetException" ->
+                "the connection was reset by the site or network"
+            message.contains("connection reset") ||
+                message.contains("broken pipe") ->
+                "the connection dropped mid-download"
+            message.contains("timed out") || message.contains("timeout") ||
+                name == "SocketTimeoutException" ->
+                "the site stopped responding"
+            name == "UnknownHostException" ->
+                "the site could not be reached (name lookup failed)"
+            message.contains("unexpected end") || name == "EOFException" ->
+                "the file arrived incomplete"
+            else -> error.message ?: name
+        }
+    }
+
+    /** Parsed `Content-Range: bytes start-end/total` (total -1 if `*`). */
+    data class ContentRange(val start: Long, val end: Long, val total: Long)
+
+    fun parseContentRange(header: String?): ContentRange? {
+        if (header.isNullOrBlank()) return null
+        val match = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
+            .find(header.trim()) ?: return null
+        val start = match.groupValues[1].toLongOrNull() ?: return null
+        val end = match.groupValues[2].toLongOrNull() ?: return null
+        val total = if (match.groupValues[3] == "*") -1L
+        else match.groupValues[3].toLongOrNull() ?: return null
+        if (end < start) return null
+        return ContentRange(start, end, total)
+    }
+
+    enum class ResumeAction {
+        /** 206 starting exactly where we stopped: append this body. */
+        APPEND,
+
+        /** 200 despite a Range request: discard partial, write this body fresh. */
+        RESTART_WITH_BODY,
+
+        /** Range answer unusable: discard partial, request again from zero. */
+        RESTART_NEW_REQUEST,
+
+        /** 416 and we already hold the whole file. */
+        COMPLETE,
+    }
+
+    fun resumeAction(
+        code: Int,
+        haveBytes: Long,
+        contentRange: ContentRange?,
+        knownTotal: Long,
+    ): ResumeAction = when {
+        code == 206 && contentRange != null && contentRange.start == haveBytes ->
+            ResumeAction.APPEND
+        code == 206 -> ResumeAction.RESTART_NEW_REQUEST
+        code == 416 && knownTotal > 0 && haveBytes >= knownTotal ->
+            ResumeAction.COMPLETE
+        code == 416 -> ResumeAction.RESTART_NEW_REQUEST
+        else -> ResumeAction.RESTART_WITH_BODY
+    }
+}
+
 /** A created download target: write here, then [finish] or [abort]. */
 class DownloadTarget(
     val displayName: String,

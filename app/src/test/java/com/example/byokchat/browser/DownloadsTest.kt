@@ -70,6 +70,96 @@ class DownloadsTest {
     }
 
     @Test
+    fun `transient download failures retry, definitive ones do not`() {
+        // The FRED case: HTTP/2 stream reset mid-download.
+        assertTrue(
+            DownloadRetry.isTransientError(
+                java.io.IOException("stream was reset: INTERNAL_ERROR"),
+            ),
+        )
+        assertTrue(
+            DownloadRetry.isTransientError(
+                java.net.SocketTimeoutException("timeout"),
+            ),
+        )
+        assertTrue(
+            DownloadRetry.isTransientError(
+                java.io.EOFException("unexpected end of file"),
+            ),
+        )
+        assertFalse(
+            DownloadRetry.isTransientError(
+                IllegalStateException("The site answered HTTP 404."),
+            ),
+        )
+        assertTrue(DownloadRetry.isTransientHttp(503))
+        assertTrue(DownloadRetry.isTransientHttp(429))
+        assertFalse(DownloadRetry.isTransientHttp(404))
+        assertFalse(DownloadRetry.isTransientHttp(403))
+    }
+
+    @Test
+    fun `retry backoff grows and caps`() {
+        assertEquals(1000L, DownloadRetry.backoffMs(1))
+        assertEquals(2000L, DownloadRetry.backoffMs(2))
+        assertEquals(4000L, DownloadRetry.backoffMs(3))
+        assertEquals(8000L, DownloadRetry.backoffMs(9))
+    }
+
+    @Test
+    fun `content range parsing`() {
+        assertEquals(
+            DownloadRetry.ContentRange(100, 199, 500),
+            DownloadRetry.parseContentRange("bytes 100-199/500"),
+        )
+        assertEquals(
+            DownloadRetry.ContentRange(100, 199, -1),
+            DownloadRetry.parseContentRange("bytes 100-199/*"),
+        )
+        assertNull(DownloadRetry.parseContentRange("bytes */500"))
+        assertNull(DownloadRetry.parseContentRange(null))
+        assertNull(DownloadRetry.parseContentRange("garbage"))
+    }
+
+    @Test
+    fun `resume decisions append restart or complete`() {
+        val range = DownloadRetry.ContentRange(100, 499, 500)
+        // Server honoured Range exactly where we stopped.
+        assertEquals(
+            DownloadRetry.ResumeAction.APPEND,
+            DownloadRetry.resumeAction(206, 100, range, 500),
+        )
+        // 206 from the wrong offset cannot be appended safely.
+        assertEquals(
+            DownloadRetry.ResumeAction.RESTART_NEW_REQUEST,
+            DownloadRetry.resumeAction(206, 50, range, 500),
+        )
+        // Server ignored Range and sent the whole file: use this body.
+        assertEquals(
+            DownloadRetry.ResumeAction.RESTART_WITH_BODY,
+            DownloadRetry.resumeAction(200, 100, null, 500),
+        )
+        // 416 with the whole file already held means done.
+        assertEquals(
+            DownloadRetry.ResumeAction.COMPLETE,
+            DownloadRetry.resumeAction(416, 500, null, 500),
+        )
+        assertEquals(
+            DownloadRetry.ResumeAction.RESTART_NEW_REQUEST,
+            DownloadRetry.resumeAction(416, 100, null, 500),
+        )
+    }
+
+    @Test
+    fun `plain cause never leaks raw stream reset wording`() {
+        val cause = DownloadRetry.plainCause(
+            java.io.IOException("stream was reset: INTERNAL_ERROR"),
+        )
+        assertFalse(cause.contains("INTERNAL_ERROR"))
+        assertTrue(cause.contains("reset"))
+    }
+
+    @Test
     fun `text like detection for agent reading`() {
         assertTrue(DownloadNames.isTextLike("image/svg+xml", "drawing"))
         assertTrue(DownloadNames.isTextLike("", "notes.md"))

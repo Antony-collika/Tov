@@ -49,6 +49,7 @@ import java.net.URI
 import java.security.MessageDigest
 import java.util.UUID
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 
 /**
@@ -1457,8 +1458,13 @@ class BrowserSession(
                 }
                 event.url.startsWith("http://", true) ||
                     event.url.startsWith("https://", true) -> {
+                    val downloadJob =
+                        kotlinx.coroutines.currentCoroutineContext()[Job]
                     writeBytes = {
-                        downloadHttp(tab, event, entry, ctx, folder) { name, m, tot ->
+                        downloadHttp(
+                            tab, event, entry, ctx, folder,
+                            isCancelled = { downloadJob?.isCancelled == true },
+                        ) { name, m, tot ->
                             fileName = name; mime = m; total = tot
                         }.also { target = it.first }
                     }
@@ -1516,69 +1522,201 @@ class BrowserSession(
         }
     }
 
+    /**
+     * HTTP download with resilience (Android guidance: the app
+     * owns the download and must ensure retries on network
+     * loss). Transient failures — stream reset, dropped
+     * connection, timeout, 5xx — retry with backoff; a partial
+     * file resumes via Range when the server honours it and
+     * restarts cleanly when it does not; the last attempt falls
+     * back to HTTP/1.1 in case HTTP/2 streams keep resetting.
+     */
     private fun downloadHttp(
         tab: TabState,
         event: DriverEvent.Download,
         entry: DownloadEntry,
         ctx: Context,
         folder: DownloadFolder,
+        isCancelled: () -> Boolean = { false },
         onHeaders: (String, String, Long) -> Unit,
     ): Pair<DownloadTarget, Long> {
-        val builder = Request.Builder().url(event.url)
-        if (event.userAgent.isNotBlank()) builder.header("User-Agent", event.userAgent)
-        val cookies = runCatching {
-            CookieManager.getInstance().getCookie(event.url)
-        }.getOrNull()
-        if (!cookies.isNullOrBlank()) builder.header("Cookie", cookies)
-        if (tab.url.startsWith("http")) builder.header("Referer", tab.url)
-        val client = OkHttpClient.Builder()
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
-        client.newCall(builder.build()).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IllegalStateException(
-                    "The site answered HTTP ${response.code} for the download.",
-                )
-            }
-            val body = response.body
-                ?: throw IllegalStateException("The site sent an empty download response.")
-            val mime = body.contentType()?.toString() ?: event.mimeType
-            val fromHeader = DownloadNames.fromContentDisposition(
-                response.header("Content-Disposition") ?: "",
-            )
-            val fileName = DownloadNames.safeFileName(
-                fromHeader ?: entry.fileName, mime,
-            )
-            val total = body.contentLength()
-            onHeaders(fileName, mime, total)
-            val target = DownloadWriter.create(ctx, folder, fileName, mime)
-            var written = 0L
-            var lastReport = 0L
-            target.output.use { out ->
-                body.byteStream().use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        out.write(buffer, 0, read)
-                        written += read
-                        if (written - lastReport >= 256 * 1024) {
-                            lastReport = written
-                            store?.upsertDownload(
-                                entry.copy(
-                                    fileName = target.displayName,
-                                    path = target.location,
-                                    totalBytes = total,
-                                    downloadedBytes = written,
-                                    mimeType = mime,
-                                ),
+        var target: DownloadTarget? = null
+        var written = 0L
+        var total = -1L
+        var mime = event.mimeType
+        var fileName = entry.fileName
+        var validator: String? = null // ETag / Last-Modified for If-Range
+        var lastFailure: String? = null
+        var restarts = 0
+
+        fun discardPartial() {
+            target?.let { runCatching { it.output.close() }; it.abort() }
+            target = null
+            written = 0L
+        }
+
+        try {
+            var attempt = 0
+            while (attempt < DownloadRetry.MAX_ATTEMPTS) {
+                if (isCancelled()) throw CancellationException("Download cancelled.")
+                attempt++
+                val lastAttempt = attempt == DownloadRetry.MAX_ATTEMPTS
+                try {
+                    val builder = Request.Builder().url(event.url)
+                    if (event.userAgent.isNotBlank()) {
+                        builder.header("User-Agent", event.userAgent)
+                    }
+                    val cookies = runCatching {
+                        CookieManager.getInstance().getCookie(event.url)
+                    }.getOrNull()
+                    if (!cookies.isNullOrBlank()) builder.header("Cookie", cookies)
+                    if (tab.url.startsWith("http")) builder.header("Referer", tab.url)
+                    if (written > 0) {
+                        builder.header("Range", "bytes=$written-")
+                        validator?.let { builder.header("If-Range", it) }
+                    }
+                    val client = OkHttpClient.Builder()
+                        .followRedirects(true)
+                        .followSslRedirects(true)
+                        .apply {
+                            if (lastAttempt) protocols(listOf(Protocol.HTTP_1_1))
+                        }
+                        .build()
+                    client.newCall(builder.build()).execute().use { response ->
+                        if (DownloadRetry.isTransientHttp(response.code)) {
+                            throw java.io.IOException(
+                                "The site answered HTTP ${response.code}.",
                             )
                         }
+                        if (!response.isSuccessful && response.code != 416) {
+                            throw IllegalStateException(
+                                "The site answered HTTP ${response.code} " +
+                                    "for the download.",
+                            )
+                        }
+                        val range = DownloadRetry.parseContentRange(
+                            response.header("Content-Range"),
+                        )
+                        when (DownloadRetry.resumeAction(
+                            response.code, written, range, total,
+                        )) {
+                            DownloadRetry.ResumeAction.COMPLETE -> {
+                                val done = target
+                                    ?: throw IllegalStateException(
+                                        "The download could not be completed.",
+                                    )
+                                runCatching { done.output.close() }
+                                return done to written
+                            }
+                            DownloadRetry.ResumeAction.RESTART_NEW_REQUEST -> {
+                                if (++restarts > DownloadRetry.MAX_ATTEMPTS) {
+                                    throw IllegalStateException(
+                                        "The site would not resume or " +
+                                            "restart the download cleanly.",
+                                    )
+                                }
+                                discardPartial()
+                                attempt-- // restart does not burn a retry
+                                return@use
+                            }
+                            DownloadRetry.ResumeAction.RESTART_WITH_BODY ->
+                                if (written > 0) discardPartial()
+                            DownloadRetry.ResumeAction.APPEND -> Unit
+                        }
+                        val body = response.body ?: throw IllegalStateException(
+                            "The site sent an empty download response.",
+                        )
+                        mime = body.contentType()?.toString() ?: event.mimeType
+                        val fromHeader = DownloadNames.fromContentDisposition(
+                            response.header("Content-Disposition") ?: "",
+                        )
+                        fileName = DownloadNames.safeFileName(
+                            fromHeader ?: entry.fileName, mime,
+                        )
+                        total = when {
+                            range != null && range.total > 0 -> range.total
+                            body.contentLength() > 0 ->
+                                written + body.contentLength()
+                            else -> total
+                        }
+                        validator = response.header("ETag")
+                            ?: response.header("Last-Modified") ?: validator
+                        onHeaders(fileName, mime, total)
+                        val out = (target ?: DownloadWriter.create(
+                            ctx, folder, fileName, mime,
+                        ).also { target = it }).output
+                        var lastReport = written
+                        body.byteStream().use { input ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                if (isCancelled()) {
+                                    throw CancellationException(
+                                        "Download cancelled.",
+                                    )
+                                }
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                try {
+                                    out.write(buffer, 0, read)
+                                } catch (e: java.io.IOException) {
+                                    throw IllegalStateException(
+                                        "Could not write the file to " +
+                                            "\"${folder.label}\": " +
+                                            (e.message ?: "storage error"),
+                                    )
+                                }
+                                written += read
+                                if (written - lastReport >= 256 * 1024) {
+                                    lastReport = written
+                                    target?.let { t ->
+                                        store?.upsertDownload(
+                                            entry.copy(
+                                                fileName = t.displayName,
+                                                path = t.location,
+                                                totalBytes = total,
+                                                downloadedBytes = written,
+                                                mimeType = mime,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
+                    if (target == null) continue // clean restart requested
+                    if (total > 0 && written < total) {
+                        throw java.io.EOFException(
+                            "unexpected end of file: $written of $total bytes",
+                        )
+                    }
+                    val done = target!!
+                    runCatching { done.output.close() }
+                    return done to written
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IllegalStateException) {
+                    throw e // definitive answer (HTTP 4xx, storage, ...)
+                } catch (e: java.io.IOException) {
+                    if (!DownloadRetry.isTransientError(e) &&
+                        e.message?.contains("HTTP ") != true
+                    ) throw e
+                    lastFailure = DownloadRetry.plainCause(e)
+                    if (lastAttempt) break
+                    Thread.sleep(DownloadRetry.backoffMs(attempt))
                 }
             }
-            return target to written
+            throw IllegalStateException(
+                "The download kept failing after " +
+                    "${DownloadRetry.MAX_ATTEMPTS} attempts" +
+                    (lastFailure?.let { ": $it" } ?: "") +
+                    ". Check the connection and try again.",
+            )
+        } catch (e: Exception) {
+            // Never leave a partial/pending file behind on failure
+            // or cancellation; the caller only sees the target on
+            // success.
+            discardPartial()
+            throw e
         }
     }
 
