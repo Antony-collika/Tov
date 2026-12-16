@@ -1656,7 +1656,14 @@ fun BrowserScreen(
                         val listener = object : View.OnAttachStateChangeListener {
                             override fun onViewAttachedToWindow(v: View) {
                                 if (v.alpha != 1f) v.alpha = 1f
-                                v.invalidate()
+                                // Detach was suppressed while media
+                                // played, so Chromium may hold a dead
+                                // surface and paint white until poked:
+                                // resume + relayout + repaint on every
+                                // real attach (Duy, 16/12/2026).
+                                (v as? WebView)?.onResume()
+                                v.requestLayout()
+                                v.post { v.invalidate() }
                             }
 
                             override fun onViewDetachedFromWindow(v: View) {
@@ -1709,7 +1716,12 @@ fun BrowserScreen(
                                 if (view.visibility != View.VISIBLE) {
                                     view.visibility = View.VISIBLE
                                 }
-                                view.invalidate()
+                                // Driving handover (agent done ->
+                                // user) recomposes here; the surface
+                                // can be white until Chromium is
+                                // resumed and asked for a fresh frame.
+                                view.onResume()
+                                view.post { view.invalidate() }
                             },
                             modifier = Modifier.fillMaxSize(),
                         )
