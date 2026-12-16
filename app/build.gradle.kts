@@ -42,6 +42,22 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1"
+        // ABIs the native adblock engine is built for
+        // (rust/adblock-jni via tools/build-native.sh).
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+    }
+
+    // One APK per ABI plus a universal APK, so a phone only carries
+    // its own copy of the native engine instead of all three.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
+        }
     }
 
     signingConfigs {
@@ -146,4 +162,40 @@ dependencies {
     implementation(libs.markwon.inline.parser)
 
     testImplementation(libs.junit)
+}
+
+// Native adblock engine (adblock-rust via rust/adblock-jni).
+// CI builds it with tools/build-native.sh before Gradle runs and
+// passes -Ptov.requireNative=true for the release build, so a
+// missing .so fails loudly instead of shipping an APK that silently
+// stops blocking. Local builds without Rust/cargo-ndk still work:
+// unit tests run, and the app falls back to no native blocking.
+val nativeAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+val requireNative = providers.gradleProperty("tov.requireNative")
+    .map { it.toBoolean() }.getOrElse(false)
+
+tasks.register<Exec>("buildNativeAdblock") {
+    description = "Build libtov_adblock.so for all ABIs (needs Rust + cargo-ndk + NDK)"
+    group = "build"
+    workingDir = rootProject.projectDir
+    commandLine("bash", "tools/build-native.sh")
+    outputs.dir(project.layout.projectDirectory.dir("src/main/jniLibs").asFile)
+}
+
+tasks.configureEach {
+    if (name.startsWith("assemble") || name.startsWith("bundle")) {
+        doFirst {
+            val missing = nativeAbis.filter { abi ->
+                !layout.projectDirectory
+                    .file("src/main/jniLibs/$abi/libtov_adblock.so")
+                    .asFile.isFile
+            }
+            if (missing.isNotEmpty()) {
+                val message = "Native adblock library missing for $missing. " +
+                    "Run ./tools/build-native.sh (needs Rust + cargo-ndk + NDK)."
+                if (requireNative) throw GradleException(message)
+                logger.warn("WARNING: $message Building without native blocking.")
+            }
+        }
+    }
 }

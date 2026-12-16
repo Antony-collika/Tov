@@ -1,0 +1,31 @@
+[package]
+name = "tov-adblock-jni"
+version = "0.1.0"
+edition = "2021"
+description = "JNI bridge from Tov (Android) to Brave's adblock-rust engine"
+license = "MPL-2.0"
+
+[lib]
+name = "tov_adblock"
+crate-type = ["cdylib"]
+
+[dependencies]
+# Brave's adblock-rust, MPL-2.0 (see THIRD_PARTY_NOTICES.md).
+# default-features off so the engine stays Send + Sync (the
+# "single-thread" default would disable that, and
+# shouldInterceptRequest calls in from many threads at once).
+adblock = { version = "=0.13.6", default-features = false, features = [
+    "embedded-domain-resolver",
+    "full-regex-handling",
+    "css-validation",
+] }
+jni = "0.21"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+# Panics must unwind so catch_unwind at the JNI boundary can turn
+# them into a plain "no decision" instead of aborting the app.
+panic = "unwind"

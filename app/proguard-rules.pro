@@ -10,3 +10,7 @@
 # CoroutinesBlockHoundIntegration, which is never present on Android.
 # DebugProbes itself does not touch that code path.
 -dontwarn reactor.blockhound.integration.**
+
+# JNI bridge to adblock-rust: the native symbols are named after
+# this exact class, so R8 must not rename it or its methods.
+-keep class com.example.byokchat.browser.AdBlockNative { *; }
