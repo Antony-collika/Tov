@@ -147,11 +147,16 @@ object AdBlockManager {
             .start()
     }
 
+    /** Warm-up gate: only fetch lists when some filtering is on. */
+    internal fun shouldWarmUp(adBlock: Boolean, hideNotices: Boolean): Boolean =
+        adBlock || hideNotices
+
     /**
-     * Download/refresh lists in the background when due. Called
-     * when the browser first needs filtering, so a user who never
-     * opens the browser (or turned both toggles off) downloads
-     * nothing. Idempotent per process.
+     * Download/refresh lists in the background when due. Called at
+     * app start when filtering is enabled (so the first page is
+     * already filtered) and again when the browser first needs
+     * filtering; a user with both toggles off downloads nothing.
+     * Idempotent per process, never blocks the caller.
      */
     fun ensureUpdating() {
         synchronized(this) {

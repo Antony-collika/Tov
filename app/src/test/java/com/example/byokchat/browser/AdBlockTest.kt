@@ -68,4 +68,20 @@ class AdBlockTest {
         assertTrue(script.contains("tov-cosmetic"))
         assertTrue(script.contains(".ad{display:none!important}"))
     }
+
+    @Test
+    fun filterWarmUpOnlyWhenFilteringEnabled() {
+        // App-start warm-up downloads lists only when a filtering
+        // toggle is on; both off means no network at startup.
+        assertTrue(AdBlockManager.shouldWarmUp(adBlock = true, hideNotices = false))
+        assertTrue(AdBlockManager.shouldWarmUp(adBlock = false, hideNotices = true))
+        assertTrue(AdBlockManager.shouldWarmUp(adBlock = true, hideNotices = true))
+        assertFalse(AdBlockManager.shouldWarmUp(adBlock = false, hideNotices = false))
+        // Defaults: filtering on, so a fresh install warms up.
+        assertTrue(
+            AdBlockManager.shouldWarmUp(
+                BrowserSettings().adBlock, BrowserSettings().hideNotices,
+            ),
+        )
+    }
 }

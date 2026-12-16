@@ -57,10 +57,21 @@ class App : Application() {
         super.onCreate()
         installCoroutineDebugProbes()
         container = AppContainer(this)
-        // Load the ad/tracker engines from disk in the background
-        // (host table first, then deserialize). List downloads wait
-        // until the browser first needs filtering.
+        // Warm the ad/tracker filtering at app start, in the
+        // background, so the first page load does not wait on list
+        // or engine loading (audit 16/12/2026): engines load from
+        // disk (host table first, then deserialize) and, when
+        // filtering is enabled in settings, due list downloads /
+        // refresh start now too. Nothing here blocks startup, and
+        // a user who turned both toggles off downloads nothing.
         AdBlockManager.init(this)
+        val browserSettings = container.browserSession.browserSettings()
+        if (AdBlockManager.shouldWarmUp(
+                browserSettings.adBlock, browserSettings.hideNotices,
+            )
+        ) {
+            AdBlockManager.ensureUpdating()
+        }
         CoroutineScope(Dispatchers.IO).launch {
             container.db.messages().markInterrupted()
             container.fs.refresh()
