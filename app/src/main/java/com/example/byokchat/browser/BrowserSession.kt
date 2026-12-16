@@ -488,6 +488,10 @@ class BrowserSession(
     private val _pendingSensitiveApproval = MutableStateFlow<SensitiveApprovalRequest?>(null)
     val pendingSensitiveApproval: StateFlow<SensitiveApprovalRequest?> = _pendingSensitiveApproval.asStateFlow()
 
+    private val _pendingUserScriptApproval = MutableStateFlow<UserScriptApprovalRequest?>(null)
+    val pendingUserScriptApproval: StateFlow<UserScriptApprovalRequest?> =
+        _pendingUserScriptApproval.asStateFlow()
+
     /** Popups to report once in the next tool result (Duy, 12/12/2026). */
     private val popupEvents = PopupEventQueue()
 
@@ -756,10 +760,13 @@ class BrowserSession(
                 ) { login, script, site, sensitive, js ->
                     listOf(login, script, site, sensitive, js)
                 },
-                combine(_downloadFolderAsk, _pendingDownloadApproval) { a, b -> a to b },
+                combine(
+                    _downloadFolderAsk, _pendingDownloadApproval, _pendingUserScriptApproval,
+                ) { a, b, c -> Triple(a, b, c) },
             ) { parts, downloadPair ->
                 val downloadAsk = downloadPair.first
                 val downloadApproval = downloadPair.second
+                val userScriptApproval = downloadPair.third
                 val login = parts[0] as LoginNeededEvent?
                 val script = parts[1] as ScriptApprovalRequest?
                 val site = parts[2] as SiteApprovalRequest?
@@ -778,6 +785,11 @@ class BrowserSession(
                     )
                     login != null -> BrowserWaiting(
                         "The web agent is waiting for you to sign in to ${login.host}.",
+                        currentConversationId,
+                    )
+                    userScriptApproval != null -> BrowserWaiting(
+                        "The web agent is waiting for your approval to save the script " +
+                            "\"${userScriptApproval.draft.name}\".",
                         currentConversationId,
                     )
                     script != null -> BrowserWaiting(
@@ -2880,6 +2892,52 @@ class BrowserSession(
         _pendingSensitiveApproval.value?.result?.complete(approved)
     }
 
+    /**
+     * Asks the user to approve saving a user script (16/12/2026): the
+     * dialog shows the name, the AI-written description, the declared
+     * parameters and the proposed site scope (editable there); the code
+     * stays behind technical details. Queued on the same approval mutex
+     * as every other browser approval, so it works from Chat and from
+     * Browser and never inherits another request's answer. Returns the
+     * approved scope, or null when the user rejected it or time ran out.
+     * The code itself is never logged.
+     */
+    suspend fun requestUserScriptApproval(
+        draft: UserScriptDraft,
+    ): UserScriptApprovalDecision? {
+        val generation = taskGeneration
+        val deadline = System.currentTimeMillis() + approvalTimeoutMs
+        val decision = withTimeoutOrNull(approvalTimeoutMs) {
+            approvalMutex.withLock {
+                if (generation != taskGeneration) return@withLock null
+                val req = UserScriptApprovalRequest(draft)
+                _pendingUserScriptApproval.value = req
+                auditLog.log(
+                    sessionId, "user_script_approval_requested",
+                    mapOf("name" to draft.name),
+                )
+                try {
+                    val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1)
+                    awaitingUser { withTimeoutOrNull(remaining) { req.result.await() } }
+                } finally {
+                    if (_pendingUserScriptApproval.value == req) {
+                        _pendingUserScriptApproval.value = null
+                    }
+                }
+            }
+        }
+        auditLog.log(
+            sessionId, "user_script_approval_answered",
+            mapOf("name" to draft.name, "approved" to (decision != null).toString()),
+        )
+        return decision
+    }
+
+    /** The UI's answer to [pendingUserScriptApproval]: approved scope, or null = don't save. */
+    fun resolveUserScriptApproval(decision: UserScriptApprovalDecision?) {
+        _pendingUserScriptApproval.value?.result?.complete(decision)
+    }
+
     // ---------- Page actions ----------
 
     private fun siteDeniedMessage(host: String): String =
@@ -4448,6 +4506,8 @@ class BrowserSession(
         _pendingSensitiveApproval.value = null
         _pendingDownloadApproval.value?.result?.complete(SiteApproval.Denied)
         _pendingDownloadApproval.value = null
+        _pendingUserScriptApproval.value?.result?.complete(null)
+        _pendingUserScriptApproval.value = null
         timerJob?.cancel()
         _takeoverExpired.value = false
         stepCounter = 0
@@ -4532,6 +4592,8 @@ class BrowserSession(
         _pendingSensitiveApproval.value = null
         _pendingDownloadApproval.value?.result?.complete(SiteApproval.Denied)
         _pendingDownloadApproval.value = null
+        _pendingUserScriptApproval.value?.result?.complete(null)
+        _pendingUserScriptApproval.value = null
         // Agent stopped for any reason: takeover ends with the task.
         // There is no Hand back when nobody is working; the next
         // explicit user message gives driving rights to the agent.

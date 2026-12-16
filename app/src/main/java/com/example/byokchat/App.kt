@@ -155,7 +155,15 @@ class AppContainer(val context: Context) {
     val browserSession = BrowserSession(context, settings, browserVault, browserAuditLog)
     /** Nhật ký request/response (Đợt B): ghi ra file trong bộ nhớ riêng của app. Moved above the registry (11/12/2026): the script interpreter deps need it at registry construction time. */
     val requestLog = RequestLog(java.io.File(context.filesDir, "request-log"), enabled = { settings.requestLogEnabled.value })
-    val registry = ToolRegistry(env, toolPrefs, confirmations, { agentStore.team.value.agents }, diagnosticsLog, agentStore = { agentStore }, askUserBroker = askUser, browserDeps = BrowserDeps(BrowserSessionGatewayAdapter(browserSession), WebTools.interpreterDeps(settings, requestLog), browserVault, browserAuditLog))
+    val registry = ToolRegistry(env, toolPrefs, confirmations, { agentStore.team.value.agents }, diagnosticsLog, agentStore = { agentStore }, askUserBroker = askUser, browserDeps = BrowserDeps(
+            BrowserSessionGatewayAdapter(browserSession),
+            WebTools.interpreterDeps(settings, requestLog),
+            browserVault,
+            browserAuditLog,
+            // The session's BrowserStore is the on-device user script
+            // store, so tools and the Browser settings UI share it.
+            userScripts = browserSession.store,
+        ))
     /** Phát nhạc (kế hoạch media player): một controller duy nhất cho tool, service và UI. */
     val media = MediaPlayback(context)
     /** Những bài AI đã phát trong từng cuộc trò chuyện ("Recently played", menu ⋮): lưu vào DB (bảng recently_played) nên không mất khi app bị kill; store giữ một bản sao trong bộ nhớ để UI đọc ngay. */
