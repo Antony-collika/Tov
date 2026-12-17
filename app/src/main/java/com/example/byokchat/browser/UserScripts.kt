@@ -1,0 +1,375 @@
+package com.example.byokchat.browser
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.put
+
+/**
+ * User script store (Duy, 16/12/2026): a script the AI writes once, the
+ * user approves once (with its site scope), and later runs reuse
+ * without asking again — as long as it stays enabled and the current
+ * page is inside the approved scope. The stored code is never shown
+ * back to the model at run time; the model only picks the script and
+ * passes the declared parameters.
+ *
+ * This file is the pure core: the model, scope matching, parameter
+ * validation, the JSON codec behind persistence, and the wrapper that
+ * injects parameters as a JSON-encoded `args` object (never string
+ * interpolation into the code). Persistence itself lives in
+ * [BrowserStore] (same SharedPreferences file as the rest of the
+ * browser data); execution goes through the same fence as web.script.
+ */
+
+/** One declared parameter of a saved script. [type] is string, number or boolean. */
+data class UserScriptParam(
+    val name: String,
+    val type: String,
+    val required: Boolean = false,
+    val description: String = "",
+)
+
+/** A script in the store. [sites] empty + [allSites] false never happens: validation requires one or the other. */
+data class UserScript(
+    val id: String,
+    val name: String,
+    val description: String,
+    val code: String,
+    val params: List<UserScriptParam> = emptyList(),
+    /** Approved site hosts (bare, e.g. "youtube.com"); subdomains included. */
+    val sites: List<String> = emptyList(),
+    /** Approved for every site. */
+    val allSites: Boolean = false,
+    val enabled: Boolean = true,
+    val createdAt: Long = 0L,
+) {
+    /** Plain scope summary for the user and for the model catalog. */
+    fun scopeSummary(): String =
+        if (allSites) "all sites" else sites.joinToString(", ")
+}
+
+/** What the AI proposes when creating a script, before the user approves it. */
+data class UserScriptDraft(
+    val name: String,
+    val description: String,
+    val code: String,
+    val params: List<UserScriptParam> = emptyList(),
+    val sites: List<String> = emptyList(),
+    val allSites: Boolean = false,
+)
+
+/** The scope the user approved in the dialog (possibly edited). Null decision = rejected. */
+data class UserScriptApprovalDecision(
+    val sites: List<String>,
+    val allSites: Boolean,
+)
+
+/** A create-script approval waiting for the user. Resolved via [BrowserSession.resolveUserScriptApproval]. */
+data class UserScriptApprovalRequest(
+    val draft: UserScriptDraft,
+    val result: CompletableDeferred<UserScriptApprovalDecision?> = CompletableDeferred(),
+)
+
+/**
+ * Where saved scripts live. [BrowserStore] is the on-device
+ * implementation; [InMemoryUserScriptStore] serves tests and the
+ * no-store fallback.
+ */
+interface UserScriptStore {
+    fun list(): List<UserScript>
+    fun upsert(script: UserScript)
+    fun delete(id: String)
+    fun setEnabled(id: String, enabled: Boolean)
+
+    /** By id, else by exact name, else by case-insensitive name. */
+    fun find(idOrName: String): UserScript? {
+        val all = list()
+        val key = idOrName.trim()
+        return all.firstOrNull { it.id == key }
+            ?: all.firstOrNull { it.name == key }
+            ?: all.firstOrNull { it.name.equals(key, ignoreCase = true) }
+    }
+}
+
+class InMemoryUserScriptStore(initial: List<UserScript> = emptyList()) : UserScriptStore {
+    private val lock = Any()
+    private val scripts = initial.toMutableList()
+
+    override fun list(): List<UserScript> = synchronized(lock) { scripts.toList() }
+
+    override fun upsert(script: UserScript) {
+        synchronized(lock) {
+            val i = scripts.indexOfFirst { it.id == script.id }
+            if (i >= 0) scripts[i] = script else scripts += script
+        }
+    }
+
+    override fun delete(id: String) {
+        synchronized(lock) { scripts.removeAll { it.id == id } }
+    }
+
+    override fun setEnabled(id: String, enabled: Boolean) {
+        synchronized(lock) {
+            val i = scripts.indexOfFirst { it.id == id }
+            if (i >= 0) scripts[i] = scripts[i].copy(enabled = enabled)
+        }
+    }
+}
+
+object UserScripts {
+
+    val PARAM_TYPES = setOf("string", "number", "boolean")
+
+    private val paramNamePattern = Regex("""^[A-Za-z_$][A-Za-z0-9_$]*$""")
+    private val hostPattern = Regex("""^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$""")
+
+    /**
+     * Normalizes one proposed site entry to a bare host, or null when it
+     * cannot be read as one. Accepts "youtube.com", "www.youtube.com",
+     * "*.youtube.com" and full URLs; the stored form drops www. so the
+     * scope covers the bare host and every subdomain.
+     */
+    fun normalizeSite(raw: String): String? {
+        var s = raw.trim().lowercase()
+        if (s.isEmpty()) return null
+        if (s.startsWith("*.")) s = s.removePrefix("*.")
+        if ("://" in s) s = AddressInput.hostOf(s)
+        s = s.substringBefore('/').substringBefore('?').substringBefore('#')
+            .substringAfter('@').substringBefore(':').trimEnd('.')
+            .removePrefix("www.")
+        if (s == "localhost") return s
+        return s.takeIf { hostPattern.matches(it) }
+    }
+
+    /** Normalized, de-duplicated sites; entries that are not hosts are dropped. */
+    fun normalizeSites(raw: List<String>): List<String> =
+        raw.mapNotNull { normalizeSite(it) }.distinct()
+
+    /** Entries of [raw] that could not be read as a site host. */
+    fun invalidSites(raw: List<String>): List<String> =
+        raw.map { it.trim() }.filter { it.isNotEmpty() && normalizeSite(it) == null }
+
+    /**
+     * Structural check of a proposed script. Returns the specific cause
+     * when it cannot be saved, null when it can go to the user for
+     * approval. [existingNames] are the names already in the store.
+     */
+    fun validateDraft(draft: UserScriptDraft, existingNames: List<String> = emptyList()): String? {
+        if (draft.name.isBlank()) return "The script needs a name."
+        if (existingNames.any { it.equals(draft.name.trim(), ignoreCase = true) }) {
+            return "A saved script named \"${draft.name.trim()}\" already exists. " +
+                "Pick a different name, or ask the user to edit or delete the existing one in Browser settings."
+        }
+        if (draft.description.isBlank()) {
+            return "The script needs a short description the user can read before approving it."
+        }
+        if (draft.code.isBlank()) return "The script code is empty."
+        val seen = mutableSetOf<String>()
+        for (param in draft.params) {
+            if (!paramNamePattern.matches(param.name)) {
+                return "Parameter name \"${param.name}\" is not a valid name. " +
+                    "Use letters, digits, _ or $, not starting with a digit."
+            }
+            if (!seen.add(param.name)) return "Parameter \"${param.name}\" is declared twice."
+            if (param.type !in PARAM_TYPES) {
+                return "Parameter \"${param.name}\" has type \"${param.type}\". " +
+                    "Supported types are string, number and boolean."
+            }
+        }
+        if (!draft.allSites) {
+            val invalid = invalidSites(draft.sites)
+            if (invalid.isNotEmpty()) {
+                return "These scope entries are not site hosts: ${invalid.joinToString(", ")}. " +
+                    "Give hosts like youtube.com, or set all_sites for every site."
+            }
+            if (normalizeSites(draft.sites).isEmpty()) {
+                return "The script needs a scope: a list of sites it may run on, or all_sites."
+            }
+        }
+        return null
+    }
+
+    /**
+     * Is [url]'s host inside the script's approved scope? A site entry
+     * covers the bare host and all its subdomains (youtube.com covers
+     * www.youtube.com and m.youtube.com). A blank or host-less URL is
+     * never in scope, not even for an all-sites script — there is no
+     * page to run on.
+     */
+    fun matchesScope(script: UserScript, url: String): Boolean {
+        val host = AddressInput.hostOf(url)
+        if (host.isBlank()) return false
+        if (script.allSites) return true
+        val bare = host.removePrefix("www.")
+        return script.sites.any { site ->
+            val root = normalizeSite(site) ?: return@any false
+            bare == root || bare.endsWith(".$root")
+        }
+    }
+
+    /** Result of checking run parameters against the declared schema. */
+    sealed interface ParamCheck {
+        /** Normalized values, declared order, optional-missing omitted. */
+        data class Ok(val values: JsonObject) : ParamCheck
+        data class Error(val cause: String) : ParamCheck
+    }
+
+    /**
+     * Validates the model's parameters against the declared schema:
+     * unknown parameters are rejected, required ones must be present,
+     * and each value must really be of the declared type (a number
+     * given as text is an error, never silently converted).
+     */
+    fun validateParams(script: UserScript, given: JsonObject?): ParamCheck {
+        val input = given ?: JsonObject(emptyMap())
+        val declared = script.params.associateBy { it.name }
+        val unknown = input.keys.filter { it !in declared }
+        if (unknown.isNotEmpty()) {
+            val known = if (declared.isEmpty()) "it declares no parameters"
+            else "its parameters are: " + script.params.joinToString(", ") {
+                "${it.name} (${it.type}${if (it.required) ", required" else ""})"
+            }
+            return ParamCheck.Error(
+                "Script \"${script.name}\" has no parameter named " +
+                    unknown.joinToString(", ") { "\"$it\"" } + "; $known.",
+            )
+        }
+        val out = linkedMapOf<String, JsonPrimitive>()
+        for (param in script.params) {
+            val value = input[param.name]
+            if (value == null || value is JsonNull) {
+                if (param.required) {
+                    return ParamCheck.Error(
+                        "Script \"${script.name}\" needs parameter \"${param.name}\" " +
+                            "(${param.type})" +
+                            (if (param.description.isNotBlank()) ": ${param.description}" else "") +
+                            ". It was not given.",
+                    )
+                }
+                continue
+            }
+            val primitive = value as? JsonPrimitive
+                ?: return ParamCheck.Error(
+                    "Parameter \"${param.name}\" of script \"${script.name}\" must be a " +
+                        "${param.type}, not an object or list.",
+                )
+            val ok = when (param.type) {
+                "string" -> primitive.isString
+                "number" -> !primitive.isString && primitive.booleanOrNull == null &&
+                    primitive.doubleOrNull?.isFinite() == true
+                "boolean" -> primitive.booleanOrNull != null
+                else -> false
+            }
+            if (!ok) {
+                return ParamCheck.Error(
+                    "Parameter \"${param.name}\" of script \"${script.name}\" must be a " +
+                        "${param.type}; the value given was ${describeValue(primitive)}.",
+                )
+            }
+            out[param.name] = primitive
+        }
+        return ParamCheck.Ok(JsonObject(out))
+    }
+
+    private fun describeValue(value: JsonPrimitive): String = when {
+        value.isString -> "the text \"${value.content.take(60)}\""
+        value.booleanOrNull != null -> "the boolean ${value.content}"
+        else -> "the number ${value.content}"
+    }
+
+    /**
+     * The code actually evaluated in the page: the stored code as a
+     * function body with the validated parameters injected as one
+     * JSON-encoded `args` object. Values are data, never interpolated
+     * into the code text. The script reads `args.<name>` and may
+     * `return` a value to report.
+     */
+    fun wrapCode(script: UserScript, values: JsonObject): String =
+        "(function (args) {\n${script.code}\n})(${values});"
+
+    // ------------------------------------------------------------ codec
+    // kotlinx.serialization JSON (not org.json) so the round-trip is
+    // covered by JVM unit tests. Decoding is defensive: a corrupt entry
+    // is skipped, never a crash — same rule as the rest of BrowserStore.
+
+    fun encode(scripts: List<UserScript>): String = buildJsonArray {
+        for (script in scripts) {
+            add(buildJsonObject {
+                put("id", script.id)
+                put("name", script.name)
+                put("description", script.description)
+                put("code", script.code)
+                put("params", buildJsonArray {
+                    for (param in script.params) {
+                        add(buildJsonObject {
+                            put("name", param.name)
+                            put("type", param.type)
+                            put("required", param.required)
+                            put("description", param.description)
+                        })
+                    }
+                })
+                put("sites", buildJsonArray { script.sites.forEach { add(JsonPrimitive(it)) } })
+                put("allSites", script.allSites)
+                put("enabled", script.enabled)
+                put("createdAt", script.createdAt)
+            })
+        }
+    }.toString()
+
+    fun decode(raw: String?): List<UserScript> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val array = runCatching { Json.parseToJsonElement(raw) as? JsonArray }.getOrNull()
+            ?: return emptyList()
+        return array.mapNotNull { element ->
+            val o = element as? JsonObject ?: return@mapNotNull null
+            val id = o.str("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val name = o.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val code = o.str("code")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val params = (o["params"] as? JsonArray).orEmpty().mapNotNull { p ->
+                val po = p as? JsonObject ?: return@mapNotNull null
+                val pname = po.str("name")?.takeIf { paramNamePattern.matches(it) }
+                    ?: return@mapNotNull null
+                val ptype = po.str("type")?.takeIf { it in PARAM_TYPES }
+                    ?: return@mapNotNull null
+                UserScriptParam(
+                    name = pname,
+                    type = ptype,
+                    required = (po["required"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                    description = po.str("description") ?: "",
+                )
+            }
+            val sites = normalizeSites(
+                (o["sites"] as? JsonArray).orEmpty()
+                    .mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
+            )
+            val allSites = (o["allSites"] as? JsonPrimitive)?.booleanOrNull ?: false
+            if (!allSites && sites.isEmpty()) return@mapNotNull null
+            UserScript(
+                id = id,
+                name = name,
+                description = o.str("description") ?: "",
+                code = code,
+                params = params,
+                sites = sites,
+                allSites = allSites,
+                enabled = (o["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true,
+                createdAt = (o["createdAt"] as? JsonPrimitive)?.contentOrNull
+                    ?.toLongOrNull() ?: 0L,
+            )
+        }
+    }
+
+    private fun JsonObject.str(key: String): String? =
+        (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+
+    private fun JsonArray?.orEmpty(): JsonArray = this ?: JsonArray(emptyList())
+}
