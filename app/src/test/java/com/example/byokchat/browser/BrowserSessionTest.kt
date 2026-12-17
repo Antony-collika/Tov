@@ -88,6 +88,9 @@ private class FakeDriver : BrowserDriver {
     var screenshotError: Exception? = null
     var screenshotCheckedCalls = 0
     var screenshotVirtualCalls = 0
+    /** Records overlay-hidden state at capture time (set by tests). */
+    var overlayHiddenAtCapture: MutableList<Boolean>? = null
+    var overlayHiddenProbe: (() -> Boolean)? = null
     var virtualReleased = false
     var virtualHostedValue = false
     override val virtualHostedNow: Boolean get() = virtualHostedValue
@@ -189,6 +192,7 @@ private class FakeDriver : BrowserDriver {
     override suspend fun presentation(): BrowserPresentation = presentationValue
     override suspend fun screenshotChecked(allowRedraw: Boolean, drawGrid: Boolean): DriverScreenshot {
         screenshotCheckedCalls++
+        overlayHiddenProbe?.let { overlayHiddenAtCapture?.add(it()) }
         screenshotError?.let { throw it }
         val bytes = screenshotBytes
             ?: throw IllegalStateException("The drawn screenshot was blank or incomplete, so no image was sent.")
@@ -206,6 +210,7 @@ private class FakeDriver : BrowserDriver {
     }
     override suspend fun screenshotVirtual(): DriverScreenshot {
         screenshotVirtualCalls++
+        overlayHiddenProbe?.let { overlayHiddenAtCapture?.add(it()) }
         screenshotError?.let { throw it }
         return DriverScreenshot(
             bytes = screenshotBytes ?: byteArrayOf(1),
@@ -705,6 +710,39 @@ class BrowserSessionTest {
         assertEquals(second.viewportCssHeight, third.viewportCssHeight)
         assertEquals(3, fakeDriver.screenshotVirtualCalls)
         assertEquals(0, fakeDriver.screenshotCheckedCalls)
+    }
+
+    @Test
+    fun `page overlays hidden during pixelcopy and restored after`() = runBlocking {
+        // Duy, 17/12/2026: narration card over the page was baked
+        // into PixelCopy screenshots. Overlays hide for the visible
+        // capture only, return after success and failure alike, and
+        // virtual capture never hides them.
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        val seen = mutableListOf<Boolean>()
+        fakeDriver.overlayHiddenAtCapture = seen
+        fakeDriver.overlayHiddenProbe = { session.pageOverlaysHiddenForScreenshot.value }
+        // Hidden tab: virtual, overlays untouched.
+        session.screenshotForAgent()
+        assertEquals(listOf(false), seen)
+        assertFalse(session.pageOverlaysHiddenForScreenshot.value)
+        // Visible tab: PixelCopy with overlays hidden, restored after.
+        fakeDriver.presentationValue = BrowserPresentation.FULL
+        session.screenshotForAgent()
+        assertEquals(listOf(false, true), seen)
+        assertFalse(session.pageOverlaysHiddenForScreenshot.value)
+        // Failure: still restored.
+        fakeDriver.screenshotError = IllegalStateException("PixelCopy failed.")
+        runCatching { session.screenshotForAgent() }
+        assertEquals(listOf(false, true, true), seen)
+        assertFalse(session.pageOverlaysHiddenForScreenshot.value)
+        // User screenshot: same hiding.
+        fakeDriver.screenshotError = null
+        session.screenshotForUser()
+        assertEquals(listOf(false, true, true, true), seen)
+        assertFalse(session.pageOverlaysHiddenForScreenshot.value)
     }
 
     @Test

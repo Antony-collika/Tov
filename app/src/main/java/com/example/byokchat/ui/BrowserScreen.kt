@@ -484,6 +484,12 @@ fun BrowserScreen(
     val taskBrief by session.taskBrief.collectAsState()
     val taskActive by session.taskActive.collectAsState()
     val agentTap by session.agentTapIndicator.collectAsState()
+    // While a visible-tab screenshot is captured, app overlays over
+    // the page are hidden so PixelCopy does not bake them into the
+    // image (Duy, 17/12/2026). State is preserved; they return
+    // right after the capture.
+    val overlaysHiddenForScreenshot by
+        session.pageOverlaysHiddenForScreenshot.collectAsState()
     val takeoverActive by session.takeoverActiveFlow.collectAsState()
     val takeoverRemaining by session.takeoverSecondsRemaining.collectAsState()
     val takeoverExpired by session.takeoverExpired.collectAsState()
@@ -609,7 +615,7 @@ fun BrowserScreen(
     val narrationKey = if (narrationText == subNarrationEntry?.first) {
         "sub:${subNarrationEntry?.second}"
     } else narrationMessage?.id
-    val showNarration = narrationText != null &&
+    val showNarration = !overlaysHiddenForScreenshot && narrationText != null &&
         narrationKey != dismissedNarrationId &&
         (taskActive || agentDriving || mainGenerating ||
             (lastSentAt > 0L && (narrationMessage?.createdAt ?: 0L) >= lastSentAt))
@@ -1776,7 +1782,8 @@ fun BrowserScreen(
                     // or covers the target. Hidden-tab taps are
                     // filtered out by tab id; nothing replays later.
                     agentTap?.takeIf {
-                        it.tabId == activeTabId &&
+                        !overlaysHiddenForScreenshot &&
+                            it.tabId == activeTabId &&
                             System.currentTimeMillis() - it.atMs < 600
                     }?.let { tap ->
                         key(tap.seq) {
@@ -1936,7 +1943,7 @@ fun BrowserScreen(
                         ) {
                             val s = dragStart
                             val e = dragEnd
-                            if (s != null && e != null) {
+                            if (!overlaysHiddenForScreenshot && s != null && e != null) {
                                 val rect = Rect(
                                     Offset(minOf(s.x, e.x), minOf(s.y, e.y)),
                                     Offset(maxOf(s.x, e.x), maxOf(s.y, e.y)),
@@ -2097,7 +2104,7 @@ fun BrowserScreen(
                 }
                 // Loading progress: a thin line over the top of the
                 // page, never permanent chrome height.
-                if (activeTab?.loading == true) {
+                if (!overlaysHiddenForScreenshot && activeTab?.loading == true) {
                     val progress = activeTab.progress
                     if (progress in 1..99) {
                         LinearProgressIndicator(
@@ -2116,7 +2123,7 @@ fun BrowserScreen(
                 // the page (mockup v3), tap outside to cancel.
                 // Current page first, then a search line, then
                 // history / bookmarks / open tabs matching the draft.
-                if (editingAddress) {
+                if (editingAddress && !overlaysHiddenForScreenshot) {
                     Box(
                         Modifier.fillMaxSize()
                             .background(
@@ -4660,7 +4667,7 @@ fun BrowserScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                IconButton(
+                if (!overlaysHiddenForScreenshot) IconButton(
                     onClick = { session.exitFullscreen() },
                     modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
                 ) {
