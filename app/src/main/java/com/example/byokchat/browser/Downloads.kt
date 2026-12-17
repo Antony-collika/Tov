@@ -337,7 +337,7 @@ object DownloadHttpPolicy {
     fun http1Client(shared: OkHttpClient): OkHttpClient =
         shared.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).build()
 
-    /** `Accept` for a download of [mimeType]; `* /*` when unknown. */
+    /** `Accept` for a download of [mimeType]; wildcard when unknown. */
     fun acceptHeader(mimeType: String): String {
         val mime = mimeType.substringBefore(';').trim().lowercase()
         val valid = Regex("""[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+""").matches(mime)
