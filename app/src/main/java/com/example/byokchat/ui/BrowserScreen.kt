@@ -581,44 +581,30 @@ fun BrowserScreen(
     // Resolved conversation for Main's replies: the one passed in, or
     // the one the first send created.
     var resolvedCid by remember { mutableStateOf<String?>(conversationId) }
-    val replyCid = resolvedCid ?: ""
-    val replyMessagesFlow = remember(replyCid) { container.db.messages().observe(replyCid) }
-    val replyMessages by replyMessagesFlow.collectAsState(initial = emptyList())
     val generatingCids by container.engine.activeConversations.collectAsState()
     val mainGenerating = resolvedCid != null && resolvedCid in generatingCids
+    val activeSubs by container.subRunner.activeSubs.collectAsState()
+    val subWorking = resolvedCid != null &&
+        activeSubs.keys.any { it.conversationId == resolvedCid }
     var lastSentAt by remember { mutableStateOf(0L) }
-    var replyDismissed by remember { mutableStateOf(false) }
-    // Agent narration on the Browser screen (restored, Duy
-    // 16/12/2026): the latest agent text — streamed live or
-    // settled — floats over the page while the agent works, no
-    // matter whether the task was sent from Chat or Browser.
-    // Before, only replies to sends made from this screen showed
-    // (lastSentAt gate) and streaming text never did, so watching
-    // the agent drive meant switching to Chat to read it.
-    val liveText by container.engine.liveText.collectAsState()
-    val subNarration by container.subRunner.narration.collectAsState()
+    // Agent narration on the Browser screen (Duy, 16/12/2026;
+    // timing reordered 17/12/2026): the gate decides what floats
+    // over the page — previous round's text while the next round
+    // streams, hidden immediately before a tool runs, current
+    // round's text only once the action is executed (navigate: at
+    // load issue, not after the page settles) or the tool finishes.
+    // A screenshot therefore never contains the pop; the
+    // overlay-hide during PixelCopy below stays as a safety net.
+    // Chat narration is unchanged — this only times the pop.
+    val narrationPops by container.browserNarration.visible.collectAsState()
     var dismissedNarrationId by remember { mutableStateOf<String?>(null) }
-    val narrationMessage = replyMessages.lastOrNull {
-        it.role == "assistant" &&
-            (it.text.isNotBlank() || !liveText[it.id].isNullOrBlank())
-    }
-    val mainNarrationText = narrationMessage?.let {
-        liveText[it.id]?.takeIf { t -> t.isNotBlank() } ?: it.text
-    }?.takeIf { it.isNotBlank() }
-    val subNarrationEntry = resolvedCid?.let { subNarration[it] }
-    val narrationText = when {
-        subNarrationEntry != null && (taskActive || agentDriving) &&
-            subNarrationEntry.second >= (narrationMessage?.createdAt ?: 0L) ->
-            subNarrationEntry.first
-        else -> mainNarrationText
-    }
-    val narrationKey = if (narrationText == subNarrationEntry?.first) {
-        "sub:${subNarrationEntry?.second}"
-    } else narrationMessage?.id
+    val narrationPop = resolvedCid?.let { narrationPops[it] }
+    val narrationText = narrationPop?.text
+    val narrationKey = narrationPop?.key
     val showNarration = !overlaysHiddenForScreenshot && narrationText != null &&
         narrationKey != dismissedNarrationId &&
-        (taskActive || agentDriving || mainGenerating ||
-            (lastSentAt > 0L && (narrationMessage?.createdAt ?: 0L) >= lastSentAt))
+        (taskActive || agentDriving || mainGenerating || subWorking ||
+            (lastSentAt > 0L && (narrationPop?.at ?: 0L) >= lastSentAt))
 
     var messageText by rememberSaveable { mutableStateOf("") }
     var showFabSheet by remember { mutableStateOf(false) }
@@ -872,7 +858,6 @@ fun BrowserScreen(
             if (cid != null) {
                 resolvedCid = cid
                 lastSentAt = System.currentTimeMillis()
-                replyDismissed = false
             }
         }
     }
@@ -2394,7 +2379,6 @@ fun BrowserScreen(
                                     TextButton(
                                         onClick = {
                                             dismissedNarrationId = narrationKey
-                                            replyDismissed = true
                                         },
                                     ) { Text("Stay on page") }
                                     TextButton(onClick = onOpenChat) {
@@ -3271,7 +3255,6 @@ fun BrowserScreen(
                             if (cid != null) {
                                 resolvedCid = cid
                                 lastSentAt = System.currentTimeMillis()
-                                replyDismissed = false
                             }
                         }
                     }) { Text("Send to Main") }
@@ -3393,7 +3376,6 @@ fun BrowserScreen(
                             if (cid != null) {
                                 resolvedCid = cid
                                 lastSentAt = System.currentTimeMillis()
-                                replyDismissed = false
                             }
                         }
                     }

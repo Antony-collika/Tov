@@ -702,6 +702,23 @@ class BrowserSession(
      * blocked errors. Set by the app container; null in tests.
      */
     var onUserStopBrowser: ((String?) -> Unit)? = null
+
+    /**
+     * The agent's page action has just been executed — navigation
+     * load issued, reload/history move started, tap/fill/scroll
+     * dispatched — while the tool still waits for the page to settle
+     * and snapshot (17/12/2026). Wired to the narration gate so the
+     * current round's pop shows at execution, not after the settle.
+     * Never signalled on the screenshot/read paths: there the pop
+     * stays down until the tool finishes, so a capture cannot
+     * contain it. Receives the driving run's conversation id.
+     */
+    var onAgentActionExecuted: ((String?) -> Unit)? = null
+
+    private fun signalActionExecuted() {
+        runCatching { onAgentActionExecuted?.invoke(currentConversationId) }
+    }
+
     private var pausedStepIndex = 0
     private var pausedUrl = ""
     private var pausedTitle = ""
@@ -3118,6 +3135,9 @@ class BrowserSession(
         val hostBefore = hostOf(tab.url)
         val urlBefore = runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url)
         val actionStartMs = System.currentTimeMillis()
+        // The action is about to be dispatched; narration shows now,
+        // not after the settle + snapshot below.
+        signalActionExecuted()
         try {
             withTimeout(ACTION_TIMEOUT_MS) { block(tab) }
         } catch (e: TimeoutCancellationException) {
@@ -3314,6 +3334,9 @@ class BrowserSession(
         var stillLoading = false
         val result = try {
             if (agentDriven) {
+                // Load issued = navigate executed: narration shows
+                // now, not after load + settle + snapshot.
+                signalActionExecuted()
                 withTimeoutOrNull(settleTimeoutMs) { driver.loadUrl(full) }
                     ?: run {
                         stillLoading = true
@@ -3423,6 +3446,7 @@ class BrowserSession(
         var stillLoading = false
         val ok = try {
             if (agentDriven) {
+                signalActionExecuted()
                 withTimeoutOrNull(settleTimeoutMs) {
                     if (pending != null) {
                         tab.pendingRestoreUrl = null
@@ -3548,6 +3572,7 @@ class BrowserSession(
         var moved = true
         try {
             if (agentDriven) {
+                signalActionExecuted()
                 moved = withTimeoutOrNull(settleTimeoutMs) {
                     if (action == "back") driver.goBack() else driver.goForward()
                 } ?: run { stillLoading = true; true }
@@ -4462,6 +4487,9 @@ class BrowserSession(
             auditLog.log(sessionId, "script_blocked", mapOf("reason" to checkpoint.reason))
             return "Blocked: ${checkpoint.reason}"
         }
+        // Script about to run in the page: narration shows now, not
+        // after the settle below.
+        signalActionExecuted()
         val result = try {
             withTimeout(ACTION_TIMEOUT_MS) { driverFor(tab).evaluateJs(code, ACTION_TIMEOUT_MS) }
         } catch (e: TimeoutCancellationException) {

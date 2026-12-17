@@ -23,6 +23,7 @@ import com.example.byokchat.data.RequestLayoutStore
 import com.example.byokchat.data.SettingsRepository
 import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.browser.AgentRunEnd
+import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.util.ModelTimeBudget
 import com.example.byokchat.tools.WorkspaceFs
 import kotlinx.coroutines.CancellationException
@@ -85,6 +86,12 @@ class ChatEngine(
     private val historySync: HistorySync? = null,
     /** Diagnostic log (16/11/2026): the handoff steps, for the Diagnostics screen. Null = no logging. */
     private val diagnosticsLog: DiagnosticsLog? = null,
+    /**
+     * Browser narration pop timing (17/12/2026): round text is held
+     * pending, hidden before each tool, shown after the action.
+     * Null = no Browser pop (tests). Chat streaming is unaffected.
+     */
+    private val browserNarration: BrowserNarrationGate? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val jobs = ConcurrentHashMap<String, Job>()
@@ -540,6 +547,11 @@ class ChatEngine(
                             val now = System.currentTimeMillis()
                             if (now - lastLive >= LIVE_INTERVAL_MS) {
                                 _live.update { it + (assistantId to text.toString()) }
+                                // Held pending for the Browser pop; the
+                                // previous round's pop stays up meanwhile.
+                                browserNarration?.roundText(
+                                    conversationId, "main", assistantId, text.toString(),
+                                )
                                 lastLive = now
                             }
                             if (now - lastFlush > DB_FLUSH_MS) {
@@ -567,6 +579,9 @@ class ChatEngine(
             // nào để tách (29/11/2026): tên + icon do request phụ riêng
             // sinh, không dính vào chữ này nữa.
             val replyText = text.toString()
+            // The settled round text replaces the streamed pending
+            // copy whole (a fast stream may never have ticked above).
+            browserNarration?.roundText(conversationId, "main", assistantId, replyText)
 
             // A DB failure while persisting the answer used to escape run()
             // and end the turn silently (no error bubble, no notification).
@@ -647,6 +662,13 @@ class ChatEngine(
             if (persistError != null) error = persistError
             cancelled?.let { throw it }
             if (error != null || calls.isEmpty()) {
+                // No tool will run for this round, so its text is the
+                // Browser pop now (a superseded turn never shows).
+                if (jobs[conversationId] === myJob) {
+                    browserNarration?.roundFinished(
+                        conversationId, "main", assistantId, replyText,
+                    )
+                }
                 // No "finished" notification for a turn the user stopped or
                 // superseded — only the job that still owns the conversation
                 // reports its finish.
@@ -698,6 +720,9 @@ class ChatEngine(
                         error = "Stopped because the AI called tools for more than $maxToolRounds rounds in a row.",
                     )
                 )
+                browserNarration?.roundFinished(
+                    conversationId, "main", assistantId, replyText,
+                )
                 notifyFinished(conversationId, displayTitle(conv.title), success = false, answer = "")
                 // Ghi file ở nền (Đợt fix 12/11/2026 — nút gửi): như trên.
                 exportHistoryInBackground(conversationId, turnNo)
@@ -724,17 +749,27 @@ class ChatEngine(
                             "Stopped because the model used more than $timeoutMinutes minute(s) of model time (Max tool-round timeout). Tool time and waiting for your approval do not count.",
                     )
                 )
+                browserNarration?.roundFinished(
+                    conversationId, "main", assistantId, replyText,
+                )
                 notifyFinished(conversationId, displayTitle(conv.title), success = false, answer = "")
                 exportHistoryInBackground(conversationId, turnNo)
                 return
             }
             for (call in calls) {
                 val toolUid = call.uid ?: tools.uidForName(call.name, exposed) ?: call.name
-                val outcome = errorBlocker.refusalFor(toolUid, call.name)?.let { refusal ->
-                    ToolOutcome(toolUid, refusal, false)
-                } ?: try {
-                    tools.execute(call, turnId, exposed, conversationId).also { errorBlocker.recordOutcome(toolUid, it.isError, it.resultText) }
+                // Pop down immediately before the tool runs; the
+                // current round's text shows when the action is
+                // executed (BrowserSession signal, before the settle)
+                // or when the tool finishes, whichever comes first.
+                browserNarration?.toolStarting(conversationId)
+                val outcome = try {
+                    errorBlocker.refusalFor(toolUid, call.name)?.let { refusal ->
+                        ToolOutcome(toolUid, refusal, false)
+                    } ?: tools.execute(call, turnId, exposed, conversationId)
+                        .also { errorBlocker.recordOutcome(toolUid, it.isError, it.resultText) }
                 } catch (e: CancellationException) {
+                    browserNarration?.toolFinished(conversationId, "main", completed = false)
                     // The user stopped the turn mid-tool: mark every call of
                     // this round that has no result yet as Interrupted, so
                     // the next request stays valid and the model knows it was
@@ -742,7 +777,11 @@ class ChatEngine(
                     // result are left alone.
                     writeInterruptedResults(msgDao, conversationId, turnId, turnNo, calls, calls.indexOf(call), runReasoningEpoch)
                     throw e
+                } catch (e: Exception) {
+                    browserNarration?.toolFinished(conversationId, "main", completed = false)
+                    throw e
                 }
+                browserNarration?.toolFinished(conversationId, "main", completed = true)
                 // Superseded by a send while this turn was running: the new
                 // turn owns the conversation now, so this result is dropped
                 // instead of landing in the new turn's history.
