@@ -295,6 +295,48 @@ object UserScripts {
     fun wrapCode(script: UserScript, values: JsonObject): String =
         "(function (args) {\n${script.code}\n})(${values});"
 
+    // ------------------------------------------------- params as text
+    // The store UI edits parameters as one line each:
+    //   seconds | number | required | Second to seek to
+    // The description may itself contain | — only the first three
+    // separators split.
+
+    fun formatParams(params: List<UserScriptParam>): String =
+        params.joinToString("\n") { param ->
+            "${param.name} | ${param.type} | " +
+                (if (param.required) "required" else "optional") +
+                (if (param.description.isNotBlank()) " | ${param.description}" else "")
+        }
+
+    /** Parses the UI's parameter lines; the error names the bad line. */
+    fun parseParams(text: String): Pair<List<UserScriptParam>, String?> {
+        val params = mutableListOf<UserScriptParam>()
+        for ((index, rawLine) in text.lines().withIndex()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            val parts = line.split("|", limit = 4).map { it.trim() }
+            if (parts.size < 2) {
+                return emptyList<UserScriptParam>() to
+                    "Parameter line ${index + 1} needs at least a name and a type, " +
+                    "like: seconds | number | required | Second to seek to"
+            }
+            val required = when (parts.getOrNull(2)?.lowercase()) {
+                null, "", "optional" -> false
+                "required" -> true
+                else -> return emptyList<UserScriptParam>() to
+                    "Parameter line ${index + 1}: write required or optional, " +
+                    "not \"${parts[2]}\"."
+            }
+            params += UserScriptParam(
+                name = parts[0],
+                type = parts[1].lowercase(),
+                required = required,
+                description = parts.getOrNull(3) ?: "",
+            )
+        }
+        return params to null
+    }
+
     // ------------------------------------------------------------ codec
     // kotlinx.serialization JSON (not org.json) so the round-trip is
     // covered by JVM unit tests. Decoding is defensive: a corrupt entry

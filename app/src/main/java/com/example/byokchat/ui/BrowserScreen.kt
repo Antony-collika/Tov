@@ -492,6 +492,7 @@ fun BrowserScreen(
     val pendingScript by session.pendingScriptApproval.collectAsState()
     val pendingSite by session.pendingSiteApproval.collectAsState()
     val pendingSensitive by session.pendingSensitiveApproval.collectAsState()
+    val pendingUserScript by session.pendingUserScriptApproval.collectAsState()
     val notice by session.notice.collectAsState()
     val externalLink by session.externalLink.collectAsState()
     val permissionAsk by session.permissionAsk.collectAsState()
@@ -518,7 +519,7 @@ fun BrowserScreen(
         ownership == BrowserOwnership.Paused ||
         ownership == BrowserOwnership.Stopped
     val anyApprovalWaiting = pendingScript != null || pendingSite != null ||
-        pendingSensitive != null || loginNeeded != null
+        pendingSensitive != null || pendingUserScript != null || loginNeeded != null
 
     var browserSettings by remember { mutableStateOf(session.browserSettings()) }
     var bookmarkTick by remember { mutableStateOf(0) }
@@ -638,6 +639,7 @@ fun BrowserScreen(
     var showDownloadsSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showBrowserLogSheet by remember { mutableStateOf(false) }
+    var showUserScriptsSheet by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by rememberSaveable { mutableStateOf("") }
@@ -4097,6 +4099,35 @@ fun BrowserScreen(
                     }) { Text("Clear") }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Saved scripts", style = MaterialTheme.typography.titleSmall)
+                val savedScriptCount = remember(libraryTick, showUserScriptsSheet) {
+                    session.store?.list()?.size ?: 0
+                }
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { showUserScriptsSheet = true }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (savedScriptCount == 0) "No saved scripts yet"
+                            else if (savedScriptCount == 1) "1 saved script"
+                            else "$savedScriptCount saved scripts",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            "Scripts you approved once. The agent runs an enabled " +
+                                "script without asking again, only on its sites.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = { showUserScriptsSheet = true }) {
+                        Text("Open")
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Downloads", style = MaterialTheme.typography.titleSmall)
                 val settingsFolder = remember(libraryTick, downloadFolderTick) {
                     session.downloadFolder()
@@ -4273,6 +4304,13 @@ fun BrowserScreen(
                 }
                 Spacer(Modifier.height(16.dp))
             }
+        }
+    }
+
+    // ---------- Saved scripts sheet (from Browser settings) ----------
+    if (showUserScriptsSheet) {
+        session.store?.let { store ->
+            UserScriptsSheet(store = store, onDismiss = { showUserScriptsSheet = false })
         }
     }
 
