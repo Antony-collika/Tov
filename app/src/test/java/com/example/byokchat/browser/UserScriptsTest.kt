@@ -164,6 +164,89 @@ class UserScriptsTest {
         )
     }
 
+    // ------------------------------------------------- manual creation
+
+    @Test
+    fun `manual create builds a stored script under the same rules`() {
+        val draft = UserScriptDraft(
+            name = "  YouTube seek  ",
+            description = "  Seek to a second.  ",
+            code = "return args.seconds;",
+            params = listOf(UserScriptParam("seconds", "number", required = true)),
+            sites = listOf("https://www.youtube.com/watch", "*.youtube.com", "m.youtube.com"),
+        )
+        val (script, error) = UserScripts.buildManualScript(
+            draft, existingNames = emptyList(), enabled = false,
+            id = "manual-1", createdAt = 456L,
+        )
+        assertNull(error)
+        assertEquals("manual-1", script!!.id)
+        assertEquals("YouTube seek", script.name)
+        assertEquals("Seek to a second.", script.description)
+        assertEquals(listOf("youtube.com", "m.youtube.com"), script.sites)
+        assertFalse(script.allSites)
+        // Created disabled stays disabled: saved, but not runnable.
+        assertFalse(script.enabled)
+        assertEquals(456L, script.createdAt)
+        // And it round-trips through persistence like an approved one.
+        assertEquals(listOf(script), UserScripts.decode(UserScripts.encode(listOf(script))))
+    }
+
+    @Test
+    fun `manual create all-sites stores no site list`() {
+        val (script, error) = UserScripts.buildManualScript(
+            UserScriptDraft(
+                name = "Anywhere", description = "Runs anywhere.", code = "return 1;",
+                sites = listOf("youtube.com"), allSites = true,
+            ),
+            existingNames = emptyList(), enabled = true, id = "m2", createdAt = 1L,
+        )
+        assertNull(error)
+        assertTrue(script!!.allSites)
+        assertEquals(emptyList<String>(), script.sites)
+        assertTrue(script.enabled)
+    }
+
+    @Test
+    fun `manual create rejects what the agent path rejects, worded for the user`() {
+        val good = UserScriptDraft(
+            name = "YouTube seek", description = "Seek.", code = "return 1;",
+            sites = listOf("youtube.com"),
+        )
+        fun cause(draft: UserScriptDraft, existing: List<String> = emptyList()): String {
+            val (script, error) = UserScripts.buildManualScript(
+                draft, existing, enabled = true, id = "m3", createdAt = 1L,
+            )
+            assertNull(script)
+            return error!!
+        }
+        // Duplicate name, case-insensitive — and no model-facing wording.
+        val duplicate = cause(good, existing = listOf("youtube SEEK"))
+        assertTrue(duplicate.contains("already exists"))
+        assertFalse(duplicate.contains("ask the user"))
+        assertTrue(cause(good.copy(name = " ")).contains("needs a name"))
+        assertTrue(cause(good.copy(description = "")).contains("description"))
+        assertTrue(cause(good.copy(code = "")).contains("code is empty"))
+        val noScope = cause(good.copy(sites = emptyList()))
+        assertTrue(noScope.contains("Allow on all sites"))
+        assertFalse(noScope.contains("all_sites"))
+        assertTrue(cause(good.copy(sites = listOf("not a host"))).contains("not site hosts"))
+        assertTrue(
+            cause(good.copy(params = listOf(UserScriptParam("1bad", "number"))))
+                .contains("not a valid name"),
+        )
+        assertTrue(
+            cause(
+                good.copy(
+                    params = listOf(
+                        UserScriptParam("x", "number"),
+                        UserScriptParam("x", "string"),
+                    ),
+                ),
+            ).contains("declared twice"),
+        )
+    }
+
     // ------------------------------------------------------ persistence
 
     @Test

@@ -159,17 +159,30 @@ object UserScripts {
 
     /**
      * Structural check of a proposed script. Returns the specific cause
-     * when it cannot be saved, null when it can go to the user for
-     * approval. [existingNames] are the names already in the store.
+     * when it cannot be saved, null when it can be saved (or, on the
+     * agent path, go to the user for approval). [existingNames] are the
+     * names already in the store. The rules are identical whoever
+     * creates the script; [forUser] only rewords the causes that would
+     * otherwise address the model ("ask the user", `all_sites`) for the
+     * person typing in the Saved scripts sheet.
      */
-    fun validateDraft(draft: UserScriptDraft, existingNames: List<String> = emptyList()): String? {
+    fun validateDraft(
+        draft: UserScriptDraft,
+        existingNames: List<String> = emptyList(),
+        forUser: Boolean = false,
+    ): String? {
         if (draft.name.isBlank()) return "The script needs a name."
         if (existingNames.any { it.equals(draft.name.trim(), ignoreCase = true) }) {
             return "A saved script named \"${draft.name.trim()}\" already exists. " +
-                "Pick a different name, or ask the user to edit or delete the existing one in Browser settings."
+                if (forUser) "Pick a different name, or edit or delete the existing one first."
+                else "Pick a different name, or ask the user to edit or delete the existing one in Browser settings."
         }
         if (draft.description.isBlank()) {
-            return "The script needs a short description the user can read before approving it."
+            return if (forUser) {
+                "The script needs a short description, so you can tell what it does."
+            } else {
+                "The script needs a short description the user can read before approving it."
+            }
         }
         if (draft.code.isBlank()) return "The script code is empty."
         val seen = mutableSetOf<String>()
@@ -188,13 +201,50 @@ object UserScripts {
             val invalid = invalidSites(draft.sites)
             if (invalid.isNotEmpty()) {
                 return "These scope entries are not site hosts: ${invalid.joinToString(", ")}. " +
-                    "Give hosts like youtube.com, or set all_sites for every site."
+                    if (forUser) "Give hosts like youtube.com, or turn on \"Allow on all sites\"."
+                    else "Give hosts like youtube.com, or set all_sites for every site."
             }
             if (normalizeSites(draft.sites).isEmpty()) {
-                return "The script needs a scope: a list of sites it may run on, or all_sites."
+                return if (forUser) {
+                    "The script needs a scope: list the sites it may run on, " +
+                        "or turn on \"Allow on all sites\"."
+                } else {
+                    "The script needs a scope: a list of sites it may run on, or all_sites."
+                }
             }
         }
         return null
+    }
+
+    /**
+     * Turns a draft typed by the user in the Saved scripts sheet into
+     * a stored script, under exactly the agent path's rules: the same
+     * [validateDraft] check (user-worded causes), sites normalized and
+     * de-duplicated, an all-sites scope stored with no site list.
+     * Returns the script to upsert, or the specific cause it cannot be
+     * saved. [id] and [createdAt] are injected so this stays testable;
+     * the sheet passes a fresh UUID and the current time. No approval
+     * step: the user writing and saving it themselves is the approval.
+     */
+    fun buildManualScript(
+        draft: UserScriptDraft,
+        existingNames: List<String>,
+        enabled: Boolean,
+        id: String,
+        createdAt: Long,
+    ): Pair<UserScript?, String?> {
+        validateDraft(draft, existingNames, forUser = true)?.let { return null to it }
+        return UserScript(
+            id = id,
+            name = draft.name.trim(),
+            description = draft.description.trim(),
+            code = draft.code,
+            params = draft.params,
+            sites = if (draft.allSites) emptyList() else normalizeSites(draft.sites),
+            allSites = draft.allSites,
+            enabled = enabled,
+            createdAt = createdAt,
+        ) to null
     }
 
     /**

@@ -25,6 +25,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,14 +38,17 @@ import com.example.byokchat.browser.UserScript
 import com.example.byokchat.browser.UserScriptDraft
 import com.example.byokchat.browser.UserScriptStore
 import com.example.byokchat.browser.UserScripts
+import java.util.UUID
 
 /**
  * Saved scripts in Browser settings (16/12/2026): the store the user
- * approved into, manageable by hand — enable/disable, edit the code,
- * description, parameters and site scope, delete. New scripts arrive
- * only through the agent's create tool and its approval dialog; this
- * sheet never creates one silently. Same bottom-sheet pattern and
- * theme tokens as the Browser settings sheet it opens from.
+ * approved into, manageable by hand — create a script yourself,
+ * enable/disable, edit the code, description, parameters and site
+ * scope, delete. A script created here goes through the same
+ * validation and scope rules as one the agent proposes; the only
+ * difference is there is no approval dialog, because the user typing
+ * and saving it is the approval. Same bottom-sheet pattern and theme
+ * tokens as the Browser settings sheet it opens from.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,6 +56,9 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
     var tick by remember { mutableStateOf(0) }
     val scripts = remember(tick) { store.list() }
     var editingId by remember { mutableStateOf<String?>(null) }
+    // Nonce so reopening the create form after a cancel starts blank
+    // instead of resurrecting the abandoned draft.
+    var createNonce by remember { mutableStateOf<Int?>(null) }
     var deleting by remember { mutableStateOf<UserScript?>(null) }
     val editing = scripts.firstOrNull { it.id == editingId }
 
@@ -65,18 +72,22 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (editing == null) {
+            if (editing == null && createNonce == null) {
                 Text("Saved scripts", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Scripts you approved once. The agent can run an enabled script " +
-                        "without asking again, only on the sites listed for it.",
+                    "Scripts saved for repeatable actions. The agent can run an enabled " +
+                        "script without asking again, only on the sites listed for it.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Button(
+                    onClick = { createNonce = (createNonce ?: 0) + 1 },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("New script") }
                 if (scripts.isEmpty()) {
                     Text(
-                        "No saved scripts yet. Ask the agent to save a repeatable " +
-                            "action, and it will appear here after you approve it.",
+                        "No saved scripts yet. Create one yourself, or ask the " +
+                            "agent to save a repeatable action and approve it.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -120,17 +131,67 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                         TextButton(onClick = { deleting = script }) { Text("Delete") }
                     }
                 }
+            } else if (editing != null) {
+                key("edit-${editing.id}") {
+                    UserScriptForm(
+                        title = "Edit script",
+                        saveLabel = "Save",
+                        initial = editing,
+                        onCancel = { editingId = null },
+                        onSave = { draft, enabled ->
+                            val cause = UserScripts.validateDraft(
+                                draft,
+                                scripts.filter { it.id != editing.id }.map { it.name },
+                                forUser = true,
+                            )
+                            if (cause != null) {
+                                cause
+                            } else {
+                                store.upsert(
+                                    editing.copy(
+                                        name = draft.name.trim(),
+                                        description = draft.description.trim(),
+                                        code = draft.code,
+                                        params = draft.params,
+                                        sites = if (draft.allSites) emptyList()
+                                        else UserScripts.normalizeSites(draft.sites),
+                                        allSites = draft.allSites,
+                                        enabled = enabled,
+                                    ),
+                                )
+                                editingId = null
+                                tick++
+                                null
+                            }
+                        },
+                    )
+                }
             } else {
-                UserScriptEditForm(
-                    script = editing,
-                    otherNames = scripts.filter { it.id != editing.id }.map { it.name },
-                    onCancel = { editingId = null },
-                    onSave = { updated ->
-                        store.upsert(updated)
-                        editingId = null
-                        tick++
-                    },
-                )
+                key("new-$createNonce") {
+                    UserScriptForm(
+                        title = "New script",
+                        saveLabel = "Create script",
+                        initial = null,
+                        onCancel = { createNonce = null },
+                        onSave = { draft, enabled ->
+                            val (script, cause) = UserScripts.buildManualScript(
+                                draft = draft,
+                                existingNames = scripts.map { it.name },
+                                enabled = enabled,
+                                id = UUID.randomUUID().toString(),
+                                createdAt = System.currentTimeMillis(),
+                            )
+                            if (script == null) {
+                                cause
+                            } else {
+                                store.upsert(script)
+                                createNonce = null
+                                tick++
+                                null
+                            }
+                        },
+                    )
+                }
             }
             Spacer(Modifier.height(16.dp))
         }
@@ -160,25 +221,34 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
     }
 }
 
-/** Edit one saved script: name, description, parameters, scope and code. */
+/**
+ * Create or edit one saved script: name, description, parameters,
+ * scope, enabled and code. [initial] null = a new script, blank with
+ * no sites allowed until the user lists some (or allows all sites)
+ * and enabled by default, like an approved agent-created script.
+ * [onSave] receives the typed draft and the enabled choice and
+ * returns the specific cause when it cannot be saved, null on success.
+ */
 @Composable
-private fun UserScriptEditForm(
-    script: UserScript,
-    otherNames: List<String>,
+private fun UserScriptForm(
+    title: String,
+    saveLabel: String,
+    initial: UserScript?,
     onCancel: () -> Unit,
-    onSave: (UserScript) -> Unit,
+    onSave: (UserScriptDraft, Boolean) -> String?,
 ) {
-    var name by remember(script.id) { mutableStateOf(script.name) }
-    var description by remember(script.id) { mutableStateOf(script.description) }
-    var paramsText by remember(script.id) {
-        mutableStateOf(UserScripts.formatParams(script.params))
+    var name by remember { mutableStateOf(initial?.name ?: "") }
+    var description by remember { mutableStateOf(initial?.description ?: "") }
+    var paramsText by remember {
+        mutableStateOf(UserScripts.formatParams(initial?.params ?: emptyList()))
     }
-    var allSites by remember(script.id) { mutableStateOf(script.allSites) }
-    var sitesText by remember(script.id) { mutableStateOf(script.sites.joinToString("\n")) }
-    var code by remember(script.id) { mutableStateOf(script.code) }
-    var error by remember(script.id) { mutableStateOf<String?>(null) }
+    var allSites by remember { mutableStateOf(initial?.allSites ?: false) }
+    var sitesText by remember { mutableStateOf(initial?.sites?.joinToString("\n") ?: "") }
+    var code by remember { mutableStateOf(initial?.code ?: "") }
+    var enabled by remember { mutableStateOf(initial?.enabled ?: true) }
+    var error by remember { mutableStateOf<String?>(null) }
 
-    Text("Edit script", style = MaterialTheme.typography.titleMedium)
+    Text(title, style = MaterialTheme.typography.titleMedium)
     OutlinedTextField(
         value = name,
         onValueChange = { name = it },
@@ -190,6 +260,7 @@ private fun UserScriptEditForm(
         value = description,
         onValueChange = { description = it },
         label = { Text("Description") },
+        supportingText = { Text("What the script does, in one short line.") },
         modifier = Modifier.fillMaxWidth(),
     )
     OutlinedTextField(
@@ -198,7 +269,7 @@ private fun UserScriptEditForm(
         label = { Text("Parameters") },
         placeholder = { Text("seconds | number | required | Second to seek to") },
         supportingText = {
-            Text("One per line: name | type | required or optional | what it means. Types: string, number, boolean.")
+            Text("One per line: name | type | required or optional | what it means. Types: string, number, boolean. Leave empty for none.")
         },
         minLines = 2,
         modifier = Modifier.fillMaxWidth(),
@@ -220,6 +291,20 @@ private fun UserScriptEditForm(
         minLines = 6,
         modifier = Modifier.fillMaxWidth(),
     )
+    Row(
+        Modifier.fillMaxWidth().clickable { enabled = !enabled },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Enabled", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "Off: saved, but the agent cannot run it",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = enabled, onCheckedChange = { enabled = it })
+    }
     error?.let {
         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
@@ -230,31 +315,16 @@ private fun UserScriptEditForm(
                 error = paramsError
                 return@Button
             }
-            val rawSites = sitesText.lines().map { it.trim() }.filter { it.isNotEmpty() }
             val draft = UserScriptDraft(
                 name = name.trim(),
                 description = description.trim(),
                 code = code,
                 params = params,
-                sites = rawSites,
+                sites = sitesText.lines().map { it.trim() }.filter { it.isNotEmpty() },
                 allSites = allSites,
             )
-            val cause = UserScripts.validateDraft(draft, otherNames)
-            if (cause != null) {
-                error = cause
-                return@Button
-            }
-            onSave(
-                script.copy(
-                    name = draft.name,
-                    description = draft.description,
-                    code = draft.code,
-                    params = draft.params,
-                    sites = if (allSites) emptyList() else UserScripts.normalizeSites(rawSites),
-                    allSites = allSites,
-                ),
-            )
-        }) { Text("Save") }
+            error = onSave(draft, enabled)
+        }) { Text(saveLabel) }
         TextButton(onClick = onCancel) { Text("Cancel") }
     }
 }
