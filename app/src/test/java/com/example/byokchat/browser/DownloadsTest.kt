@@ -384,4 +384,125 @@ class DownloadsTest {
         interceptor.intercept(bareChain)
         assertNull(bareChain.forwarded!!.header("Cookie"))
     }
+
+    private fun entry(
+        status: DownloadStatus,
+        url: String = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=X",
+        total: Long = 31_744L,
+        downloaded: Long = 0L,
+        path: String = "",
+    ) = DownloadEntry(
+        id = "d1",
+        url = url,
+        fileName = "USEPUINDXD.csv",
+        status = status,
+        path = path,
+        createdAt = 0L,
+        totalBytes = total,
+        downloadedBytes = downloaded,
+        mimeType = "text/csv",
+    )
+
+    @Test
+    fun `row meta shows source host and size`() {
+        assertEquals(
+            "fred.stlouisfed.org · 31 KB",
+            DownloadPresentation.metaText(entry(DownloadStatus.DONE, downloaded = 31_744L)),
+        )
+        // Blob/data and incognito records have no host to show.
+        assertEquals(
+            "31 KB",
+            DownloadPresentation.metaText(entry(DownloadStatus.DONE, url = "")),
+        )
+        assertEquals("", DownloadPresentation.hostOf("blob:https://example.com/abc"))
+        assertEquals("example.com", DownloadPresentation.hostOf("https://EXAMPLE.com/f"))
+    }
+
+    @Test
+    fun `size percent and eta text are plain and rounded`() {
+        assertEquals("0 B", DownloadPresentation.sizeText(0L))
+        assertEquals("512 B", DownloadPresentation.sizeText(512L))
+        assertEquals("1 KB", DownloadPresentation.sizeText(1024L))
+        assertEquals("1.5 KB", DownloadPresentation.sizeText(1536L))
+        assertEquals("2.9 MB", DownloadPresentation.sizeText(3_041_745L))
+        assertEquals("1 MB", DownloadPresentation.sizeText(1_048_575L))
+        assertEquals("", DownloadPresentation.sizeText(-1L))
+
+        assertEquals(42, DownloadPresentation.percent(42L, 100L))
+        assertEquals(100, DownloadPresentation.percent(150L, 100L))
+        assertNull(DownloadPresentation.percent(10L, -1L))
+
+        assertEquals("5s", DownloadPresentation.etaText(5L))
+        assertEquals("2m", DownloadPresentation.etaText(120L))
+        assertEquals("2m 10s", DownloadPresentation.etaText(130L))
+        assertEquals("1h 5m", DownloadPresentation.etaText(3900L))
+    }
+
+    @Test
+    fun `progress line carries percent size speed and time left`() {
+        val running = entry(DownloadStatus.RUNNING, total = 2_971_520L)
+        val progress = DownloadProgress(
+            id = "d1",
+            downloadedBytes = 1_258_291L,
+            totalBytes = 2_971_520L,
+            bytesPerSecond = 348_160L,
+            etaSeconds = 5L,
+        )
+        assertEquals(
+            "42% · 1.2 MB of 2.8 MB · 340 KB/s · 5s left",
+            DownloadPresentation.progressText(running, progress),
+        )
+        // Unknown total: still says how much has arrived.
+        val unknown = entry(DownloadStatus.RUNNING, total = -1L, downloaded = 2048L)
+        assertEquals(
+            "2 KB so far",
+            DownloadPresentation.progressText(unknown, null),
+        )
+    }
+
+    @Test
+    fun `retry only for failed or cancelled http downloads`() {
+        assertTrue(DownloadPresentation.canRetry(entry(DownloadStatus.FAILED)))
+        assertTrue(DownloadPresentation.canRetry(entry(DownloadStatus.CANCELLED)))
+        assertFalse(DownloadPresentation.canRetry(entry(DownloadStatus.RUNNING)))
+        assertFalse(DownloadPresentation.canRetry(entry(DownloadStatus.DONE)))
+        // Page-generated and incognito files keep no reusable URL.
+        assertFalse(
+            DownloadPresentation.canRetry(
+                entry(DownloadStatus.FAILED, url = "blob:https://example.com/abc"),
+            ),
+        )
+        assertFalse(
+            DownloadPresentation.canRetry(entry(DownloadStatus.FAILED, url = "")),
+        )
+        assertTrue(
+            DownloadPresentation.canOpen(
+                entry(DownloadStatus.DONE, path = "content://downloads/1"),
+            ),
+        )
+        assertFalse(DownloadPresentation.canOpen(entry(DownloadStatus.DONE)))
+        assertEquals("Cancelled", DownloadPresentation.statusText(entry(DownloadStatus.CANCELLED)))
+    }
+
+    @Test
+    fun `speed tracker smooths rate and estimates time left`() {
+        val tracker = DownloadSpeedTracker()
+        val first = tracker.sample("d1", 0L, 10_000L, nowMs = 0L)
+        assertEquals(0L, first.bytesPerSecond)
+        assertNull(first.etaSeconds)
+        // 1000 bytes in 1s.
+        val second = tracker.sample("d1", 1000L, 10_000L, nowMs = 1000L)
+        assertEquals(1000L, second.bytesPerSecond)
+        assertEquals(9L, second.etaSeconds)
+        // A burst is smoothed, not taken at face value.
+        val third = tracker.sample("d1", 3000L, 10_000L, nowMs = 2000L)
+        assertTrue(third.bytesPerSecond in 1001L..1999L)
+        // Restart (byte count drops) resets the rate.
+        val restarted = tracker.sample("d1", 100L, 10_000L, nowMs = 3000L)
+        assertEquals(0L, restarted.bytesPerSecond)
+        // Unknown total: rate known, ETA not invented.
+        val unknownTotal = tracker.sample("d1", 1100L, -1L, nowMs = 4000L)
+        assertTrue(unknownTotal.bytesPerSecond > 0L)
+        assertNull(unknownTotal.etaSeconds)
+    }
 }

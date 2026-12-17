@@ -358,7 +358,7 @@ data class PersistedTab(
 data class HistoryEntry(val url: String, val title: String, val visitedAt: Long)
 data class BookmarkEntry(val url: String, val title: String, val createdAt: Long)
 
-enum class DownloadStatus { RUNNING, DONE, FAILED }
+enum class DownloadStatus { RUNNING, DONE, FAILED, CANCELLED }
 
 data class DownloadEntry(
     val id: String,

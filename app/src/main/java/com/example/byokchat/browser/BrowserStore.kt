@@ -128,6 +128,15 @@ class BrowserStore(context: Context) : UserScriptStore {
     }
 
     /**
+     * Removes every finished record (done, failed, cancelled),
+     * keeping downloads still running. Records only — the files
+     * stay where they were saved.
+     */
+    fun clearFinishedDownloads() {
+        synchronized(lock) { writeDownloads(downloadsAfterClearFinished(readDownloads())) }
+    }
+
+    /**
      * The one shared download folder (user + agent), or null when
      * the user has never chosen — the first download asks, whoever
      * starts it; cancelling that ask stores nothing.
@@ -757,6 +766,12 @@ class BrowserStore(context: Context) : UserScriptStore {
             } else {
                 existing.map { if (it.id == entry.id) entry else it }
             }
+
+        /** Records left after "Clear finished": only running downloads. */
+        internal fun downloadsAfterClearFinished(
+            existing: List<DownloadEntry>,
+        ): List<DownloadEntry> =
+            existing.filter { it.status == DownloadStatus.RUNNING }
 
         /** Hosts are stored exact (www kept), just lowercased, trimmed, and
          *  without a trailing dot, so lookups match however the caller cased it. */

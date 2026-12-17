@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.URLUtil
+import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewDatabase
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -48,6 +50,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URI
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -640,6 +644,25 @@ class BrowserSession(
     }
     /** Download outcomes to report once in the next agent snapshot. */
     private val downloadLines = ArrayDeque<String>()
+
+    /**
+     * The Downloads list as the UI sees it, newest first, updated
+     * live as downloads progress and finish. The store persists the
+     * same records; this flow is what makes the sheet truthful
+     * without reopening it.
+     */
+    private val _downloads = MutableStateFlow<List<DownloadEntry>>(emptyList())
+    val downloads: StateFlow<List<DownloadEntry>> = _downloads.asStateFlow()
+
+    /** Live speed/ETA per running download id; never persisted. */
+    private val _downloadProgress =
+        MutableStateFlow<Map<String, DownloadProgress>>(emptyMap())
+    val downloadProgress: StateFlow<Map<String, DownloadProgress>> =
+        _downloadProgress.asStateFlow()
+
+    /** Running download jobs and their in-flight HTTP calls, for Cancel. */
+    private val downloadJobs = ConcurrentHashMap<String, Job>()
+    private val downloadCalls = ConcurrentHashMap<String, Call>()
     private val _waitingForUser = MutableStateFlow<BrowserWaiting?>(null)
     /** Non-null while the agent waits for the user; the chat screen shows this as a banner. */
     val waitingForUser: StateFlow<BrowserWaiting?> = _waitingForUser.asStateFlow()
@@ -761,13 +784,14 @@ class BrowserSession(
         store?.downloads()
             ?.filter { it.status == DownloadStatus.RUNNING }
             ?.forEach { stale ->
-                store.upsertDownload(
+                upsertDownloadRecord(
                     stale.copy(
                         status = DownloadStatus.FAILED,
                         error = "Interrupted when the app closed. Download it again.",
                     ),
                 )
             }
+        _downloads.value = store?.downloads().orEmpty()
         // Clean up incognito profiles orphaned by a previous process.
         store?.orphanIncognitoProfiles()?.forEach { name ->
             if (IncognitoProfiles.deleteProfile(name)) store.removeOrphanIncognitoProfile(name)
@@ -1407,6 +1431,92 @@ class BrowserSession(
         store?.setDownloadFolder(folder)
     }
 
+    /** Persist a download record and publish it to the Downloads list. */
+    private fun upsertDownloadRecord(entry: DownloadEntry) {
+        store?.upsertDownload(entry)
+        _downloads.update { BrowserStore.upsertDownloadEntry(it, entry) }
+    }
+
+    /**
+     * Cancel a running download (Downloads list). The HTTP call is
+     * cancelled too, so a slow site cannot keep the download alive
+     * until the read timeout; the partial file is discarded and
+     * the record ends CANCELLED, ready to Retry. There is no
+     * pause: no partial is kept for a later resume.
+     */
+    fun cancelDownload(id: String): Boolean {
+        val entry = _downloads.value.firstOrNull { it.id == id }
+            ?: store?.downloads()?.firstOrNull { it.id == id }
+            ?: return false
+        if (entry.status != DownloadStatus.RUNNING) return false
+        val job = downloadJobs[id] ?: return false
+        downloadCalls[id]?.cancel()
+        job.cancel()
+        return true
+    }
+
+    /**
+     * Retry a failed/cancelled download from the Downloads list,
+     * in place (same record, back to RUNNING). The user tapping
+     * Retry is the approval — no agent approval is asked again.
+     * Only http(s) records can retry; see
+     * [DownloadPresentation.canRetry].
+     */
+    fun retryDownload(id: String): Boolean {
+        val entry = _downloads.value.firstOrNull { it.id == id }
+            ?: store?.downloads()?.firstOrNull { it.id == id }
+            ?: return false
+        if (!DownloadPresentation.canRetry(entry)) return false
+        if (downloadJobs[id]?.isActive == true) return false
+        val reset = entry.copy(
+            status = DownloadStatus.RUNNING,
+            path = "",
+            createdAt = System.currentTimeMillis(),
+            downloadedBytes = 0L,
+            error = "",
+        )
+        upsertDownloadRecord(reset)
+        _notice.value = BrowserNotice("Downloading ${reset.fileName} again.")
+        val userAgent = appContext?.let {
+            runCatching { WebSettings.getDefaultUserAgent(it) }.getOrNull()
+        }.orEmpty()
+        launchDownload(
+            tab = null,
+            event = DriverEvent.Download(
+                url = entry.url,
+                userAgent = userAgent,
+                contentDisposition = "",
+                mimeType = entry.mimeType,
+                contentLength = entry.totalBytes,
+            ),
+            entry = reset,
+        )
+        return true
+    }
+
+    /**
+     * Remove one finished record from the list. The file itself
+     * stays where it was saved. Running downloads refuse — Cancel
+     * first, so a progress update cannot resurrect the record.
+     */
+    fun removeDownloadRecord(id: String): Boolean {
+        if (downloadJobs[id]?.isActive == true) return false
+        store?.removeDownload(id)
+        _downloads.update { list -> list.filterNot { it.id == id } }
+        _downloadProgress.update { it - id }
+        return true
+    }
+
+    /** Clear every finished record; running downloads and files stay. */
+    fun clearFinishedDownloads() {
+        store?.clearFinishedDownloads()
+        _downloads.update { BrowserStore.downloadsAfterClearFinished(it) }
+        val runningIds = _downloads.value.map { it.id }.toSet()
+        _downloadProgress.update { progress ->
+            progress.filterKeys { it in runningIds }
+        }
+    }
+
     /** UI answer to the first-download ask; null = cancelled (nothing remembered). */
     fun resolveDownloadFolderAsk(folder: DownloadFolder?) {
         val ask = _downloadFolderAsk.value ?: return
@@ -1549,17 +1659,44 @@ class BrowserSession(
             totalBytes = event.contentLength,
             mimeType = event.mimeType,
         )
-        store?.upsertDownload(entry)
+        upsertDownloadRecord(entry)
         _notice.value = BrowserNotice(
             if (tab.mode == TabMode.INCOGNITO) {
                 "Downloading $fileName. The file stays on this device after incognito ends."
             } else "Downloading $fileName.",
         )
-        scope.launch(Dispatchers.IO) { runDownload(tab, event, entry) }
+        launchDownload(tab, event, entry)
+    }
+
+    /**
+     * Run one download as a tracked job: registered so the
+     * Downloads list can Cancel it, and its live progress entry is
+     * cleaned up however it ends. [tab] is null for a Retry from
+     * the list, which has no page (http only, no Referer).
+     */
+    private fun launchDownload(
+        tab: TabState?,
+        event: DriverEvent.Download,
+        entry: DownloadEntry,
+    ) {
+        _downloadProgress.update {
+            it + (entry.id to DownloadProgress(entry.id, 0L, entry.totalBytes))
+        }
+        val job = scope.launch(Dispatchers.IO) { runDownload(tab, event, entry) }
+        downloadJobs[entry.id] = job
+        job.invokeOnCompletion {
+            // Only clean up if a Retry has not already replaced
+            // this job with a newer run of the same record.
+            val wasCurrent = downloadJobs.remove(entry.id, job)
+            if (wasCurrent || downloadJobs[entry.id] == null) {
+                downloadCalls.remove(entry.id)
+                _downloadProgress.update { it - entry.id }
+            }
+        }
     }
 
     private suspend fun runDownload(
-        tab: TabState,
+        tab: TabState?,
         event: DriverEvent.Download,
         entry: DownloadEntry,
     ) {
@@ -1612,7 +1749,11 @@ class BrowserSession(
                         "fr.readAsDataURL(b);})" +
                         ".catch(function(){window[${jsString(key)}]='error'});" +
                         "return 'started'})()"
-                    val driver = driverFor(tab)
+                    val blobTab = tab ?: throw IllegalStateException(
+                        "The page-generated file can only be downloaded " +
+                            "while its page is open. Download it again from the page.",
+                    )
+                    val driver = driverFor(blobTab)
                     driver.evaluateJs(script, 10_000)
                     var dataUrl = ""
                     val deadline = System.currentTimeMillis() + 60_000
@@ -1654,12 +1795,26 @@ class BrowserSession(
                     event.url.startsWith("https://", true) -> {
                     val downloadJob =
                         kotlinx.coroutines.currentCoroutineContext()[Job]
+                    val speed = DownloadSpeedTracker()
+                    var lastProgressEmitMs = 0L
                     writeBytes = {
                         downloadHttp(
                             event, entry, ctx, folder,
-                            pageUrl = tab.url,
-                            storeResponseCookies = tab.mode != TabMode.INCOGNITO,
+                            pageUrl = tab?.url ?: "",
+                            storeResponseCookies = tab?.mode != TabMode.INCOGNITO,
                             isCancelled = { downloadJob?.isCancelled == true },
+                            onProgress = { writtenNow, totalNow ->
+                                // Sample at most ~2-3x a second: the
+                                // list stays live, the flow stays calm.
+                                val nowMs = System.currentTimeMillis()
+                                if (nowMs - lastProgressEmitMs >= 400L) {
+                                    lastProgressEmitMs = nowMs
+                                    val sample = speed.sample(
+                                        entry.id, writtenNow, totalNow, nowMs,
+                                    )
+                                    _downloadProgress.update { it + (entry.id to sample) }
+                                }
+                            },
                         ) { name, m, tot ->
                             fileName = name; mime = m; total = tot
                         }.also { target = it.first }
@@ -1681,7 +1836,7 @@ class BrowserSession(
                 mimeType = mime,
                 error = "",
             )
-            store?.upsertDownload(done)
+            upsertDownloadRecord(done)
             _notice.value = BrowserNotice(
                 "Downloaded ${done.fileName} to ${folder.label}.",
             )
@@ -1698,12 +1853,41 @@ class BrowserSession(
             )
         } catch (e: CancellationException) {
             target?.abort()
+            // The user's Cancel: end the record as CANCELLED (not
+            // stuck on RUNNING), keeping how far it got. The
+            // partial file is already discarded.
+            val latest = _downloads.value.firstOrNull { it.id == entry.id } ?: entry
+            upsertDownloadRecord(
+                latest.copy(
+                    status = DownloadStatus.CANCELLED,
+                    path = "",
+                    error = "Cancelled by you.",
+                ),
+            )
+            _notice.value = BrowserNotice("Download cancelled: ${latest.fileName}")
+            synchronized(downloadLines) {
+                downloadLines.addLast(
+                    "download: cancelled id=${entry.id} " +
+                        "file=\"${latest.fileName}\" cause=\"The user cancelled " +
+                        "this download. Do not restart it; ask the user, or " +
+                        "continue without it.\"",
+                )
+            }
+            auditLog.log(
+                sessionId, "download_cancelled",
+                mapOf("file" to latest.fileName),
+            )
             throw e
         } catch (e: Exception) {
             target?.abort()
             val cause = e.message ?: e.javaClass.simpleName
-            store?.upsertDownload(
-                entry.copy(status = DownloadStatus.FAILED, error = cause),
+            val latest = _downloads.value.firstOrNull { it.id == entry.id } ?: entry
+            upsertDownloadRecord(
+                latest.copy(
+                    status = DownloadStatus.FAILED,
+                    path = "",
+                    error = cause,
+                ),
             )
             _notice.value = BrowserNotice("Download failed: $cause")
             synchronized(downloadLines) {
@@ -1746,6 +1930,7 @@ class BrowserSession(
         pageUrl: String,
         storeResponseCookies: Boolean,
         isCancelled: () -> Boolean = { false },
+        onProgress: (written: Long, total: Long) -> Unit = { _, _ -> },
         onHeaders: (String, String, Long) -> Unit,
     ): Pair<DownloadTarget, Long> {
         var target: DownloadTarget? = null
@@ -1867,7 +2052,10 @@ class BrowserSession(
                             ),
                         )
                         .build()
-                    client.newCall(builder.build()).execute().use { response ->
+                    val call = client.newCall(builder.build())
+                    downloadCalls[entry.id] = call
+                    try {
+                    call.execute().use { response ->
                         attemptStatus = response.code
                         attemptProtocol = response.protocol.toString()
                         if (DownloadRetry.isTransientHttp(response.code)) {
@@ -1959,10 +2147,11 @@ class BrowserSession(
                                     )
                                 }
                                 written += read
+                                onProgress(written, total)
                                 if (written - lastReport >= 256 * 1024) {
                                     lastReport = written
                                     target?.let { t ->
-                                        store?.upsertDownload(
+                                        upsertDownloadRecord(
                                             entry.copy(
                                                 fileName = t.displayName,
                                                 path = t.location,
@@ -1975,6 +2164,9 @@ class BrowserSession(
                                 }
                             }
                         }
+                    }
+                    } finally {
+                        downloadCalls.remove(entry.id, call)
                     }
                     if (target == null) continue // clean restart requested
                     if (total > 0 && written < total) {
@@ -2048,6 +2240,10 @@ class BrowserSession(
                     "${entry.downloadedBytes} bytes so far. Wait, then read it again."
             DownloadStatus.FAILED ->
                 "Download ${entry.id} (\"${entry.fileName}\") failed: ${entry.error}"
+            DownloadStatus.CANCELLED ->
+                "Download ${entry.id} (\"${entry.fileName}\") was cancelled by " +
+                    "the user, so there is no file. Do not restart it; ask " +
+                    "the user, or continue without it."
             DownloadStatus.DONE -> {
                 val ctx = appContext
                     ?: return "Downloads are not available in this session."
@@ -4552,7 +4748,11 @@ class BrowserSession(
         downloadsList: Boolean,
     ) {
         if (history) store?.clearHistory(0)
-        if (downloadsList) store?.clearDownloadsList()
+        if (downloadsList) {
+            store?.clearDownloadsList()
+            _downloads.value = emptyList()
+            _downloadProgress.value = emptyMap()
+        }
         if (sitePermissions) store?.clearSitePermissions()
         if (cookiesAndSiteData) {
             runCatching {

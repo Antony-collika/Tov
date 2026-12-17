@@ -489,6 +489,188 @@ class DownloadHopHeadersInterceptor(
     }
 }
 
+/**
+ * Live progress of a running download, for the Downloads list.
+ * In-memory only: speed and ETA describe this moment, so they are
+ * never persisted on the record.
+ */
+data class DownloadProgress(
+    val id: String,
+    val downloadedBytes: Long,
+    val totalBytes: Long,
+    /** Smoothed transfer rate; 0 until two samples exist. */
+    val bytesPerSecond: Long = 0L,
+    /** Seconds remaining at the current rate; null when unknown. */
+    val etaSeconds: Long? = null,
+)
+
+/**
+ * Turns byte counts into a smoothed speed and ETA. Exponential
+ * smoothing keeps the numbers readable instead of jumping with
+ * every chunk; a restart (byte count dropping) resets the rate.
+ * Pure and unit-tested with explicit timestamps.
+ */
+class DownloadSpeedTracker {
+
+    private var lastBytes = -1L
+    private var lastMs = 0L
+    private var smoothedBps = 0.0
+
+    fun sample(id: String, downloadedBytes: Long, totalBytes: Long, nowMs: Long): DownloadProgress {
+        if (lastBytes < 0L || downloadedBytes < lastBytes) {
+            lastBytes = downloadedBytes
+            lastMs = nowMs
+            smoothedBps = 0.0
+        } else if (nowMs > lastMs) {
+            val instantBps =
+                (downloadedBytes - lastBytes) * 1000.0 / (nowMs - lastMs)
+            smoothedBps = if (smoothedBps <= 0.0) {
+                instantBps
+            } else {
+                smoothedBps * (1.0 - ALPHA) + instantBps * ALPHA
+            }
+            lastBytes = downloadedBytes
+            lastMs = nowMs
+        }
+        val bps = smoothedBps.toLong()
+        val eta = if (totalBytes > downloadedBytes && bps > 0L) {
+            (totalBytes - downloadedBytes + bps - 1L) / bps
+        } else {
+            null
+        }
+        return DownloadProgress(id, downloadedBytes, totalBytes, bps, eta)
+    }
+
+    private companion object {
+        const val ALPHA = 0.3
+    }
+}
+
+/**
+ * Plain-English text and action rules for one Downloads row,
+ * shared by the UI and unit tests. Patterns follow the browsers
+ * people already know: Chrome's name / source / size row with
+ * inline progress and cancel, Orbit's speed and time-left line.
+ * There is deliberately no pause: the engine keeps no partial
+ * file a later resume could continue, so the honest actions are
+ * Cancel while running and Retry afterwards.
+ */
+object DownloadPresentation {
+
+    /** Source host for the row, or "" for blob/data/incognito records. */
+    fun hostOf(url: String): String =
+        runCatching { URI(url).host }.getOrNull()?.lowercase().orEmpty()
+
+    fun isFinished(entry: DownloadEntry): Boolean =
+        entry.status != DownloadStatus.RUNNING
+
+    /**
+     * Retry re-requests the stored URL, so it exists only for a
+     * failed/cancelled http(s) download. Blob and data files came
+     * from a page that may be gone, and incognito records keep no
+     * URL at all — those must be downloaded again from the page.
+     */
+    fun canRetry(entry: DownloadEntry): Boolean =
+        (entry.status == DownloadStatus.FAILED ||
+            entry.status == DownloadStatus.CANCELLED) &&
+            (entry.url.startsWith("http://", ignoreCase = true) ||
+                entry.url.startsWith("https://", ignoreCase = true))
+
+    fun canOpen(entry: DownloadEntry): Boolean =
+        entry.status == DownloadStatus.DONE && entry.path.isNotBlank()
+
+    /** 0–100, or null when the total size is not known yet. */
+    fun percent(downloadedBytes: Long, totalBytes: Long): Int? {
+        if (totalBytes <= 0L) return null
+        return ((downloadedBytes.coerceIn(0L, totalBytes) * 100L) / totalBytes).toInt()
+    }
+
+    /** "31 KB", "2.9 MB" — one decimal, dropped when whole. */
+    fun sizeText(bytes: Long): String {
+        if (bytes < 0L) return ""
+        if (bytes < 1024L) return "$bytes B"
+        val units = listOf("KB", "MB", "GB", "TB")
+        var value = bytes.toDouble()
+        var unit = "B"
+        for (next in units) {
+            value /= 1024.0
+            unit = next
+            if (value < 1024.0) break
+        }
+        var rounded = Math.round(value * 10.0) / 10.0
+        if (rounded >= 1024.0 && unit != units.last()) {
+            // 1023.99 KB reads as 1 MB, not "1024 KB".
+            rounded = 1.0
+            unit = units[units.indexOf(unit) + 1]
+        }
+        return if (rounded == Math.floor(rounded)) {
+            "${rounded.toLong()} $unit"
+        } else {
+            "$rounded $unit"
+        }
+    }
+
+    /** "fred.stlouisfed.org · 31 KB", or just the parts that exist. */
+    fun metaText(entry: DownloadEntry): String {
+        val parts = mutableListOf<String>()
+        hostOf(entry.url).takeIf { it.isNotBlank() }?.let { parts += it }
+        val size = sizeText(
+            if (entry.status == DownloadStatus.DONE) {
+                maxOf(entry.totalBytes, entry.downloadedBytes)
+            } else {
+                entry.totalBytes
+            },
+        )
+        if (size.isNotBlank()) parts += size
+        return parts.joinToString(" · ")
+    }
+
+    /**
+     * The running line: "42% · 1.2 MB of 2.9 MB · 340 KB/s · 5s left".
+     * Parts drop out as data is missing; with no total it still
+     * says how much has arrived.
+     */
+    fun progressText(entry: DownloadEntry, progress: DownloadProgress?): String {
+        val downloaded = progress?.downloadedBytes ?: entry.downloadedBytes
+        val total = progress?.totalBytes ?: entry.totalBytes
+        val parts = mutableListOf<String>()
+        percent(downloaded, total)?.let { parts += "$it%" }
+        parts += if (total > 0L) {
+            "${sizeText(downloaded)} of ${sizeText(total)}"
+        } else {
+            "${sizeText(downloaded)} so far"
+        }
+        if (progress != null && progress.bytesPerSecond > 0L) {
+            parts += "${sizeText(progress.bytesPerSecond)}/s"
+        }
+        progress?.etaSeconds?.let { parts += "${etaText(it)} left" }
+        return parts.joinToString(" · ")
+    }
+
+    /** "5s", "2m 10s", "1h 5m" — coarse on purpose. */
+    fun etaText(seconds: Long): String = when {
+        seconds < 60L -> "${seconds.coerceAtLeast(1L)}s"
+        seconds < 3600L -> {
+            val minutes = seconds / 60L
+            val rest = seconds % 60L
+            if (rest == 0L) "${minutes}m" else "${minutes}m ${rest}s"
+        }
+        else -> {
+            val hours = seconds / 3600L
+            val minutes = (seconds % 3600L) / 60L
+            if (minutes == 0L) "${hours}h" else "${hours}h ${minutes}m"
+        }
+    }
+
+    /** Short status word for a finished row; running rows show progress instead. */
+    fun statusText(entry: DownloadEntry): String = when (entry.status) {
+        DownloadStatus.RUNNING -> "Downloading"
+        DownloadStatus.DONE -> "Done"
+        DownloadStatus.FAILED -> "Failed"
+        DownloadStatus.CANCELLED -> "Cancelled"
+    }
+}
+
 /** A created download target: write here, then [finish] or [abort]. */
 class DownloadTarget(
     val displayName: String,

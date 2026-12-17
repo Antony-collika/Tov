@@ -1,7 +1,6 @@
 package com.example.byokchat.ui
 
 import android.Manifest
-import android.app.DownloadManager
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -168,7 +167,6 @@ import com.example.byokchat.browser.BrowserOwnership
 import com.example.byokchat.browser.BrowserSettings
 import com.example.byokchat.browser.DownloadFolder
 import com.example.byokchat.browser.DownloadFolderKind
-import com.example.byokchat.browser.DownloadStatus
 import com.example.byokchat.browser.HandbackState
 import com.example.byokchat.browser.LoginResolution
 import com.example.byokchat.browser.SearchEngine
@@ -506,6 +504,8 @@ fun BrowserScreen(
     val fileChooserAsk by session.fileChooserAsk.collectAsState()
     val jsDialogAsk by session.jsDialogAsk.collectAsState()
     val downloadFolderAsk by session.downloadFolderAsk.collectAsState()
+    val downloads by session.downloads.collectAsState()
+    val downloadProgress by session.downloadProgress.collectAsState()
     val fullscreenView by session.fullscreenView.collectAsState()
     val findResult by session.findResult.collectAsState()
     val selectedTextForAi by session.selectedTextForAi.collectAsState()
@@ -3625,176 +3625,42 @@ fun BrowserScreen(
 
     // ---------- Downloads sheet ----------
     if (showDownloadsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showDownloadsSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text("Downloads", style = MaterialTheme.typography.titleMedium)
-                val currentFolder = remember(libraryTick, downloadFolderTick) {
-                    session.downloadFolder()
+        val currentFolder = remember(libraryTick, downloadFolderTick) {
+            session.downloadFolder()
+        }
+        DownloadsSheet(
+            downloads = downloads,
+            progress = downloadProgress,
+            folderLabel = currentFolder?.label,
+            onDismiss = { showDownloadsSheet = false },
+            onChooseFolder = { chooseDownloadFolder(forAsk = false) },
+            onUseDeviceDownloads = { useDeviceDownloads(forAsk = false) },
+            onCancel = { entry ->
+                if (!session.cancelDownload(entry.id)) {
+                    toast(context, "That download is no longer running.")
                 }
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clickable { chooseDownloadFolder(forAsk = false) }
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Save downloads to", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            currentFolder?.label
-                                ?: "Not chosen yet — the first download will ask",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(onClick = { useDeviceDownloads(forAsk = false) }) {
-                        Text("Downloads")
-                    }
-                    TextButton(onClick = { chooseDownloadFolder(forAsk = false) }) {
-                        Text("Change…")
-                    }
-                }
-                val downloads = remember(libraryTick) {
-                    session.store?.downloads().orEmpty()
-                }
-                if (downloads.isEmpty()) {
-                    Text(
-                        "Nothing downloaded yet.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 16.dp),
+            },
+            onRetry = { entry ->
+                if (session.retryDownload(entry.id)) {
+                    toast(context, "Downloading ${entry.fileName} again.")
+                } else {
+                    toast(
+                        context,
+                        "This download cannot be retried here. " +
+                            "Download it again from the page.",
                     )
                 }
-                Column(
-                    Modifier.fillMaxWidth().heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    downloads.forEach { download ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clickable {
-                                    val file = File(download.path)
-                                    if (download.path.startsWith("content://")) {
-                                        val uri = Uri.parse(download.path)
-                                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(
-                                                uri,
-                                                download.mimeType.ifBlank {
-                                                    context.contentResolver.getType(uri)
-                                                        ?: "*/*"
-                                                },
-                                            )
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        runCatching { context.startActivity(intent) }
-                                            .onFailure {
-                                                toast(
-                                                    context,
-                                                    "No app found to open that file, " +
-                                                        "or it was moved.",
-                                                )
-                                            }
-                                    } else if (download.path.isNotBlank() && file.exists()) {
-                                        val uri = runCatching {
-                                            FileProvider.getUriForFile(
-                                                context,
-                                                "${context.packageName}.fileprovider",
-                                                file,
-                                            )
-                                        }.getOrNull()
-                                        if (uri != null) {
-                                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                setDataAndType(
-                                                    uri,
-                                                    context.contentResolver.getType(uri) ?: "*/*",
-                                                )
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            runCatching { context.startActivity(intent) }
-                                                .onFailure {
-                                                    toast(context, "No app found to open that file.")
-                                                }
-                                        } else {
-                                            toast(context, "Could not open that file.")
-                                        }
-                                    } else {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(DownloadManager.ACTION_VIEW_DOWNLOADS),
-                                            )
-                                        }.onFailure {
-                                            toast(context, "Could not open downloads.")
-                                        }
-                                    }
-                                }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Default.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    download.fileName.ifBlank { download.url },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                                Text(
-                                    buildString {
-                                        append(
-                                            when (download.status) {
-                                                DownloadStatus.RUNNING -> "Downloading…"
-                                                DownloadStatus.DONE -> "Done"
-                                                DownloadStatus.FAILED -> "Failed"
-                                            },
-                                        )
-                                        val size = formatBytes(
-                                            if (download.status == DownloadStatus.RUNNING) {
-                                                download.downloadedBytes
-                                            } else {
-                                                download.totalBytes
-                                            },
-                                        )
-                                        if (size.isNotBlank()) append(" · ").append(size)
-                                        if (download.status == DownloadStatus.FAILED &&
-                                            download.error.isNotBlank()
-                                        ) {
-                                            append(" · ").append(download.error)
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    session.store?.removeDownload(download.id)
-                                    libraryTick++
-                                },
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = "Remove from list",
-                                )
-                            }
-                        }
-                    }
+            },
+            onRemove = { entry ->
+                if (session.removeDownloadRecord(entry.id)) {
+                    toast(context, "Removed from the list. The file stays on your device.")
                 }
-                Spacer(Modifier.height(16.dp))
-            }
-        }
+            },
+            onClearFinished = {
+                session.clearFinishedDownloads()
+                toast(context, "Finished downloads cleared. The files stay on your device.")
+            },
+        )
     }
 
     if (showBrowserLogSheet) {
