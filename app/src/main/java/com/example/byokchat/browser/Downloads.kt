@@ -9,9 +9,18 @@ import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
+import java.net.URI
 import java.net.URLDecoder
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Base64
+import java.util.concurrent.TimeUnit
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
 
 /**
  * Where downloads go (Duy, 13/12/2026): ONE shared folder for the
@@ -148,6 +157,36 @@ object DownloadRetry {
     fun backoffMs(retry: Int): Long =
         (1000L shl (retry - 1).coerceIn(0, 3)).coerceAtMost(8000L)
 
+    /**
+     * Longest `Retry-After` wait honoured in one go. A server asking
+     * for longer than this is respected up to the cap rather than
+     * parking the download (and its coroutine) for hours; the next
+     * attempt still sees a fresh 429/503 if the server insists.
+     */
+    const val MAX_RETRY_AFTER_MS = 60_000L
+
+    /**
+     * Parsed `Retry-After` header (delta-seconds or HTTP-date), in
+     * milliseconds from [nowMs], capped at [MAX_RETRY_AFTER_MS];
+     * null when the header is absent or unreadable.
+     */
+    fun retryAfterMs(header: String?, nowMs: Long): Long? {
+        val value = header?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        value.toLongOrNull()?.let { seconds ->
+            if (seconds < 0) return null
+            return (seconds * 1000L).coerceAtMost(MAX_RETRY_AFTER_MS)
+        }
+        val atMs = runCatching {
+            ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME)
+                .toInstant().toEpochMilli()
+        }.getOrNull() ?: return null
+        return (atMs - nowMs).coerceIn(0L, MAX_RETRY_AFTER_MS)
+    }
+
+    /** Wait before the next attempt: our backoff, or `Retry-After` when longer. */
+    fun waitMs(retry: Int, retryAfterMs: Long?): Long =
+        maxOf(backoffMs(retry), (retryAfterMs ?: 0L).coerceAtMost(MAX_RETRY_AFTER_MS))
+
     /** HTTP statuses worth retrying; other 4xx are the site's answer. */
     fun isTransientHttp(code: Int): Boolean =
         code in setOf(408, 425, 429, 500, 502, 503, 504)
@@ -246,6 +285,207 @@ object DownloadRetry {
             ResumeAction.COMPLETE
         code == 416 -> ResumeAction.RESTART_NEW_REQUEST
         else -> ResumeAction.RESTART_WITH_BODY
+    }
+}
+
+/** A transient HTTP answer (429/503/…) carrying its `Retry-After`, if any. */
+class TransientDownloadHttpException(
+    val code: Int,
+    val retryAfterMs: Long?,
+) : IOException("The site answered HTTP $code.")
+
+/**
+ * How an HTTP download request presents itself (FRED audit,
+ * 16/12/2026). The WebView already received the file once; Tov
+ * re-requests it with OkHttp, so that second request must look and
+ * behave like the browser's: patient timeouts for slowly generated
+ * files, browser headers, no compression (Range offsets and totals
+ * stay exact), cookies scoped to each redirect hop's host, and a
+ * Referer trimmed the way browsers trim it. Pure and unit-tested.
+ */
+object DownloadHttpPolicy {
+
+    /** Orbit uses 15s connect; OkHttp's 10s default cut slow hosts off. */
+    const val CONNECT_TIMEOUT_MS = 15_000L
+
+    /**
+     * 60s read: a dynamically generated file (the FRED CSV) can sit
+     * silent far longer than OkHttp's 10s default before the first
+     * byte, and between bytes. This is an inactivity timeout, not a
+     * whole-download cap, so large files are unaffected.
+     */
+    const val READ_TIMEOUT_MS = 60_000L
+
+    /**
+     * The one client every download attempt shares, so retries reuse
+     * the connection pool, DNS and TLS sessions instead of starting
+     * cold each time. Per-download interceptors are added on a
+     * derived builder, which keeps the same pool.
+     */
+    fun sharedClient(): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    /**
+     * HTTP/1.1-only fallback for the last attempt (in case HTTP/2
+     * streams keep resetting), derived from [shared] so it reuses
+     * the same connection pool.
+     */
+    fun http1Client(shared: OkHttpClient): OkHttpClient =
+        shared.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).build()
+
+    /** `Accept` for a download of [mimeType]; `* /*` when unknown. */
+    fun acceptHeader(mimeType: String): String {
+        val mime = mimeType.substringBefore(';').trim().lowercase()
+        val valid = Regex("""[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+""").matches(mime)
+        return if (valid && mime != "application/octet-stream") {
+            "$mime,*/*;q=0.8"
+        } else {
+            "*/*"
+        }
+    }
+
+    /**
+     * `Accept-Language` from the device locale tag (e.g. "vi-VN"),
+     * shaped the way a browser sends it. Anything that is not a
+     * plain language tag falls back to English only.
+     */
+    fun acceptLanguageHeader(languageTag: String): String {
+        val tag = languageTag.trim()
+        if (!Regex("""[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*""").matches(tag)) {
+            return "en;q=0.8"
+        }
+        val primary = tag.substringBefore('-').lowercase()
+        val parts = mutableListOf(tag)
+        if (tag.contains('-')) parts += "$primary;q=0.9"
+        if (primary != "en") parts += "en;q=0.8"
+        return parts.joinToString(",")
+    }
+
+    /**
+     * Referer for downloading [downloadUrl] from the page at
+     * [pageUrl], per strict-origin-when-cross-origin: the full page
+     * URL same-origin (minus fragment and any userinfo, which
+     * browsers never send), origin only cross-origin, and nothing
+     * at all on an https→http downgrade or from a non-http page.
+     */
+    fun refererFor(pageUrl: String, downloadUrl: String): String? {
+        val page = runCatching { URI(pageUrl) }.getOrNull() ?: return null
+        val target = runCatching { URI(downloadUrl) }.getOrNull() ?: return null
+        val pageScheme = page.scheme?.lowercase() ?: return null
+        val targetScheme = target.scheme?.lowercase() ?: return null
+        if (pageScheme !in setOf("http", "https")) return null
+        if (targetScheme !in setOf("http", "https")) return null
+        val pageHost = page.host?.lowercase() ?: return null
+        val targetHost = target.host?.lowercase() ?: return null
+        if (pageScheme == "https" && targetScheme == "http") return null
+        val sameOrigin = pageScheme == targetScheme && pageHost == targetHost &&
+            effectivePort(pageScheme, page.port) == effectivePort(targetScheme, target.port)
+        if (sameOrigin) {
+            return pageUrl.substringBefore('#')
+                .replace(Regex("""^(https?://)[^/@]*@""", RegexOption.IGNORE_CASE), "$1")
+        }
+        val host = if (pageHost.contains(':')) "[$pageHost]" else pageHost
+        val port = if (page.port > 0 &&
+            page.port != effectivePort(pageScheme, -1)
+        ) ":${page.port}" else ""
+        return "$pageScheme://$host$port/"
+    }
+
+    private fun effectivePort(scheme: String, port: Int): Int =
+        if (port > 0) port else if (scheme == "https") 443 else 80
+
+    /**
+     * One diagnostic record for a download attempt: timing, status
+     * and host only. Never a path, query, cookie, token or file
+     * name — those can carry session secrets, and the audit log is
+     * a file the user may share when asking for help.
+     */
+    fun diagnosticDetail(
+        attempt: Int,
+        hosts: List<String>,
+        status: Int?,
+        protocol: String?,
+        elapsedMs: Long,
+        bytesWritten: Long,
+        outcome: String,
+        errorType: String? = null,
+    ): Map<String, String> {
+        val cleanHosts = hosts.map { cleanHost(it) }.filter { it.isNotBlank() }
+            .fold(mutableListOf<String>()) { acc, host ->
+                if (acc.lastOrNull() != host) acc += host
+                acc
+            }
+            .take(10)
+        val detail = linkedMapOf(
+            "attempt" to attempt.toString(),
+            "host" to (cleanHosts.lastOrNull() ?: "unknown"),
+            "elapsedMs" to elapsedMs.coerceAtLeast(0L).toString(),
+            "bytes" to bytesWritten.coerceAtLeast(0L).toString(),
+            "outcome" to outcome,
+        )
+        if (cleanHosts.size > 1) detail["hosts"] = cleanHosts.joinToString(">")
+        if (status != null) detail["status"] = status.toString()
+        if (!protocol.isNullOrBlank()) detail["protocol"] = protocol
+        if (!errorType.isNullOrBlank()) detail["error"] = errorType
+        return detail
+    }
+
+    /** Host only: no scheme, userinfo, port, path or query survives. */
+    private fun cleanHost(raw: String): String {
+        var host = raw.trim().lowercase()
+        host = host.substringAfter("://", host)
+        host = host.substringAfterLast('@')
+        host = host.substringBefore('/').substringBefore('?').substringBefore('#')
+        host = if (host.startsWith("[")) {
+            host.substringBefore(']').removePrefix("[")
+        } else {
+            host.substringBefore(':')
+        }
+        return host.filter { it.isLetterOrDigit() || it in ".-:" }.trim('.')
+    }
+}
+
+/**
+ * Per-hop header scoping for downloads. OkHttp follows redirects
+ * itself and copies custom headers onto every hop, so a Cookie or
+ * Referer set on the first request would leak to whatever host a
+ * redirect lands on. As a NETWORK interceptor this runs once per
+ * actual request — first hop and every redirect — strips whatever
+ * Cookie/Referer rode along, and sets fresh ones for THIS hop's
+ * URL: cookies from [cookieProvider] (the WebView cookie store,
+ * which already scopes by domain/path/secure), Referer trimmed
+ * against the original page. `Set-Cookie` answers are handed to
+ * [storeCookies] so a redirect that plants a session cookie is
+ * honoured on the next hop, like a browser.
+ */
+class DownloadHopHeadersInterceptor(
+    private val pageUrl: String,
+    private val cookieProvider: (String) -> String?,
+    private val storeCookies: (String, List<String>) -> Unit = { _, _ -> },
+    private val onHost: (String) -> Unit = {},
+) : Interceptor {
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val original = chain.request()
+        val url = original.url.toString()
+        onHost(original.url.host)
+        val builder = original.newBuilder()
+            .removeHeader("Cookie")
+            .removeHeader("Referer")
+        val cookies = runCatching { cookieProvider(url) }.getOrNull()
+            ?.replace("\r", "")?.replace("\n", "")?.trim()
+        if (!cookies.isNullOrBlank()) builder.header("Cookie", cookies)
+        DownloadHttpPolicy.refererFor(pageUrl, url)?.let { builder.header("Referer", it) }
+        val response = chain.proceed(builder.build())
+        val setCookies = response.headers("Set-Cookie")
+        if (setCookies.isNotEmpty()) {
+            runCatching { storeCookies(url, setCookies) }
+        }
+        return response
     }
 }
 

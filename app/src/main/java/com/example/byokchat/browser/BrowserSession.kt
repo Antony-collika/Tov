@@ -49,7 +49,6 @@ import java.net.URI
 import java.security.MessageDigest
 import java.util.UUID
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 
 /**
@@ -627,6 +626,18 @@ class BrowserSession(
     private val _downloadFolderAsk = MutableStateFlow<DownloadFolderAsk?>(null)
     val downloadFolderAsk: StateFlow<DownloadFolderAsk?> = _downloadFolderAsk.asStateFlow()
     private val downloadAskMutex = Mutex()
+    /**
+     * One HTTP client (and connection pool) for every download and
+     * every retry attempt; the HTTP/1.1 fallback is derived from
+     * it and shares the pool. Built lazily so unit tests that never
+     * download never touch OkHttp.
+     */
+    private val downloadHttpClient: OkHttpClient by lazy {
+        DownloadHttpPolicy.sharedClient()
+    }
+    private val downloadHttp1Client: OkHttpClient by lazy {
+        DownloadHttpPolicy.http1Client(downloadHttpClient)
+    }
     /** Download outcomes to report once in the next agent snapshot. */
     private val downloadLines = ArrayDeque<String>()
     private val _waitingForUser = MutableStateFlow<BrowserWaiting?>(null)
@@ -1645,7 +1656,9 @@ class BrowserSession(
                         kotlinx.coroutines.currentCoroutineContext()[Job]
                     writeBytes = {
                         downloadHttp(
-                            tab, event, entry, ctx, folder,
+                            event, entry, ctx, folder,
+                            pageUrl = tab.url,
+                            storeResponseCookies = tab.mode != TabMode.INCOGNITO,
                             isCancelled = { downloadJob?.isCancelled == true },
                         ) { name, m, tot ->
                             fileName = name; mime = m; total = tot
@@ -1709,17 +1722,29 @@ class BrowserSession(
      * HTTP download with resilience (Android guidance: the app
      * owns the download and must ensure retries on network
      * loss). Transient failures — stream reset, dropped
-     * connection, timeout, 5xx — retry with backoff; a partial
-     * file resumes via Range when the server honours it and
-     * restarts cleanly when it does not; the last attempt falls
-     * back to HTTP/1.1 in case HTTP/2 streams keep resetting.
+     * connection, timeout, 5xx — retry with backoff (honouring
+     * `Retry-After`); a partial file resumes via Range when the
+     * server honours it and restarts cleanly when it does not;
+     * the last attempt falls back to HTTP/1.1 in case HTTP/2
+     * streams keep resetting. All attempts share one client and
+     * connection pool ([downloadHttpClient]); the HTTP/1.1 client
+     * is derived from it, so it shares the pool too.
+     *
+     * The request presents like the browser's (FRED audit,
+     * 16/12/2026): 15s connect / 60s read timeouts for slowly
+     * generated files, Accept / Accept-Language from the device,
+     * `Accept-Encoding: identity` so Range offsets and totals are
+     * exact, and Cookie/Referer re-scoped on every redirect hop by
+     * [DownloadHopHeadersInterceptor] instead of riding along to
+     * whatever host a redirect lands on.
      */
     private fun downloadHttp(
-        tab: TabState,
         event: DriverEvent.Download,
         entry: DownloadEntry,
         ctx: Context,
         folder: DownloadFolder,
+        pageUrl: String,
+        storeResponseCookies: Boolean,
         isCancelled: () -> Boolean = { false },
         onHeaders: (String, String, Long) -> Unit,
     ): Pair<DownloadTarget, Long> {
@@ -1738,37 +1763,120 @@ class BrowserSession(
             written = 0L
         }
 
+        /** Sleep that still notices cancellation (Retry-After can be long). */
+        fun sleepCancellable(ms: Long) {
+            var remaining = ms
+            while (remaining > 0) {
+                if (isCancelled()) throw CancellationException("Download cancelled.")
+                val chunk = minOf(remaining, 250L)
+                try {
+                    Thread.sleep(chunk)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    if (isCancelled()) throw CancellationException("Download cancelled.")
+                    throw e
+                }
+                remaining -= chunk
+            }
+        }
+
         try {
             var attempt = 0
             while (attempt < DownloadRetry.MAX_ATTEMPTS) {
                 if (isCancelled()) throw CancellationException("Download cancelled.")
                 attempt++
                 val lastAttempt = attempt == DownloadRetry.MAX_ATTEMPTS
+                // Diagnostic record for this attempt: timing, status
+                // and host only — never path/query/cookie/token.
+                val attemptStartedNs = System.nanoTime()
+                val attemptHosts = mutableListOf<String>()
+                var attemptStatus: Int? = null
+                var attemptProtocol: String? = null
+                var attemptLogged = false
+                fun logAttempt(outcome: String, errorType: String? = null) {
+                    if (attemptLogged) return
+                    attemptLogged = true
+                    auditLog.log(
+                        sessionId, "download_http_attempt",
+                        DownloadHttpPolicy.diagnosticDetail(
+                            attempt = attempt,
+                            hosts = attemptHosts.ifEmpty {
+                                listOf(
+                                    runCatching { URI(event.url).host }
+                                        .getOrNull() ?: "",
+                                )
+                            },
+                            status = attemptStatus,
+                            protocol = attemptProtocol,
+                            elapsedMs =
+                                (System.nanoTime() - attemptStartedNs) / 1_000_000L,
+                            bytesWritten = written,
+                            outcome = outcome,
+                            errorType = errorType,
+                        ),
+                    )
+                }
                 try {
                     val builder = Request.Builder().url(event.url)
                     if (event.userAgent.isNotBlank()) {
                         builder.header("User-Agent", event.userAgent)
                     }
-                    val cookies = runCatching {
-                        CookieManager.getInstance().getCookie(event.url)
-                    }.getOrNull()
-                    if (!cookies.isNullOrBlank()) builder.header("Cookie", cookies)
-                    if (tab.url.startsWith("http")) builder.header("Referer", tab.url)
+                    builder.header("Accept", DownloadHttpPolicy.acceptHeader(event.mimeType))
+                    builder.header(
+                        "Accept-Language",
+                        DownloadHttpPolicy.acceptLanguageHeader(
+                            java.util.Locale.getDefault().toLanguageTag(),
+                        ),
+                    )
+                    // No compression: Range resume and the known total
+                    // must describe the bytes actually written.
+                    builder.header("Accept-Encoding", "identity")
+                    // Cookie and Referer are NOT set here: the hop
+                    // interceptor sets them fresh for each request
+                    // URL, so they never leak across a redirect.
                     if (written > 0) {
                         builder.header("Range", "bytes=$written-")
                         validator?.let { builder.header("If-Range", it) }
                     }
-                    val client = OkHttpClient.Builder()
-                        .followRedirects(true)
-                        .followSslRedirects(true)
-                        .apply {
-                            if (lastAttempt) protocols(listOf(Protocol.HTTP_1_1))
-                        }
+                    val baseClient =
+                        if (lastAttempt) downloadHttp1Client else downloadHttpClient
+                    val client = baseClient.newBuilder()
+                        .addNetworkInterceptor(
+                            DownloadHopHeadersInterceptor(
+                                pageUrl = pageUrl,
+                                cookieProvider = { url ->
+                                    runCatching {
+                                        CookieManager.getInstance().getCookie(url)
+                                    }.getOrNull()
+                                },
+                                storeCookies = { url, setCookies ->
+                                    // A redirect may plant the session
+                                    // cookie the next hop needs. Never
+                                    // write an incognito download's
+                                    // cookies into the normal profile.
+                                    if (storeResponseCookies) {
+                                        setCookies.forEach { header ->
+                                            runCatching {
+                                                CookieManager.getInstance()
+                                                    .setCookie(url, header)
+                                            }
+                                        }
+                                    }
+                                },
+                                onHost = { host -> attemptHosts += host },
+                            ),
+                        )
                         .build()
                     client.newCall(builder.build()).execute().use { response ->
+                        attemptStatus = response.code
+                        attemptProtocol = response.protocol.toString()
                         if (DownloadRetry.isTransientHttp(response.code)) {
-                            throw java.io.IOException(
-                                "The site answered HTTP ${response.code}.",
+                            throw TransientDownloadHttpException(
+                                response.code,
+                                DownloadRetry.retryAfterMs(
+                                    response.header("Retry-After"),
+                                    System.currentTimeMillis(),
+                                ),
                             )
                         }
                         if (!response.isSuccessful && response.code != 416) {
@@ -1789,6 +1897,7 @@ class BrowserSession(
                                         "The download could not be completed.",
                                     )
                                 runCatching { done.output.close() }
+                                logAttempt("complete")
                                 return done to written
                             }
                             DownloadRetry.ResumeAction.RESTART_NEW_REQUEST -> {
@@ -1799,6 +1908,7 @@ class BrowserSession(
                                     )
                                 }
                                 discardPartial()
+                                logAttempt("restart")
                                 attempt-- // restart does not burn a retry
                                 return@use
                             }
@@ -1874,18 +1984,39 @@ class BrowserSession(
                     }
                     val done = target!!
                     runCatching { done.output.close() }
+                    logAttempt("ok")
                     return done to written
                 } catch (e: CancellationException) {
+                    logAttempt("cancelled", e.javaClass.simpleName)
                     throw e
                 } catch (e: IllegalStateException) {
+                    logAttempt("failed", e.javaClass.simpleName)
                     throw e // definitive answer (HTTP 4xx, storage, ...)
                 } catch (e: java.io.IOException) {
-                    if (!DownloadRetry.isTransientError(e) &&
-                        e.message?.contains("HTTP ") != true
-                    ) throw e
+                    if (isCancelled()) {
+                        // Call.cancel() surfaces as an IOException;
+                        // the user's cancel is the real cause.
+                        logAttempt("cancelled", e.javaClass.simpleName)
+                        throw CancellationException("Download cancelled.")
+                    }
+                    val retryable = e is TransientDownloadHttpException ||
+                        DownloadRetry.isTransientError(e)
+                    if (!retryable) {
+                        logAttempt("failed", e.javaClass.simpleName)
+                        throw e
+                    }
                     lastFailure = DownloadRetry.plainCause(e)
-                    if (lastAttempt) break
-                    Thread.sleep(DownloadRetry.backoffMs(attempt))
+                    if (lastAttempt) {
+                        logAttempt("failed", e.javaClass.simpleName)
+                        break
+                    }
+                    logAttempt("retry", e.javaClass.simpleName)
+                    sleepCancellable(
+                        DownloadRetry.waitMs(
+                            attempt,
+                            (e as? TransientDownloadHttpException)?.retryAfterMs,
+                        ),
+                    )
                 }
             }
             throw IllegalStateException(
