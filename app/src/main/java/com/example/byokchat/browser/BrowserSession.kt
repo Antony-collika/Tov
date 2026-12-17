@@ -172,6 +172,9 @@ const val STOPPED_MESSAGE: String =
 const val POPUP_WATCH_MS = 60_000L
 const val POPUP_WATCH_POLL_MS = 2_000L
 
+/** Beat for Compose to drop page overlays from the frame before PixelCopy. */
+const val OVERLAY_HIDE_SETTLE_MS = 90L
+
 /** Who is driving the browser right now. Single-driver exclusivity (brief §7). */
 enum class BrowserOwnership {
     /** The agent loop is driving. */
@@ -440,6 +443,21 @@ class BrowserSession(
     val agentTabId: StateFlow<String?> = _agentTabId.asStateFlow()
     private val _agentTapIndicator = MutableStateFlow<AgentTapIndicator?>(null)
     val agentTapIndicator: StateFlow<AgentTapIndicator?> = _agentTapIndicator.asStateFlow()
+    private val _pageOverlaysHiddenForScreenshot = MutableStateFlow(false)
+    /**
+     * True only while a PixelCopy capture of the visible tab is in
+     * flight. PixelCopy copies the real composited frame, so app
+     * overlays drawn over the page (agent narration, touch ripple,
+     * address suggestions, loading line) would be baked into the
+     * screenshot and cover the page (Duy, 17/12/2026 — he has the
+     * agent narrate every tool call, so the narration card is up
+     * almost whenever a screenshot is taken). The UI hides those
+     * overlays while this is true and shows them again after;
+     * their state is untouched. Virtual-screen capture of a hidden
+     * tab never sets it.
+     */
+    val pageOverlaysHiddenForScreenshot: StateFlow<Boolean> =
+        _pageOverlaysHiddenForScreenshot.asStateFlow()
     private var agentTapSeq = 0L
     private val _taskActive = MutableStateFlow(false)
     val taskActive: StateFlow<Boolean> = _taskActive.asStateFlow()
@@ -3799,7 +3817,25 @@ class BrowserSession(
         if (tab.url.isBlank() || tab.url == "about:blank") {
             throw IllegalStateException("This tab is blank, so there is nothing to screenshot yet. Open a page first.")
         }
-        return driverFor(tab).screenshotChecked().bytes
+        return withPageOverlaysHidden { driverFor(tab).screenshotChecked().bytes }
+    }
+
+    /**
+     * Hides app overlays over the page for one visible-tab capture
+     * and restores them after, on success, failure and cancel
+     * alike. Waits a beat after hiding so Compose has removed the
+     * overlays from the composited frame before PixelCopy reads it
+     * (same settle the capture-region rectangle already used).
+     */
+    private suspend fun <T> withPageOverlaysHidden(block: suspend () -> T): T {
+        if (_pageOverlaysHiddenForScreenshot.value) return block()
+        _pageOverlaysHiddenForScreenshot.value = true
+        try {
+            delay(OVERLAY_HIDE_SETTLE_MS)
+            return block()
+        } finally {
+            _pageOverlaysHiddenForScreenshot.value = false
+        }
     }
 
     /**
@@ -3852,7 +3888,9 @@ class BrowserSession(
         // PixelCopy, failure is an honest error. Hidden tab:
         // virtual screen. No wireframe, no redraw fallback.
         val shot = if (presentation == BrowserPresentation.FULL) {
-            val captured = driverFor(tab).screenshotChecked(allowRedraw = false, drawGrid = true)
+            val captured = withPageOverlaysHidden {
+                driverFor(tab).screenshotChecked(allowRedraw = false, drawGrid = true)
+            }
             if (captured.captureMethod != "pixelcopy") {
                 throw IllegalStateException(
                     "PixelCopy did not capture the visible AI tab (capture returned ${captured.captureMethod}).",
