@@ -126,7 +126,7 @@ object ScriptRecorder {
 
     /** Host + path of a URL, capped — enough to recognise the page in a list. */
     fun shortUrl(url: String): String {
-        val host = AddressInput.hostOf(url)
+        val host = AddressInput.hostOf(url).removePrefix("www.")
         val path = url.substringAfter("://", "")
             .substringAfter('/', "")
             .substringBefore('?').substringBefore('#')

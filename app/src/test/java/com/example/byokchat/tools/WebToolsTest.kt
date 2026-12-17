@@ -847,7 +847,7 @@ class WebToolsTest {
         assertTrue(gateway.sensitiveCalls.isEmpty())
         val ran = gateway.scriptCalls.single()
         assertTrue(ran.contains("v.currentTime = args.seconds;"))
-        assertTrue(ran.endsWith("""})({"seconds":90});"""))
+        assertTrue(ran.endsWith("""})({"seconds":90})"""))
     }
 
     @Test
