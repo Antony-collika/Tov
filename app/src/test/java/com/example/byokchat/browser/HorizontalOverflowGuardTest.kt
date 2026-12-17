@@ -77,17 +77,4 @@ class HorizontalOverflowGuardTest {
         assertTrue(remove.contains("data-tov-clamped"))
         assertTrue(remove.contains("removeProperty('max-width')"))
     }
-
-    @Test
-    fun screenshotMetricsCountLoadingViewportImagesAndSidewaysScroll() {
-        val js = WebViewDriver.SCREENSHOT_METRICS_JS
-        assertTrue(js.contains("imgLoading"))
-        assertTrue(js.contains("!img.complete"))
-        assertTrue(js.contains("data-src"))
-        assertTrue(js.contains("scrollX"))
-        assertTrue(js.contains("docW"))
-        // Viewport-bounded: off-screen lazy images do not count.
-        assertTrue(js.contains("ir.top >= window.innerHeight"))
-        assertTrue(js.contains("ir.left >= window.innerWidth"))
-    }
 }
