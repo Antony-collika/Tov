@@ -50,6 +50,8 @@ data class UserScript(
     val allSites: Boolean = false,
     val enabled: Boolean = true,
     val createdAt: Long = 0L,
+    /** Tag: "intent" (semantic program) or "motion" (recorded hand movement). */
+    val kind: String = MotionScripts.KIND_INTENT,
 ) {
     /** Plain scope summary for the user and for the model catalog. */
     fun scopeSummary(): String =
@@ -64,6 +66,7 @@ data class UserScriptDraft(
     val params: List<UserScriptParam> = emptyList(),
     val sites: List<String> = emptyList(),
     val allSites: Boolean = false,
+    val kind: String = MotionScripts.KIND_INTENT,
 )
 
 /** The scope the user approved in the dialog (possibly edited). Null decision = rejected. */
@@ -184,7 +187,17 @@ object UserScripts {
                 "The script needs a short description the user can read before approving it."
             }
         }
-        if (draft.code.isBlank()) return "The script code is empty."
+        if (draft.kind !in MotionScripts.KINDS) {
+            return "Kind \"${draft.kind}\" is not intent or motion."
+        }
+        if (draft.code.isBlank()) {
+            return if (draft.kind == MotionScripts.KIND_MOTION) {
+                "The motion profile is empty. Record the gesture first."
+            } else "The script code is empty."
+        }
+        if (draft.kind == MotionScripts.KIND_MOTION) {
+            MotionScripts.decode(draft.code).second?.let { return it }
+        }
         val seen = mutableSetOf<String>()
         for (param in draft.params) {
             if (!paramNamePattern.matches(param.name)) {
@@ -244,6 +257,7 @@ object UserScripts {
             allSites = draft.allSites,
             enabled = enabled,
             createdAt = createdAt,
+            kind = draft.kind,
         ) to null
     }
 
@@ -350,7 +364,15 @@ object UserScripts {
      * the harness embeds this call as an expression.
      */
     fun wrapCode(script: UserScript, values: JsonObject): String =
-        "(async function (args) {\n${script.code}\n})(${values})"
+        "(async function (args) {\n" +
+            // Intent scripts may call a recorded motion as one step:
+            //   await motion("Swipe up", {from_x:500, from_y:800, to_x:500, to_y:300});
+            // The app picks the request up while the script runs.
+            "var motion = function (name, params) { return new Promise(function (resolve, reject) {" +
+            "window.__tovMotionQueue = window.__tovMotionQueue || [];" +
+            "window.__tovMotionQueue.push({name: String(name), params: params || {}, resolve: resolve, reject: reject});" +
+            "}); };\n" +
+            "${script.code}\n})(${values})"
 
     // ------------------------------------------------- params as text
     // The store UI edits parameters as one line each:
@@ -420,6 +442,7 @@ object UserScripts {
                 put("allSites", script.allSites)
                 put("enabled", script.enabled)
                 put("createdAt", script.createdAt)
+                put("kind", script.kind)
             })
         }
     }.toString()
@@ -463,6 +486,8 @@ object UserScripts {
                 enabled = (o["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true,
                 createdAt = (o["createdAt"] as? JsonPrimitive)?.contentOrNull
                     ?.toLongOrNull() ?: 0L,
+                kind = o.str("kind")?.takeIf { it in MotionScripts.KINDS }
+                    ?: MotionScripts.KIND_INTENT,
             )
         }
     }

@@ -219,6 +219,11 @@ interface BrowserDriver {
         throw IllegalStateException("A real tap is not available in this browser session.")
     }
 
+    /** Replay a recorded motion plan as real finger touches. */
+    suspend fun replayMotion(plan: PlannedMotion) {
+        throw IllegalStateException("Motion replay is not available in this browser session.")
+    }
+
     /** C4: what a tap at the relative point would hit, for the sensitive-action checkpoint. */
     suspend fun tapTargetAt(x: Int, y: Int): TapTarget = TapTarget("", false)
 
@@ -1131,70 +1136,59 @@ class WebViewDriver(
         }
     }
 
-    private var recorderHandler: ScriptHandler? = null
-    private var recorderBridgeInstalled: Boolean = false
-
-    /** Live recorder callback; null whenever not recording, so page messages are ignored. */
-    @Volatile
-    private var recorderCallback: ((String) -> Unit)? = null
-
     /**
-     * Script recorder bridge (Duy, 17/12/2026): while recording, the
-     * recorder script is a document-start script (every page the
-     * user opens is covered from its first moment) and each tap is
-     * reported at once over the tovRecorder message listener —
-     * before a tap-caused page change can destroy the document.
-     * The listener itself stays registered once installed (same
-     * pattern as tovCosmetic/tovMedia) but forwards only while
-     * [recorderCallback] is set; the document-start script is
-     * removed on stop, so later pages carry no recorder at all.
-     *
-     * Returns true when the immediate bridge is available. False =
-     * fallback: the recorder is evaluated into the current page and
-     * queues events for the session to drain and re-install after
-     * page changes; a tap that opens a new page may be missed, and
-     * the session tells the user so in place. Passing null stops.
+     * Motion recorder (Duy, 17/12/2026 evening): while recording,
+     * real user touches are sampled with the same detail the
+     * Browser log keeps — path, timing, pressure, contact — and
+     * handed to the session on release as one gesture. Agent
+     * touches are never recorded. Observation only; the touch
+     * still reaches the page, so the user sees what they did.
      */
-    fun setScriptRecorder(onMessage: ((String) -> Unit)?): Boolean {
-        val supported = webMessageListenerSupported && documentStartSupported
-        recorderCallback = onMessage
-        val wv = webView ?: return supported
-        val apply = {
-            if (onMessage == null) {
-                runCatching { recorderHandler?.remove() }
-                recorderHandler = null
-                runCatching { wv.evaluateJavascript(ScriptRecorder.STOP_JS, null) }
-            } else {
-                if (supported && !recorderBridgeInstalled) {
-                    recorderBridgeInstalled = runCatching {
-                        WebViewCompat.addWebMessageListener(
-                            wv, "tovRecorder", setOf("*"),
-                        ) { _, message, _, _, _ ->
-                            val data = message.data
-                                ?: return@addWebMessageListener
-                            if (data.length > 64 * 1024) {
-                                return@addWebMessageListener
-                            }
-                            recorderCallback?.invoke(data)
-                        }
-                        true
-                    }.getOrDefault(false)
+    @Volatile
+    var motionCapture: ((List<RawTouchSample>) -> Unit)? = null
+    private var motionSamples = mutableListOf<RawTouchSample>()
+
+    private fun captureMotionTouch(event: MotionEvent) {
+        val callback = motionCapture ?: return
+        if (agentTouchActive) return
+        val view = webView ?: return
+        if (view.width <= 0 || view.height <= 0) return
+        runCatching {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> motionSamples = mutableListOf()
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_POINTER_UP -> Unit
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    motionSamples += sampleOf(event, view)
+                    val done = motionSamples.toList()
+                    motionSamples = mutableListOf()
+                    if (event.actionMasked == MotionEvent.ACTION_UP && done.isNotEmpty()) {
+                        callback(done)
+                    }
+                    return
                 }
-                if (supported && recorderHandler == null) {
-                    recorderHandler = runCatching {
-                        WebViewCompat.addDocumentStartJavaScript(
-                            wv, ScriptRecorder.INSTALL_JS, setOf("*"),
-                        )
-                    }.getOrNull()
-                }
-                // Cover the page already open; later pages get the
-                // document-start script (or the session re-installs
-                // it in fallback mode).
-                runCatching { wv.evaluateJavascript(ScriptRecorder.INSTALL_JS, null) }
+                else -> return
+            }
+            motionSamples += sampleOf(event, view)
+            if (motionSamples.size > 600) {
+                // A very long gesture: keep the shape, drop density.
+                motionSamples = motionSamples.filterIndexed { i, _ -> i % 2 == 0 }
+                    .toMutableList()
             }
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) apply() else wv.post { apply() }
-        return supported
+    }
+
+    private fun sampleOf(event: MotionEvent, view: WebView): RawTouchSample {
+        val pointers = (0 until event.pointerCount).map { i ->
+            (event.getX(i) / view.width).toDouble() to
+                (event.getY(i) / view.height).toDouble()
+        }
+        return RawTouchSample(
+            timeMs = event.eventTime,
+            pointers = pointers,
+            pressure = event.pressure.toDouble(),
+            contactPx = maxOf(event.touchMajor, event.touchMinor).toDouble(),
+        )
     }
 
     /**
@@ -1378,6 +1372,7 @@ class WebViewDriver(
         wv.setOnTouchListener { _, event ->
             recordAndroidTouch(event)
             trackUserMediaTouch(event)
+            captureMotionTouch(event)
             false
         }
         if (browserLogEnabled) {
@@ -2255,6 +2250,95 @@ class WebViewDriver(
             )
         } finally {
             agentTouchActive = false
+        }
+    }
+
+    /**
+     * Replay a planned motion: real finger touches with the
+     * recorded path/velocity shape, pressure and contact, mapped
+     * onto the requested points. Two-finger pinch dispatches
+     * pointer down/up for the second finger. Visible or hidden,
+     * like the coordinate tap; the touch indicator follows.
+     */
+    override suspend fun replayMotion(plan: PlannedMotion) {
+        val view = sizedWebViewOrThrow()
+        agentTouchActive = true
+        try {
+            withContext(Dispatchers.Main) {
+                if (view.width <= 0 || view.height <= 0) throw noViewportSizeError()
+                val downTime = SystemClock.uptimeMillis()
+                var secondDown = false
+                var lastAt = 0L
+                plan.frames.forEachIndexed { index, frame ->
+                    val wait = frame.atMs - lastAt
+                    if (index == 1 && plan.holdMs > 0) delay(plan.holdMs)
+                    else if (wait > 0) delay(wait)
+                    lastAt = frame.atMs
+                    val action = when {
+                        index == 0 -> MotionEvent.ACTION_DOWN
+                        index == plan.frames.lastIndex -> MotionEvent.ACTION_UP
+                        frame.x2 != null && !secondDown ->
+                            MotionEvent.ACTION_POINTER_DOWN or
+                                (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                        else -> MotionEvent.ACTION_MOVE
+                    }
+                    if (frame.x2 != null) secondDown = true
+                    val accepted = dispatchMotionFrame(view, action, downTime, frame)
+                    if (index == 0) {
+                        onAgentTap?.invoke(frame.x.toInt(), frame.y.toInt())
+                        if (!accepted) {
+                            throw IllegalStateException(
+                                "The WebView did not accept the motion touch, " +
+                                    "so the ${plan.gesture} was not performed.",
+                            )
+                        }
+                    }
+                }
+            }
+        } finally {
+            agentTouchActive = false
+        }
+    }
+
+    private fun dispatchMotionFrame(
+        view: WebView,
+        action: Int,
+        downTime: Long,
+        frame: PlannedMotionFrame,
+    ): Boolean {
+        val points = listOfNotNull(
+            frame.x to frame.y,
+            if (frame.x2 != null && frame.y2 != null) frame.x2 to frame.y2 else null,
+        )
+        val properties = points.indices.map { i ->
+            MotionEvent.PointerProperties().apply {
+                id = i
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+        }.toTypedArray()
+        val coords = points.map { (rx, ry) ->
+            MotionEvent.PointerCoords().apply {
+                x = relativePointToViewPx(rx.toInt(), view.width.toDouble()).toFloat() +
+                    ((rx - rx.toInt()) / 1000.0 * view.width).toFloat()
+                y = relativePointToViewPx(ry.toInt(), view.height.toDouble()).toFloat() +
+                    ((ry - ry.toInt()) / 1000.0 * view.height).toFloat()
+                pressure = frame.pressure.toFloat().coerceIn(0.1f, 1f)
+                size = (frame.contactPx / maxOf(view.width, view.height).coerceAtLeast(1))
+                    .toFloat().coerceIn(0f, 1f)
+                touchMajor = frame.contactPx.toFloat()
+                touchMinor = frame.contactPx.toFloat()
+                orientation = 0f
+            }
+        }.toTypedArray()
+        val event = MotionEvent.obtain(
+            downTime, SystemClock.uptimeMillis(), action, points.size,
+            properties, coords, 0, 0, 1f, 1f, 0, 0,
+            InputDevice.SOURCE_TOUCHSCREEN, 0,
+        )
+        return try {
+            view.dispatchTouchEvent(event)
+        } finally {
+            event.recycle()
         }
     }
 

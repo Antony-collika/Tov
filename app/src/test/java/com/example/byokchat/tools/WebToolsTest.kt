@@ -57,6 +57,7 @@ class WebToolsTest {
         var endTaskCalls = 0
         val fillCalls = mutableListOf<Pair<Int, String>>()
         val scriptCalls = mutableListOf<String>()
+        val motionCalls = mutableListOf<String>()
         val approvalCalls = mutableListOf<ApprovalCall>()
         val userScriptCalls =
             mutableListOf<com.example.byokchat.browser.UserScriptDraft>()
@@ -135,6 +136,14 @@ class WebToolsTest {
             else snap().copy(tabs = tabs)
         override suspend fun switchTab(id: String): Snapshot = snap()
         override suspend fun closeTab(id: String): Snapshot = snap()
+        override suspend fun runMotion(
+            script: com.example.byokchat.browser.UserScript,
+            values: kotlinx.serialization.json.JsonObject,
+        ): String {
+            motionCalls += script.name + ":" + values.toString()
+            return "Motion \"${script.name}\" (swipe) done."
+        }
+
         override suspend fun runScriptApproved(
         code: String,
         continuationSites: List<String>,
@@ -927,5 +936,44 @@ class WebToolsTest {
             com.example.byokchat.browser.InMemoryUserScriptStore(),
         ).toString()
         assertTrue(empty.contains("No saved scripts yet."))
+    }
+
+    @Test
+    fun catalogSplitsIntentAndMotionAndRunsMotion() = runBlocking {
+        val store = storeWithSeek()
+        val profile = com.example.byokchat.browser.MotionScripts.fromSamples(
+            (0..5).map { i ->
+                com.example.byokchat.browser.RawTouchSample(
+                    i * 50L, listOf(0.5 to 0.8 - i * 0.1),
+                )
+            },
+        )!!
+        store.upsert(
+            com.example.byokchat.browser.UserScript(
+                id = "m1", name = "Swipe up", description = "Recorded swipe up.",
+                code = com.example.byokchat.browser.MotionScripts.encode(profile),
+                params = com.example.byokchat.browser.MotionScripts.defaultParams("swipe"),
+                sites = listOf("youtube.com"),
+                kind = com.example.byokchat.browser.MotionScripts.KIND_MOTION,
+            ),
+        )
+        val catalog = WebTools.userScriptCatalog(store)
+        assertTrue(catalog.contains("Intent (sequenced"))
+        assertTrue(catalog.contains("Motion (recorded hand movements"))
+        assertTrue(catalog.indexOf("YouTube seek") < catalog.indexOf("Motion ("))
+        assertTrue(catalog.indexOf("Swipe up") > catalog.indexOf("Motion ("))
+        val gateway = FakeGateway(url = "https://www.youtube.com/shorts")
+        val audit = tempAudit()
+        val result = WebTools.executeRunScript(
+            gateway, store, audit, { audit.startSession() },
+            runArgs(
+                "{\"script\":\"Swipe up\",\"params\":" +
+                    "{\"from_x\":500,\"from_y\":800,\"to_x\":500,\"to_y\":300}}",
+            ),
+        )
+        assertTrue(result.contains("Motion \"Swipe up\" (swipe) done."))
+        assertEquals(1, gateway.motionCalls.size)
+        assertTrue(gateway.motionCalls.single().contains("from_y"))
+        assertTrue(gateway.scriptCalls.isEmpty())
     }
 }

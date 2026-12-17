@@ -188,6 +188,11 @@ class BrowserSessionGatewayAdapter(
         code, continuationSites, continuationAllSites,
     )
 
+    override suspend fun runMotion(
+        script: UserScript,
+        values: kotlinx.serialization.json.JsonObject,
+    ): String = session.runMotion(script, values)
+
     override fun currentUrl(): String = session.currentUrlNow()
 
     override fun currentTitle(): String = session.currentTitleNow()

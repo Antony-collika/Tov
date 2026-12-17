@@ -169,8 +169,8 @@ import com.example.byokchat.browser.DownloadFolder
 import com.example.byokchat.browser.DownloadFolderKind
 import com.example.byokchat.browser.HandbackState
 import com.example.byokchat.browser.LoginResolution
-import com.example.byokchat.browser.ScriptRecorder
-import com.example.byokchat.browser.ScriptRecording
+import com.example.byokchat.browser.MotionRecording
+import com.example.byokchat.browser.MotionScripts
 import com.example.byokchat.browser.SearchEngine
 import com.example.byokchat.browser.UserScript
 import com.example.byokchat.browser.UserScripts
@@ -514,13 +514,13 @@ fun BrowserScreen(
     val fullscreenView by session.fullscreenView.collectAsState()
     val findResult by session.findResult.collectAsState()
     val selectedTextForAi by session.selectedTextForAi.collectAsState()
-    // Script recorder: live steps for the floating Stop pill, and
+    // Motion recorder: live gesture for the floating Stop pill, and
     // the stopped recording waiting for review/save/discard.
-    val scriptRecording by session.scriptRecording.collectAsState()
-    var pendingRecording by remember { mutableStateOf<ScriptRecording?>(null) }
+    val motionRecording by session.motionRecording.collectAsState()
+    var pendingRecording by remember { mutableStateOf<MotionRecording?>(null) }
     var lastRecorderNoticeSeq by remember { mutableStateOf(0L) }
-    LaunchedEffect(scriptRecording?.noticeSeq) {
-        val recording = scriptRecording ?: return@LaunchedEffect
+    LaunchedEffect(motionRecording?.noticeSeq) {
+        val recording = motionRecording ?: return@LaunchedEffect
         if (recording.noticeSeq > lastRecorderNoticeSeq) {
             lastRecorderNoticeSeq = recording.noticeSeq
             recording.notice?.let { toast(context, it) }
@@ -2377,11 +2377,11 @@ fun BrowserScreen(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Script recorder Stop pill (Duy, 17/12/2026):
-                    // floats over the page, step count live, and
+                    // Motion recorder Stop pill (Duy, 17/12/2026):
+                    // floats over the page, gesture live, and
                     // blocks nothing but its own small area. Hidden
                     // during a screenshot capture like every overlay.
-                    scriptRecording?.takeIf { !overlaysHiddenForScreenshot }
+                    motionRecording?.takeIf { !overlaysHiddenForScreenshot }
                         ?.let { recording ->
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -2404,17 +2404,14 @@ fun BrowserScreen(
                                         ),
                                     )
                                     Text(
-                                        "Recording · ${recording.steps.size} " +
-                                            if (recording.steps.size == 1) {
-                                                "step"
-                                            } else {
-                                                "steps"
-                                            },
+                                        recording.profile?.let {
+                                            "Recording · ${it.gesture} captured"
+                                        } ?: "Recording · do the gesture",
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
                                     Button(onClick = {
                                         pendingRecording =
-                                            session.stopScriptRecording()
+                                            session.stopMotionRecording()
                                     }) {
                                         Icon(
                                             Icons.Default.Stop,
@@ -2967,20 +2964,21 @@ fun BrowserScreen(
                     Spacer(Modifier.width(12.dp))
                     Text("Find in page", modifier = Modifier.weight(1f))
                 }
-                // Record script (Duy, 17/12/2026): immediately above
+                // Record script = record motion (Duy, 17/12/2026 evening):
+                // immediately above
                 // Desktop site. While recording it stops instead,
                 // same as the floating pill.
                 TextButton(
                     onClick = {
                         showOverflowSheet = false
-                        if (scriptRecording != null) {
-                            pendingRecording = session.stopScriptRecording()
+                        if (motionRecording != null) {
+                            pendingRecording = session.stopMotionRecording()
                         } else {
-                            session.startScriptRecording()?.let { cause ->
+                            session.startMotionRecording()?.let { cause ->
                                 toast(context, cause)
                             } ?: toast(
                                 context,
-                                "Recording. Tap through the flow, then tap Stop.",
+                                "Recording movement. Swipe, drag, tap, hold or pinch, then tap Stop.",
                             )
                         }
                     },
@@ -3000,17 +2998,19 @@ fun BrowserScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            if (scriptRecording != null) {
+                            if (motionRecording != null) {
                                 "Stop recording"
                             } else {
                                 "Record script"
                             },
                         )
                         Text(
-                            if (scriptRecording != null) {
-                                "${scriptRecording?.steps?.size ?: 0} steps so far"
+                            if (motionRecording != null) {
+                                motionRecording?.profile?.let {
+                                    "${it.gesture} captured — tap to stop"
+                                } ?: "Do the gesture, then tap to stop"
                             } else {
-                                "Record taps on this page as a saved script"
+                                "Record a hand movement (swipe, drag, pinch) as a motion"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -4301,13 +4301,11 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Recorded script review sheet ----------
-    // Stop lands here: the readable steps first (unsupported taps
-    // named, never hidden), then the same form as a hand-written
-    // script — name, description and scope prefilled from the
-    // recording, generated code editable before saving. Cancel or
-    // swipe away discards the recording; nothing is saved until
-    // Save script is tapped.
+    // ---------- Recorded motion review sheet ----------
+    // Stop lands here: the captured gesture in plain words, then the
+    // same form as a hand-written entry — name, description, scope
+    // and the editable motion profile — saved tagged "motion".
+    // Cancel or swipe away discards; nothing saves until Save.
     pendingRecording?.let { recording ->
         val store = session.store
         if (store == null) {
@@ -4333,106 +4331,83 @@ fun BrowserScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        "Save recorded script",
+                        "Save recorded motion",
                         style = MaterialTheme.typography.titleMedium,
                     )
-                    Text(
-                        "Only taps and page changes were recorded; text " +
-                            "entry was not. Check the steps, edit the code " +
-                            "if needed, then save. The agent can then run " +
-                            "it on the sites listed below.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (recording.steps.isEmpty()) {
+                    val profile = recording.profile
+                    if (profile == null) {
                         Text(
-                            "No steps were recorded. You can still write " +
-                                "the code yourself below, or cancel and " +
-                                "record again.",
+                            "No gesture was captured. Cancel and record " +
+                                "again: swipe, drag, tap, hold or pinch " +
+                                "on the page, then tap Stop.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                    }
-                    recording.steps.forEachIndexed { index, step ->
-                        val unsupported =
-                            step is com.example.byokchat.browser.RecordedStep.Unsupported
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (unsupported) {
-                                Icon(
-                                    Icons.Default.Warning,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                            Text(
-                                "${index + 1}. ${ScriptRecorder.stepLabel(step)}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (unsupported) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
+                        TextButton(onClick = { pendingRecording = null }) {
+                            Text("Cancel")
+                        }
+                    } else {
+                        Text(
+                            "Captured a ${profile.gesture} (${profile.durationMs} ms, " +
+                                "${profile.points.size} samples). It is saved as a " +
+                                "motion: the agent runs it with from/to points " +
+                                "to place the movement where needed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val host = AddressInput.hostOf(recording.startUrl)
+                            .removePrefix("www.")
+                        val initial = remember(recording) {
+                            UserScript(
+                                id = "",
+                                name = MotionScripts.uniqueName(
+                                    MotionScripts.suggestedName(profile, host),
+                                    store.list().map { it.name },
+                                ),
+                                description =
+                                    MotionScripts.suggestedDescription(profile),
+                                code = MotionScripts.encode(profile),
+                                params = MotionScripts.defaultParams(profile.gesture),
+                                sites = UserScripts.normalizeSites(listOf(host)),
+                                enabled = true,
+                                kind = MotionScripts.KIND_MOTION,
+                            )
+                        }
+                        key("motion-${recording.startedAtMs}") {
+                            UserScriptForm(
+                                title = "Motion details",
+                                saveLabel = "Save motion",
+                                initial = initial,
+                                onCancel = {
+                                    pendingRecording = null
+                                    toast(context, "Recording discarded.")
+                                },
+                                onSave = { draft, enabled ->
+                                    val (script, cause) =
+                                        UserScripts.buildManualScript(
+                                            draft = draft,
+                                            existingNames =
+                                                store.list().map { it.name },
+                                            enabled = enabled,
+                                            id = UUID.randomUUID().toString(),
+                                            createdAt = System.currentTimeMillis(),
+                                        )
+                                    if (script == null) {
+                                        cause
+                                    } else {
+                                        store.upsert(script)
+                                        pendingRecording = null
+                                        libraryTick++
+                                        toast(
+                                            context,
+                                            "Saved motion \"${script.name}\". " +
+                                                "The agent can run it on " +
+                                                "${script.scopeSummary()}.",
+                                        )
+                                        null
+                                    }
                                 },
                             )
                         }
-                    }
-                    val recordedOn = remember(recording) {
-                        SimpleDateFormat("yyyy-MM-dd", Locale.US)
-                            .format(Date(recording.startedAtMs))
-                    }
-                    val initial = remember(recording) {
-                        UserScript(
-                            id = "",
-                            name = ScriptRecorder.uniqueName(
-                                ScriptRecorder.suggestedName(recording),
-                                store.list().map { it.name },
-                            ),
-                            description =
-                                ScriptRecorder.suggestedDescription(recording),
-                            code = ScriptRecorder.generateCode(
-                                recording, recordedOn,
-                            ),
-                            sites = ScriptRecorder.defaultSites(recording),
-                            enabled = true,
-                        )
-                    }
-                    key("recorded-${recording.startedAtMs}") {
-                        UserScriptForm(
-                            title = "Script details",
-                            saveLabel = "Save script",
-                            initial = initial,
-                            onCancel = {
-                                pendingRecording = null
-                                toast(context, "Recording discarded.")
-                            },
-                            onSave = { draft, enabled ->
-                                val (script, cause) =
-                                    UserScripts.buildManualScript(
-                                        draft = draft,
-                                        existingNames =
-                                            store.list().map { it.name },
-                                        enabled = enabled,
-                                        id = UUID.randomUUID().toString(),
-                                        createdAt = System.currentTimeMillis(),
-                                    )
-                                if (script == null) {
-                                    cause
-                                } else {
-                                    store.upsert(script)
-                                    pendingRecording = null
-                                    libraryTick++
-                                    toast(
-                                        context,
-                                        "Saved script \"${script.name}\". " +
-                                            "The agent can run it on " +
-                                            "${script.scopeSummary()}.",
-                                    )
-                                    null
-                                }
-                            },
-                        )
                     }
                     Spacer(Modifier.height(16.dp))
                 }

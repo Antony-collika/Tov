@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.example.byokchat.browser.UserScript
 import com.example.byokchat.browser.UserScriptDraft
 import com.example.byokchat.browser.UserScriptStore
+import com.example.byokchat.browser.MotionScripts
 import com.example.byokchat.browser.UserScripts
 import java.util.UUID
 
@@ -96,7 +97,7 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                script.name,
+                                "[${script.kind}] ${script.name}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -149,6 +150,7 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                             } else {
                                 store.upsert(
                                     editing.copy(
+                                        kind = draft.kind,
                                         name = draft.name.trim(),
                                         description = draft.description.trim(),
                                         code = draft.code,
@@ -246,9 +248,31 @@ internal fun UserScriptForm(
     var sitesText by remember { mutableStateOf(initial?.sites?.joinToString("\n") ?: "") }
     var code by remember { mutableStateOf(initial?.code ?: "") }
     var enabled by remember { mutableStateOf(initial?.enabled ?: true) }
+    var kind by remember { mutableStateOf(initial?.kind ?: MotionScripts.KIND_INTENT) }
     var error by remember { mutableStateOf<String?>(null) }
 
     Text(title, style = MaterialTheme.typography.titleMedium)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(MotionScripts.KIND_INTENT, MotionScripts.KIND_MOTION).forEach { option ->
+            TextButton(onClick = { kind = option }) {
+                Text(
+                    if (kind == option) "● $option" else "○ $option",
+                    fontWeight = if (kind == option) FontWeight.Bold else FontWeight.Normal,
+                )
+            }
+        }
+    }
+    Text(
+        if (kind == MotionScripts.KIND_MOTION) {
+            "Motion: a recorded hand movement. The profile below is its fixed shape; " +
+                "from/to points are chosen each run."
+        } else {
+            "Intent: a sequenced program in JavaScript. It can call a motion as a step: " +
+                "await motion(\"Swipe up\", {from_x: 500, from_y: 800, to_x: 500, to_y: 300})"
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     OutlinedTextField(
         value = name,
         onValueChange = { name = it },
@@ -283,9 +307,17 @@ internal fun UserScriptForm(
     OutlinedTextField(
         value = code,
         onValueChange = { code = it },
-        label = { Text("Code") },
+        label = {
+            Text(if (kind == MotionScripts.KIND_MOTION) "Motion profile" else "Code")
+        },
         supportingText = {
-            Text("JavaScript. Read inputs from args, for example args.seconds. You can use await; the script waits for it. Return a value to report it.")
+            Text(
+                if (kind == MotionScripts.KIND_MOTION) {
+                    "Recorded movement profile (JSON). Edit with care; record again to replace it."
+                } else {
+                    "JavaScript. Read inputs from args, for example args.seconds. You can use await; the script waits for it. Return a value to report it."
+                },
+            )
         },
         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
         minLines = 6,
@@ -322,6 +354,7 @@ internal fun UserScriptForm(
                 params = params,
                 sites = sitesText.lines().map { it.trim() }.filter { it.isNotEmpty() },
                 allSites = allSites,
+                kind = kind,
             )
             error = onSave(draft, enabled)
         }) { Text(saveLabel) }

@@ -135,7 +135,7 @@ const val APPROVAL_TIMEOUT_MS = 10 * 60 * 1000L
 /** Per-action timeout for page actions and script runs (brief §2/§6: script 30s, load 30s). */
 const val ACTION_TIMEOUT_MS = 30_000L
 
-/** Page-load continuations one recorded script run may take (loop guard). */
+/** Page-load continuations one saved script run may take (loop guard). */
 const val MAX_SCRIPT_CONTINUATIONS = 10
 
 /**
@@ -517,15 +517,14 @@ class BrowserSession(
         _pendingUserScriptApproval.asStateFlow()
 
     /**
-     * Script recording in progress (Duy, 17/12/2026): the user taps
-     * through a flow on the viewed tab; taps and page changes land
-     * here as steps, unsupported taps as an in-place notice. Null
-     * when not recording. Stopping hands the snapshot to the UI's
-     * review sheet; nothing is saved until the user saves it there.
+     * Motion recording in progress (Duy, 17/12/2026 evening): the
+     * recorder records movement only — one gesture with its hand
+     * profile. Intent scripts are written as code, never recorded.
+     * Null when not recording; stopping hands the snapshot to the
+     * review sheet and nothing is saved until the user saves it.
      */
-    private val _scriptRecording = MutableStateFlow<ScriptRecording?>(null)
-    val scriptRecording: StateFlow<ScriptRecording?> = _scriptRecording.asStateFlow()
-    private var recorderFallbackJob: Job? = null
+    private val _motionRecording = MutableStateFlow<MotionRecording?>(null)
+    val motionRecording: StateFlow<MotionRecording?> = _motionRecording.asStateFlow()
 
     /** Popups to report once in the next tool result (Duy, 12/12/2026). */
     private val popupEvents = PopupEventQueue()
@@ -1291,7 +1290,6 @@ class BrowserSession(
                 if (event.url.isNotBlank()) {
                     tab.redirects.record(event.url)
                     tab.url = event.url
-                    onRecorderNavigation(tabId, event.url)
                 }
             }
             is DriverEvent.Finished -> {
@@ -1299,7 +1297,6 @@ class BrowserSession(
                 tab.renderGoneReloads = 0
                 if (event.url.isNotBlank()) {
                     tab.url = event.url
-                    onRecorderNavigation(tabId, event.url)
                 }
                 if (event.title.isNotBlank()) tab.title = event.title
                 recordHistory(tab)
@@ -1309,7 +1306,6 @@ class BrowserSession(
                 if (event.url.isNotBlank() && event.url != tab.url) {
                     tab.redirects.record(event.url)
                     tab.url = event.url
-                    onRecorderNavigation(tabId, event.url)
                     recordHistory(tab)
                     refreshNavState(tab)
                 }
@@ -1367,11 +1363,11 @@ class BrowserSession(
                     tab.pendingRestoreUrl = tab.url
                 }
                 _webViewGeneration.value++
-                if (_scriptRecording.value?.tabId == tabId) {
-                    onRecorderNotice(
+                if (_motionRecording.value?.tabId == tabId) {
+                    onMotionNotice(
                         tabId,
                         "The page stopped, so recording cannot continue. " +
-                            "Tap Stop to review the steps recorded so far.",
+                            "Tap Stop to review the gesture recorded so far.",
                     )
                 }
             }
@@ -2466,20 +2462,16 @@ class BrowserSession(
         return runCatching { unquoteJsResult(driverFor(tab).evaluateJs(js)) }.getOrDefault("null")
     }
 
-    // ---------- Script recorder ----------
+    // ---------- Motion recorder ----------
 
     /**
-     * Start recording taps + page changes on the viewed tab.
-     * Returns the specific cause when recording cannot start, null
-     * when it started. Refusals are plain and in place: no page,
-     * an incognito tab (a saved script must not carry a private
-     * visit into the store), or the agent driving (the user's taps
-     * are locked out then, so there would be nothing of theirs to
-     * record).
+     * Start recording one hand movement on the viewed tab. Refusals
+     * name the cause in place: no page, incognito (a private visit
+     * must not land in the store), or the agent driving.
      */
-    fun startScriptRecording(): String? {
-        if (_scriptRecording.value != null) {
-            return "Already recording. Tap Stop to review the steps."
+    fun startMotionRecording(): String? {
+        if (_motionRecording.value != null) {
+            return "Already recording. Do the gesture, then tap Stop."
         }
         val tab = viewedTab()
             ?: return "Open a web page first, then tap Record script."
@@ -2489,7 +2481,7 @@ class BrowserSession(
                 "Open the page in a normal tab to record it."
         }
         if (_ownership.value == BrowserOwnership.AgentDriving) {
-            return "The agent is driving this tab, so your taps are " +
+            return "The agent is driving this tab, so your touches are " +
                 "locked out. Take over first, then record."
         }
         val url = tab.url
@@ -2498,109 +2490,71 @@ class BrowserSession(
         }
         val driver = driverFor(tab) as? WebViewDriver
             ?: return "Recording is not available in this browser session."
-        _scriptRecording.value = ScriptRecording(
+        _motionRecording.value = MotionRecording(
             tabId = tab.id,
             startUrl = url,
             startedAtMs = System.currentTimeMillis(),
         )
-        val immediate = driver.setScriptRecorder { json ->
-            onRecorderMessage(tab.id, json)
-        }
-        if (!immediate) {
-            // Fallback bridge: drain the in-page queue and re-install
-            // after page changes. Honest limit, said in place once:
-            // a tap that opens a new page may be missed.
-            onRecorderNotice(
-                tab.id,
-                "This WebView cannot report taps immediately, so a tap " +
-                    "that opens a new page may be missed. Check the " +
-                    "steps when you stop.",
-            )
-            recorderFallbackJob?.cancel()
-            recorderFallbackJob = scope.launch {
-                while (_scriptRecording.value?.tabId == tab.id) {
-                    delay(700)
-                    if (_scriptRecording.value?.tabId != tab.id) break
-                    val drained = runCatching {
-                        unquoteJsResult(driver.evaluateJs(ScriptRecorder.DRAIN_JS))
-                    }.getOrDefault("[]")
-                    ScriptRecorder.parseEventArray(drained).forEach { step ->
-                        onRecorderStep(tab.id, step)
-                    }
-                    runCatching { driver.evaluateJs(ScriptRecorder.INSTALL_JS) }
-                }
-            }
-        }
+        driver.motionCapture = { samples -> onMotionGesture(tab.id, samples) }
         return null
     }
 
-    /**
-     * Stop recording and hand the steps to the review sheet. The
-     * bridge is removed either way; saving or discarding is the
-     * sheet's decision, so nothing reaches the store here.
-     */
-    fun stopScriptRecording(): ScriptRecording? {
-        val recording = _scriptRecording.value ?: return null
-        _scriptRecording.value = null
-        recorderFallbackJob?.cancel()
-        recorderFallbackJob = null
-        val tab = tabsMap[recording.tabId]
-        if (tab != null) {
-            (drivers[tab.id] as? WebViewDriver)?.setScriptRecorder(null)
-        }
+    /** Stop recording; the review sheet decides save or discard. */
+    fun stopMotionRecording(): MotionRecording? {
+        val recording = _motionRecording.value ?: return null
+        _motionRecording.value = null
+        (drivers[recording.tabId] as? WebViewDriver)?.motionCapture = null
         return recording
     }
 
-    private fun onRecorderMessage(tabId: String, json: String) {
-        val step = ScriptRecorder.parseEvent(json) ?: return
-        onRecorderStep(tabId, step)
-    }
-
-    private fun onRecorderStep(tabId: String, step: RecordedStep) {
-        _scriptRecording.update { current ->
-            if (current == null || current.tabId != tabId) {
-                current
-            } else {
-                val steps = ScriptRecorder.appendStep(current.steps, step)
-                if (step is RecordedStep.Unsupported && steps !== current.steps) {
-                    current.copy(
-                        steps = steps,
-                        notice = "Not recorded: " +
-                            ScriptRecorder.unsupportedReasonText(
-                                step.reason, step.detail,
-                            ) + ".",
-                        noticeSeq = current.noticeSeq + 1,
-                    )
-                } else {
-                    current.copy(steps = steps)
-                }
-            }
+    private fun onMotionGesture(tabId: String, samples: List<RawTouchSample>) {
+        val profile = MotionScripts.fromSamples(samples) ?: return
+        _motionRecording.update { current ->
+            if (current == null || current.tabId != tabId) current
+            else current.copy(
+                profile = profile,
+                notice = "Recorded a ${profile.gesture} (${profile.durationMs} ms). " +
+                    "Tap Stop to save it, or do it again to replace it.",
+                noticeSeq = current.noticeSeq + 1,
+            )
         }
     }
 
-    private fun onRecorderNotice(tabId: String, notice: String) {
-        _scriptRecording.update { current ->
+    private fun onMotionNotice(tabId: String, notice: String) {
+        _motionRecording.update { current ->
             if (current == null || current.tabId != tabId) current
             else current.copy(notice = notice, noticeSeq = current.noticeSeq + 1)
         }
     }
 
-    /** Page changes on the recorded tab become navigation steps. */
-    private fun onRecorderNavigation(tabId: String, url: String) {
-        _scriptRecording.update { current ->
-            if (current == null || current.tabId != tabId) {
-                current
-            } else {
-                val (steps, at) = ScriptRecorder.appendNavigation(
-                    steps = current.steps,
-                    url = url,
-                    startUrl = current.startUrl,
-                    nowMs = System.currentTimeMillis(),
-                    lastNavigationAtMs = current.lastNavigationAtMs,
-                )
-                if (steps === current.steps) current
-                else current.copy(steps = steps, lastNavigationAtMs = at)
-            }
+    /**
+     * Replay one recorded motion on the AI tab as real finger
+     * touches. Returns a plain result line; refusals name the cause.
+     */
+    suspend fun runMotion(script: UserScript, values: kotlinx.serialization.json.JsonObject): String {
+        agentBlockedReason()?.let { return "Could not run the motion: $it" }
+        ensureAgentTask(createTabIfMissing = false)
+        if (!awaitLoginGateIfNeeded()) return "Could not run the motion: ${loginTimeoutMessage()}"
+        val tab = agentTab()
+            ?: return "Could not run the motion: no AI tab is open. " +
+                "Next step: web_navigate or web_new_tab to open an AI tab."
+        val (profile, decodeError) = MotionScripts.decode(script.code)
+        if (profile == null) return "Motion \"${script.name}\" cannot run: $decodeError"
+        val (plan, planError) = MotionScripts.plan(profile, values)
+        if (plan == null) return "Motion \"${script.name}\" was not run: $planError"
+        signalActionExecuted()
+        return try {
+            driverFor(tab).replayMotion(plan)
+            val settle = settleForRead(tab)
+            auditLog.log(sessionId, "motion_run", mapOf("name" to script.name, "gesture" to plan.gesture))
+            "Motion \"${script.name}\" (${plan.gesture}) done." +
+                if (settle != null && !settle.settled) {
+                    "\n[readiness: ${settle.reason}; page may still be changing]"
+                } else ""
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "Motion \"${script.name}\" failed: ${e.message ?: e.javaClass.simpleName}"
         }
     }
 
@@ -4985,7 +4939,7 @@ class BrowserSession(
      * bounded waits) run through the [AsyncScriptRun] harness: the
      * outcome slot is polled under one overall deadline, a thrown
      * error returns with its specific cause, and a full page load
-     * that destroys the slot is not a silent end — a recorded script
+     * that destroys the slot is not a silent end — a saved script
      * continues from its next step on the new page when that page is
      * inside the approved scope ([continuationSites] /
      * [continuationAllSites], passed by the run-saved-script tool;
@@ -4993,6 +4947,47 @@ class BrowserSession(
      * checkpoint is re-run against the new origin first, and every
      * stop names the step reached and why it stopped.
      */
+    /**
+     * One intent-script motion step, if queued: look the motion up
+     * in the store, check enabled + scope against the current page,
+     * replay it, resolve/reject the page promise with the cause.
+     */
+    private suspend fun serviceMotionQueue(tab: TabState, driver: BrowserDriver) {
+        val raw = runCatching {
+            unquoteJsResult(driver.evaluateJs(MotionBridge.POLL_JS, 3_000))
+        }.getOrDefault("")
+        val request = MotionBridge.parseRequest(raw) ?: return
+        val scriptStore = store
+        val script = scriptStore?.find(request.name)
+        val (ok, message) = when {
+            scriptStore == null -> false to "Saved scripts are not available in this session."
+            script == null -> false to
+                "There is no saved motion named \"${request.name}\"."
+            script.kind != MotionScripts.KIND_MOTION -> false to
+                "\"${script.name}\" is an intent script, not a motion. " +
+                "Call a motion-tagged entry from motion()."
+            !script.enabled -> false to
+                "Motion \"${script.name}\" is disabled, so it was not run."
+            !UserScripts.matchesScope(script, tab.url) -> false to
+                "Motion \"${script.name}\" is outside its approved scope " +
+                "(${script.scopeSummary()}) on this page."
+            else -> {
+                val params = runCatching {
+                    kotlinx.serialization.json.Json.parseToJsonElement(request.paramsJson)
+                        as? kotlinx.serialization.json.JsonObject
+                }.getOrNull() ?: kotlinx.serialization.json.JsonObject(emptyMap())
+                when (val check = UserScripts.validateParams(script, params)) {
+                    is UserScripts.ParamCheck.Error -> false to check.cause
+                    is UserScripts.ParamCheck.Ok -> {
+                        val result = runMotion(script, check.values)
+                        (!result.contains("failed") && !result.contains("Could not")) to result
+                    }
+                }
+            }
+        }
+        runCatching { driver.evaluateJs(MotionBridge.resolveJs(ok, message), 3_000) }
+    }
+
     suspend fun runScriptApproved(
         code: String,
         continuationSites: List<String> = emptyList(),
@@ -5056,8 +5051,8 @@ class BrowserSession(
                     outcome = if (continuations == 0) {
                         unquoteJsResult(driver.evaluateJs(code, remaining))
                     } else {
-                        "Recorded script stopped${progressNote()}: it could " +
-                            "not continue on ${ScriptRecorder.shortUrl(tab.url)}."
+                        "Saved script stopped${progressNote()}: it could " +
+                            "not continue on ${SavedScriptRun.shortUrl(tab.url)}."
                     }
                     break
                 }
@@ -5069,6 +5064,7 @@ class BrowserSession(
                         break
                     }
                     delay(150)
+                    serviceMotionQueue(tab, driver)
                     val poll = runCatching {
                         AsyncScriptRun.parsePoll(
                             unquoteJsResult(
@@ -5116,31 +5112,31 @@ class BrowserSession(
                             when {
                                 progress != null && progress.total > 0 &&
                                     progress.step >= progress.total -> {
-                                    outcome = "Recorded script finished all " +
+                                    outcome = "Saved script finished all " +
                                         "${progress.total} step(s); the last " +
                                         "step opened " +
-                                        "${ScriptRecorder.shortUrl(newUrl)}."
+                                        "${SavedScriptRun.shortUrl(newUrl)}."
                                 }
                                 progress == null -> {
                                     outcome = "The script opened " +
-                                        "${ScriptRecorder.shortUrl(newUrl)} " +
+                                        "${SavedScriptRun.shortUrl(newUrl)} " +
                                         "and the page load ended it, so its " +
                                         "result is unknown. Read the page " +
                                         "to see where it landed."
                                 }
                                 continuations >= MAX_SCRIPT_CONTINUATIONS -> {
-                                    outcome = "Recorded script stopped" +
+                                    outcome = "Saved script stopped" +
                                         "${progressNote()}: it already " +
                                         "continued after " +
                                         "$MAX_SCRIPT_CONTINUATIONS page " +
                                         "loads, so the remaining steps " +
                                         "were not run."
                                 }
-                                !ScriptRecorder.canContinueAfterLoad(
+                                !SavedScriptRun.canContinueAfterLoad(
                                     newUrl, segmentStartUrl,
                                     continuationSites, continuationAllSites,
                                 ) -> {
-                                    outcome = "Recorded script stopped" +
+                                    outcome = "Saved script stopped" +
                                         "${progressNote()}: the page moved " +
                                         "to ${AddressInput.hostOf(newUrl)}, " +
                                         "outside the script's approved " +
@@ -5152,7 +5148,7 @@ class BrowserSession(
                                         code, originOf(newUrl),
                                     )
                                     if (recheck is CheckpointResult.Blocked) {
-                                        outcome = "Recorded script stopped" +
+                                        outcome = "Saved script stopped" +
                                             "${progressNote()}: ${recheck.reason}"
                                     } else {
                                         continuations++

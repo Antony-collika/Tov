@@ -230,6 +230,11 @@ interface BrowserSessionGateway {
         continuationSites: List<String> = emptyList(),
         continuationAllSites: Boolean = false,
     ): String
+    /** Replay a recorded motion entry. Default refuses for test fakes. */
+    suspend fun runMotion(
+        script: com.example.byokchat.browser.UserScript,
+        values: kotlinx.serialization.json.JsonObject,
+    ): String = "Motion replay is not available in this browser session."
     fun currentUrl(): String
     fun currentTitle(): String
     /** Ref entries of the latest snapshot (ref + element), for ref resolution. Empty before the first snapshot. */
@@ -656,9 +661,13 @@ object WebTools {
             // point of approving it once at creation.
             webTool(
                 "web.run_script", Risk.READ,
-                "Run a saved script the user already approved, for repeatable " +
-                    "site-specific multi-step work. If no saved script fits, use the normal " +
-                    "web tools; new ad-hoc code still goes through web_script and its approval.",
+                "Run a saved entry the user already approved. The catalog is split by tag: " +
+                    "intent entries are sequenced multi-step work — use them when the job has " +
+                    "steps in an order. Motion entries are recorded human movements (swipe, " +
+                    "drag, tap, hold, pinch) — use them when the job needs a real hand movement " +
+                    "that clicking and scrolling cannot do, and pass from_x/from_y/to_x/to_y " +
+                    "(0-1000) to place the movement. If no saved entry fits, use the normal web " +
+                    "tools; new ad-hoc code still goes through web_script and its approval.",
                 runScriptSchema(userScripts),
             ) { _, a ->
                 executeRunScript(session, userScripts, audit, auditSessionId, a)
@@ -1202,27 +1211,43 @@ object WebTools {
         )
     }
 
-    /** One catalog line per saved script: name, what it does, scope, parameters. No code. */
+    /**
+     * Catalog split by tag (Duy, 17/12/2026 evening): intent entries
+     * (sequenced programs) and motion entries (recorded hand
+     * movements), each with scope and parameters. No code/profile.
+     */
     internal fun userScriptCatalog(store: UserScriptStore): String {
         val scripts = store.list()
         if (scripts.isEmpty()) return "No saved scripts yet."
-        return scripts.joinToString("\n") { script ->
-            buildString {
-                append("\"${script.name}\" — ${script.description}")
-                append(" Sites: ${script.scopeSummary()}.")
-                if (!script.enabled) append(" Disabled.")
-                if (script.params.isEmpty()) {
-                    append(" No parameters.")
-                } else {
-                    append(" Parameters: ")
-                    append(script.params.joinToString(", ") { param ->
-                        "${param.name}:${param.type}" +
-                            (if (param.required) " required" else " optional") +
-                            (if (param.description.isNotBlank()) " (${param.description})" else "")
-                    })
-                    append(".")
-                }
+        fun line(script: com.example.byokchat.browser.UserScript): String = buildString {
+            append("\"${script.name}\" — ${script.description}")
+            append(" Sites: ${script.scopeSummary()}.")
+            if (!script.enabled) append(" Disabled.")
+            if (script.params.isEmpty()) {
+                append(" No parameters.")
+            } else {
+                append(" Parameters: ")
+                append(script.params.joinToString(", ") { param ->
+                    "${param.name}:${param.type}" +
+                        (if (param.required) " required" else " optional") +
+                        (if (param.description.isNotBlank()) " (${param.description})" else "")
+                })
+                append(".")
             }
+        }
+        val intent = scripts.filter {
+            it.kind != com.example.byokchat.browser.MotionScripts.KIND_MOTION
+        }
+        val motion = scripts.filter {
+            it.kind == com.example.byokchat.browser.MotionScripts.KIND_MOTION
+        }
+        return buildString {
+            append("Intent (sequenced multi-step work):")
+            if (intent.isEmpty()) append("\n(none)")
+            else intent.forEach { append("\n").append(line(it)) }
+            append("\nMotion (recorded hand movements; pass from_x/from_y/to_x/to_y 0-1000):")
+            if (motion.isEmpty()) append("\n(none)")
+            else motion.forEach { append("\n").append(line(it)) }
         }
     }
 
@@ -1383,8 +1408,9 @@ object WebTools {
             }
         }
         if (!script.enabled) {
-            return "Saved script \"${script.name}\" is disabled, so it was not run. " +
-                "The user can enable it in Browser settings, under Saved scripts."
+            return "Saved ${script.kind} \"${script.name}\" is disabled, so it was not run. " +
+                "The user can enable it in Browser settings, under Saved scripts. " +
+                "Use the normal web tools meanwhile."
         }
         val rawParams = args["params"]
         if (rawParams != null && rawParams !is JsonObject) {
@@ -1409,6 +1435,19 @@ object WebTools {
                 "outside its approved scope (${script.scopeSummary()}). Use the normal " +
                 "web tools here, or ask the user to widen the scope in Browser settings, " +
                 "under Saved scripts."
+        }
+        if (script.kind == com.example.byokchat.browser.MotionScripts.KIND_MOTION) {
+            audit.log(
+                auditSessionId(), "motion.run",
+                mapOf("name" to script.name, "url" to url),
+            )
+            val result = try {
+                withTimeout(SCRIPT_TIMEOUT_MS) { session.runMotion(script, values) }
+            } catch (e: TimeoutCancellationException) {
+                return "Motion \"${script.name}\" timed out after " +
+                    "${SCRIPT_TIMEOUT_MS / 1000} seconds."
+            }
+            return "$result\n" + renderSnapshot(session.readPage())
         }
         val wrapped = UserScripts.wrapCode(script, values)
         val origin = ScriptCheckpoint.normalizeOrigin(url)
