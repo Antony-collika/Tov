@@ -197,4 +197,8 @@ class BrowserSessionGatewayAdapter(
         reason: String?,
         code: String,
     ): Boolean = session.requestScriptApproval(explanation, verdictClean, reason, code)
+
+    override suspend fun requestUserScriptApproval(
+        draft: UserScriptDraft,
+    ): UserScriptApprovalDecision? = session.requestUserScriptApproval(draft)
 }

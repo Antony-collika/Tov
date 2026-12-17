@@ -10,7 +10,14 @@ import com.example.byokchat.ai.Role
 import com.example.byokchat.browser.FillFieldClassifier
 import com.example.byokchat.browser.FillFieldKind
 import com.example.byokchat.browser.SensitiveAction
+import com.example.byokchat.browser.InMemoryUserScriptStore
 import com.example.byokchat.browser.TapTarget
+import com.example.byokchat.browser.UserScript
+import com.example.byokchat.browser.UserScriptApprovalDecision
+import com.example.byokchat.browser.UserScriptDraft
+import com.example.byokchat.browser.UserScriptParam
+import com.example.byokchat.browser.UserScriptStore
+import com.example.byokchat.browser.UserScripts
 import com.example.byokchat.browser.isValidRelativePoint
 import com.example.byokchat.chat.DEFAULT_TIMEOUT_MS
 import com.example.byokchat.chat.ResolvedRef
@@ -22,7 +29,13 @@ import com.example.byokchat.data.SettingsRepository
 import com.example.byokchat.util.cap
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 import java.net.URI
 
 /**
@@ -233,6 +246,17 @@ interface BrowserSessionGateway {
         reason: String?,
         code: String,
     ): Boolean
+
+    /**
+     * User approval for saving a user script (16/12/2026): the dialog
+     * shows the draft's name, description, declared parameters and
+     * proposed scope (editable); code stays behind technical details.
+     * Returns the approved scope, or null when rejected. Default
+     * rejects (fail-closed) so test fakes keep compiling.
+     */
+    suspend fun requestUserScriptApproval(
+        draft: UserScriptDraft,
+    ): UserScriptApprovalDecision? = null
 }
 
 /**
@@ -252,6 +276,8 @@ class BrowserDeps(
     val interpreter: ScriptInterpreterDeps,
     val vault: BrowserVault,
     val audit: BrowserAuditLog,
+    /** Saved user scripts; null = an empty in-memory store (tests). */
+    val userScripts: UserScriptStore? = null,
 )
 
 object WebTools {
@@ -265,7 +291,8 @@ object WebTools {
         "web.read_page", "web.find", "web.get_text", "web.read_download",
         "web.click", "web.fill", "web.select", "web.scroll", "web.key",
         "web.wait", "web.screenshot", "web.new_tab", "web.list_tabs",
-        "web.switch_tab", "web.close_tab", "web.script", "web.done",
+        "web.switch_tab", "web.close_tab", "web.script",
+        "web.create_script", "web.run_script", "web.done",
     )
 
     /**
@@ -368,6 +395,7 @@ object WebTools {
         vault: BrowserVault,
         audit: BrowserAuditLog,
         taskProvider: () -> String = { DEFAULT_SCRIPT_TASK },
+        userScripts: UserScriptStore = InMemoryUserScriptStore(),
     ): List<Tool> {
         // Live provider, not a captured id: the session starts a new
         // audit file per task, so the id must be read at event time.
@@ -587,6 +615,55 @@ object WebTools {
                     tool.uid, tool.group, tool.risk, tool.defaultName, tool.defaultDescription,
                     tool.schema, needsWorkspace = false,
                     previewFn = { _, _ -> "Run a script on the current page. It is checked first, then you decide whether it runs." },
+                    run = tool.run,
+                )
+            },
+            // Risk.READ on purpose, like web.script: the specialized
+            // approval dialog (name, description, parameters, editable
+            // scope) is the one approval for saving; a generic ASK box
+            // first would ask twice and dump raw code.
+            webTool(
+                "web.create_script", Risk.READ,
+                "Save a repeatable site-specific multi-step action as a script the user " +
+                    "approves once, so later runs need no approval. Use it only when the user " +
+                    "asks to save the action or the same steps will clearly repeat; for a " +
+                    "one-off action use the normal web tools, and for new ad-hoc code use " +
+                    "web_script.",
+                createScriptSchema(),
+            ) { _, a ->
+                executeCreateScript(session, userScripts, audit, auditSessionId, a)
+            }.let { tool ->
+                Tool(
+                    tool.uid, tool.group, tool.risk, tool.defaultName, tool.defaultDescription,
+                    tool.schema, needsWorkspace = false,
+                    previewFn = { _, a ->
+                        "Save the script \"${a.str("name") ?: ""}\" after your approval."
+                    },
+                    run = tool.run,
+                )
+            },
+            // Risk.READ/AUTO on purpose: an enabled saved script inside
+            // its approved scope runs with no re-approval — that is the
+            // point of approving it once at creation.
+            webTool(
+                "web.run_script", Risk.READ,
+                "Run a saved script the user already approved, for repeatable " +
+                    "site-specific multi-step work. If no saved script fits, use the normal " +
+                    "web tools; new ad-hoc code still goes through web_script and its approval.",
+                runScriptSchema(userScripts),
+            ) { _, a ->
+                executeRunScript(session, userScripts, audit, auditSessionId, a)
+            }.let { tool ->
+                Tool(
+                    tool.uid, tool.group, tool.risk, tool.defaultName, tool.defaultDescription,
+                    tool.schema, needsWorkspace = false,
+                    previewFn = { _, a ->
+                        "Run the saved script \"${a.str("script") ?: ""}\"."
+                    },
+                    // The catalog of saved scripts is rebuilt on every
+                    // send, so a script saved or edited a moment ago is
+                    // offered with its current parameters and scope.
+                    schemaProvider = { runScriptSchema(userScripts) },
                     run = tool.run,
                 )
             },
@@ -1038,5 +1115,329 @@ object WebTools {
             return "The script timed out after ${SCRIPT_TIMEOUT_MS / 1000} seconds."
         }
         return "Script result: ${result.cap()}\n" + renderSnapshot(session.readPage())
+    }
+
+    // ---------- Saved user scripts: create once, run without re-approval ----------
+
+    internal fun createScriptSchema(): JsonObject = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("name", buildJsonObject {
+                put("type", "string")
+                put("description", "Short name for the script, e.g. YouTube seek")
+            })
+            put("description", buildJsonObject {
+                put("type", "string")
+                put("description", "One short sentence, in plain language, saying what the script does. The user reads this before approving.")
+            })
+            put("code", buildJsonObject {
+                put("type", "string")
+                put(
+                    "description",
+                    "JavaScript function body to run on the page. Read inputs from the args " +
+                        "object (for a parameter named seconds: args.seconds) and return a " +
+                        "value to report it.",
+                )
+            })
+            put("params", buildJsonObject {
+                put("type", "array")
+                put(
+                    "description",
+                    "Parameters the script takes. Declare every input the code reads from args.",
+                )
+                put("items", buildJsonObject {
+                    put("type", "object")
+                    put("properties", buildJsonObject {
+                        put("name", buildJsonObject {
+                            put("type", "string")
+                            put("description", "Parameter name, as read from args")
+                        })
+                        put("type", buildJsonObject {
+                            put("type", "string")
+                            put("enum", JsonArray(listOf("string", "number", "boolean").map { JsonPrimitive(it) }))
+                            put("description", "Value type")
+                        })
+                        put("required", buildJsonObject {
+                            put("type", "boolean")
+                            put("description", "Whether every run must give this parameter")
+                        })
+                        put("description", buildJsonObject {
+                            put("type", "string")
+                            put("description", "What the parameter means")
+                        })
+                    })
+                    put("required", JsonArray(listOf(JsonPrimitive("name"), JsonPrimitive("type"))))
+                })
+            })
+            put("sites", buildJsonObject {
+                put("type", "array")
+                put("items", buildJsonObject { put("type", "string") })
+                put(
+                    "description",
+                    "Sites the script may run on, as hosts like youtube.com. Subdomains are " +
+                        "included. The user can edit this list before approving.",
+                )
+            })
+            put("all_sites", buildJsonObject {
+                put("type", "boolean")
+                put(
+                    "description",
+                    "True only when the script is meant for every site, instead of the sites list.",
+                )
+            })
+        })
+        put(
+            "required",
+            JsonArray(listOf("name", "description", "code").map { JsonPrimitive(it) }),
+        )
+    }
+
+    /** One catalog line per saved script: name, what it does, scope, parameters. No code. */
+    internal fun userScriptCatalog(store: UserScriptStore): String {
+        val scripts = store.list()
+        if (scripts.isEmpty()) return "No saved scripts yet."
+        return scripts.joinToString("\n") { script ->
+            buildString {
+                append("\"${script.name}\" — ${script.description}")
+                append(" Sites: ${script.scopeSummary()}.")
+                if (!script.enabled) append(" Disabled.")
+                if (script.params.isEmpty()) {
+                    append(" No parameters.")
+                } else {
+                    append(" Parameters: ")
+                    append(script.params.joinToString(", ") { param ->
+                        "${param.name}:${param.type}" +
+                            (if (param.required) " required" else " optional") +
+                            (if (param.description.isNotBlank()) " (${param.description})" else "")
+                    })
+                    append(".")
+                }
+            }
+        }
+    }
+
+    internal fun runScriptSchema(store: UserScriptStore): JsonObject {
+        val scripts = store.list()
+        return buildJsonObject {
+            put("type", "object")
+            put("properties", buildJsonObject {
+                put("script", buildJsonObject {
+                    put("type", "string")
+                    put(
+                        "description",
+                        "Saved script to run, by name.\n" + userScriptCatalog(store),
+                    )
+                    if (scripts.isNotEmpty()) {
+                        put(
+                            "enum",
+                            JsonArray(scripts.map { JsonPrimitive(it.name) }),
+                        )
+                    }
+                })
+                put("params", buildJsonObject {
+                    put("type", "object")
+                    put(
+                        "description",
+                        "Values for the script's declared parameters, by parameter name.",
+                    )
+                })
+            })
+            put("required", JsonArray(listOf(JsonPrimitive("script"))))
+        }
+    }
+
+    /** Parses the create arguments into a draft; the error names the exact problem. */
+    internal fun parseScriptDraft(args: JsonObject): Pair<UserScriptDraft?, String?> {
+        val params = mutableListOf<UserScriptParam>()
+        val rawParams = args["params"]
+        if (rawParams != null) {
+            val array = rawParams as? JsonArray
+                ?: return null to "Parameter 'params' must be a list of parameter declarations."
+            for ((index, element) in array.withIndex()) {
+                val o = element as? JsonObject
+                    ?: return null to "Parameter declaration ${index + 1} must be an object with name and type."
+                val name = (o["name"] as? JsonPrimitive)?.contentOrNull
+                    ?: return null to "Parameter declaration ${index + 1} is missing its name."
+                val type = (o["type"] as? JsonPrimitive)?.contentOrNull
+                    ?: return null to "Parameter \"$name\" is missing its type (string, number or boolean)."
+                params += UserScriptParam(
+                    name = name,
+                    type = type,
+                    required = (o["required"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                    description = (o["description"] as? JsonPrimitive)?.contentOrNull ?: "",
+                )
+            }
+        }
+        val rawSites = args["sites"]
+        val sites = when {
+            rawSites == null -> emptyList()
+            rawSites is JsonArray -> rawSites.mapNotNull {
+                (it as? JsonPrimitive)?.contentOrNull
+            }
+            else -> return null to "Parameter 'sites' must be a list of site hosts like youtube.com."
+        }
+        return UserScriptDraft(
+            name = args.str("name")?.trim() ?: "",
+            description = args.str("description")?.trim() ?: "",
+            code = args.str("code") ?: "",
+            params = params,
+            sites = sites,
+            allSites = args.bool("all_sites") ?: false,
+        ) to null
+    }
+
+    /**
+     * Creates a saved script: structural check first (specific cause, no
+     * dialog), then the user's approval with the scope shown and
+     * editable. Approved enters the store enabled; rejected saves
+     * nothing. The code is never written to the audit log.
+     */
+    internal suspend fun executeCreateScript(
+        session: BrowserSessionGateway,
+        store: UserScriptStore,
+        audit: BrowserAuditLog,
+        auditSessionId: () -> String,
+        args: JsonObject,
+    ): String {
+        val (draft, parseError) = parseScriptDraft(args)
+        if (parseError != null) return parseError
+        draft!!
+        UserScripts.validateDraft(draft, store.list().map { it.name })?.let { return it }
+        val decision = session.requestUserScriptApproval(draft)
+        if (decision == null) {
+            audit.log(
+                auditSessionId(), "user_script.rejected",
+                mapOf("name" to draft.name),
+            )
+            return "The user did not approve saving the script \"${draft.name}\", so it was " +
+                "not saved. Do not retry saving it without asking the user."
+        }
+        val sites = if (decision.allSites) emptyList()
+        else UserScripts.normalizeSites(decision.sites)
+        if (!decision.allSites && sites.isEmpty()) {
+            return "The approved scope for \"${draft.name}\" has no valid site, so the " +
+                "script was not saved."
+        }
+        val script = UserScript(
+            id = java.util.UUID.randomUUID().toString(),
+            name = draft.name,
+            description = draft.description,
+            code = draft.code,
+            params = draft.params,
+            sites = sites,
+            allSites = decision.allSites,
+            enabled = true,
+            createdAt = System.currentTimeMillis(),
+        )
+        store.upsert(script)
+        audit.log(
+            auditSessionId(), "user_script.created",
+            mapOf("name" to script.name, "scope" to script.scopeSummary()),
+        )
+        return "Saved script \"${script.name}\". It can now run without approval on " +
+            "${script.scopeSummary()}" +
+            (if (script.params.isEmpty()) " with no parameters."
+            else " with parameters: " + script.params.joinToString(", ") {
+                "${it.name} (${it.type}${if (it.required) ", required" else ""})"
+            } + ".")
+    }
+
+    /**
+     * Runs a saved script. No interpreter and no re-approval: the user
+     * approved this exact code and scope at creation. Everything else
+     * from the web.script fence still applies — enabled + in-scope
+     * check, parameter validation, locked-field and stale-ref checks,
+     * the static checkpoint, the session's login gate and timeout, the
+     * audit log, and a fresh snapshot with the effect signals. Every
+     * refusal names its specific cause; there is no silent fallback to
+     * ad-hoc code. The model never sees the stored code here.
+     */
+    internal suspend fun executeRunScript(
+        session: BrowserSessionGateway,
+        store: UserScriptStore,
+        audit: BrowserAuditLog,
+        auditSessionId: () -> String,
+        args: JsonObject,
+    ): String {
+        val name = args.str("script")?.trim()
+            ?: return "Missing parameter 'script': give the saved script's name."
+        val script = store.find(name) ?: run {
+            val available = store.list().map { it.name }
+            return if (available.isEmpty()) {
+                "There is no saved script named \"$name\"; no scripts are saved yet. " +
+                    "Use the normal web tools, or create the script first if the user " +
+                    "wants it saved."
+            } else {
+                "There is no saved script named \"$name\". Saved scripts: " +
+                    available.joinToString(", ") { "\"$it\"" } + "."
+            }
+        }
+        if (!script.enabled) {
+            return "Saved script \"${script.name}\" is disabled, so it was not run. " +
+                "The user can enable it in Browser settings, under Saved scripts."
+        }
+        val rawParams = args["params"]
+        if (rawParams != null && rawParams !is JsonObject) {
+            return "Parameter 'params' must be an object of parameter values by name."
+        }
+        val values = when (val check = UserScripts.validateParams(script, rawParams as? JsonObject)) {
+            is UserScripts.ParamCheck.Error -> return check.cause
+            is UserScripts.ParamCheck.Ok -> check.values
+        }
+        val url = session.currentUrl()
+        if (url.isBlank() || url == "about:blank") {
+            return "Saved script \"${script.name}\" was not run: no page is open in the " +
+                "AI tab. Open the page first, then run it."
+        }
+        if (!UserScripts.matchesScope(script, url)) {
+            val host = com.example.byokchat.browser.AddressInput.hostOf(url)
+            audit.log(
+                auditSessionId(), "user_script.out_of_scope",
+                mapOf("name" to script.name, "host" to host),
+            )
+            return "Saved script \"${script.name}\" was not run: this page is on $host, " +
+                "outside its approved scope (${script.scopeSummary()}). Use the normal " +
+                "web tools here, or ask the user to widen the scope in Browser settings, " +
+                "under Saved scripts."
+        }
+        val wrapped = UserScripts.wrapCode(script, values)
+        val origin = ScriptCheckpoint.normalizeOrigin(url)
+        when (val check = ScriptCheckpoint.check(wrapped, origin)) {
+            is CheckpointResult.Blocked -> {
+                audit.log(
+                    auditSessionId(), "user_script.blocked",
+                    mapOf("name" to script.name, "url" to url, "reason" to check.reason),
+                )
+                return "Saved script \"${script.name}\" cannot run: ${check.reason}"
+            }
+            CheckpointResult.Allowed -> Unit
+        }
+        val refs = session.currentRefs()
+        val byRef = refs.associateBy { it.ref }
+        val touched = extractRefNumbers(script.code)
+        val lockedTouched = touched.firstOrNull { byRef[it]?.element?.isLocked == true }
+        if (lockedTouched != null) {
+            return "Saved script \"${script.name}\" was not run: it touches ref " +
+                "$lockedTouched, a locked password, one-time-code or payment field. " +
+                "Locked fields cannot be read or changed by code."
+        }
+        val stale = touched.firstOrNull { it !in byRef }
+        if (stale != null) return staleRefMessage(stale)
+        audit.log(
+            auditSessionId(), "user_script.run",
+            mapOf(
+                "name" to script.name,
+                "url" to url,
+                "params" to values.keys.joinToString(","),
+            ),
+        )
+        val result = try {
+            withTimeout(SCRIPT_TIMEOUT_MS) { session.runScriptApproved(wrapped) }
+        } catch (e: TimeoutCancellationException) {
+            return "Saved script \"${script.name}\" timed out after " +
+                "${SCRIPT_TIMEOUT_MS / 1000} seconds."
+        }
+        return "Saved script \"${script.name}\" result: ${result.cap()}\n" +
+            renderSnapshot(session.readPage())
     }
 }
