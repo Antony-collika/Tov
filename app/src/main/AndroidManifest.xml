@@ -35,6 +35,22 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Shared text (17/12/2026): a link shared from another
+                 app opens in a new user tab in the Browser. -->
+            <intent-filter android:label="Open link in Tov">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- Tapped http/https links can open in Tov's Browser,
+                 in a new user tab, when the user picks Tov. -->
+            <intent-filter android:label="Open link in Tov">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
         </activity>
 
         <receiver

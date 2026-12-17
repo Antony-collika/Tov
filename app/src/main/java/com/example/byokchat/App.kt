@@ -180,6 +180,15 @@ class AppContainer(val context: Context) {
     /** Mở cuộc trò chuyện được yêu cầu từ thông báo (MainActivity ghi vào, AppNav đọc rồi xóa). */
     val pendingConversation = MutableStateFlow<String?>(null)
 
+    /**
+     * A link shared into Tov (ACTION_SEND text / ACTION_VIEW http(s),
+     * 17/12/2026): MainActivity extracts the URL and writes it here,
+     * AppNav opens it in a new user tab (private from the AI) in the
+     * Browser and clears it. A StateFlow like [pendingConversation],
+     * so a cold start holds the link until the UI is ready.
+     */
+    val pendingBrowserUrl = MutableStateFlow<String?>(null)
+
     /** Lúc (ms, giờ hệ thống) danh sách mô hình được làm mới thành công lần gần nhất; 0 = chưa. */
     @Volatile var modelsRefreshedAt = 0L
 

@@ -21,6 +21,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.byokchat.browser.TabMode
 import com.example.byokchat.container
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -311,6 +312,24 @@ fun AppNav() {
         if (container.db.conversations().get(id) == null) return@LaunchedEffect
         openChat(id)
         nav.popBackStack("chat", inclusive = false)
+    }
+    // A link shared into Tov opens in a new user tab in the Browser
+    // (private from the AI by default; never the agent's tab, and an
+    // agent task running on its own tab is left alone). The tab is
+    // created before the page loads, so showing the Browser first
+    // lets the user watch it load instead of waiting in Chat.
+    val pendingBrowserUrl by container.pendingBrowserUrl.collectAsState()
+    LaunchedEffect(pendingBrowserUrl) {
+        val url = pendingBrowserUrl ?: return@LaunchedEffect
+        container.pendingBrowserUrl.value = null
+        if (nav.currentDestination?.route?.startsWith("browser") != true) {
+            val cid = chatId
+            nav.navigate(if (cid != null) "browser?cid=$cid" else "browser")
+        }
+        // In the composition scope, not this effect: clearing the
+        // pending value above restarts the effect, which must not
+        // cancel the tab opening halfway.
+        scope.launch { container.browserSession.openUserTab(TabMode.USER, url) }
     }
     ConfirmationHost()
     AskUserHost()
