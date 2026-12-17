@@ -224,4 +224,19 @@ class UserScriptsTest {
         // can never break out and become code.
         assertTrue(wrapped.contains("""{"label":"\"; evilCode();//"}"""))
     }
+
+    @Test
+    fun `params text round-trips for the edit form`() {
+        val params = listOf(
+            UserScriptParam("seconds", "number", required = true, description = "Second | to seek to"),
+            UserScriptParam("label", "string"),
+        )
+        val (parsed, error) = UserScripts.parseParams(UserScripts.formatParams(params))
+        assertNull(error)
+        assertEquals(params, parsed)
+        val (_, badError) = UserScripts.parseParams("seconds | number | maybe | x")
+        assertTrue(badError!!.contains("required or optional"))
+        val (_, shortError) = UserScripts.parseParams("seconds")
+        assertTrue(shortError!!.contains("name and a type"))
+    }
 }
