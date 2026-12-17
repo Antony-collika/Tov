@@ -135,6 +135,9 @@ const val APPROVAL_TIMEOUT_MS = 10 * 60 * 1000L
 /** Per-action timeout for page actions and script runs (brief §2/§6: script 30s, load 30s). */
 const val ACTION_TIMEOUT_MS = 30_000L
 
+/** Page-load continuations one recorded script run may take (loop guard). */
+const val MAX_SCRIPT_CONTINUATIONS = 10
+
 /**
  * Settle wait (Duy, 12/12/2026): after a navigating action the app
  * waits until the page has loaded and the DOM has been quiet for
@@ -512,6 +515,17 @@ class BrowserSession(
     private val _pendingUserScriptApproval = MutableStateFlow<UserScriptApprovalRequest?>(null)
     val pendingUserScriptApproval: StateFlow<UserScriptApprovalRequest?> =
         _pendingUserScriptApproval.asStateFlow()
+
+    /**
+     * Script recording in progress (Duy, 17/12/2026): the user taps
+     * through a flow on the viewed tab; taps and page changes land
+     * here as steps, unsupported taps as an in-place notice. Null
+     * when not recording. Stopping hands the snapshot to the UI's
+     * review sheet; nothing is saved until the user saves it there.
+     */
+    private val _scriptRecording = MutableStateFlow<ScriptRecording?>(null)
+    val scriptRecording: StateFlow<ScriptRecording?> = _scriptRecording.asStateFlow()
+    private var recorderFallbackJob: Job? = null
 
     /** Popups to report once in the next tool result (Duy, 12/12/2026). */
     private val popupEvents = PopupEventQueue()
@@ -1277,12 +1291,16 @@ class BrowserSession(
                 if (event.url.isNotBlank()) {
                     tab.redirects.record(event.url)
                     tab.url = event.url
+                    onRecorderNavigation(tabId, event.url)
                 }
             }
             is DriverEvent.Finished -> {
                 tab.loading = false; tab.progress = 100
                 tab.renderGoneReloads = 0
-                if (event.url.isNotBlank()) tab.url = event.url
+                if (event.url.isNotBlank()) {
+                    tab.url = event.url
+                    onRecorderNavigation(tabId, event.url)
+                }
                 if (event.title.isNotBlank()) tab.title = event.title
                 recordHistory(tab)
                 refreshNavState(tab)
@@ -1291,6 +1309,7 @@ class BrowserSession(
                 if (event.url.isNotBlank() && event.url != tab.url) {
                     tab.redirects.record(event.url)
                     tab.url = event.url
+                    onRecorderNavigation(tabId, event.url)
                     recordHistory(tab)
                     refreshNavState(tab)
                 }
@@ -1348,6 +1367,13 @@ class BrowserSession(
                     tab.pendingRestoreUrl = tab.url
                 }
                 _webViewGeneration.value++
+                if (_scriptRecording.value?.tabId == tabId) {
+                    onRecorderNotice(
+                        tabId,
+                        "The page stopped, so recording cannot continue. " +
+                            "Tap Stop to review the steps recorded so far.",
+                    )
+                }
             }
             is DriverEvent.Popup -> {
                 if (event.url.isNotBlank()) {
@@ -2438,6 +2464,144 @@ class BrowserSession(
     suspend fun evaluateForUi(js: String): String {
         val tab = viewedTab() ?: return "null"
         return runCatching { unquoteJsResult(driverFor(tab).evaluateJs(js)) }.getOrDefault("null")
+    }
+
+    // ---------- Script recorder ----------
+
+    /**
+     * Start recording taps + page changes on the viewed tab.
+     * Returns the specific cause when recording cannot start, null
+     * when it started. Refusals are plain and in place: no page,
+     * an incognito tab (a saved script must not carry a private
+     * visit into the store), or the agent driving (the user's taps
+     * are locked out then, so there would be nothing of theirs to
+     * record).
+     */
+    fun startScriptRecording(): String? {
+        if (_scriptRecording.value != null) {
+            return "Already recording. Tap Stop to review the steps."
+        }
+        val tab = viewedTab()
+            ?: return "Open a web page first, then tap Record script."
+        if (tab.mode == TabMode.INCOGNITO) {
+            return "Recording is not available in an incognito tab, " +
+                "so a private visit never lands in Saved scripts. " +
+                "Open the page in a normal tab to record it."
+        }
+        if (_ownership.value == BrowserOwnership.AgentDriving) {
+            return "The agent is driving this tab, so your taps are " +
+                "locked out. Take over first, then record."
+        }
+        val url = tab.url
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            return "Open a web page first, then tap Record script."
+        }
+        val driver = driverFor(tab) as? WebViewDriver
+            ?: return "Recording is not available in this browser session."
+        _scriptRecording.value = ScriptRecording(
+            tabId = tab.id,
+            startUrl = url,
+            startedAtMs = System.currentTimeMillis(),
+        )
+        val immediate = driver.setScriptRecorder { json ->
+            onRecorderMessage(tab.id, json)
+        }
+        if (!immediate) {
+            // Fallback bridge: drain the in-page queue and re-install
+            // after page changes. Honest limit, said in place once:
+            // a tap that opens a new page may be missed.
+            onRecorderNotice(
+                tab.id,
+                "This WebView cannot report taps immediately, so a tap " +
+                    "that opens a new page may be missed. Check the " +
+                    "steps when you stop.",
+            )
+            recorderFallbackJob?.cancel()
+            recorderFallbackJob = scope.launch {
+                while (_scriptRecording.value?.tabId == tab.id) {
+                    delay(700)
+                    if (_scriptRecording.value?.tabId != tab.id) break
+                    val drained = runCatching {
+                        unquoteJsResult(driver.evaluateJs(ScriptRecorder.DRAIN_JS))
+                    }.getOrDefault("[]")
+                    ScriptRecorder.parseEventArray(drained).forEach { step ->
+                        onRecorderStep(tab.id, step)
+                    }
+                    runCatching { driver.evaluateJs(ScriptRecorder.INSTALL_JS) }
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Stop recording and hand the steps to the review sheet. The
+     * bridge is removed either way; saving or discarding is the
+     * sheet's decision, so nothing reaches the store here.
+     */
+    fun stopScriptRecording(): ScriptRecording? {
+        val recording = _scriptRecording.value ?: return null
+        _scriptRecording.value = null
+        recorderFallbackJob?.cancel()
+        recorderFallbackJob = null
+        val tab = tabsMap[recording.tabId]
+        if (tab != null) {
+            (drivers[tab.id] as? WebViewDriver)?.setScriptRecorder(null)
+        }
+        return recording
+    }
+
+    private fun onRecorderMessage(tabId: String, json: String) {
+        val step = ScriptRecorder.parseEvent(json) ?: return
+        onRecorderStep(tabId, step)
+    }
+
+    private fun onRecorderStep(tabId: String, step: RecordedStep) {
+        _scriptRecording.update { current ->
+            if (current == null || current.tabId != tabId) {
+                current
+            } else {
+                val steps = ScriptRecorder.appendStep(current.steps, step)
+                if (step is RecordedStep.Unsupported && steps !== current.steps) {
+                    current.copy(
+                        steps = steps,
+                        notice = "Not recorded: " +
+                            ScriptRecorder.unsupportedReasonText(
+                                step.reason, step.detail,
+                            ) + ".",
+                        noticeSeq = current.noticeSeq + 1,
+                    )
+                } else {
+                    current.copy(steps = steps)
+                }
+            }
+        }
+    }
+
+    private fun onRecorderNotice(tabId: String, notice: String) {
+        _scriptRecording.update { current ->
+            if (current == null || current.tabId != tabId) current
+            else current.copy(notice = notice, noticeSeq = current.noticeSeq + 1)
+        }
+    }
+
+    /** Page changes on the recorded tab become navigation steps. */
+    private fun onRecorderNavigation(tabId: String, url: String) {
+        _scriptRecording.update { current ->
+            if (current == null || current.tabId != tabId) {
+                current
+            } else {
+                val (steps, at) = ScriptRecorder.appendNavigation(
+                    steps = current.steps,
+                    url = url,
+                    startUrl = current.startUrl,
+                    nowMs = System.currentTimeMillis(),
+                    lastNavigationAtMs = current.lastNavigationAtMs,
+                )
+                if (steps === current.steps) current
+                else current.copy(steps = steps, lastNavigationAtMs = at)
+            }
+        }
     }
 
     /** Clears [selectedTextForAi] after the UI has opened the brief popup for it. */
@@ -4816,8 +4980,24 @@ class BrowserSession(
      * never executes. Returns the script's result as text (NOT a
      * snapshot; call [readPage] for a fresh snapshot). The code itself
      * is never logged.
+     *
+     * Async scripts (saved scripts, recorded ones with per-step
+     * bounded waits) run through the [AsyncScriptRun] harness: the
+     * outcome slot is polled under one overall deadline, a thrown
+     * error returns with its specific cause, and a full page load
+     * that destroys the slot is not a silent end — a recorded script
+     * continues from its next step on the new page when that page is
+     * inside the approved scope ([continuationSites] /
+     * [continuationAllSites], passed by the run-saved-script tool;
+     * ad-hoc code continues only on the same site family), the
+     * checkpoint is re-run against the new origin first, and every
+     * stop names the step reached and why it stopped.
      */
-    suspend fun runScriptApproved(code: String): String {
+    suspend fun runScriptApproved(
+        code: String,
+        continuationSites: List<String> = emptyList(),
+        continuationAllSites: Boolean = false,
+    ): String {
         agentBlockedReason()?.let { return "Could not run the script: $it" }
         ensureAgentTask(createTabIfMissing = false)
         if (!awaitLoginGateIfNeeded()) return "Could not run the script: ${loginTimeoutMessage()}"
@@ -4833,10 +5013,162 @@ class BrowserSession(
         // Script about to run in the page: narration shows now, not
         // after the settle below.
         signalActionExecuted()
-        val result = try {
-            withTimeout(ACTION_TIMEOUT_MS) { driverFor(tab).evaluateJs(code, ACTION_TIMEOUT_MS) }
+        val driver = driverFor(tab)
+        val deadlineMs = System.currentTimeMillis() + ACTION_TIMEOUT_MS
+        var segmentStartUrl = tab.url
+        var continuations = 0
+        var resumeAt = 0
+        var lastProgress: AsyncScriptRun.Progress? = null
+
+        fun progressNote(): String = lastProgress?.let {
+            " (it was on step ${it.step} of ${it.total}: ${it.label})"
+        } ?: ""
+        fun timeoutText(): String =
+            "Timed out after ${ACTION_TIMEOUT_MS / 1000} seconds while " +
+                "running the script${progressNote()}."
+
+        val text: String = try {
+            var outcome: String? = null
+            while (outcome == null) {
+                val remaining = deadlineMs - System.currentTimeMillis()
+                if (remaining <= 0) {
+                    outcome = timeoutText()
+                    break
+                }
+                val runId = UUID.randomUUID().toString()
+                if (continuations > 0) {
+                    runCatching {
+                        driver.evaluateJs(
+                            AsyncScriptRun.startAtJs(resumeAt, runId), 3_000,
+                        )
+                    }
+                }
+                val started = driver.evaluateJs(
+                    AsyncScriptRun.harnessJs(code, runId), remaining,
+                )
+                if (unquoteJsResult(started) != "started") {
+                    // Not an expression (statement code): evaluate it
+                    // directly, exactly as before the harness existed.
+                    // A parse failure ran nothing, so this cannot
+                    // double-run side effects. Continuation segments
+                    // are always the same recorded expression, so a
+                    // failure there is a specific stop, not a retry.
+                    outcome = if (continuations == 0) {
+                        unquoteJsResult(driver.evaluateJs(code, remaining))
+                    } else {
+                        "Recorded script stopped${progressNote()}: it could " +
+                            "not continue on ${ScriptRecorder.shortUrl(tab.url)}."
+                    }
+                    break
+                }
+                var missingPolls = 0
+                var segmentDone = false
+                while (!segmentDone && outcome == null) {
+                    if (System.currentTimeMillis() >= deadlineMs) {
+                        outcome = timeoutText()
+                        break
+                    }
+                    delay(150)
+                    val poll = runCatching {
+                        AsyncScriptRun.parsePoll(
+                            unquoteJsResult(
+                                driver.evaluateJs(AsyncScriptRun.pollJs(runId), 3_000),
+                            ),
+                        )
+                    }.getOrDefault(AsyncScriptRun.Poll.Missing)
+                    when (poll) {
+                        is AsyncScriptRun.Poll.Running -> {
+                            poll.progress?.let { lastProgress = it }
+                            missingPolls = 0
+                        }
+                        is AsyncScriptRun.Poll.Done -> {
+                            poll.progress?.let { lastProgress = it }
+                            outcome = poll.value
+                        }
+                        is AsyncScriptRun.Poll.Failed -> {
+                            poll.progress?.let { lastProgress = it }
+                            outcome = "The script failed: " +
+                                poll.error.ifBlank { "unknown error in the page" }
+                        }
+                        AsyncScriptRun.Poll.Missing -> {
+                            missingPolls++
+                            val navigated = tab.url != segmentStartUrl || tab.loading
+                            if (!navigated && missingPolls < 10) {
+                                // The navigation event may lag the slot
+                                // loss by a beat; give it ~1.5s.
+                                continue
+                            }
+                            // The document was replaced: wait (bounded
+                            // by the same deadline) for the load to
+                            // finish, then decide from the last step
+                            // the script reported.
+                            while (tab.loading &&
+                                System.currentTimeMillis() < deadlineMs
+                            ) {
+                                delay(150)
+                            }
+                            if (System.currentTimeMillis() >= deadlineMs) {
+                                outcome = timeoutText()
+                                break
+                            }
+                            val progress = lastProgress
+                            val newUrl = tab.url
+                            when {
+                                progress != null && progress.total > 0 &&
+                                    progress.step >= progress.total -> {
+                                    outcome = "Recorded script finished all " +
+                                        "${progress.total} step(s); the last " +
+                                        "step opened " +
+                                        "${ScriptRecorder.shortUrl(newUrl)}."
+                                }
+                                progress == null -> {
+                                    outcome = "The script opened " +
+                                        "${ScriptRecorder.shortUrl(newUrl)} " +
+                                        "and the page load ended it, so its " +
+                                        "result is unknown. Read the page " +
+                                        "to see where it landed."
+                                }
+                                continuations >= MAX_SCRIPT_CONTINUATIONS -> {
+                                    outcome = "Recorded script stopped" +
+                                        "${progressNote()}: it already " +
+                                        "continued after " +
+                                        "$MAX_SCRIPT_CONTINUATIONS page " +
+                                        "loads, so the remaining steps " +
+                                        "were not run."
+                                }
+                                !ScriptRecorder.canContinueAfterLoad(
+                                    newUrl, segmentStartUrl,
+                                    continuationSites, continuationAllSites,
+                                ) -> {
+                                    outcome = "Recorded script stopped" +
+                                        "${progressNote()}: the page moved " +
+                                        "to ${AddressInput.hostOf(newUrl)}, " +
+                                        "outside the script's approved " +
+                                        "scope, so the remaining steps " +
+                                        "were not run."
+                                }
+                                else -> {
+                                    val recheck = ScriptCheckpoint.check(
+                                        code, originOf(newUrl),
+                                    )
+                                    if (recheck is CheckpointResult.Blocked) {
+                                        outcome = "Recorded script stopped" +
+                                            "${progressNote()}: ${recheck.reason}"
+                                    } else {
+                                        continuations++
+                                        resumeAt = progress.resumeAt
+                                        segmentStartUrl = newUrl
+                                        segmentDone = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            outcome ?: timeoutText()
         } catch (e: TimeoutCancellationException) {
-            return "Timed out after 30 seconds while running the script."
+            return timeoutText()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -4848,9 +5180,8 @@ class BrowserSession(
         auditLog.log(
             sessionId,
             "script_run",
-            mapOf("result_chars" to result.length.toString(), "checkpoint" to "allowed"),
+            mapOf("result_chars" to text.length.toString(), "checkpoint" to "allowed"),
         )
-        val text = unquoteJsResult(result)
         return if (settle != null && !settle.settled) {
             text + "\n[readiness: ${settle.reason}; page may still be changing]"
         } else text

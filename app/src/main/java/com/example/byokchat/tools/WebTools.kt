@@ -220,7 +220,16 @@ interface BrowserSessionGateway {
     suspend fun listTabs(): Snapshot
     suspend fun switchTab(id: String): Snapshot
     suspend fun closeTab(id: String): Snapshot
-    suspend fun runScriptApproved(code: String): String
+    /**
+     * Run approved code. [continuationSites]/[continuationAllSites]
+     * carry a saved script's approved scope so a recorded script may
+     * continue after a full page load only inside that scope.
+     */
+    suspend fun runScriptApproved(
+        code: String,
+        continuationSites: List<String> = emptyList(),
+        continuationAllSites: Boolean = false,
+    ): String
     fun currentUrl(): String
     fun currentTitle(): String
     /** Ref entries of the latest snapshot (ref + element), for ref resolution. Empty before the first snapshot. */
@@ -1135,8 +1144,9 @@ object WebTools {
                 put(
                     "description",
                     "JavaScript function body to run on the page. Read inputs from the args " +
-                        "object (for a parameter named seconds: args.seconds) and return a " +
-                        "value to report it.",
+                        "object (for a parameter named seconds: args.seconds), await " +
+                        "bounded waits if needed, and return a value to report it. " +
+                        "A thrown error is reported with its message.",
                 )
             })
             put("params", buildJsonObject {
@@ -1432,7 +1442,9 @@ object WebTools {
             ),
         )
         val result = try {
-            withTimeout(SCRIPT_TIMEOUT_MS) { session.runScriptApproved(wrapped) }
+            withTimeout(SCRIPT_TIMEOUT_MS) {
+                session.runScriptApproved(wrapped, script.sites, script.allSites)
+            }
         } catch (e: TimeoutCancellationException) {
             return "Saved script \"${script.name}\" timed out after " +
                 "${SCRIPT_TIMEOUT_MS / 1000} seconds."

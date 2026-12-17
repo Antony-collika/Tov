@@ -1131,6 +1131,72 @@ class WebViewDriver(
         }
     }
 
+    private var recorderHandler: ScriptHandler? = null
+    private var recorderBridgeInstalled: Boolean = false
+
+    /** Live recorder callback; null whenever not recording, so page messages are ignored. */
+    @Volatile
+    private var recorderCallback: ((String) -> Unit)? = null
+
+    /**
+     * Script recorder bridge (Duy, 17/12/2026): while recording, the
+     * recorder script is a document-start script (every page the
+     * user opens is covered from its first moment) and each tap is
+     * reported at once over the tovRecorder message listener —
+     * before a tap-caused page change can destroy the document.
+     * The listener itself stays registered once installed (same
+     * pattern as tovCosmetic/tovMedia) but forwards only while
+     * [recorderCallback] is set; the document-start script is
+     * removed on stop, so later pages carry no recorder at all.
+     *
+     * Returns true when the immediate bridge is available. False =
+     * fallback: the recorder is evaluated into the current page and
+     * queues events for the session to drain and re-install after
+     * page changes; a tap that opens a new page may be missed, and
+     * the session tells the user so in place. Passing null stops.
+     */
+    fun setScriptRecorder(onMessage: ((String) -> Unit)?): Boolean {
+        val supported = webMessageListenerSupported && documentStartSupported
+        recorderCallback = onMessage
+        val wv = webView ?: return supported
+        val apply = {
+            if (onMessage == null) {
+                runCatching { recorderHandler?.remove() }
+                recorderHandler = null
+                runCatching { wv.evaluateJavascript(ScriptRecorder.STOP_JS, null) }
+            } else {
+                if (supported && !recorderBridgeInstalled) {
+                    recorderBridgeInstalled = runCatching {
+                        WebViewCompat.addWebMessageListener(
+                            wv, "tovRecorder", setOf("*"),
+                        ) { _, message, _, _, _ ->
+                            val data = message.data
+                                ?: return@addWebMessageListener
+                            if (data.length > 64 * 1024) {
+                                return@addWebMessageListener
+                            }
+                            recorderCallback?.invoke(data)
+                        }
+                        true
+                    }.getOrDefault(false)
+                }
+                if (supported && recorderHandler == null) {
+                    recorderHandler = runCatching {
+                        WebViewCompat.addDocumentStartJavaScript(
+                            wv, ScriptRecorder.INSTALL_JS, setOf("*"),
+                        )
+                    }.getOrNull()
+                }
+                // Cover the page already open; later pages get the
+                // document-start script (or the session re-installs
+                // it in fallback mode).
+                runCatching { wv.evaluateJavascript(ScriptRecorder.INSTALL_JS, null) }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply() else wv.post { apply() }
+        return supported
+    }
+
     /**
      * Blocked-request response, shaped like a connection error —
      * not the old empty 200, which left video players waiting

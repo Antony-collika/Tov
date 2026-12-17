@@ -288,9 +288,9 @@ class UserScriptsTest {
         val script = seekScript()
         val check = UserScripts.validateParams(script, json("""{"seconds":90}"""))
         val wrapped = UserScripts.wrapCode(script, (check as UserScripts.ParamCheck.Ok).values)
-        assertTrue(wrapped.startsWith("(function (args) {"))
+        assertTrue(wrapped.startsWith("(async function (args) {"))
         assertTrue(wrapped.contains("v.currentTime = args.seconds;"))
-        assertTrue(wrapped.endsWith("""})({"seconds":90});"""))
+        assertTrue(wrapped.endsWith("""})({"seconds":90})"""))
     }
 
     @Test

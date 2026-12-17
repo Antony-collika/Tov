@@ -135,7 +135,11 @@ class WebToolsTest {
             else snap().copy(tabs = tabs)
         override suspend fun switchTab(id: String): Snapshot = snap()
         override suspend fun closeTab(id: String): Snapshot = snap()
-        override suspend fun runScriptApproved(code: String): String {
+        override suspend fun runScriptApproved(
+        code: String,
+        continuationSites: List<String>,
+        continuationAllSites: Boolean,
+    ): String {
             scriptCalls += code
             return scriptResult
         }

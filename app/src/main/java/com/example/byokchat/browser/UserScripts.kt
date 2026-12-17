@@ -339,14 +339,18 @@ object UserScripts {
     }
 
     /**
-     * The code actually evaluated in the page: the stored code as a
-     * function body with the validated parameters injected as one
-     * JSON-encoded `args` object. Values are data, never interpolated
-     * into the code text. The script reads `args.<name>` and may
-     * `return` a value to report.
+     * The code actually evaluated in the page: the stored code as an
+     * async function body with the validated parameters injected as
+     * one JSON-encoded `args` object. Values are data, never
+     * interpolated into the code text. The script reads `args.<name>`,
+     * may `await` bounded waits (recorded scripts wait per step),
+     * and may `return` a value to report; the run harness in
+     * [AsyncScriptRun] waits for the async outcome and surfaces a
+     * thrown error with its specific cause. No trailing semicolon:
+     * the harness embeds this call as an expression.
      */
     fun wrapCode(script: UserScript, values: JsonObject): String =
-        "(function (args) {\n${script.code}\n})(${values});"
+        "(async function (args) {\n${script.code}\n})(${values})"
 
     // ------------------------------------------------- params as text
     // The store UI edits parameters as one line each:

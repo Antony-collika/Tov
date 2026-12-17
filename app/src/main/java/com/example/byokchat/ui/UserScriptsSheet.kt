@@ -230,7 +230,7 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
  * returns the specific cause when it cannot be saved, null on success.
  */
 @Composable
-private fun UserScriptForm(
+internal fun UserScriptForm(
     title: String,
     saveLabel: String,
     initial: UserScript?,
@@ -285,7 +285,7 @@ private fun UserScriptForm(
         onValueChange = { code = it },
         label = { Text("Code") },
         supportingText = {
-            Text("JavaScript. Read inputs from args, for example args.seconds, and return a value to report it.")
+            Text("JavaScript. Read inputs from args, for example args.seconds. You can use await; the script waits for it. Return a value to report it.")
         },
         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
         minLines = 6,

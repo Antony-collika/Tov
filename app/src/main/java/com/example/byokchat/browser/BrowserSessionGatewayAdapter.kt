@@ -180,8 +180,13 @@ class BrowserSessionGatewayAdapter(
     override suspend fun closeTab(id: String): Snapshot =
         toSnapshot(session.closeTab(id))
 
-    override suspend fun runScriptApproved(code: String): String =
-        session.runScriptApproved(code)
+    override suspend fun runScriptApproved(
+        code: String,
+        continuationSites: List<String>,
+        continuationAllSites: Boolean,
+    ): String = session.runScriptApproved(
+        code, continuationSites, continuationAllSites,
+    )
 
     override fun currentUrl(): String = session.currentUrlNow()
 

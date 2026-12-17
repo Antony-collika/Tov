@@ -169,7 +169,11 @@ import com.example.byokchat.browser.DownloadFolder
 import com.example.byokchat.browser.DownloadFolderKind
 import com.example.byokchat.browser.HandbackState
 import com.example.byokchat.browser.LoginResolution
+import com.example.byokchat.browser.ScriptRecorder
+import com.example.byokchat.browser.ScriptRecording
 import com.example.byokchat.browser.SearchEngine
+import com.example.byokchat.browser.UserScript
+import com.example.byokchat.browser.UserScripts
 import com.example.byokchat.browser.SiteApproval
 import com.example.byokchat.browser.SitePermissionKind
 import com.example.byokchat.browser.TabMode
@@ -510,6 +514,18 @@ fun BrowserScreen(
     val fullscreenView by session.fullscreenView.collectAsState()
     val findResult by session.findResult.collectAsState()
     val selectedTextForAi by session.selectedTextForAi.collectAsState()
+    // Script recorder: live steps for the floating Stop pill, and
+    // the stopped recording waiting for review/save/discard.
+    val scriptRecording by session.scriptRecording.collectAsState()
+    var pendingRecording by remember { mutableStateOf<ScriptRecording?>(null) }
+    var lastRecorderNoticeSeq by remember { mutableStateOf(0L) }
+    LaunchedEffect(scriptRecording?.noticeSeq) {
+        val recording = scriptRecording ?: return@LaunchedEffect
+        if (recording.noticeSeq > lastRecorderNoticeSeq) {
+            lastRecorderNoticeSeq = recording.noticeSeq
+            recording.notice?.let { toast(context, it) }
+        }
+    }
 
     // The address bar follows the ACTIVE TAB, never the agent's last
     // snapshot (which can be stale or from another tab).
@@ -2361,6 +2377,56 @@ fun BrowserScreen(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    // Script recorder Stop pill (Duy, 17/12/2026):
+                    // floats over the page, step count live, and
+                    // blocks nothing but its own small area. Hidden
+                    // during a screenshot capture like every overlay.
+                    scriptRecording?.takeIf { !overlaysHiddenForScreenshot }
+                        ?.let { recording ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = RoundedCornerShape(24.dp),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier.align(Alignment.CenterHorizontally),
+                            ) {
+                                Row(
+                                    Modifier.padding(
+                                        start = 14.dp, end = 6.dp,
+                                        top = 4.dp, bottom = 4.dp,
+                                    ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        Modifier.size(10.dp).background(
+                                            MaterialTheme.colorScheme.error,
+                                            CircleShape,
+                                        ),
+                                    )
+                                    Text(
+                                        "Recording · ${recording.steps.size} " +
+                                            if (recording.steps.size == 1) {
+                                                "step"
+                                            } else {
+                                                "steps"
+                                            },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Button(onClick = {
+                                        pendingRecording =
+                                            session.stopScriptRecording()
+                                    }) {
+                                        Icon(
+                                            Icons.Default.Stop,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Stop")
+                                    }
+                                }
+                            }
+                        }
                     if (showNarration && narrationText != null) {
                         Surface(
                             color = MaterialTheme.colorScheme
@@ -2900,6 +2966,56 @@ fun BrowserScreen(
                     Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(12.dp))
                     Text("Find in page", modifier = Modifier.weight(1f))
+                }
+                // Record script (Duy, 17/12/2026): immediately above
+                // Desktop site. While recording it stops instead,
+                // same as the floating pill.
+                TextButton(
+                    onClick = {
+                        showOverflowSheet = false
+                        if (scriptRecording != null) {
+                            pendingRecording = session.stopScriptRecording()
+                        } else {
+                            session.startScriptRecording()?.let { cause ->
+                                toast(context, cause)
+                            } ?: toast(
+                                context,
+                                "Recording. Tap through the flow, then tap Stop.",
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Box(
+                        Modifier.size(20.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier.size(12.dp).background(
+                                MaterialTheme.colorScheme.error,
+                                CircleShape,
+                            ),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (scriptRecording != null) {
+                                "Stop recording"
+                            } else {
+                                "Record script"
+                            },
+                        )
+                        Text(
+                            if (scriptRecording != null) {
+                                "${scriptRecording?.steps?.size ?: 0} steps so far"
+                            } else {
+                                "Record taps on this page as a saved script"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -4182,6 +4298,145 @@ fun BrowserScreen(
     if (showUserScriptsSheet) {
         session.store?.let { store ->
             UserScriptsSheet(store = store, onDismiss = { showUserScriptsSheet = false })
+        }
+    }
+
+    // ---------- Recorded script review sheet ----------
+    // Stop lands here: the readable steps first (unsupported taps
+    // named, never hidden), then the same form as a hand-written
+    // script — name, description and scope prefilled from the
+    // recording, generated code editable before saving. Cancel or
+    // swipe away discards the recording; nothing is saved until
+    // Save script is tapped.
+    pendingRecording?.let { recording ->
+        val store = session.store
+        if (store == null) {
+            LaunchedEffect(recording) {
+                toast(context, "Saved scripts are not available here, so the recording was discarded.")
+                pendingRecording = null
+            }
+        } else {
+            ModalBottomSheet(
+                onDismissRequest = {
+                    pendingRecording = null
+                    toast(context, "Recording discarded.")
+                },
+                sheetState = rememberModalBottomSheetState(
+                    skipPartiallyExpanded = true,
+                ),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .navigationBarsPadding().imePadding()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "Save recorded script",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        "Only taps and page changes were recorded; text " +
+                            "entry was not. Check the steps, edit the code " +
+                            "if needed, then save. The agent can then run " +
+                            "it on the sites listed below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (recording.steps.isEmpty()) {
+                        Text(
+                            "No steps were recorded. You can still write " +
+                                "the code yourself below, or cancel and " +
+                                "record again.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    recording.steps.forEachIndexed { index, step ->
+                        val unsupported =
+                            step is com.example.byokchat.browser.RecordedStep.Unsupported
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (unsupported) {
+                                Icon(
+                                    Icons.Default.Warning,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            Text(
+                                "${index + 1}. ${ScriptRecorder.stepLabel(step)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (unsupported) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                            )
+                        }
+                    }
+                    val recordedOn = remember(recording) {
+                        SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                            .format(Date(recording.startedAtMs))
+                    }
+                    val initial = remember(recording) {
+                        UserScript(
+                            id = "",
+                            name = ScriptRecorder.uniqueName(
+                                ScriptRecorder.suggestedName(recording),
+                                store.list().map { it.name },
+                            ),
+                            description =
+                                ScriptRecorder.suggestedDescription(recording),
+                            code = ScriptRecorder.generateCode(
+                                recording, recordedOn,
+                            ),
+                            sites = ScriptRecorder.defaultSites(recording),
+                            enabled = true,
+                        )
+                    }
+                    key("recorded-${recording.startedAtMs}") {
+                        UserScriptForm(
+                            title = "Script details",
+                            saveLabel = "Save script",
+                            initial = initial,
+                            onCancel = {
+                                pendingRecording = null
+                                toast(context, "Recording discarded.")
+                            },
+                            onSave = { draft, enabled ->
+                                val (script, cause) =
+                                    UserScripts.buildManualScript(
+                                        draft = draft,
+                                        existingNames =
+                                            store.list().map { it.name },
+                                        enabled = enabled,
+                                        id = UUID.randomUUID().toString(),
+                                        createdAt = System.currentTimeMillis(),
+                                    )
+                                if (script == null) {
+                                    cause
+                                } else {
+                                    store.upsert(script)
+                                    pendingRecording = null
+                                    libraryTick++
+                                    toast(
+                                        context,
+                                        "Saved script \"${script.name}\". " +
+                                            "The agent can run it on " +
+                                            "${script.scopeSummary()}.",
+                                    )
+                                    null
+                                }
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                }
+            }
         }
     }
 
