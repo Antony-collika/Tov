@@ -174,6 +174,7 @@ import com.example.byokchat.browser.SiteApproval
 import com.example.byokchat.browser.SitePermissionKind
 import com.example.byokchat.browser.TabMode
 import com.example.byokchat.browser.TouchLockPolicy
+import com.example.byokchat.browser.restoreWebViewFullFrame
 import com.example.byokchat.browser.UserAgentChoice
 import androidx.core.content.FileProvider
 import com.example.byokchat.chat.temporaryTitle
@@ -1729,6 +1730,14 @@ fun BrowserScreen(
                                 if (!session.isViewedWebViewVirtualHosted()) {
                                     wv.scaleX = 1f
                                     wv.scaleY = 1f
+                                    // Full current frame, no stale
+                                    // parked size/margins: the frame
+                                    // may have changed while parked
+                                    // (keyboard, rotation, tab
+                                    // switch), and the old geometry
+                                    // left the page offset/clipped
+                                    // (Duy, 17/12/2026).
+                                    restoreWebViewFullFrame(wv)
                                 }
                                 wv
                             },
@@ -1749,6 +1758,13 @@ fun BrowserScreen(
                                 if (view.alpha != 1f) view.alpha = 1f
                                 if (view.visibility != View.VISIBLE) {
                                     view.visibility = View.VISIBLE
+                                }
+                                // Same full-frame invariant on every
+                                // recomposition: a no-op when already
+                                // full-frame, so this cannot loop or
+                                // hitch playback.
+                                if (!session.isViewedWebViewVirtualHosted()) {
+                                    restoreWebViewFullFrame(view)
                                 }
                                 // No onResume here: update runs on
                                 // every recomposition, and poking

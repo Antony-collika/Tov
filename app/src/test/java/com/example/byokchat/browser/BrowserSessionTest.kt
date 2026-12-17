@@ -88,6 +88,9 @@ private class FakeDriver : BrowserDriver {
     var screenshotError: Exception? = null
     var screenshotCheckedCalls = 0
     var screenshotVirtualCalls = 0
+    var screenshotLoadingImages = 0
+    var screenshotImageRetakes = 0
+    var screenshotHorizontalScroll = 0
     /** Records overlay-hidden state at capture time (set by tests). */
     var overlayHiddenAtCapture: MutableList<Boolean>? = null
     var overlayHiddenProbe: (() -> Boolean)? = null
@@ -206,6 +209,9 @@ private class FakeDriver : BrowserDriver {
             maskedFieldCount = 0,
             presentation = presentationValue,
             captureMethod = if (presentationValue == BrowserPresentation.FULL) "pixelcopy" else "redraw",
+            loadingImageCount = screenshotLoadingImages,
+            imageRetakes = screenshotImageRetakes,
+            horizontalScrollCss = screenshotHorizontalScroll,
         )
     }
     override suspend fun screenshotVirtual(): DriverScreenshot {
@@ -219,6 +225,9 @@ private class FakeDriver : BrowserDriver {
             maskedFieldCount = 1,
             presentation = presentationValue,
             captureMethod = "virtual",
+            loadingImageCount = screenshotLoadingImages,
+            imageRetakes = screenshotImageRetakes,
+            horizontalScrollCss = screenshotHorizontalScroll,
         )
     }
     override fun releaseVirtualScreen() { virtualReleased = true; virtualHostedValue = false }
@@ -686,6 +695,32 @@ class BrowserSessionTest {
         val visible = session.screenshotForAgent()
         assertEquals("pixelcopy", visible.captureMethod)
         assertEquals(1, fakeDriver.screenshotCheckedCalls)
+    }
+
+    @Test
+    fun `screenshot state line names loading images and sideways scroll only when present`() = runBlocking {
+        // Duy, 17/12/2026: readiness is viewport images still
+        // loading (never whiteness), bounded retakes, then the
+        // specific cause rides with the image. A clean capture
+        // says neither.
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        val clean = session.screenshotForAgent()
+        assertFalse(clean.stateLine.contains("still loading"))
+        assertFalse(clean.stateLine.contains("sideways"))
+        fakeDriver.screenshotLoadingImages = 4
+        fakeDriver.screenshotImageRetakes = 2
+        fakeDriver.screenshotHorizontalScroll = 37
+        val incomplete = session.screenshotForAgent()
+        assertTrue(
+            incomplete.stateLine.contains(
+                "4 image(s) in the viewport were still loading after 2 retakes",
+            ),
+        )
+        assertTrue(
+            incomplete.stateLine.contains("scrolled sideways by 37 CSS px"),
+        )
     }
 
     @Test

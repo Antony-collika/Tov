@@ -118,6 +118,64 @@ object ScreenshotFramePolicy {
     }
 }
 
+/**
+ * Screenshot readiness by viewport images, not by whiteness
+ * (Duy, 17/12/2026): many sites are white as their main colour,
+ * so a white region proves nothing. What proved the YouTube
+ * thumbnail defect was images inside the viewport still loading
+ * when the frame was captured. The capture waits/retakes at most
+ * [MAX_RETAKES] times while such images are incomplete; a white
+ * page with no loading images is accepted immediately. After the
+ * bound the screenshot is still sent (a page whose images never
+ * finish must not become un-screenshotable) with the specific
+ * cause attached, never a generic "incomplete".
+ */
+object ScreenshotImageReadiness {
+    const val MAX_RETAKES = 2
+
+    /** Wait before retake [retake] (1-based), bounded in total. */
+    fun retakeDelayMs(retake: Int): Long = if (retake <= 1) 600L else 1_000L
+
+    fun shouldRetake(loadingImages: Int, retakesUsed: Int): Boolean =
+        loadingImages > 0 && retakesUsed < MAX_RETAKES
+
+    /** Specific cause when images are still loading after the bound. */
+    fun incompleteCause(loadingImages: Int, retakesUsed: Int): String? =
+        if (loadingImages > 0 && retakesUsed >= MAX_RETAKES) {
+            "$loadingImages image(s) in the viewport were still loading " +
+                "after $retakesUsed retakes, so parts of the image may be blank"
+        } else {
+            null
+        }
+}
+
+/**
+ * Parked-WebView geometry must never survive the return to
+ * Browser (Duy, 17/12/2026): parking assigns a fixed size and
+ * margins from the old position, and reclaiming without restoring
+ * full-frame layout left the page offset/clipped whenever the
+ * frame had changed meanwhile (keyboard, rotation, tab switch).
+ * Pure decision so it is unit-testable without Android views;
+ * [matchParent] is ViewGroup.LayoutParams.MATCH_PARENT.
+ */
+object WebViewFramePolicy {
+    fun needsFullFrameRestore(
+        width: Int,
+        height: Int,
+        leftMargin: Int,
+        topMargin: Int,
+        rightMargin: Int,
+        bottomMargin: Int,
+        translationX: Float,
+        translationY: Float,
+        matchParent: Int,
+    ): Boolean =
+        width != matchParent || height != matchParent ||
+            leftMargin != 0 || topMargin != 0 ||
+            rightMargin != 0 || bottomMargin != 0 ||
+            translationX != 0f || translationY != 0f
+}
+
 /** Hand-back is meaningful only during a live task after takeover. */
 object HandbackPolicy {
     fun visible(

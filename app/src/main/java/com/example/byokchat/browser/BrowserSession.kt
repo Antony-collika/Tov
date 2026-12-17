@@ -4320,6 +4320,18 @@ class BrowserSession(
                     append(" · readiness: ${settle.reason}")
                     if (!settle.settled) append("; image may be incomplete")
                 }
+                // Specific cause, only when it applies: viewport
+                // images still loading after the bounded retakes,
+                // or the page sitting scrolled sideways.
+                ScreenshotImageReadiness.incompleteCause(
+                    shot.loadingImageCount, shot.imageRetakes,
+                )?.let { append(" · $it") }
+                if (shot.horizontalScrollCss > 0) {
+                    append(
+                        " · page is scrolled sideways by " +
+                            "${shot.horizontalScrollCss} CSS px",
+                    )
+                }
             },
         )
     }
