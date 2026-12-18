@@ -146,6 +146,7 @@ fun AppNav() {
                     conversationId = entry.arguments?.getString("cid"),
                     onBack = { nav.popBackStack() },
                     onOpenChat = { nav.popBackStack("chat", inclusive = false) },
+                    lifecycleOwner = entry,
                 )
             }
             composable(

@@ -98,6 +98,69 @@ class BrowserResultPolicyTest {
     }
 
     @Test
+    fun transitionFrameIsNeverCaptured() {
+        fun reason(
+            phase: BrowserScreenTransition.Phase =
+                BrowserScreenTransition.Phase.SETTLED,
+            phaseAgeMs: Long = 5_000,
+            alpha: Float = 1f,
+            translated: Boolean = false,
+            layoutRequested: Boolean = false,
+            attached: Boolean = true,
+            shown: Boolean = true,
+            attachAgeMs: Long = 5_000,
+        ) = ScreenshotTransitionReadiness.unstableReason(
+            phase, phaseAgeMs, alpha, translated, layoutRequested,
+            attached, shown, attachAgeMs,
+        )
+        // Settled screen, opaque, layout done, stable frame: capture.
+        assertNull(reason())
+        // Crossfade either way: blended Chat+Browser, never capture.
+        assertTrue(
+            reason(BrowserScreenTransition.Phase.ENTERING)!!
+                .contains("still entering"),
+        )
+        assertTrue(
+            reason(BrowserScreenTransition.Phase.EXITING)!!
+                .contains("leaving"),
+        )
+        // Just closed: exit transition may still be running.
+        assertTrue(
+            reason(BrowserScreenTransition.Phase.ABSENT, phaseAgeMs = 100)!!
+                .contains("just closed"),
+        )
+        // Never registered / long absent does not block.
+        assertNull(
+            reason(
+                BrowserScreenTransition.Phase.ABSENT,
+                phaseAgeMs = Long.MAX_VALUE,
+            ),
+        )
+        // Alpha blending, translation, pending layout, fresh attach.
+        assertTrue(reason(alpha = 0.5f)!!.contains("alpha-blended"))
+        assertTrue(reason(translated = true)!!.contains("translated"))
+        assertTrue(reason(layoutRequested = true)!!.contains("not settled"))
+        assertTrue(reason(attachAgeMs = 10)!!.contains("just attached"))
+        assertTrue(reason(attached = false)!!.contains("not attached"))
+        assertTrue(reason(shown = false)!!.contains("not shown"))
+        // Bounded retakes, then a specific-cause refusal.
+        assertTrue(ScreenshotTransitionReadiness.shouldRetake("x", 0))
+        assertTrue(ScreenshotTransitionReadiness.shouldRetake("x", 2))
+        assertFalse(ScreenshotTransitionReadiness.shouldRetake("x", 3))
+        assertFalse(ScreenshotTransitionReadiness.shouldRetake(null, 0))
+        val cause = ScreenshotTransitionReadiness.unstableCause(
+            "the Browser screen was still entering (transition not finished)", 3,
+        )
+        assertTrue(cause.contains("still entering"))
+        assertTrue(cause.contains("after 3 retakes"))
+        assertTrue(cause.contains("mix two screens"))
+        // Total wait covers a full crossfade but stays bounded.
+        val total = (1..ScreenshotTransitionReadiness.MAX_RETAKES)
+            .sumOf { ScreenshotTransitionReadiness.retakeDelayMs(it) }
+        assertTrue(total in 700..2_000)
+    }
+
+    @Test
     fun staleParkedGeometryNeedsFullFrameRestore() {
         val matchParent = -1
         fun needs(

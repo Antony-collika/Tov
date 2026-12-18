@@ -150,6 +150,79 @@ object ScreenshotImageReadiness {
 }
 
 /**
+ * Screenshot readiness by screen transition (Duy, 18/12/2026):
+ * PixelCopy of the viewed tab during the Chat <-> Browser
+ * crossfade captures both screens blended ~50% — chat content
+ * baked into an image sent to the model — and a blank frame
+ * when the Browser side has not drawn yet. The capture waits
+ * (bounded retakes) until the Browser screen has settled:
+ * nav lifecycle RESUMED, no alpha blending or translation on
+ * the view chain, layout not pending, and the WebView attached
+ * long enough to have drawn a stable frame. Still unstable
+ * after the bound: no screenshot at all, with the specific
+ * cause — a blended frame must never leave the device.
+ */
+object ScreenshotTransitionReadiness {
+    const val MAX_RETAKES = 3
+
+    /** A just-attached WebView has not drawn a stable frame yet. */
+    const val MIN_ATTACH_AGE_MS = 120L
+
+    /** Recently-disposed Browser screen: exit transition may run. */
+    const val ABSENT_GRACE_MS = 1_500L
+
+    /** Wait before retake [retake] (1-based), bounded in total. */
+    fun retakeDelayMs(retake: Int): Long = when (retake) {
+        1 -> 300L
+        2 -> 400L
+        else -> 600L
+    }
+
+    /**
+     * Why the frame is not yet trustworthy, or null when stable.
+     * [phaseAgeMs] is how long the screen has been in [phase];
+     * a never-marked ABSENT (no Browser host registered) does
+     * not block, a just-disposed one does.
+     */
+    fun unstableReason(
+        phase: BrowserScreenTransition.Phase,
+        phaseAgeMs: Long,
+        minChainAlpha: Float,
+        chainTranslated: Boolean,
+        layoutRequested: Boolean,
+        attached: Boolean,
+        shown: Boolean,
+        attachAgeMs: Long,
+    ): String? = when {
+        phase == BrowserScreenTransition.Phase.ENTERING ->
+            "the Browser screen was still entering (transition not finished)"
+        phase == BrowserScreenTransition.Phase.EXITING ->
+            "the Browser screen was leaving (transition not finished)"
+        phase == BrowserScreenTransition.Phase.ABSENT &&
+            phaseAgeMs < ABSENT_GRACE_MS ->
+            "the Browser screen had just closed (transition not finished)"
+        !attached -> "the page view was not attached to the window"
+        !shown -> "the page view was not shown"
+        minChainAlpha < 0.999f ->
+            "the page view was alpha-blended (alpha $minChainAlpha)"
+        chainTranslated -> "the page view was translated mid-animation"
+        layoutRequested -> "the page layout had not settled"
+        attachAgeMs < MIN_ATTACH_AGE_MS ->
+            "the page view had just attached and not drawn a stable frame"
+        else -> null
+    }
+
+    fun shouldRetake(reason: String?, retakesUsed: Int): Boolean =
+        reason != null && retakesUsed < MAX_RETAKES
+
+    /** Specific cause when still unstable after the bound. */
+    fun unstableCause(reason: String, retakesUsed: Int): String =
+        "No screenshot: $reason, still unstable after $retakesUsed " +
+            "retakes, so the frame could mix two screens. " +
+            "Next step: wait for the Browser screen to settle and retry."
+}
+
+/**
  * Parked-WebView geometry must never survive the return to
  * Browser (Duy, 17/12/2026): parking assigns a fixed size and
  * margins from the old position, and reclaiming without restoring

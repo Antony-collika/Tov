@@ -100,6 +100,10 @@ data class DriverScreenshot(
     val imageRetakes: Int = 0,
     /** Sideways page scroll at capture time, CSS px (0 = flush left). */
     val horizontalScrollCss: Int = 0,
+    /** Bounded waits spent on the Chat <-> Browser transition. */
+    val transitionRetakes: Int = 0,
+    /** Browser screen phase at capture: settled | entering | ... */
+    val transitionPhase: String = "settled",
 )
 
 /** Real page events from the WebView — the session's source of truth for tab state. */
@@ -1266,6 +1270,10 @@ class WebViewDriver(
         private set
 
     private var webView: WebView? = null
+
+    /** Last window attach; a just-attached view has no stable frame. */
+    @Volatile
+    private var lastAttachAtMs: Long = 0L
     private val pendingLoad = AtomicReference<CompletableDeferred<LoadResult>?>(null)
     private var defaultUserAgent: String? = null
 
@@ -1338,6 +1346,13 @@ class WebViewDriver(
         if (profile != null && IncognitoProfiles.supported()) {
             runCatching { WebViewCompat.setProfile(wv, profile) }
         }
+        wv.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                lastAttachAtMs = System.currentTimeMillis()
+            }
+
+            override fun onViewDetachedFromWindow(view: View) = Unit
+        })
         wv.onSendSelectedText = { text -> onSendSelectedText?.invoke(text) }
         wv.keepWindowVisible = backgroundKeepVisible
         with(wv.settings) {
@@ -2583,11 +2598,15 @@ class WebViewDriver(
         metrics: org.json.JSONObject,
         imageRetakes: Int,
         attempts: Int,
+        transitionRetakes: Int = 0,
+        transitionPhase: String = "settled",
     ) {
         if (!browserLogEnabled) return
         onBrowserLogInteraction?.invoke(
             "screenshot",
             "screenshot method=$method attempts=$attempts " +
+                "transition=$transitionPhase " +
+                "transitionRetakes=$transitionRetakes " +
                 "imageRetakes=$imageRetakes " +
                 "imgLoading=${metrics.optInt("imgLoading", 0)} " +
                 "scrollX=${metrics.optInt("scrollX", 0)} " +
@@ -2609,6 +2628,45 @@ class WebViewDriver(
     }
 
     /**
+     * Why the viewed frame is mid-transition, or null when the
+     * Browser screen has settled. Screen phase comes from the
+     * nav-entry lifecycle ([BrowserScreenTransition]); the view
+     * chain probe catches alpha/translation/layout that lifecycle
+     * cannot see (keyboard, tab reclaim, parked restore).
+     */
+    private suspend fun transitionUnstableReason(): String? =
+        withContext(Dispatchers.Main) {
+            val wv = getOrCreate()
+            var minAlpha = wv.alpha
+            var translated = wv.translationX != 0f || wv.translationY != 0f
+            var layoutRequested = wv.isLayoutRequested
+            var parent = wv.parent as? View
+            while (parent != null) {
+                if (parent.alpha < minAlpha) minAlpha = parent.alpha
+                if (parent.translationX != 0f || parent.translationY != 0f) {
+                    translated = true
+                }
+                if (parent.isLayoutRequested) layoutRequested = true
+                parent = parent.parent as? View
+            }
+            val now = System.currentTimeMillis()
+            ScreenshotTransitionReadiness.unstableReason(
+                phase = BrowserScreenTransition.phase,
+                phaseAgeMs = BrowserScreenTransition.phaseAgeMs(now),
+                minChainAlpha = minAlpha,
+                chainTranslated = translated,
+                layoutRequested = layoutRequested,
+                attached = wv.isAttachedToWindow,
+                shown = wv.isShown && wv.windowVisibility == View.VISIBLE,
+                attachAgeMs = if (lastAttachAtMs == 0L) {
+                    Long.MAX_VALUE
+                } else {
+                    now - lastAttachAtMs
+                },
+            )
+        }
+
+    /**
      * C2: capture the viewport, then mask every visible sensitive
      * field that holds a value (password — including a shown
      * password — one-time code, payment) with an opaque box before
@@ -2622,6 +2680,8 @@ class WebViewDriver(
         val started = System.currentTimeMillis()
         var lastCause = "the page had not rendered a complete frame"
         var imageRetakes = 0
+        var transitionRetakes = 0
+        var transitionPhase = BrowserScreenTransition.phase.label
         // Wait longer inside the tool rather than return a partial
         // image: visual-state callback + repaint + redraw, bounded.
         // Readiness is judged by images inside the viewport still
@@ -2631,10 +2691,40 @@ class WebViewDriver(
         // with no loading images is captured immediately. After
         // the bound the frame is sent with the loading count
         // attached so the result can name the specific cause.
-        val maxAttempts = SCREENSHOT_ATTEMPTS + ScreenshotImageReadiness.MAX_RETAKES
+        val maxAttempts = SCREENSHOT_ATTEMPTS + ScreenshotImageReadiness.MAX_RETAKES +
+            ScreenshotTransitionReadiness.MAX_RETAKES
         for (attempt in 1..maxAttempts) {
             awaitVisualFrame()
             val presentation = presentation()
+            // Transition gate (Duy, 18/12/2026): PixelCopy during
+            // the Chat <-> Browser crossfade captures both screens
+            // blended, or blank before Browser draws. Wait bounded
+            // retakes for the screen to settle — lifecycle resumed,
+            // no alpha/translation, layout settled, stable frame
+            // drawn (awaitVisualFrame above) — and never send a
+            // blended frame: still unstable after the bound is a
+            // specific-cause refusal, not an image.
+            if (presentation == BrowserPresentation.FULL) {
+                transitionPhase = BrowserScreenTransition.phase.label
+                val unstable = transitionUnstableReason()
+                if (unstable != null) {
+                    if (!ScreenshotTransitionReadiness.shouldRetake(
+                            unstable, transitionRetakes,
+                        )
+                    ) {
+                        throw IllegalStateException(
+                            ScreenshotTransitionReadiness.unstableCause(
+                                unstable, transitionRetakes,
+                            ),
+                        )
+                    }
+                    transitionRetakes++
+                    delay(
+                        ScreenshotTransitionReadiness.retakeDelayMs(transitionRetakes),
+                    )
+                    continue
+                }
+            }
             val metrics = screenshotMetrics()
             val loadingImages = metrics.optInt("imgLoading", 0)
             if (ScreenshotImageReadiness.shouldRetake(loadingImages, imageRetakes)) {
@@ -2685,7 +2775,10 @@ class WebViewDriver(
                 if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                     throw IllegalStateException("The screenshot image could not be encoded.")
                 }
-                logScreenshot(captureMethod, metrics, imageRetakes, attempt)
+                logScreenshot(
+                    captureMethod, metrics, imageRetakes, attempt,
+                    transitionRetakes, transitionPhase,
+                )
                 return DriverScreenshot(
                     bytes = out.toByteArray(),
                     viewportCssWidth = cssWidth.toInt(),
@@ -2698,6 +2791,8 @@ class WebViewDriver(
                     loadingImageCount = loadingImages,
                     imageRetakes = imageRetakes,
                     horizontalScrollCss = metrics.optInt("scrollX", 0),
+                    transitionRetakes = transitionRetakes,
+                    transitionPhase = transitionPhase,
                 )
             } finally {
                 bitmap.recycle()

@@ -164,6 +164,7 @@ import com.example.byokchat.ai.ImageStore
 import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.AgentRunEnd
 import com.example.byokchat.browser.BrowserOwnership
+import com.example.byokchat.browser.BrowserScreenTransition
 import com.example.byokchat.browser.BrowserSettings
 import com.example.byokchat.browser.DownloadFolder
 import com.example.byokchat.browser.DownloadFolderKind
@@ -474,7 +475,42 @@ fun BrowserScreen(
     conversationId: String?,
     onBack: () -> Unit,
     onOpenChat: () -> Unit,
+    lifecycleOwner: androidx.lifecycle.LifecycleOwner? = null,
 ) {
+    // Report the nav-entry lifecycle so the screenshot gate can
+    // wait out the Chat <-> Browser crossfade instead of
+    // PixelCopying both screens blended (Duy, 18/12/2026):
+    // STARTED while entering, RESUMED once settled, PAUSED
+    // while leaving.
+    val transitionToken = remember { Any() }
+    DisposableEffect(lifecycleOwner) {
+        val owner = lifecycleOwner
+        if (owner == null) {
+            onDispose { }
+        } else {
+            BrowserScreenTransition.claim(transitionToken)
+            val lifecycle = owner.lifecycle
+            fun report() {
+                BrowserScreenTransition.mark(
+                    when (lifecycle.currentState) {
+                        androidx.lifecycle.Lifecycle.State.RESUMED ->
+                            BrowserScreenTransition.Phase.SETTLED
+                        androidx.lifecycle.Lifecycle.State.STARTED ->
+                            BrowserScreenTransition.Phase.ENTERING
+                        else -> BrowserScreenTransition.Phase.EXITING
+                    },
+                    transitionToken,
+                )
+            }
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, _ -> report() }
+            lifecycle.addObserver(observer)
+            report()
+            onDispose {
+                lifecycle.removeObserver(observer)
+                BrowserScreenTransition.release(transitionToken)
+            }
+        }
+    }
     val context = LocalContext.current
     val container = context.container
     val session = container.browserSession
