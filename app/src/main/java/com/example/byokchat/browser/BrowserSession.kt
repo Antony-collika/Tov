@@ -2450,6 +2450,18 @@ class BrowserSession(
     }
 
     /** The Touch Playground profile (empty when no store, e.g. tests). */
+    private fun scriptLifetimeViolation(
+        level: ScriptScopeLevel,
+        tabId: String,
+        startUrl: String,
+    ): String? {
+        if (_ownership.value == BrowserOwnership.Stopped || stopGuardActive()) {
+            return "the user stopped the agent"
+        }
+        val tab = tabsMap[tabId]
+        return ScriptLifetime.violation(level, startUrl, tab != null, tab?.url ?: "")
+    }
+
     fun touchProfile(): TouchProfile = store?.touchProfile() ?: TouchProfile()
 
     fun saveTouchProfile(profile: TouchProfile) {

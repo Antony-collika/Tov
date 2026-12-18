@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitPointerEventScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -393,8 +394,7 @@ private fun PlaygroundScene(
                             x2 = second?.let { it.position.x / sceneW * 1000 },
                             y2 = second?.let { it.position.y / sceneH * 1000 },
                             pressure = first.pressure.toDouble().coerceIn(0.1, 1.0),
-                            contactPx = maxOf(first.size.width, first.size.height)
-                                .toDouble().coerceIn(1.0, 40.0),
+                            contactPx = first.size.toDouble().coerceIn(1.0, 40.0),
                         )
                         val anyPressed = event.changes.any { it.pressed }
                         if (!anyPressed && event.type == PointerEventType.Release ||
@@ -435,7 +435,7 @@ private fun PlaygroundScene(
 }
 
 @Composable
-private fun SceneArt(
+private fun BoxScope.SceneArt(
     gesture: TouchGesture,
     variant: Int,
     maxWidth: androidx.compose.ui.unit.Dp,
