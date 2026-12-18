@@ -647,7 +647,7 @@ class WebToolsTest {
         val tool = tools().first { it.uid == "web.click" }
         assertTrue(
             tool.defaultDescription.contains(
-                "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates.",
+                "If the target has no ref, or a ref click fails or changes nothing, call web_screenshot to learn coordinates and tap by coordinates with web_motion (gesture tap).",
             ),
         )
         assertFalse(tool.defaultDescription.contains("mode="))

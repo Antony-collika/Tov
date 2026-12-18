@@ -106,7 +106,9 @@ class MotionScriptsTest {
     }
 
     @Test
-    fun motionEntryValidatesAndPersistsWithTag() {
+    fun motionEntryIsRefusedAfterTouchPlayground() {
+        // Decision: old recorded-motion entries are dropped; hand gestures
+        // go through web_motion with the Touch Playground signature.
         val profile = MotionScripts.fromSamples(swipeSamples())!!
         val draft = UserScriptDraft(
             name = "Swipe up",
@@ -116,22 +118,18 @@ class MotionScriptsTest {
             sites = listOf("youtube.com"),
             kind = MotionScripts.KIND_MOTION,
         )
-        assertNull(UserScripts.validateDraft(draft))
+        val refusal = UserScripts.validateDraft(draft)
+        assertTrue(refusal!!.contains("web_motion"))
         val (script, cause) = UserScripts.buildManualScript(
             draft, emptyList(), true, "id-1", 1L,
         )
-        assertNull(cause)
-        assertEquals(MotionScripts.KIND_MOTION, script!!.kind)
-        val restored = UserScripts.decode(UserScripts.encode(listOf(script))).single()
-        assertEquals(MotionScripts.KIND_MOTION, restored.kind)
-        // Old entries without a tag decode as intent.
+        assertNull(script)
+        assertTrue(cause!!.contains("web_motion"))
+        // Old entries without a tag still decode as intent.
         val legacy = UserScripts.decode(
             """[{"id":"a","name":"Old","description":"d","code":"return 1;","sites":["example.com"]}]""",
         ).single()
         assertEquals(MotionScripts.KIND_INTENT, legacy.kind)
-        // A motion draft with broken profile is refused with the cause.
-        val broken = draft.copy(code = "{}")
-        assertTrue(UserScripts.validateDraft(broken)!!.contains("gesture"))
     }
 
     @Test
