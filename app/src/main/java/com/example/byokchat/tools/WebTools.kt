@@ -511,7 +511,9 @@ object WebTools {
                     "Always try ref first. " +
                     "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates. " +
                     "If clicking fails about twice, stop repeating clicks. When the target or page structure is unclear, use web_script to investigate the element and its event path; script approval still applies. " +
-                    "Coordinates are x,y on a 0-1000 scale across the viewport. " +
+                    "Coordinate parameters must be read from the red grid on the latest screenshot, on its 0-1000 scale across the viewport. " +
+                    "Never use pixel-dimension coordinates as parameters, and never guess a position or assume a default one (for example that a play button is at the centre): " +
+                    "if you have not seen the target on a screenshot, call web_screenshot first. " +
                     POPUP_LINE,
                 schema {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
@@ -976,8 +978,8 @@ object WebTools {
     // ---------- web.screenshot ----------
 
     /**
-     * C2: capture the viewport, shrink it through the attached-image
-     * path (longest side 1568, JPEG 85 — [saveImage]), and attach it
+     * C2: capture the viewport, save it through the attached-image
+     * path (already standardised to width 588 by the driver; JPEG 85 — [saveImage]), and attach it
      * to this tool call so the runner sends it to the model in a
      * message right after the result. Every failure names its real
      * cause; there is no bare "could not" for the model to guess at.
@@ -1003,7 +1005,12 @@ object WebTools {
             return "Could not take a screenshot: the image could not be attached to the tool result."
         }
         return buildString {
-            append("Screenshot attached. Coordinates 0-1000.")
+            append(
+                "Screenshot attached. Use the red-grid coordinate system on the image " +
+                    "(0-1000 across the viewport); never use pixel-dimension coordinates as parameters. " +
+                    "Reference: the small cyan dot at the centre is 500,500; the four cyan dots at the " +
+                    "quadrant centres are 250,250 and 750,250 and 250,750 and 750,750.",
+            )
             if (capture.maskedFieldCount > 0) {
                 append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
             }

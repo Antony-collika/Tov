@@ -447,6 +447,10 @@ class WebToolsTest {
         assertTrue(tool.defaultDescription.contains("stop repeating clicks"))
         assertTrue(tool.defaultDescription.contains("use web_script to investigate"))
         assertFalse(tool.defaultDescription.contains("instead of trying workarounds"))
+        // Coordinate guidance: grid system only, never pixel, never guess.
+        assertTrue(tool.defaultDescription.contains("read from the red grid on the latest screenshot"))
+        assertTrue(tool.defaultDescription.contains("Never use pixel-dimension coordinates"))
+        assertTrue(tool.defaultDescription.contains("never guess a position"))
     }
 
     @Test
@@ -598,7 +602,10 @@ class WebToolsTest {
         )
         assertTrue(savedBytes!!.contentEquals(byteArrayOf(9, 9)))
         assertEquals("/tmp/shot.jpg", attachedPath)
-        assertTrue(result.startsWith("Screenshot attached. Coordinates 0-1000."))
+        assertTrue(result.startsWith("Screenshot attached. Use the red-grid coordinate system"))
+        assertTrue(result.contains("never use pixel-dimension coordinates"))
+        assertTrue(result.contains("500,500"))
+        assertTrue(result.contains("250,250 and 750,250 and 250,750 and 750,750"))
         assertFalse(result.contains("360x640"))
         assertFalse(result.contains("Viewport"))
         assertTrue(result.contains("0-1000"))
@@ -654,11 +661,8 @@ class WebToolsTest {
         val result = WebTools.executeScreenshot(
             gateway, saveImage = { "/tmp/v.jpg" }, attach = { true },
         )
-        assertEquals(
-            "Screenshot attached. Coordinates 0-1000. " +
-                "1 sensitive field(s) were covered before capture.",
-            result,
-        )
+        assertTrue(result.startsWith("Screenshot attached. Use the red-grid coordinate system"))
+        assertTrue(result.endsWith("1 sensitive field(s) were covered before capture."))
         assertFalse(result.contains("[ref="))
         assertFalse(result.contains("wireframe"))
     }

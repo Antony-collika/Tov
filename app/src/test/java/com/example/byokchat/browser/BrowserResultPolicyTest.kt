@@ -246,6 +246,46 @@ class BrowserResultPolicyTest {
         assertEquals(12f, CoordinateGrid.labelAnchorPx(0, 540, 12f), 0.01f)
         assertEquals(528f, CoordinateGrid.labelAnchorPx(1000, 540, 12f), 0.01f)
         assertEquals(270f, CoordinateGrid.labelAnchorPx(500, 540, 12f), 0.01f)
+        // Five reference dots: centre + quadrant centres, no text.
+        assertEquals(
+            listOf(500 to 500, 250 to 250, 750 to 250, 250 to 750, 750 to 750),
+            CoordinateGrid.referenceDots,
+        )
+    }
+
+    @Test
+    fun scrollClickPolicyTouchesScrollsOrFallsBack() {
+        // In viewport, unobscured: touch the real centre.
+        assertEquals(ScrollClickPolicy.Decision.TOUCH,
+            ScrollClickPolicy.decide(500, 120, false, false, afterScroll = false))
+        // Outside: scroll centre toward y=500 first.
+        assertEquals(ScrollClickPolicy.Decision.SCROLL_THEN_TOUCH,
+            ScrollClickPolicy.decide(500, 1400, false, false, afterScroll = false))
+        // After scroll, only the middle zone is touched.
+        assertEquals(ScrollClickPolicy.Decision.TOUCH,
+            ScrollClickPolicy.decide(500, 500, false, false, afterScroll = true))
+        assertEquals(ScrollClickPolicy.Decision.TOUCH,
+            ScrollClickPolicy.decide(500, 400, false, false, afterScroll = true))
+        // Cannot centre (video at page top): code fallback, no near-middle touch.
+        assertEquals(ScrollClickPolicy.Decision.FALLBACK_CODE,
+            ScrollClickPolicy.decide(500, 180, false, false, afterScroll = true))
+        // Obscured, sticky needing scroll, unmeasurable: silent fallback.
+        assertEquals(ScrollClickPolicy.Decision.FALLBACK_CODE,
+            ScrollClickPolicy.decide(500, 500, true, false, afterScroll = false))
+        assertEquals(ScrollClickPolicy.Decision.FALLBACK_CODE,
+            ScrollClickPolicy.decide(500, 1400, false, true, afterScroll = false))
+        assertEquals(ScrollClickPolicy.Decision.FALLBACK_CODE,
+            ScrollClickPolicy.decide(null, null, false, false, afterScroll = false))
+        assertEquals(ScrollClickPolicy.Decision.FALLBACK_CODE,
+            ScrollClickPolicy.decide(1200, 500, false, false, afterScroll = false))
+    }
+
+    @Test
+    fun screenshotSizeStandardisesBothPathsToWidth588() {
+        assertEquals(588, ScreenshotSize.WIDTH_PX)
+        assertEquals(1062, ScreenshotSize.heightPx(868, 1568))
+        assertEquals(1061, ScreenshotSize.heightPx(539, 973))
+        assertEquals(1075, ScreenshotSize.heightPx(875, 1600))
     }
 
     @Test

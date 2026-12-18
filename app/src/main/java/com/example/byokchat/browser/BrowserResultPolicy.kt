@@ -304,6 +304,16 @@ object CoordinateGrid {
     fun positionPx(unit: Int, sizePx: Int): Float =
         unit.coerceIn(0, 1000) / 1000f * sizePx.coerceAtLeast(1)
 
+    /**
+     * Five small reference dots (Duy, 18/12/2026): centre plus the
+     * four quadrant centres, no text on the image. They pin the
+     * model to the grid coordinate system — without them it defaults
+     * to pixel-dimension coordinates and ignores the grid.
+     */
+    val referenceDots: List<Pair<Int, Int>> = listOf(
+        500 to 500, 250 to 250, 750 to 250, 250 to 750, 750 to 750,
+    )
+
     /** Label anchor clamped so edge labels (0 / 1000) stay inside. */
     fun labelAnchorPx(unit: Int, sizePx: Int, labelHalfPx: Float): Float =
         positionPx(unit, sizePx).coerceIn(labelHalfPx, (sizePx - labelHalfPx).coerceAtLeast(labelHalfPx))
@@ -352,4 +362,55 @@ object VirtualScreenLifecycle {
     } finally {
         withContext(NonCancellable) { release() }
     }
+}
+
+/**
+ * Scroll+click decision (Duy, 18/12/2026): a ref click measures the
+ * element; in the viewport and unobscured it is finger-touched at
+ * its real centre, outside it the page smooth-scrolls the centre
+ * toward viewport y=500 (x unchanged) and only a centre that lands
+ * safely in the middle zone is touched. Anything else — obscured,
+ * sticky/fixed that would need scrolling, no measurable coordinates,
+ * or a scroll that cannot bring the centre to the middle (a video
+ * at the page top) — falls back to the old code click silently;
+ * touching near the middle instead would risk a misclick. Only a
+ * failing code click is reported, with its specific cause.
+ */
+object ScrollClickPolicy {
+    enum class Decision { TOUCH, SCROLL_THEN_TOUCH, FALLBACK_CODE }
+
+    /** Centre must land within this many 0-1000 units of y=500. */
+    const val MIDDLE_ZONE_HALF = 100
+
+    fun decide(
+        centreX: Int?, centreY: Int?,
+        obscured: Boolean, stickyOrFixed: Boolean,
+        afterScroll: Boolean,
+    ): Decision {
+        if (centreX == null || centreY == null) return Decision.FALLBACK_CODE
+        if (centreX !in 0..1000) return Decision.FALLBACK_CODE
+        if (obscured) return Decision.FALLBACK_CODE
+        val inViewport = centreY in 0..1000
+        if (!afterScroll) {
+            if (inViewport) return Decision.TOUCH
+            if (stickyOrFixed) return Decision.FALLBACK_CODE
+            return Decision.SCROLL_THEN_TOUCH
+        }
+        val inMiddle = centreY in (500 - MIDDLE_ZONE_HALF)..(500 + MIDDLE_ZONE_HALF)
+        return if (inMiddle) Decision.TOUCH else Decision.FALLBACK_CODE
+    }
+}
+
+/**
+ * Agent screenshot size (Duy, 18/12/2026): both capture paths —
+ * viewed tab PixelCopy and hidden-tab virtual screen — send the
+ * same width, height by aspect, so the same page never reaches the
+ * model at two different resolutions depending on tab visibility.
+ */
+object ScreenshotSize {
+    const val WIDTH_PX = 588
+
+    fun heightPx(widthPx: Int, heightPx: Int): Int =
+        if (widthPx <= 0 || heightPx <= 0) heightPx
+        else maxOf(1, Math.round(heightPx.toDouble() * WIDTH_PX / widthPx).toInt())
 }

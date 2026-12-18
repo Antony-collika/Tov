@@ -66,6 +66,7 @@ const val LOAD_TIMEOUT_MS = 30_000L
 private const val SCREENSHOT_ATTEMPTS = 6
 private const val VIRTUAL_SCREENSHOT_ATTEMPTS = 3
 private const val SCREENSHOT_RETRY_MS = 350L
+private const val SCROLL_SETTLE_MS = 500L
 
 data class ActionProbe(
     val mediaPlaying: Boolean? = null,
@@ -1976,47 +1977,169 @@ class WebViewDriver(
         )
 
     /**
-     * Ref click: plain JS click (Duy, 16/12/2026 — measuring and
-     * finger-tapping every ref cost a scroll+measure+convert per
-     * click and hurt efficiency on long pages, where coordinates
-     * belong to the viewport, not the page). The one exception is
-     * media: a paused/muted player sits behind the site's
-     * autoplay gate, which only a trusted finger tap opens, so a
-     * media ref goes through [tapMediaToPlay]. Coordinate click
-     * remains the fallback for targets with no ref.
+     * Ref click (Duy, 18/12/2026): measure the element, finger-touch
+     * its real centre when it is in the viewport unobscured; outside,
+     * smooth-scroll the centre toward viewport y=500 (x unchanged),
+     * settle, re-measure, and touch only if the centre landed safely
+     * in the middle zone. Obscured, sticky/fixed needing scroll, no
+     * measurable coordinates, or a scroll that cannot centre it
+     * (video at the page top) falls back to the old code click —
+     * never a near-middle touch, which would risk a misclick, and
+     * never a report the model must untangle. Only a failing code
+     * click throws, with its specific cause. Media keeps its gate
+     * chain: a paused/muted player only opens to a trusted tap.
+     * All inside this one tool call, no extra round.
      */
     override suspend fun clickElement(selector: String) {
-        val prepared = unquoteJsResult(evaluateJs(
-            "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-                "if(!el) return 'not-found';" +
-                "if(el.disabled) return 'disabled';" +
-                "var isMedia=(el.tagName==='VIDEO'||el.tagName==='AUDIO');" +
-                "if(isMedia) return (!el.paused&&!el.muted)?'media-playing':'media-gated';" +
-                "el.scrollIntoView({block:'center'});" +
-                "if(el.focus) el.focus();" +
-                "el.click(); return 'ok';})()",
-        ))
-        when (prepared) {
-            "ok" -> {
-                if (browserLogEnabled) {
-                    browserLogHandler.postDelayed(
-                        { drainBrowserLog("agent-ref", listOf("android (ref click, no touch sequence)")) },
-                        400,
-                    )
-                }
-            }
-            // Already playing with sound: never tap, a tap could
-            // toggle it to pause. State is in the snapshot.
-            "media-playing" -> Unit
-            "media-gated" -> tapMediaToPlay(selector)
+        val probe = probeElement(selector)
+        when (probe.state) {
             "disabled" -> throw IllegalStateException(
                 "That element is disabled, so it cannot be clicked. " +
                     "Something else on the page must be done first.",
             )
-            else -> throw IllegalStateException(
-                "That reference is stale: the element is no longer on the page. " +
-                    "Re-read the page to get fresh references.",
+            "media-playing" -> return
+            "media-gated" -> { tapMediaToPlay(selector); return }
+            "not-found" -> throw staleRefError()
+        }
+        var decision = ScrollClickPolicy.decide(
+            probe.centreX, probe.centreY, probe.obscured, probe.stickyOrFixed,
+            afterScroll = false,
+        )
+        var centreX = probe.centreX
+        var centreY = probe.centreY
+        if (decision == ScrollClickPolicy.Decision.SCROLL_THEN_TOUCH) {
+            scrollCentreToMiddle(selector)
+            delay(SCROLL_SETTLE_MS)
+            val again = probeElement(selector)
+            if (again.state == "not-found") throw staleRefError()
+            if (again.state == "disabled") throw IllegalStateException(
+                "That element is disabled, so it cannot be clicked. " +
+                    "Something else on the page must be done first.",
             )
+            centreX = again.centreX; centreY = again.centreY
+            decision = ScrollClickPolicy.decide(
+                centreX, centreY, again.obscured, again.stickyOrFixed,
+                afterScroll = true,
+            )
+        }
+        if (decision == ScrollClickPolicy.Decision.TOUCH &&
+            centreX != null && centreY != null
+        ) {
+            try {
+                tapRelativePoint(centreX, centreY)
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Touch not delivered: old code click below, silently.
+            }
+        }
+        codeClick(selector)
+    }
+
+    private fun staleRefError() = IllegalStateException(
+        "That reference is stale: the element is no longer on the page. " +
+            "Re-read the page to get fresh references.",
+    )
+
+    private data class ElementProbe(
+        val state: String,
+        val centreX: Int?, val centreY: Int?,
+        val obscured: Boolean, val stickyOrFixed: Boolean,
+    )
+
+    /** Geometry + hit test only; no page content leaves the page. */
+    private suspend fun probeElement(selector: String): ElementProbe {
+        val json = try {
+            org.json.JSONObject(unquoteJsResult(evaluateJs(probeElementJs(selector))))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return ElementProbe("unmeasurable", null, null, false, false)
+        }
+        val state = json.optString("state", "unmeasurable")
+        if (state != "ok") return ElementProbe(state, null, null, false, false)
+        val vw = json.optDouble("vw", 0.0); val vh = json.optDouble("vh", 0.0)
+        val w = json.optDouble("w", 0.0); val h = json.optDouble("h", 0.0)
+        if (vw <= 0 || vh <= 0 || w <= 0 || h <= 0) {
+            return ElementProbe("unmeasurable", null, null, false, false)
+        }
+        val cx = ((json.optDouble("x", 0.0) + w / 2 - json.optDouble("vox", 0.0)) / vw * 1000)
+        val cy = ((json.optDouble("y", 0.0) + h / 2 - json.optDouble("voy", 0.0)) / vh * 1000)
+        return ElementProbe(
+            state = "ok",
+            centreX = Math.round(cx).toInt(), centreY = Math.round(cy).toInt(),
+            obscured = json.optBoolean("obscured", false),
+            stickyOrFixed = json.optBoolean("sticky", false),
+        )
+    }
+
+    private fun probeElementJs(selector: String): String = """
+        (function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});
+          if(!el) return JSON.stringify({state:'not-found'});
+          if(el.disabled) return JSON.stringify({state:'disabled'});
+          var isMedia=(el.tagName==='VIDEO'||el.tagName==='AUDIO');
+          if(isMedia) return JSON.stringify({state:(!el.paused&&!el.muted)?'media-playing':'media-gated'});
+          var r=el.getBoundingClientRect();
+          var vv=window.visualViewport;
+          var vw=vv?vv.width:window.innerWidth, vh=vv?vv.height:window.innerHeight;
+          var vox=vv?vv.offsetLeft:0, voy=vv?vv.offsetTop:0;
+          var cx=r.x+r.width/2, cy=r.y+r.height/2;
+          var obscured=false;
+          if(cx>=vox&&cx<vox+vw&&cy>=voy&&cy<voy+vh){
+            var hit=document.elementFromPoint(cx,cy);
+            obscured=!!hit&&hit!==el&&!el.contains(hit)&&!hit.contains(el);
+          }
+          var sticky=false, node=el;
+          while(node&&node!==document.body){
+            var pos=window.getComputedStyle(node).position;
+            if(pos==='fixed'||pos==='sticky'){sticky=true;break;}
+            node=node.parentElement;
+          }
+          return JSON.stringify({state:'ok',x:r.x,y:r.y,w:r.width,h:r.height,
+            vox:vox,voy:voy,vw:vw,vh:vh,obscured:obscured,sticky:sticky});
+        })()
+    """.trimIndent()
+
+    /** Smooth vertical scroll only: x unchanged, centre toward y=500. */
+    private suspend fun scrollCentreToMiddle(selector: String) {
+        runCatching {
+            evaluateJs(
+                "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
+                    "if(!el) return 'gone';" +
+                    "var r=el.getBoundingClientRect();" +
+                    "var vv=window.visualViewport;" +
+                    "var vh=vv?vv.height:window.innerHeight;" +
+                    "var voy=vv?vv.offsetTop:0;" +
+                    "var delta=(r.y+r.height/2)-(voy+vh/2);" +
+                    "window.scrollBy({top:delta,left:0,behavior:'smooth'});" +
+                    "return 'ok';})()",
+            )
+        }
+    }
+
+    /** Old code click: the silent fallback, specific cause on failure. */
+    private suspend fun codeClick(selector: String) {
+        val result = unquoteJsResult(evaluateJs(
+            "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
+                "if(!el) return 'not-found';" +
+                "if(el.disabled) return 'disabled';" +
+                "el.scrollIntoView({block:'center'});" +
+                "if(el.focus) el.focus();" +
+                "el.click(); return 'ok';})()",
+        ))
+        when (result) {
+            "ok" -> if (browserLogEnabled) {
+                browserLogHandler.postDelayed(
+                    { drainBrowserLog("agent-ref", listOf("android (ref click, no touch sequence)")) },
+                    400,
+                )
+            }
+            "disabled" -> throw IllegalStateException(
+                "That element is disabled, so it cannot be clicked. " +
+                    "Something else on the page must be done first.",
+            )
+            else -> throw staleRefError()
         }
     }
 
@@ -2770,9 +2893,11 @@ class WebViewDriver(
                         masked++
                     }
                 }
-                if (drawGrid) drawCoordinateGrid(bitmap)
+                val shotBitmap = if (drawGrid) {
+                    standardiseScreenshot(bitmap).also { drawCoordinateGrid(it) }
+                } else bitmap
                 val out = ByteArrayOutputStream()
-                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                if (!shotBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                     throw IllegalStateException("The screenshot image could not be encoded.")
                 }
                 logScreenshot(
@@ -3241,9 +3366,9 @@ class WebViewDriver(
                     masked++
                 }
             }
-            drawCoordinateGrid(frame)
+            val shotFrame = standardiseScreenshot(frame).also { drawCoordinateGrid(it) }
             val out = ByteArrayOutputStream()
-            if (!frame.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+            if (!shotFrame.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                 throw IllegalStateException("The screenshot image could not be encoded.")
             }
             logScreenshot("virtual", metrics, imageRetakes, 1)
@@ -3265,47 +3390,95 @@ class WebViewDriver(
         }
     }
 
+    /** Scale an agent screenshot to the one standard width. */
+    private fun standardiseScreenshot(bitmap: Bitmap): Bitmap {
+        if (bitmap.width == ScreenshotSize.WIDTH_PX) return bitmap
+        return Bitmap.createScaledBitmap(
+            bitmap, ScreenshotSize.WIDTH_PX,
+            ScreenshotSize.heightPx(bitmap.width, bitmap.height), true,
+        )
+    }
+
     /**
-     * Thin 0-1000 coordinate grid on an agent screenshot: lines
-     * every 100 units, small labels at the top/left edges only.
-     * Drawn after sensitive masking.
+     * Two-layer 0-1000 coordinate grid on an agent screenshot
+     * (Duy, 18/12/2026): red line with white outline, numbers
+     * white-outlined, lines every 100 units, labels at the edges
+     * only — one layer always stands out whatever colour the page
+     * is. Five small cyan reference dots with black outline (centre
+     * and quadrant centres, no text) pin the model to this grid
+     * system instead of pixel-dimension coordinates. Drawn after
+     * sensitive masking, at the standard size.
      */
     private fun drawCoordinateGrid(bitmap: Bitmap) {
         val canvas = Canvas(bitmap)
-        val linePaint = Paint().apply {
-            color = Color.argb(90, 255, 64, 64)
-            strokeWidth = (bitmap.width / 540f).coerceIn(1f, 2f)
+        val outlinePaint = Paint().apply {
+            color = Color.argb(200, 255, 255, 255)
+            strokeWidth = (bitmap.width / 118f).coerceIn(3f, 6f)
             style = Paint.Style.STROKE
             isAntiAlias = true
         }
-        for (unit in CoordinateGrid.lineUnits) {
-            val x = CoordinateGrid.positionPx(unit, bitmap.width)
-            canvas.drawLine(x, 0f, x, bitmap.height.toFloat(), linePaint)
-            val y = CoordinateGrid.positionPx(unit, bitmap.height)
-            canvas.drawLine(0f, y, bitmap.width.toFloat(), y, linePaint)
+        val linePaint = Paint().apply {
+            color = Color.argb(230, 255, 0, 0)
+            strokeWidth = (bitmap.width / 294f).coerceIn(1.5f, 3f)
+            style = Paint.Style.STROKE
+            isAntiAlias = true
         }
-        val textSize = (bitmap.width * 0.024f).coerceIn(10f, 26f)
+        for (paint in listOf(outlinePaint, linePaint)) {
+            for (unit in CoordinateGrid.lineUnits) {
+                val x = CoordinateGrid.positionPx(unit, bitmap.width)
+                canvas.drawLine(x, 0f, x, bitmap.height.toFloat(), paint)
+                val y = CoordinateGrid.positionPx(unit, bitmap.height)
+                canvas.drawLine(0f, y, bitmap.width.toFloat(), y, paint)
+            }
+        }
+        val textSize = (bitmap.width * 0.04f).coerceIn(14f, 30f)
+        val labelOutline = Paint().apply {
+            color = Color.WHITE
+            this.textSize = textSize
+            style = Paint.Style.STROKE
+            strokeWidth = textSize / 5f
+            isAntiAlias = true
+        }
         val labelPaint = Paint().apply {
-            color = Color.argb(220, 255, 64, 64)
+            color = Color.rgb(255, 0, 0)
             this.textSize = textSize
             isAntiAlias = true
-            setShadowLayer(2f, 0f, 0f, Color.argb(200, 255, 255, 255))
         }
         // Exactly one "0" at the origin corner; both axes then run
         // 100..1000 (two overlapping zeroes made the model hesitate).
-        canvas.drawText(
-            CoordinateGrid.originLabelUnit.toString(), 2f, textSize + 2f, labelPaint,
-        )
-        for (unit in CoordinateGrid.topLabelUnits) {
-            val text = unit.toString()
-            val half = labelPaint.measureText(text) / 2f
-            val x = CoordinateGrid.labelAnchorPx(unit, bitmap.width, half)
-            canvas.drawText(text, x - half, textSize + 2f, labelPaint)
+        for (paint in listOf(labelOutline, labelPaint)) {
+            canvas.drawText(
+                CoordinateGrid.originLabelUnit.toString(), 2f, textSize + 2f, paint,
+            )
+            for (unit in CoordinateGrid.topLabelUnits) {
+                val text = unit.toString()
+                val half = labelPaint.measureText(text) / 2f
+                val x = CoordinateGrid.labelAnchorPx(unit, bitmap.width, half)
+                canvas.drawText(text, x - half, textSize + 2f, paint)
+            }
+            for (unit in CoordinateGrid.leftLabelUnits) {
+                val text = unit.toString()
+                val y = CoordinateGrid.labelAnchorPx(unit, bitmap.height, textSize / 2f)
+                canvas.drawText(text, 2f, y + textSize / 3f, paint)
+            }
         }
-        for (unit in CoordinateGrid.leftLabelUnits) {
-            val text = unit.toString()
-            val y = CoordinateGrid.labelAnchorPx(unit, bitmap.height, textSize / 2f)
-            canvas.drawText(text, 2f, y + textSize / 3f, labelPaint)
+        val dotRadius = (bitmap.width * 0.019f).coerceIn(6f, 14f)
+        val dotPaint = Paint().apply {
+            color = Color.rgb(0, 255, 255)
+            style = Paint.Style.FILL
+            isAntiAlias = true
+        }
+        val dotOutline = Paint().apply {
+            color = Color.BLACK
+            style = Paint.Style.STROKE
+            strokeWidth = (bitmap.width / 196f).coerceIn(2f, 4f)
+            isAntiAlias = true
+        }
+        for ((unitX, unitY) in CoordinateGrid.referenceDots) {
+            val cx = CoordinateGrid.positionPx(unitX, bitmap.width)
+            val cy = CoordinateGrid.positionPx(unitY, bitmap.height)
+            canvas.drawCircle(cx, cy, dotRadius, dotPaint)
+            canvas.drawCircle(cx, cy, dotRadius, dotOutline)
         }
     }
 
