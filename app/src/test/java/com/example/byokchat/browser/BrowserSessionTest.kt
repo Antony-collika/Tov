@@ -1659,7 +1659,7 @@ class BrowserSessionTest {
         )
         approveExample(session)
         session.navigate("https://example.com")
-        val tabId = session.tabs.value.first().id
+        val tabId = session.tabs.value.first { it.isAgentActive }.id
         fakeDriver.evaluateResult = "\"started\""
         fakeDriver.evaluated.clear()
         session.onDriverEvent(
@@ -1735,7 +1735,7 @@ class BrowserSessionTest {
         val session = newSession(userScriptStore = store)
         approveExample(session)
         session.navigate("https://example.com")
-        val tabId = session.tabs.value.first().id
+        val tabId = session.tabs.value.first { it.isAgentActive }.id
         fakeDriver.evaluated.clear()
         session.onDriverEvent(
             tabId,

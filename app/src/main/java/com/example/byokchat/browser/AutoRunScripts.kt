@@ -128,19 +128,25 @@ object AutoRunScripts {
      * + page origin in, blocked reason or null out. For an
      * all-sites script the origin is unknown ahead of time, so the
      * strict reading applies (relative addresses only). For a site
-     * list every named site must pass on its own address.
+     * list the script is blocked only when every origin variant
+     * is: a script fetching its own site's absolute address runs
+     * on that address, just not on www or other subdomains —
+     * the per-variant registration and per-page decision enforce
+     * exactly that.
      */
     fun checkpointBlocker(
         script: UserScript,
         check: (code: String, origin: String) -> String?,
     ): String? {
         val wrapped = wrappedCode(script)
-        if (script.allSites) return check(wrapped, "")
-        for (site in UserScripts.normalizeSites(script.sites)) {
-            check(wrapped, "https://$site")?.let { return it }
-            check(wrapped, "https://www.$site")?.let { return it }
+        val origins = originVariants(script).map { it.second }.distinct()
+        var firstReason: String? = null
+        for (origin in origins) {
+            val reason = check(wrapped, origin)
+            if (reason == null) return null
+            if (firstReason == null) firstReason = reason
         }
-        return null
+        return firstReason
     }
 
     /** Full eligibility wording for the store UI: blocker or checkpoint cause. */
