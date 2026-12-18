@@ -34,12 +34,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.byokchat.browser.AutoRunScripts
+import com.example.byokchat.browser.AutoRunTiming
 import com.example.byokchat.browser.UserScript
 import com.example.byokchat.browser.UserScriptDraft
 import com.example.byokchat.browser.UserScriptStore
 import com.example.byokchat.browser.MotionScripts
 import com.example.byokchat.browser.UserScripts
+import com.example.byokchat.tools.CheckpointResult
+import com.example.byokchat.tools.ScriptCheckpoint
 import java.util.UUID
+
+/** Why a script cannot auto-run, in the user's wording; null when it can. */
+private fun autoRunBlocker(script: UserScript): String? =
+    AutoRunScripts.eligibilityBlocker(script) { code, origin ->
+        (ScriptCheckpoint.check(code, origin) as? CheckpointResult.Blocked)?.reason
+    }
 
 /**
  * Saved scripts in Browser settings (16/12/2026): the store the user
@@ -77,7 +87,10 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                 Text("Saved scripts", style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Scripts saved for repeatable actions. The agent can run an enabled " +
-                        "script without asking again, only on the sites listed for it.",
+                        "script without asking again, only on the sites listed for it. " +
+                        "Auto-run is off unless you switch it on for a script: then it " +
+                        "runs by itself on every matching page load, without the agent " +
+                        "and without asking again.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -127,6 +140,13 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                             },
                         )
                     }
+                    AutoRunControls(
+                        script = script,
+                        onChange = { autoRun, timing ->
+                            store.setAutoRun(script.id, autoRun, timing)
+                            tick++
+                        },
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { editingId = script.id }) { Text("Edit") }
                         TextButton(onClick = { deleting = script }) { Text("Delete") }
@@ -139,7 +159,7 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                         saveLabel = "Save",
                         initial = editing,
                         onCancel = { editingId = null },
-                        onSave = { draft, enabled ->
+                        onSave = { draft, enabled, autoRun, autoRunTiming ->
                             val cause = UserScripts.validateDraft(
                                 draft,
                                 scripts.filter { it.id != editing.id }.map { it.name },
@@ -159,6 +179,8 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                                         else UserScripts.normalizeSites(draft.sites),
                                         allSites = draft.allSites,
                                         enabled = enabled,
+                                        autoRun = autoRun,
+                                        autoRunTiming = autoRunTiming,
                                     ),
                                 )
                                 editingId = null
@@ -175,13 +197,15 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                         saveLabel = "Create script",
                         initial = null,
                         onCancel = { createNonce = null },
-                        onSave = { draft, enabled ->
+                        onSave = { draft, enabled, autoRun, autoRunTiming ->
                             val (script, cause) = UserScripts.buildManualScript(
                                 draft = draft,
                                 existingNames = scripts.map { it.name },
                                 enabled = enabled,
                                 id = UUID.randomUUID().toString(),
                                 createdAt = System.currentTimeMillis(),
+                                autoRun = autoRun,
+                                autoRunTiming = autoRunTiming,
                             )
                             if (script == null) {
                                 cause
@@ -224,12 +248,105 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
 }
 
 /**
+ * Auto-run switch + timing for one script in the list. Only
+ * intent scripts can auto-run; a script that cannot (required
+ * parameters, a motion step, the safety checkpoint) says why
+ * instead of offering a switch that would silently do nothing.
+ */
+@Composable
+private fun AutoRunControls(
+    script: UserScript,
+    onChange: (Boolean, AutoRunTiming) -> Unit,
+) {
+    if (script.kind == MotionScripts.KIND_MOTION) return
+    val blocker = autoRunBlocker(script)
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(enabled = blocker == null || script.autoRun) {
+                onChange(!script.autoRun, script.autoRunTiming)
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Auto-run", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "Runs by itself on every matching page load, " +
+                    "without asking again. Takes effect from the next load.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(
+            checked = script.autoRun,
+            enabled = blocker == null || script.autoRun,
+            onCheckedChange = { onChange(it, script.autoRunTiming) },
+        )
+    }
+    if (script.autoRun) {
+        AutoRunTimingSelector(
+            timing = script.autoRunTiming,
+            onTimingChange = { onChange(true, it) },
+        )
+        Text(
+            "It stays off Cloudflare check pages. On all sites it also stays " +
+                "off sites where ad blocking is off, and off sign-in, captcha " +
+                "and payment sites.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (blocker != null) {
+        Text(
+            if (script.autoRun) {
+                "Auto-run is on but this script will not run: $blocker"
+            } else {
+                "Cannot auto-run: $blocker"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+}
+
+/** Early (default) or after load, with what each means. */
+@Composable
+internal fun AutoRunTimingSelector(
+    timing: AutoRunTiming,
+    onTimingChange: (AutoRunTiming) -> Unit,
+) {
+    Column {
+        AutoRunTiming.entries.forEach { option ->
+            Row(
+                Modifier.fillMaxWidth().clickable { onTimingChange(option) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (timing == option) "●" else "○",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.padding(horizontal = 4.dp))
+                Column {
+                    Text(option.label, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        option.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
  * Create or edit one saved script: name, description, parameters,
  * scope, enabled and code. [initial] null = a new script, blank with
  * no sites allowed until the user lists some (or allows all sites)
  * and enabled by default, like an approved agent-created script.
- * [onSave] receives the typed draft and the enabled choice and
- * returns the specific cause when it cannot be saved, null on success.
+ * [onSave] receives the typed draft, the enabled choice and the
+ * auto-run choice, and returns the specific cause when it cannot
+ * be saved, null on success. Auto-run starts off for a new
+ * script; only the user switches it on here or in the list.
  */
 @Composable
 internal fun UserScriptForm(
@@ -237,7 +354,7 @@ internal fun UserScriptForm(
     saveLabel: String,
     initial: UserScript?,
     onCancel: () -> Unit,
-    onSave: (UserScriptDraft, Boolean) -> String?,
+    onSave: (UserScriptDraft, Boolean, Boolean, AutoRunTiming) -> String?,
 ) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var description by remember { mutableStateOf(initial?.description ?: "") }
@@ -248,6 +365,10 @@ internal fun UserScriptForm(
     var sitesText by remember { mutableStateOf(initial?.sites?.joinToString("\n") ?: "") }
     var code by remember { mutableStateOf(initial?.code ?: "") }
     var enabled by remember { mutableStateOf(initial?.enabled ?: true) }
+    var autoRun by remember { mutableStateOf(initial?.autoRun ?: false) }
+    var autoRunTiming by remember {
+        mutableStateOf(initial?.autoRunTiming ?: AutoRunTiming.EARLY)
+    }
     var kind by remember { mutableStateOf(initial?.kind ?: MotionScripts.KIND_INTENT) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -337,6 +458,29 @@ internal fun UserScriptForm(
         }
         Switch(checked = enabled, onCheckedChange = { enabled = it })
     }
+    if (kind == MotionScripts.KIND_INTENT) {
+        Row(
+            Modifier.fillMaxWidth().clickable { autoRun = !autoRun },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Auto-run", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "Runs by itself on every matching page load, " +
+                        "without asking again",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = autoRun, onCheckedChange = { autoRun = it })
+        }
+        if (autoRun) {
+            AutoRunTimingSelector(
+                timing = autoRunTiming,
+                onTimingChange = { autoRunTiming = it },
+            )
+        }
+    }
     error?.let {
         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
@@ -356,7 +500,10 @@ internal fun UserScriptForm(
                 allSites = allSites,
                 kind = kind,
             )
-            error = onSave(draft, enabled)
+            error = onSave(
+                draft, enabled,
+                autoRun && kind == MotionScripts.KIND_INTENT, autoRunTiming,
+            )
         }) { Text(saveLabel) }
         TextButton(onClick = onCancel) { Text("Cancel") }
     }

@@ -130,7 +130,10 @@ private class FakeDriver : BrowserDriver {
 
     override suspend fun currentUrl(): String = pageUrl
     override suspend fun currentTitle(): String = pageTitle
+    /** Every JS evaluation, for auto-run wiring tests. */
+    val evaluated = mutableListOf<String>()
     override suspend fun evaluateJs(script: String, timeoutMs: Long): String {
+        evaluated += script
         if (script.contains("__tovSettle")) {
             probeCalls++
             if (hangProbe) delay(Long.MAX_VALUE)
@@ -258,6 +261,7 @@ class BrowserSessionTest {
         settleQuietMs: Long = 50L,
         settleUnknownMs: Long = 100L,
         settleLoadedAcceptMs: Long = 300L,
+        userScriptStore: UserScriptStore? = null,
     ): BrowserSession {
         val dir = Files.createTempDirectory("browser-session-test").toFile()
         return BrowserSession(
@@ -265,6 +269,7 @@ class BrowserSessionTest {
             auditLog = BrowserAuditLog(dir),
             hostPolicy = fakePolicy,
             driverFactory = { fakeDriver },
+            userScriptStore = userScriptStore,
             scope = CoroutineScope(Dispatchers.Default),
             autoTickTimer = false,
             approvalTimeoutMs = approvalTimeoutMs,
@@ -1625,5 +1630,119 @@ class BrowserSessionTest {
         assertFalse(reread.changed)
         assertTrue(reread.snapshotText.startsWith("No change since the previous snapshot"))
         assertFalse(reread.includeTabs)
+    }
+
+    // ---------- Auto-run saved scripts ----------
+
+    private fun autoRunStore(timing: AutoRunTiming): InMemoryUserScriptStore =
+        InMemoryUserScriptStore(
+            listOf(
+                UserScript(
+                    id = "bag-1",
+                    name = "Remove floating bag",
+                    description = "Removes the floating bag ad.",
+                    code = "document.querySelectorAll(" +
+                        "'[id^=\"floating-ad-wrapper-\"]')" +
+                        ".forEach(function (el) { el.remove(); });" +
+                        " return 'clean';",
+                    sites = listOf("example.com"),
+                    autoRun = true,
+                    autoRunTiming = timing,
+                ),
+            ),
+        )
+
+    @Test
+    fun `after-load auto-run fires on page finish without any approval`() = runBlocking {
+        val session = newSession(
+            userScriptStore = autoRunStore(AutoRunTiming.AFTER_LOAD),
+        )
+        approveExample(session)
+        session.navigate("https://example.com")
+        val tabId = session.tabs.value.first().id
+        fakeDriver.evaluateResult = "\"started\""
+        fakeDriver.evaluated.clear()
+        session.onDriverEvent(
+            tabId,
+            DriverEvent.Finished("https://example.com/", "Example"),
+        )
+        // The fire is launched on the session scope; wait for it.
+        val deadline = System.currentTimeMillis() + 5_000
+        while (fakeDriver.evaluated.none {
+                it.contains("floating-ad-wrapper-")
+            } && System.currentTimeMillis() < deadline
+        ) {
+            delay(20)
+        }
+        assertTrue(
+            fakeDriver.evaluated.any { it.contains("floating-ad-wrapper-") },
+        )
+        // No approval dialog of any kind was raised.
+        assertNull(session.pendingUserScriptApproval.value)
+        assertNull(session.pendingScriptApproval.value)
+        // A second Finished for the same page does not re-fire.
+        val fired = fakeDriver.evaluated.count {
+            it.contains("floating-ad-wrapper-")
+        }
+        session.onDriverEvent(
+            tabId,
+            DriverEvent.Finished("https://example.com/", "Example"),
+        )
+        delay(200)
+        assertEquals(
+            fired,
+            fakeDriver.evaluated.count { it.contains("floating-ad-wrapper-") },
+        )
+    }
+
+    @Test
+    fun `early auto-run registers document-start variants, never for incognito`() {
+        val session = newSession(
+            userScriptStore = autoRunStore(AutoRunTiming.EARLY),
+        )
+        val registrations = session.earlyAutoRunRegistrations(TabMode.USER)
+        assertTrue(registrations.isNotEmpty())
+        assertTrue(
+            registrations.any { it.originRules == setOf("https://example.com") },
+        )
+        assertTrue(
+            registrations.all { it.js.contains("floating-ad-wrapper-") },
+        )
+        assertTrue(
+            session.earlyAutoRunRegistrations(TabMode.INCOGNITO).isEmpty(),
+        )
+        // After-load timing registers nothing at document start.
+        val afterLoad = newSession(
+            userScriptStore = autoRunStore(AutoRunTiming.AFTER_LOAD),
+        )
+        assertTrue(afterLoad.earlyAutoRunRegistrations(TabMode.USER).isEmpty())
+    }
+
+    @Test
+    fun `auto-run off by default fires nothing on page finish`() = runBlocking {
+        val store = InMemoryUserScriptStore(
+            listOf(
+                UserScript(
+                    id = "bag-1",
+                    name = "Remove floating bag",
+                    description = "Removes the floating bag ad.",
+                    code = "return 'clean';",
+                    sites = listOf("example.com"),
+                    autoRunTiming = AutoRunTiming.AFTER_LOAD,
+                ),
+            ),
+        )
+        val session = newSession(userScriptStore = store)
+        approveExample(session)
+        session.navigate("https://example.com")
+        val tabId = session.tabs.value.first().id
+        fakeDriver.evaluated.clear()
+        session.onDriverEvent(
+            tabId,
+            DriverEvent.Finished("https://example.com/", "Example"),
+        )
+        delay(200)
+        assertTrue(fakeDriver.evaluated.none { it.contains("__tovAutoRunDone") })
+        assertTrue(session.earlyAutoRunRegistrations(TabMode.USER).isEmpty())
     }
 }

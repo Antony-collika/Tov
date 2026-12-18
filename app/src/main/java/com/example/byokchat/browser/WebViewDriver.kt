@@ -1266,6 +1266,86 @@ class WebViewDriver(
         }
     }
 
+    /**
+     * Early auto-run registrations for this tab, computed by the
+     * session from the script store (empty for incognito tabs).
+     * Read live whenever registrations are refreshed, and at page
+     * start on WebViews without document-start support.
+     */
+    var autoRunProvider: () -> List<AutoRunScripts.EarlyRegistration> =
+        { emptyList() }
+
+    /**
+     * One auto-run outcome report from the page: the raw JSON and
+     * the message's real origin host. The session validates the
+     * token, scope and fences before anything reaches the audit
+     * log — page data is never trusted as-is.
+     */
+    var onAutoRunReport: ((json: String, originHost: String) -> Unit)? = null
+
+    private val autoRunHandlers = mutableMapOf<String, ScriptHandler>()
+    private var autoRunBridgeInstalled: Boolean = false
+
+    /**
+     * Reconcile document-start registrations with the provider:
+     * scripts the user just enabled, edited, disabled or deleted
+     * in Saved scripts take effect from the next page load, and
+     * a removed registration never fires again. Takes effect
+     * from the next load either way — a page already open keeps
+     * the run it started with (the session stops those timers
+     * and observers separately when auto-run is switched off).
+     */
+    fun applyAutoRunScripts() {
+        val wv = webView ?: return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            applyAutoRunScripts(wv)
+        } else {
+            wv.post { applyAutoRunScripts(wv) }
+        }
+    }
+
+    private fun applyAutoRunScripts(wv: WebView) {
+        applyAutoRunBridge(wv)
+        if (!documentStartSupported) return
+        val desired = runCatching { autoRunProvider() }
+            .getOrDefault(emptyList())
+            .associateBy { it.key }
+        val stale = autoRunHandlers.keys.filter { it !in desired }
+        stale.forEach { key ->
+            runCatching { autoRunHandlers.remove(key)?.remove() }
+        }
+        for ((key, registration) in desired) {
+            if (key in autoRunHandlers) continue
+            val handler = runCatching {
+                WebViewCompat.addDocumentStartJavaScript(
+                    wv, registration.js, registration.originRules,
+                )
+            }.getOrNull()
+            if (handler != null) autoRunHandlers[key] = handler
+        }
+    }
+
+    /**
+     * Report bridge: the wrapper posts started/done/error with a
+     * token only it knows. Installed once per WebView; where the
+     * platform has no message listener, auto-run still runs and
+     * only the outcome report is lost.
+     */
+    private fun applyAutoRunBridge(wv: WebView) {
+        if (autoRunBridgeInstalled || !webMessageListenerSupported) return
+        autoRunBridgeInstalled = runCatching {
+            WebViewCompat.addWebMessageListener(
+                wv, "tovAutoRun", setOf("*"),
+            ) { _, message, sourceOrigin, _, _ ->
+                val data = message.data ?: return@addWebMessageListener
+                if (data.length > 4096) return@addWebMessageListener
+                val originHost = sourceOrigin.host?.lowercase() ?: ""
+                runCatching { onAutoRunReport?.invoke(data, originHost) }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     @Volatile
     var favicon: Bitmap? = null
         private set
@@ -1384,6 +1464,7 @@ class WebViewDriver(
         applyAdBlock(wv)
         applyMediaSignal(wv)
         applyMutedAutoplay(wv)
+        applyAutoRunScripts(wv)
         // Browser log: observation only, never consumes the touch.
         wv.setOnTouchListener { _, event ->
             recordAndroidTouch(event)
@@ -1434,6 +1515,19 @@ class WebViewDriver(
                     if (mediaAutoplayPolicy == MediaAutoplayPolicy.MUTED_ONLY) {
                         runCatching {
                             view.evaluateJavascript(MutedAutoplay.INSTALL_JS, null)
+                        }
+                    }
+                    // Early auto-run fallback: no document-start
+                    // support, so inject at the earliest callback.
+                    // Later than ideal — an ad may flash once —
+                    // and each wrapper re-checks its own scope,
+                    // allowlist and Cloudflare fence in the page,
+                    // so evaluating a non-matching one is a no-op.
+                    runCatching {
+                        autoRunProvider().forEach { registration ->
+                            runCatching {
+                                view.evaluateJavascript(registration.js, null)
+                            }
                         }
                     }
                 }
@@ -1541,6 +1635,8 @@ class WebViewDriver(
                     cosmeticHandler = null
                     cosmeticKey = null
                     cosmeticBridgeInstalled = false
+                    autoRunHandlers.clear()
+                    autoRunBridgeInstalled = false
                 }
                 runCatching { view.destroy() }
                 return true
@@ -3531,6 +3627,8 @@ class WebViewDriver(
             val wv = webView ?: return@withContext
             unparkForPlayback()
             webView = null
+            autoRunHandlers.clear()
+            autoRunBridgeInstalled = false
             runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
             runCatching { wv.stopLoading(); wv.destroy() }
         }

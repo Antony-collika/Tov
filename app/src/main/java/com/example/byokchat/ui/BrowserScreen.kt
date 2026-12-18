@@ -4364,7 +4364,17 @@ fun BrowserScreen(
     // ---------- Saved scripts sheet (from Browser settings) ----------
     if (showUserScriptsSheet) {
         session.store?.let { store ->
-            UserScriptsSheet(store = store, onDismiss = { showUserScriptsSheet = false })
+            UserScriptsSheet(
+                store = store,
+                onDismiss = {
+                    showUserScriptsSheet = false
+                    // Auto-run switches, edits and deletions in
+                    // the sheet take effect from the next load;
+                    // runs living on open pages whose script was
+                    // switched off stop now.
+                    session.refreshAutoRunScripts(stopCurrentRuns = true)
+                },
+            )
         }
     }
 
@@ -4448,7 +4458,7 @@ fun BrowserScreen(
                                     pendingRecording = null
                                     toast(context, "Recording discarded.")
                                 },
-                                onSave = { draft, enabled ->
+                                onSave = { draft, enabled, _, _ ->
                                     val (script, cause) =
                                         UserScripts.buildManualScript(
                                             draft = draft,

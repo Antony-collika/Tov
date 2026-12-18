@@ -1232,6 +1232,13 @@ object WebTools {
             append("\"${script.name}\" — ${script.description}")
             append(" Sites: ${script.scopeSummary()}.")
             if (!script.enabled) append(" Disabled.")
+            if (script.autoRun && script.enabled) {
+                append(
+                    " Auto-run is on: it runs by itself on matching page " +
+                        "loads (${script.autoRunTiming.label.lowercase()}), " +
+                        "so do not run it again for that.",
+                )
+            }
             if (script.params.isEmpty()) {
                 append(" No parameters.")
             } else {

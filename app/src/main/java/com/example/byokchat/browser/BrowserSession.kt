@@ -384,6 +384,12 @@ private class TabState(val id: String, var mode: TabMode = TabMode.USER) {
     val redirects = RedirectTracker()
     /** Suspected ad-chain line waiting for the next snapshot's state line. */
     var pendingRedirectLine: String? = null
+    /** Page (URL without #fragment) auto-run last fired for; SPA moves compare against it. */
+    var autoRunPage: String? = null
+    /** Auto-run dedupe for the current page: script ids already fired. */
+    val autoRunRanIds = mutableSetOf<String>()
+    /** Skip audit dedupe: "scriptId|host|reason" already logged for this host. */
+    val autoRunSkipLogged = mutableSetOf<String>()
 }
 
 private class BrowserActionError(message: String) : Exception(message)
@@ -396,6 +402,8 @@ class BrowserSession(
     private val driverFactory: () -> BrowserDriver,
     /** Persistent browser data (tabs/history/bookmarks/...); null in unit tests. */
     val store: BrowserStore? = null,
+    /** Saved-script store when it is not [store] itself (unit tests). */
+    private val userScriptStore: UserScriptStore? = null,
     /** Creates a driver bound to an incognito profile name (null = normal profile). */
     private val profileDriverFactory: ((String?) -> BrowserDriver)? = null,
     private val appContext: Context? = null,
@@ -903,6 +911,320 @@ class BrowserSession(
 
     fun browserSettings(): BrowserSettings = store?.settings() ?: BrowserSettings()
 
+    /** Where saved scripts live: the injected store, else the browser store. */
+    private val scriptStore: UserScriptStore? get() = userScriptStore ?: store
+
+    // ---------- Auto-run saved scripts ----------
+    // A script the user switched on for auto-run fires by itself
+    // on matching page loads (see AutoRunScripts): early ones as
+    // document-start registrations on each tab's driver, after-
+    // load ones from the Finished event, and both again when an
+    // in-page (SPA) navigation lands on a new page. No AI round,
+    // no approval dialog — enabling auto-run in Saved scripts
+    // was the approval. Incognito tabs never auto-run.
+
+    /** Token the in-page wrapper reports with; the page cannot read it. */
+    private val autoRunToken: String by lazy { UUID.randomUUID().toString() }
+
+    private val autoRunCheckpoint: (String, String) -> String? = { code, origin ->
+        (ScriptCheckpoint.check(code, origin) as? CheckpointResult.Blocked)?.reason
+    }
+
+    /** Registration cache: driverFor re-asserts on every hand-out. */
+    @Volatile
+    private var autoRunCacheKey: String? = null
+
+    @Volatile
+    private var autoRunCache: List<AutoRunScripts.EarlyRegistration> = emptyList()
+
+    /**
+     * Early document-start registrations for a tab of [mode].
+     * Incognito gets none. A script whose checkpoint verdict
+     * blocks an origin variant simply has no registration for
+     * that variant; the store UI names the cause.
+     */
+    internal fun earlyAutoRunRegistrations(
+        mode: TabMode,
+    ): List<AutoRunScripts.EarlyRegistration> {
+        if (mode == TabMode.INCOGNITO) return emptyList()
+        val scripts = scriptStore?.list().orEmpty()
+            .filter {
+                it.autoRun && it.enabled &&
+                    it.autoRunTiming == AutoRunTiming.EARLY &&
+                    AutoRunScripts.blocker(it) == null
+            }
+        if (scripts.isEmpty()) return emptyList()
+        val scopeLevel = browserSettings().scriptScope
+        val allowlist = adBlockAllowlist()
+        val key = buildString {
+            append(scopeLevel.name).append('|')
+            append(allowlist.sorted().joinToString(",")).append('|')
+            scripts.forEach { script ->
+                append(script.id).append(':')
+                    .append(script.code.hashCode()).append(':')
+                    .append(script.sites.joinToString(",")).append(':')
+                    .append(script.allSites).append(';')
+            }
+        }
+        if (key == autoRunCacheKey) return autoRunCache
+        val registrations = scripts.flatMap { script ->
+            val js = AutoRunScripts.runJs(
+                script = script,
+                adBlockAllowlist = allowlist,
+                scopeLevel = scopeLevel,
+                token = autoRunToken,
+                trigger = "load",
+                reportStarted = true,
+            )
+            AutoRunScripts.originVariants(script)
+                .filter { (_, origin) ->
+                    autoRunCheckpoint(
+                        AutoRunScripts.wrappedCode(script), origin,
+                    ) == null
+                }
+                .map { (originRules, _) ->
+                    AutoRunScripts.EarlyRegistration(script.id, js, originRules)
+                }
+        }
+        autoRunCacheKey = key
+        autoRunCache = registrations
+        return registrations
+    }
+
+    /**
+     * Re-assert auto-run registrations on every live driver
+     * after the store, the script-scope setting or the ad-block
+     * allowlist changed. With [stopCurrentRuns], runs already
+     * living on open pages whose script is no longer auto-run
+     * eligible (switched off, disabled, deleted, edited into a
+     * blocked shape, or the scope level changed) have their
+     * timers and observers stopped at once, not at next load.
+     */
+    fun refreshAutoRunScripts(stopCurrentRuns: Boolean = false) {
+        drivers.values.filterIsInstance<WebViewDriver>()
+            .forEach { it.applyAutoRunScripts() }
+        if (!stopCurrentRuns) return
+        val scripts = scriptStore?.list().orEmpty()
+        val eligible = scripts.filter {
+            it.autoRun && it.enabled && AutoRunScripts.blocker(it) == null
+        }.associateBy { it.id }
+        val allowlist = adBlockAllowlist()
+        for (tab in tabsMap.values) {
+            if (tab.mode == TabMode.INCOGNITO) continue
+            val page = tab.autoRunPage ?: continue
+            val driver = drivers[tab.id] ?: continue
+            val host = AddressInput.hostOf(tab.url)
+            // Every script id that ever ran here is in autoRunRanIds;
+            // stop the ones no longer eligible on this page. Ids are
+            // also swept for scripts deleted from the store entirely,
+            // and for all-sites runs on a site just exempted from
+            // ad blocking.
+            val toStop = tab.autoRunRanIds.filter { scriptId ->
+                val script = eligible[scriptId]
+                script == null ||
+                    (script.allSites && AdBlock.isAllowlisted(host, allowlist))
+            }
+            if (toStop.isEmpty()) continue
+            scope.launch {
+                toStop.forEach { scriptId ->
+                    runCatching {
+                        driver.evaluateJs(
+                            ScriptLifetime.stopGuardJs("autorun-$scriptId|$page"),
+                            3_000,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Stop every auto-run run living on open pages (script scope changed). */
+    private fun stopAllAutoRunRuns() {
+        for (tab in tabsMap.values) {
+            if (tab.mode == TabMode.INCOGNITO) continue
+            val page = tab.autoRunPage ?: continue
+            val driver = drivers[tab.id] ?: continue
+            val ids = tab.autoRunRanIds.toList()
+            if (ids.isEmpty()) continue
+            scope.launch {
+                ids.forEach { scriptId ->
+                    runCatching {
+                        driver.evaluateJs(
+                            ScriptLifetime.stopGuardJs("autorun-$scriptId|$page"),
+                            3_000,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun auditAutoRun(
+        action: String,
+        script: UserScript,
+        host: String,
+        trigger: String,
+        extra: Map<String, String> = emptyMap(),
+    ) {
+        auditLog.log(
+            sessionId, action,
+            mapOf(
+                "name" to script.name,
+                "host" to host,
+                "timing" to script.autoRunTiming.name.lowercase(),
+                "trigger" to trigger,
+            ) + extra,
+        )
+    }
+
+    /**
+     * Log why a matching auto-run script will not fire on this
+     * load (allowlist, Cloudflare, protected site, checkpoint),
+     * once per script/host/reason until the host changes — a
+     * redirect chain must not spam the audit log.
+     */
+    private fun logAutoRunSkips(
+        tab: TabState,
+        url: String,
+        timing: AutoRunTiming?,
+        trigger: String,
+    ) {
+        if (tab.mode == TabMode.INCOGNITO) return
+        val host = AddressInput.hostOf(url)
+        val decisions = AutoRunScripts.decisions(
+            scripts = scriptStore?.list().orEmpty(),
+            url = url,
+            timing = timing,
+            adBlockAllowlist = adBlockAllowlist(),
+            check = autoRunCheckpoint,
+        )
+        for (decision in decisions) {
+            if (decision.run) continue
+            val reason = decision.skipReason ?: continue
+            val key = "${decision.script.id}|$host|$reason"
+            if (!tab.autoRunSkipLogged.add(key)) continue
+            auditAutoRun(
+                "auto_run.skipped", decision.script, host, trigger,
+                mapOf("reason" to reason),
+            )
+        }
+    }
+
+    /**
+     * Fire matching auto-run scripts on [tab] for [url] by direct
+     * evaluation: after-load timing on Finished, both timings on
+     * an in-page navigation to a new page. Early timing on a
+     * full load is the document-start registration's job, never
+     * this. The wrapper re-checks every fence in the page; the
+     * return word says whether it started.
+     */
+    private fun fireAutoRunScripts(
+        tab: TabState,
+        url: String,
+        timing: AutoRunTiming?,
+        trigger: String,
+    ) {
+        if (tab.mode == TabMode.INCOGNITO) return
+        val decisions = AutoRunScripts.decisions(
+            scripts = scriptStore?.list().orEmpty(),
+            url = url,
+            timing = timing,
+            adBlockAllowlist = adBlockAllowlist(),
+            check = autoRunCheckpoint,
+        )
+        if (decisions.isEmpty()) return
+        val host = AddressInput.hostOf(url)
+        val driver = drivers[tab.id] ?: return
+        for (decision in decisions) {
+            val script = decision.script
+            if (!decision.run) {
+                val reason = decision.skipReason ?: continue
+                val key = "${script.id}|$host|$reason"
+                if (tab.autoRunSkipLogged.add(key)) {
+                    auditAutoRun(
+                        "auto_run.skipped", script, host, trigger,
+                        mapOf("reason" to reason),
+                    )
+                }
+                continue
+            }
+            if (!tab.autoRunRanIds.add(script.id)) continue
+            val js = AutoRunScripts.runJs(
+                script = script,
+                adBlockAllowlist = adBlockAllowlist(),
+                scopeLevel = browserSettings().scriptScope,
+                token = autoRunToken,
+                trigger = trigger,
+                reportStarted = false,
+            )
+            scope.launch {
+                val result = runCatching {
+                    unquoteJsResult(driver.evaluateJs(js, 5_000))
+                }.getOrElse { e ->
+                    "error:${e.message ?: e.javaClass.simpleName}"
+                }
+                when {
+                    result == "started" -> auditAutoRun(
+                        "auto_run.started", script, host, trigger,
+                    )
+                    result.startsWith("skipped:") -> {
+                        // The in-page fence saw what the Kotlin
+                        // side could not (a Cloudflare form that
+                        // appeared, a frame): record the cause.
+                        val reason = result.removePrefix("skipped:")
+                        if (reason != "already-ran") {
+                            auditAutoRun(
+                                "auto_run.skipped", script, host, trigger,
+                                mapOf("reason" to reason),
+                            )
+                        }
+                    }
+                    else -> auditAutoRun(
+                        "auto_run.error", script, host, trigger,
+                        mapOf(
+                            "error" to result.removePrefix("error:").take(200),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * One outcome report from an auto-run wrapper. Validated
+     * before it reaches the audit log: token, script still
+     * auto-run enabled, origin inside the script's scope, and
+     * the all-sites fences. A page guessing the bridge name
+     * cannot forge an entry.
+     */
+    private fun onAutoRunReport(tab: TabState, json: String, originHost: String) {
+        if (tab.mode == TabMode.INCOGNITO) return
+        val report = AutoRunScripts.parseReport(json) ?: return
+        if (report.token != autoRunToken) return
+        val script = scriptStore?.list()
+            ?.firstOrNull { it.id == report.scriptId } ?: return
+        if (!script.autoRun || !script.enabled) return
+        if (originHost.isBlank()) return
+        if (!UserScripts.matchesScope(script, "https://$originHost/")) return
+        if (script.allSites) {
+            if (AdBlock.isAllowlisted(originHost, adBlockAllowlist())) return
+            if (AdBlock.isNeverBlock(originHost)) return
+        }
+        if (CloudflareChallenge.isChallengeHost(originHost)) return
+        if (report.outcome == "started") {
+            tab.autoRunRanIds += script.id
+        }
+        auditAutoRun(
+            "auto_run.${report.outcome}", script, originHost,
+            report.trigger.ifBlank { "load" },
+            if (report.error.isNotBlank()) {
+                mapOf("error" to report.error)
+            } else {
+                emptyMap()
+            },
+        )
+    }
+
     /**
      * Background playback controller (screen off / multitasking).
      * Null in unit tests (no app context). Event-based: a tab's
@@ -982,6 +1304,7 @@ class BrowserSession(
 
     fun saveBrowserSettings(settings: BrowserSettings) {
         val backgroundWasEnabled = browserSettings().backgroundPlayback
+        val scriptScopeWas = browserSettings().scriptScope
         store?.saveSettings(settings)
         diagnosticsEnabled = PageDiagnostics.enabled(settings.browserLog)
         backgroundPlaybackEnabled = settings.backgroundPlayback
@@ -1013,6 +1336,11 @@ class BrowserSession(
             d.applyYouTubeAdBlock()
             d.applyAdBlock()
         }
+        // Script-scope level is baked into auto-run registrations;
+        // a change re-registers for the next load and stops runs
+        // living under the old level on open pages.
+        refreshAutoRunScripts()
+        if (settings.scriptScope != scriptScopeWas) stopAllAutoRunRuns()
     }
 
     private fun persistSession() {
@@ -1087,6 +1415,14 @@ class BrowserSession(
                 driver.onMediaPlaybackSignal = { playing ->
                     onMediaPlaybackSignal(tab, playing)
                 }
+                // Auto-run follows the tab mode: incognito tabs
+                // get no registrations, and a mode change is
+                // re-asserted here before the next load.
+                driver.autoRunProvider = { earlyAutoRunRegistrations(tab.mode) }
+                driver.onAutoRunReport = { json, originHost ->
+                    onAutoRunReport(tab, json, originHost)
+                }
+                driver.applyAutoRunScripts()
             }
         }
 
@@ -1284,7 +1620,7 @@ class BrowserSession(
     fun clearNotice() { _notice.value = null }
     fun clearExternalLink() { _externalLink.value = null }
 
-    private fun onDriverEvent(tabId: String, event: DriverEvent) {
+    internal fun onDriverEvent(tabId: String, event: DriverEvent) {
         val tab = tabsMap[tabId] ?: return
         when (event) {
             is DriverEvent.Started -> {
@@ -1294,6 +1630,19 @@ class BrowserSession(
                 if (event.url.isNotBlank()) {
                     tab.redirects.record(event.url)
                     tab.url = event.url
+                    // New document: early auto-run registrations
+                    // fire inside it; here we only record why a
+                    // matching early script will not fire (the
+                    // wrapper itself stays silent on a skip).
+                    tab.autoRunRanIds.clear()
+                    tab.autoRunPage = null
+                    val host = AddressInput.hostOf(event.url)
+                    tab.autoRunSkipLogged.removeAll {
+                        it.split('|').getOrNull(1) != host
+                    }
+                    logAutoRunSkips(
+                        tab, event.url, AutoRunTiming.EARLY, "load",
+                    )
                 }
             }
             is DriverEvent.Finished -> {
@@ -1305,6 +1654,16 @@ class BrowserSession(
                 if (event.title.isNotBlank()) tab.title = event.title
                 recordHistory(tab)
                 refreshNavState(tab)
+                if (event.url.isNotBlank()) {
+                    val page = ScriptLifetime.pageOf(event.url)
+                    if (tab.autoRunPage != null && tab.autoRunPage != page) {
+                        tab.autoRunRanIds.clear()
+                    }
+                    tab.autoRunPage = page
+                    fireAutoRunScripts(
+                        tab, event.url, AutoRunTiming.AFTER_LOAD, "load",
+                    )
+                }
             }
             is DriverEvent.HistoryChanged -> {
                 if (event.url.isNotBlank() && event.url != tab.url) {
@@ -1312,6 +1671,20 @@ class BrowserSession(
                     tab.url = event.url
                     recordHistory(tab)
                     refreshNavState(tab)
+                    // In-page (SPA) navigation to a new page is a
+                    // page load for auto-run: the old run stops
+                    // under Current page, and matching scripts
+                    // fire again on the new page. Anchor jumps
+                    // (same page) and history updates during a
+                    // full load never re-fire.
+                    val page = ScriptLifetime.pageOf(event.url)
+                    if (!tab.loading && tab.autoRunPage != null &&
+                        page != tab.autoRunPage
+                    ) {
+                        tab.autoRunPage = page
+                        tab.autoRunRanIds.clear()
+                        fireAutoRunScripts(tab, event.url, null, "page-change")
+                    }
                 }
             }
             is DriverEvent.TitleChanged -> if (event.title.isNotBlank()) tab.title = event.title
@@ -3335,6 +3708,10 @@ class BrowserSession(
             it.applyAdBlock()
             it.applyYouTubeAdBlock()
         }
+        // The allowlist is baked into auto-run wrappers; refresh
+        // registrations and stop all-sites runs on a site the
+        // user just exempted.
+        refreshAutoRunScripts(stopCurrentRuns = true)
     }
 
     /** Ad/tracker requests blocked on the active tab's current page. */
@@ -5007,7 +5384,7 @@ class BrowserSession(
             unquoteJsResult(driver.evaluateJs(MotionBridge.POLL_JS, 3_000))
         }.getOrDefault("")
         val request = MotionBridge.parseRequest(raw) ?: return
-        val scriptStore = store
+        val scriptStore = this.scriptStore
         val script = scriptStore?.find(request.name)
         val lifetimeCause = scriptLifetimeViolation(scopeLevel, tab.id, scopeStartUrl)
         val (ok, message) = when {
