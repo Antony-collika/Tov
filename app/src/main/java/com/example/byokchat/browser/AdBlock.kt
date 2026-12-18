@@ -20,20 +20,31 @@ object AdBlock {
 
     /**
      * Hosts that must keep working for sign-in, captcha and payment,
-     * whatever the lists say. Matched as host-or-subdomain.
+     * whatever the lists say. Matched exactly (hardening 18/12/2026):
+     * exempting every subdomain of a payment domain also exempted
+     * any tracker or ad host under it. The two captcha domains are
+     * the exception — their widgets really do load from varying
+     * subdomains (www.recaptcha.net and friends) — so they keep
+     * host-or-subdomain matching in [NEVER_BLOCK_SUBDOMAINS].
+     * connect.facebook.net used to be here for Facebook login
+     * embeds; it is also a tracker, and the lists carry their own
+     * exceptions for the login flow, so it is the engine's call now.
      */
     val NEVER_BLOCK: Set<String> = setOf(
         "accounts.google.com",
-        "recaptcha.net",
-        "hcaptcha.com",
         "challenges.cloudflare.com",
         "appleid.apple.com",
         "login.microsoftonline.com",
-        "paypal.com",
-        "stripe.com",
-        // Facebook login embeds; the tracker side is not worth
-        // breaking "Continue with Facebook".
-        "connect.facebook.net",
+        "www.paypal.com",
+        "js.stripe.com",
+        "checkout.stripe.com",
+        "api.stripe.com",
+    )
+
+    /** Captcha domains matched as host-or-subdomain. */
+    val NEVER_BLOCK_SUBDOMAINS: Set<String> = setOf(
+        "recaptcha.net",
+        "hcaptcha.com",
     )
 
     /** True when [host] is [domain] or a subdomain of it. */
@@ -43,8 +54,11 @@ object AdBlock {
         return h.isNotEmpty() && d.isNotEmpty() && (h == d || h.endsWith(".$d"))
     }
 
-    fun isNeverBlock(host: String): Boolean =
-        NEVER_BLOCK.any { hostMatches(host, it) }
+    fun isNeverBlock(host: String): Boolean {
+        val h = host.lowercase().trimEnd('.')
+        if (h in NEVER_BLOCK) return true
+        return NEVER_BLOCK_SUBDOMAINS.any { hostMatches(h, it) }
+    }
 
     /**
      * Same site family: equal hosts, one a subdomain of the other,
@@ -59,8 +73,18 @@ object AdBlock {
         return x == y || x.endsWith(".$y") || y.endsWith(".$x")
     }
 
-    fun isAllowlisted(pageHost: String, allowlist: Set<String>): Boolean =
-        allowlist.any { sameSiteFamily(pageHost, it) }
+    /**
+     * Allowlist matching (hardening 18/12/2026): the exact host the
+     * user exempted, plus its www/bare twin — not parent or child
+     * subdomains. Exempting example.com because it broke must not
+     * silently exempt news.example.com and every other subdomain;
+     * each site keeps its own escape hatch.
+     */
+    fun isAllowlisted(pageHost: String, allowlist: Set<String>): Boolean {
+        val page = HostFamily.bare(pageHost)
+        if (page.isBlank()) return false
+        return allowlist.any { HostFamily.bare(it) == page }
+    }
 }
 
 /**
@@ -76,10 +100,17 @@ object CloudflareChallenge {
     fun isChallengeUrl(url: String): Boolean {
         val host = AddressInput.hostOf(url)
         if (isChallengeHost(host)) return true
-        val low = url.lowercase()
-        return "/cdn-cgi/challenge-platform/" in low ||
-            "__cf_chl" in low ||
-            "cf-turnstile" in low && "challenges.cloudflare.com" in low
+        // Hardening 18/12/2026: judge the path and the query
+        // parameter NAMES, never a substring anywhere in the URL —
+        // an article URL merely containing "__cf_chl" in a value or
+        // slug used to switch filtering off for the whole page.
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+        val path = (uri.path ?: "").lowercase()
+        if (path.startsWith("/cdn-cgi/challenge-platform/")) return true
+        val query = uri.query ?: return false
+        return query.split('&').any { pair ->
+            pair.substringBefore('=').lowercase().startsWith("__cf_chl")
+        }
     }
 
     /** JS boolean expression: true on a challenge page. */

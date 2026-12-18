@@ -88,7 +88,7 @@ object CosmeticScript {
             for(var i=0;i<allowed.length;i++){
               var a=allowed[i].replace(/^www\./,'');
               var h=host.replace(/^www\./,'');
-              if(h===a||h.endsWith('.'+a)||a.endsWith('.'+h))return;
+              if(h===a)return; // exact host (+www twin stripped), no subdomains
             }
             if(__TOV_CF_CHECK__)return;
 
