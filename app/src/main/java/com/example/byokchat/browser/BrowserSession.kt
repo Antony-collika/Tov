@@ -1357,6 +1357,7 @@ class BrowserSession(
                     tab.pendingRestoreUrl = tab.url
                 }
                 _webViewGeneration.value++
+            }
             is DriverEvent.Popup -> {
                 if (event.url.isNotBlank()) {
                     // Fallback path only (real popups get their tab
