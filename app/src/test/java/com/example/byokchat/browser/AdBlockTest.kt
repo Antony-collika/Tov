@@ -14,11 +14,20 @@ import org.junit.Test
 class AdBlockTest {
 
     @Test
-    fun allowlistCoversWwwBareAndSubdomains() {
+    fun allowlistCoversExactHostAndWwwTwinOnly() {
         val allowlist = setOf("example.com")
         assertTrue(AdBlock.isAllowlisted("example.com", allowlist))
         assertTrue(AdBlock.isAllowlisted("www.example.com", allowlist))
-        assertTrue(AdBlock.isAllowlisted("news.example.com", allowlist))
+        // Hardening: exempting one site must not exempt its
+        // subdomains, and exempting a subdomain must not exempt
+        // the parent.
+        assertFalse(AdBlock.isAllowlisted("news.example.com", allowlist))
+        assertFalse(
+            AdBlock.isAllowlisted("example.com", setOf("news.example.com")),
+        )
+        assertTrue(
+            AdBlock.isAllowlisted("news.example.com", setOf("news.example.com")),
+        )
         assertFalse(AdBlock.isAllowlisted("notexample.com", allowlist))
         assertFalse(AdBlock.isAllowlisted("example.com.evil.example", allowlist))
         assertFalse(AdBlock.isAllowlisted("", allowlist))
@@ -30,6 +39,13 @@ class AdBlockTest {
         assertTrue(AdBlock.isNeverBlock("www.recaptcha.net"))
         assertTrue(AdBlock.isNeverBlock("challenges.cloudflare.com"))
         assertTrue(AdBlock.isNeverBlock("js.stripe.com"))
+        assertTrue(AdBlock.isNeverBlock("checkout.stripe.com"))
+        // Hardening: exact hosts only outside the captcha domains;
+        // a tracker under a payment domain is the engine's call,
+        // and connect.facebook.net is no longer blanket-exempt.
+        assertFalse(AdBlock.isNeverBlock("ads.stripe.com"))
+        assertFalse(AdBlock.isNeverBlock("tracker.paypal.com"))
+        assertFalse(AdBlock.isNeverBlock("connect.facebook.net"))
         assertFalse(AdBlock.isNeverBlock("doubleclick.net"))
         assertFalse(AdBlock.isNeverBlock("notstripe.com"))
     }
@@ -46,6 +62,23 @@ class AdBlockTest {
             CloudflareChallenge.isChallengeUrl("https://example.com/?__cf_chl_tk=abc"),
         )
         assertFalse(CloudflareChallenge.isChallengeUrl("https://example.com/article"))
+        // Hardening: the marker as a value or slug is not a
+        // challenge page and must not switch filtering off.
+        assertFalse(
+            CloudflareChallenge.isChallengeUrl(
+                "https://example.com/article?ref=__cf_chl",
+            ),
+        )
+        assertFalse(
+            CloudflareChallenge.isChallengeUrl(
+                "https://example.com/__cf_chl-explained",
+            ),
+        )
+        assertFalse(
+            CloudflareChallenge.isChallengeUrl(
+                "https://example.com/x/cdn-cgi/challenge-platform/y",
+            ),
+        )
         assertFalse(CloudflareChallenge.isChallengeHost("example.com"))
     }
 

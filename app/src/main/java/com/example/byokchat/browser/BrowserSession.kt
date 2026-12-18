@@ -1827,7 +1827,7 @@ class BrowserSession(
                         downloadHttp(
                             event, entry, ctx, folder,
                             pageUrl = tab?.url ?: "",
-                            storeResponseCookies = tab?.mode != TabMode.INCOGNITO,
+                            useProfileCookies = tab?.mode != TabMode.INCOGNITO,
                             isCancelled = { downloadJob?.isCancelled == true },
                             onProgress = { writtenNow, totalNow ->
                                 // Sample at most ~2-3x a second: the
@@ -1954,7 +1954,7 @@ class BrowserSession(
         ctx: Context,
         folder: DownloadFolder,
         pageUrl: String,
-        storeResponseCookies: Boolean,
+        useProfileCookies: Boolean,
         isCancelled: () -> Boolean = { false },
         onProgress: (written: Long, total: Long) -> Unit = { _, _ -> },
         onHeaders: (String, String, Long) -> Unit,
@@ -2056,16 +2056,27 @@ class BrowserSession(
                             DownloadHopHeadersInterceptor(
                                 pageUrl = pageUrl,
                                 cookieProvider = { url ->
-                                    runCatching {
-                                        CookieManager.getInstance().getCookie(url)
-                                    }.getOrNull()
+                                    // CookieManager is the NORMAL
+                                    // profile. An incognito download
+                                    // must neither send its cookies
+                                    // (leaking the logged-in session
+                                    // into the private tab's file)
+                                    // nor store response cookies
+                                    // into it (hardening 18/12/2026).
+                                    if (!useProfileCookies) {
+                                        null
+                                    } else {
+                                        runCatching {
+                                            CookieManager.getInstance().getCookie(url)
+                                        }.getOrNull()
+                                    }
                                 },
                                 storeCookies = { url, setCookies ->
                                     // A redirect may plant the session
                                     // cookie the next hop needs. Never
                                     // write an incognito download's
                                     // cookies into the normal profile.
-                                    if (storeResponseCookies) {
+                                    if (useProfileCookies) {
                                         setCookies.forEach { header ->
                                             runCatching {
                                                 CookieManager.getInstance()

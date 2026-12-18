@@ -73,6 +73,19 @@ data class CosmeticPage(
 )
 
 /**
+ * One network-filter decision with its reason, for the Browser
+ * log (hardening 18/12/2026). [reason] is a stable token:
+ * engine, engine-cache, host-table-fallback, not-ready,
+ * allowlisted, never-block, cloudflare, non-http, bad-host.
+ */
+data class AdDecision(
+    val block: Boolean,
+    val reason: String,
+    val engineReady: Boolean,
+    val cacheHit: Boolean = false,
+)
+
+/**
  * Owns the filtering engines and the downloaded lists.
  *
  * Two engines: CORE (ads/trackers, network + cosmetic) and NOTICES
@@ -189,21 +202,41 @@ object AdBlockManager {
         requestType: String,
         method: String,
         allowlist: Set<String>,
-    ): Boolean {
+    ): Boolean = decide(url, sourceUrl, pageHost, pageUrl, requestType, method, allowlist).block
+
+    /** [shouldBlock] with the reason attached, for the Browser log. */
+    fun decide(
+        url: String,
+        sourceUrl: String,
+        pageHost: String,
+        pageUrl: String,
+        requestType: String,
+        method: String,
+        allowlist: Set<String>,
+    ): AdDecision {
+        val ready = coreHandle != 0L
         val scheme = url.substringBefore(':', "").lowercase()
-        if (scheme != "http" && scheme != "https") return false
+        if (scheme != "http" && scheme != "https") {
+            return AdDecision(false, "non-http", ready)
+        }
         if (CloudflareChallenge.isChallengeHost(pageHost) ||
             CloudflareChallenge.isChallengeUrl(pageUrl)
-        ) return false
+        ) return AdDecision(false, "cloudflare", ready)
         if (pageHost.isNotBlank() && AdBlock.isAllowlisted(pageHost, allowlist)) {
-            return false
+            return AdDecision(false, "allowlisted", ready)
         }
         val host = AddressInput.hostOf(url)
-        if (host.isBlank() || !host.contains('.')) return false
-        if (AdBlock.isNeverBlock(host)) return false
+        if (host.isBlank() || !host.contains('.')) {
+            return AdDecision(false, "bad-host", ready)
+        }
+        if (AdBlock.isNeverBlock(host)) {
+            return AdDecision(false, "never-block", ready)
+        }
 
-        val cacheKey = url + '\n' + pageHost + '\n' + requestType
-        decisionCache.get(cacheKey)?.let { return it }
+        val cacheKey = url + '\n' + pageHost + '\n' + requestType + '\n' + method
+        decisionCache.get(cacheKey)?.let {
+            return AdDecision(it, "engine-cache", ready, cacheHit = true)
+        }
 
         val handle = coreHandle
         val decided: Boolean? = if (handle != 0L && AdBlockNative.available) {
@@ -220,18 +253,21 @@ object AdBlockManager {
         } else {
             null
         }
-        val result = decided ?: run {
-            val table = hostTable
-            table.isNotEmpty() &&
-                !AdBlock.sameSiteFamily(host, pageHost) &&
-                HostFastTable.isBlocked(host, table)
+        if (decided != null) {
+            // Only an engine decision may enter the cache
+            // (hardening 18/12/2026). A fallback answer given
+            // before the engine was ready — host table or plain
+            // allow — used to be pinned for the whole process, so
+            // path/type rules the table cannot see stayed allowed
+            // long after the engine loaded.
+            decisionCache.put(cacheKey, decided)
+            return AdDecision(decided, "engine", ready)
         }
-        // Only cache once something real decided, so the first
-        // page of the first run does not pin "allow" answers.
-        if (decided != null || hostTable.isNotEmpty()) {
-            decisionCache.put(cacheKey, result)
-        }
-        return result
+        val table = hostTable
+        if (table.isEmpty()) return AdDecision(false, "not-ready", ready)
+        val blocked = !AdBlock.sameSiteFamily(host, pageHost) &&
+            HostFastTable.isBlocked(host, table)
+        return AdDecision(blocked, "host-table-fallback", ready)
     }
 
     /** Site-specific cosmetic CSS + procedural rules for [url]. */
@@ -396,6 +432,11 @@ object AdBlockManager {
         val meta = readMeta()
         coreHandle = loadEngine("core", coreTexts, MODE_ALL, meta)
         noticesHandle = loadEngine("notices", noticeTexts, MODE_COSMETIC_ONLY, meta)
+        // The engine just became ready: drop anything decided
+        // before it (defence in depth — fallback answers are no
+        // longer cached at all) and stale cosmetic page state.
+        decisionCache.clear()
+        synchronized(pageStates) { pageStates.clear() }
     }
 
     /**

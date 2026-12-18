@@ -957,6 +957,9 @@ class WebViewDriver(
     /** Requests blocked on the current page (reset on navigation). */
     private val blockedOnPage = AtomicInteger(0)
 
+    /** Ad decisions logged for this page (Browser log cap). */
+    private val adDecisionsLogged = AtomicInteger(0)
+
     fun blockedCountOnPage(): Int = blockedOnPage.get()
 
     /**
@@ -1197,14 +1200,52 @@ class WebViewDriver(
     }
 
     /**
-     * Blocked-request response, shaped like a connection error —
-     * not the old empty 200, which left video players waiting
-     * forever for an ad that would never arrive (browser audit
-     * 16/12/2026). Images get a 1x1 transparent GIF so the layout
-     * slot stays an image; everything else gets a null-body error
-     * response, so the page sees the load fail (onerror) and
-     * players skip the ad and play the content.
+     * Blocked-request response, shaped like a network error as far
+     * as WebView allows (verified 18/12/2026): not the old empty
+     * 200, which left video players waiting forever for an ad that
+     * would never arrive (browser audit 16/12/2026).
+     *
+     * Images keep the 1x1 transparent GIF: an error response there
+     * paints a broken-image box and fires onerror handlers that
+     * retry or swap in another ad, while the placeholder keeps the
+     * layout slot an image and costs nothing — the same choice
+     * Orbit makes. Everything else gets a null-body 403, so script,
+     * style, frame and media loads fail (onerror) and players skip
+     * the ad and play the content. WebView offers no way to make a
+     * fetch() reject like a real connection failure from
+     * shouldInterceptRequest — any returned response resolves — so
+     * 403-with-no-body is the closest honest error shape available
+     * without risking player hangs.
      */
+    /**
+     * One ad-filter decision in the Browser log (only while it is
+     * on; hardening 18/12/2026). Hosts only — no path, query or
+     * page content, per the log's privacy rule. Capped per page so
+     * a request-heavy page cannot evict the whole touch log; the
+     * cap line says how many were dropped.
+     */
+    private fun logAdDecision(url: String, requestType: String, decision: AdDecision) {
+        val n = adDecisionsLogged.incrementAndGet()
+        if (n > MAX_AD_DECISION_LOG_LINES) {
+            if (n == MAX_AD_DECISION_LOG_LINES + 1) {
+                onBrowserLogInteraction?.invoke(
+                    "adblock",
+                    "decision log capped at $MAX_AD_DECISION_LOG_LINES lines " +
+                        "for this page; further decisions not logged",
+                )
+            }
+            return
+        }
+        onBrowserLogInteraction?.invoke(
+            "adblock",
+            "decision=${if (decision.block) "block" else "allow"} " +
+                "reason=${decision.reason} type=$requestType " +
+                "host=${BrowserLogFormat.hostOnly(url)} " +
+                "page=${currentPageHost.ifBlank { "-" }} " +
+                "engineReady=${decision.engineReady} cache=${decision.cacheHit}",
+        )
+    }
+
     private fun blockedResponse(requestType: String): WebResourceResponse {
         if (requestType == "image") {
             return WebResourceResponse(
@@ -1408,6 +1449,7 @@ class WebViewDriver(
                 currentPageHost = AddressInput.hostOf(url)
                 currentPageUrl = url
                 blockedOnPage.set(0)
+                adDecisionsLogged.set(0)
                 // Fallback only: no document-start support on this
                 // WebView, so inject at the earliest callback we get.
                 if (youtubeAdBlock && !documentStartSupported &&
@@ -1449,7 +1491,7 @@ class WebViewDriver(
                 val requestType = RequestTypeMapper.requestType(
                     url, request.requestHeaders, request.method ?: "GET",
                 )
-                val block = AdBlockManager.shouldBlock(
+                val decision = AdBlockManager.decide(
                     url = url,
                     sourceUrl = currentPageUrl,
                     pageHost = currentPageHost,
@@ -1458,7 +1500,8 @@ class WebViewDriver(
                     method = request.method ?: "GET",
                     allowlist = adBlockAllowlistProvider(),
                 )
-                if (!block) return null
+                if (browserLogEnabled) logAdDecision(url, requestType, decision)
+                if (!decision.block) return null
                 blockedOnPage.incrementAndGet()
                 return blockedResponse(requestType)
             }
@@ -3766,6 +3809,9 @@ class WebViewDriver(
               });
             })()
         """
+
+        /** Browser-log ad decision lines kept per page. */
+        const val MAX_AD_DECISION_LOG_LINES = 200
 
         /** 1x1 transparent GIF returned for blocked images. */
         val TRANSPARENT_GIF: ByteArray = android.util.Base64.decode(
