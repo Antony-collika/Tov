@@ -3,7 +3,6 @@ package com.example.byokchat.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitPointerEventScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -394,7 +393,7 @@ private fun PlaygroundScene(
                             x2 = second?.let { it.position.x / sceneW * 1000 },
                             y2 = second?.let { it.position.y / sceneH * 1000 },
                             pressure = first.pressure.toDouble().coerceIn(0.1, 1.0),
-                            contactPx = first.size.toDouble().coerceIn(1.0, 40.0),
+                            contactPx = (2.0 + first.pressure * 6.0).coerceIn(1.0, 40.0),
                         )
                         val anyPressed = event.changes.any { it.pressed }
                         if (!anyPressed && event.type == PointerEventType.Release ||
