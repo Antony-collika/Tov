@@ -187,8 +187,12 @@ object UserScripts {
                 "The script needs a short description the user can read before approving it."
             }
         }
+        if (draft.kind == MotionScripts.KIND_MOTION) {
+            return "Saved motion recordings were removed when Touch Playground " +
+                "replaced them. Hand gestures go through web_motion instead."
+        }
         if (draft.kind !in MotionScripts.KINDS) {
-            return "Kind \"${draft.kind}\" is not intent or motion."
+            return "Kind \"${draft.kind}\" is not intent."
         }
         if (draft.code.isBlank()) {
             return if (draft.kind == MotionScripts.KIND_MOTION) {

@@ -520,16 +520,6 @@ class BrowserSession(
     val pendingUserScriptApproval: StateFlow<UserScriptApprovalRequest?> =
         _pendingUserScriptApproval.asStateFlow()
 
-    /**
-     * Motion recording in progress (Duy, 17/12/2026 evening): the
-     * recorder records movement only — one gesture with its hand
-     * profile. Intent scripts are written as code, never recorded.
-     * Null when not recording; stopping hands the snapshot to the
-     * review sheet and nothing is saved until the user saves it.
-     */
-    private val _motionRecording = MutableStateFlow<MotionRecording?>(null)
-    val motionRecording: StateFlow<MotionRecording?> = _motionRecording.asStateFlow()
-
     /** Popups to report once in the next tool result (Duy, 12/12/2026). */
     private val popupEvents = PopupEventQueue()
 
@@ -1367,14 +1357,6 @@ class BrowserSession(
                     tab.pendingRestoreUrl = tab.url
                 }
                 _webViewGeneration.value++
-                if (_motionRecording.value?.tabId == tabId) {
-                    onMotionNotice(
-                        tabId,
-                        "The page stopped, so recording cannot continue. " +
-                            "Tap Stop to review the gesture recorded so far.",
-                    )
-                }
-            }
             is DriverEvent.Popup -> {
                 if (event.url.isNotBlank()) {
                     // Fallback path only (real popups get their tab
@@ -2466,96 +2448,21 @@ class BrowserSession(
         return runCatching { unquoteJsResult(driverFor(tab).evaluateJs(js)) }.getOrDefault("null")
     }
 
-    // ---------- Motion recorder ----------
+    /** The Touch Playground profile (empty when no store, e.g. tests). */
+    fun touchProfile(): TouchProfile = store?.touchProfile() ?: TouchProfile()
 
-    /**
-     * Start recording one hand movement on the viewed tab. Refusals
-     * name the cause in place: no page, incognito (a private visit
-     * must not land in the store), or the agent driving.
-     */
-    fun startMotionRecording(): String? {
-        if (_motionRecording.value != null) {
-            return "Already recording. Do the gesture, then tap Stop."
-        }
-        val tab = viewedTab()
-            ?: return "Open a web page first, then tap Record script."
-        if (tab.mode == TabMode.INCOGNITO) {
-            return "Recording is not available in an incognito tab, " +
-                "so a private visit never lands in Saved scripts. " +
-                "Open the page in a normal tab to record it."
-        }
-        if (_ownership.value == BrowserOwnership.AgentDriving) {
-            return "The agent is driving this tab, so your touches are " +
-                "locked out. Take over first, then record."
-        }
-        val url = tab.url
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            return "Open a web page first, then tap Record script."
-        }
-        val driver = driverFor(tab) as? WebViewDriver
-            ?: return "Recording is not available in this browser session."
-        _motionRecording.value = MotionRecording(
-            tabId = tab.id,
-            startUrl = url,
-            startedAtMs = System.currentTimeMillis(),
-        )
-        driver.motionCapture = { samples -> onMotionGesture(tab.id, samples) }
-        return null
-    }
-
-    /** Stop recording; the review sheet decides save or discard. */
-    fun stopMotionRecording(): MotionRecording? {
-        val recording = _motionRecording.value ?: return null
-        _motionRecording.value = null
-        (drivers[recording.tabId] as? WebViewDriver)?.motionCapture = null
-        return recording
-    }
-
-    private fun onMotionGesture(tabId: String, samples: List<RawTouchSample>) {
-        val profile = MotionScripts.fromSamples(samples) ?: return
-        _motionRecording.update { current ->
-            if (current == null || current.tabId != tabId) current
-            else current.copy(
-                profile = profile,
-                notice = "Recorded a ${profile.gesture} (${profile.durationMs} ms). " +
-                    "Tap Stop to save it, or do it again to replace it.",
-                noticeSeq = current.noticeSeq + 1,
-            )
-        }
-    }
-
-    private fun onMotionNotice(tabId: String, notice: String) {
-        _motionRecording.update { current ->
-            if (current == null || current.tabId != tabId) current
-            else current.copy(notice = notice, noticeSeq = current.noticeSeq + 1)
-        }
+    fun saveTouchProfile(profile: TouchProfile) {
+        store?.saveTouchProfile(profile)
     }
 
     /**
-     * Why a script/motion run must stop now under the user's
-     * script-scope setting (or Stop), or null while it may run.
+     * web_motion: one learned hand gesture on the AI tab, planned
+     * from the Touch Playground signature. Locked until the core
+     * (tap, swipe, drag) is learned; no default template exists.
+     * Returns a short result line; refusals name the specific cause.
      */
-    private fun scriptLifetimeViolation(
-        level: ScriptScopeLevel,
-        tabId: String,
-        startUrl: String,
-    ): String? {
-        if (_ownership.value == BrowserOwnership.Stopped || stopGuardActive()) {
-            return "the user stopped the agent"
-        }
-        val tab = tabsMap[tabId]
-        return ScriptLifetime.violation(level, startUrl, tab != null, tab?.url ?: "")
-    }
-
-    /**
-     * Replay one recorded motion on the AI tab as real finger
-     * touches. Returns a plain result line; refusals name the cause.
-     */
-    suspend fun runMotion(
-        script: UserScript,
+    suspend fun runWebMotion(
         values: kotlinx.serialization.json.JsonObject,
-        lifetimeLevel: ScriptScopeLevel? = null,
-        lifetimeStartUrl: String? = null,
     ): String {
         agentBlockedReason()?.let { return "Could not run the motion: $it" }
         ensureAgentTask(createTabIfMissing = false)
@@ -2563,16 +2470,12 @@ class BrowserSession(
         val tab = agentTab()
             ?: return "Could not run the motion: no AI tab is open. " +
                 "Next step: web_navigate or web_new_tab to open an AI tab."
-        val (profile, decodeError) = MotionScripts.decode(script.code)
-        if (profile == null) return "Motion \"${script.name}\" cannot run: $decodeError"
-        val (plan, planError) = MotionScripts.plan(profile, values)
-        if (plan == null) return "Motion \"${script.name}\" was not run: $planError"
+        val (plan, planError) = TouchSignature.plan(touchProfile(), values)
+        if (plan == null) return planError ?: "The motion was not run."
         signalActionExecuted()
-        val scopeLevel = lifetimeLevel ?: browserSettings().scriptScope
-        val startUrl = lifetimeStartUrl ?: tab.url
+        val scopeLevel = browserSettings().scriptScope
+        val startUrl = tab.url
         return try {
-            // Lifetime scope: leaving the page (Current page), closing
-            // the tab, or Stop ends the replay promptly, mid-gesture.
             val stoppedCause = coroutineScope {
                 val replay = async { driverFor(tab).replayMotion(plan) }
                 var cause: String? = null
@@ -2588,18 +2491,18 @@ class BrowserSession(
                 cause
             }
             if (stoppedCause != null) {
-                return "Motion \"${script.name}\" stopped: $stoppedCause."
+                return "Motion ${plan.gesture} stopped: $stoppedCause."
             }
             val settle = settleForRead(tab)
-            auditLog.log(sessionId, "motion_run", mapOf("name" to script.name, "gesture" to plan.gesture))
-            "Motion \"${script.name}\" (${plan.gesture}) done." +
+            auditLog.log(sessionId, "web_motion", mapOf("gesture" to plan.gesture))
+            "Motion ${plan.gesture} done." +
                 if (settle != null && !settle.settled) {
                     "\n[readiness: ${settle.reason}; page may still be changing]"
                 } else ""
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            "Motion \"${script.name}\" failed: ${e.message ?: e.javaClass.simpleName}"
+            "Motion ${plan.gesture} failed: ${e.message ?: e.javaClass.simpleName}"
         }
     }
 
@@ -5006,41 +4909,20 @@ class BrowserSession(
         val raw = runCatching {
             unquoteJsResult(driver.evaluateJs(MotionBridge.POLL_JS, 3_000))
         }.getOrDefault("")
-        val request = MotionBridge.parseRequest(raw) ?: return
-        val scriptStore = store
-        val script = scriptStore?.find(request.name)
-        val lifetimeCause = scriptLifetimeViolation(scopeLevel, tab.id, scopeStartUrl)
-        val (ok, message) = when {
-            lifetimeCause != null -> false to
-                "Motion \"${request.name}\" was not run: $lifetimeCause."
-            scriptStore == null -> false to "Saved scripts are not available in this session."
-            script == null -> false to
-                "There is no saved motion named \"${request.name}\"."
-            script.kind != MotionScripts.KIND_MOTION -> false to
-                "\"${script.name}\" is an intent script, not a motion. " +
-                "Call a motion-tagged entry from motion()."
-            !script.enabled -> false to
-                "Motion \"${script.name}\" is disabled, so it was not run."
-            !UserScripts.matchesScope(script, tab.url) -> false to
-                "Motion \"${script.name}\" is outside its approved scope " +
-                "(${script.scopeSummary()}) on this page."
-            else -> {
-                val params = runCatching {
-                    kotlinx.serialization.json.Json.parseToJsonElement(request.paramsJson)
-                        as? kotlinx.serialization.json.JsonObject
-                }.getOrNull() ?: kotlinx.serialization.json.JsonObject(emptyMap())
-                when (val check = UserScripts.validateParams(script, params)) {
-                    is UserScripts.ParamCheck.Error -> false to check.cause
-                    is UserScripts.ParamCheck.Ok -> {
-                        val result = runMotion(
-                            script, check.values, scopeLevel, scopeStartUrl,
-                        )
-                        (!result.contains("failed") && !result.contains("Could not")) to result
-                    }
-                }
-            }
+        MotionBridge.parseRequest(raw) ?: return
+        // Saved motion recordings were dropped with the Touch
+        // Playground store (18/12/2026): hand gestures now go
+        // through the agent's web_motion tool, not a script step.
+        runCatching {
+            driver.evaluateJs(
+                MotionBridge.resolveJs(
+                    false,
+                    "Saved motion recordings were removed. Hand gestures now " +
+                        "go through the web_motion tool, outside this script.",
+                ),
+                3_000,
+            )
         }
-        runCatching { driver.evaluateJs(MotionBridge.resolveJs(ok, message), 3_000) }
     }
 
     suspend fun runScriptApproved(

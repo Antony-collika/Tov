@@ -148,6 +148,7 @@ fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.contentOrN
 fun JsonObject.reqStr(k: String): String = str(k) ?: throw ToolException("Missing parameter '$k'.")
 fun JsonObject.int(k: String): Int? = (this[k] as? JsonPrimitive)?.let { it.intOrNull ?: it.doubleOrNull?.toInt() }
 fun JsonObject.bool(k: String): Boolean? = (this[k] as? JsonPrimitive)?.booleanOrNull
+fun JsonObject.num(k: String): Double? = (this[k] as? JsonPrimitive)?.doubleOrNull
 fun JsonObject.strList(k: String): List<String>? =
     (this[k] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
 
@@ -172,6 +173,7 @@ class SchemaBuilder {
         }
 
     fun int(name: String, desc: String, required: Boolean = false) = add(name, "integer", desc, required)
+    fun num(name: String, desc: String, required: Boolean = false) = add(name, "number", desc, required)
     fun bool(name: String, desc: String, required: Boolean = false) = add(name, "boolean", desc, required)
     fun strArray(name: String, desc: String, required: Boolean = false) = add(name, "array", desc, required) {
         put("items", buildJsonObject { put("type", "string") })

@@ -112,9 +112,6 @@ class BrowserSessionGatewayAdapter(
     override suspend fun click(ref: Int): Snapshot =
         toSnapshot(session.click(ref))
 
-    override suspend fun clickPoint(x: Int, y: Int): Snapshot =
-        toSnapshot(session.clickPoint(x, y))
-
     override suspend fun tapTargetAt(x: Int, y: Int): TapTarget =
         session.tapTargetAt(x, y)
 
@@ -188,10 +185,11 @@ class BrowserSessionGatewayAdapter(
         code, continuationSites, continuationAllSites,
     )
 
-    override suspend fun runMotion(
-        script: UserScript,
+    override suspend fun runWebMotion(
         values: kotlinx.serialization.json.JsonObject,
-    ): String = session.runMotion(script, values)
+    ): String = session.runWebMotion(values)
+
+    override fun motionUnlocked(): Boolean = session.touchProfile().motionUnlocked
 
     override fun currentUrl(): String = session.currentUrlNow()
 

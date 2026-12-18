@@ -83,6 +83,8 @@ data class PlannedMotionFrame(
     val y2: Double? = null,
     val pressure: Double = 1.0,
     val contactPx: Double = 6.0,
+    /** down | move | up | pointer_down | pointer_up */
+    val action: String = "move",
 )
 
 data class PlannedMotion(

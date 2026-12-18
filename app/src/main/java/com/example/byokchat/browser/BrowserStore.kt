@@ -358,8 +358,33 @@ class BrowserStore(context: Context) : UserScriptStore {
         }
     }
 
-    private fun readUserScripts(): List<UserScript> =
-        UserScripts.decode(prefs.getString(KEY_USER_SCRIPTS, null))
+    private fun readUserScripts(): List<UserScript> {
+        val all = UserScripts.decode(prefs.getString(KEY_USER_SCRIPTS, null))
+        // Old recorded-motion entries are dropped with the new
+        // Touch Playground store (decision 11, 18/12/2026): motion
+        // is now a learned signature plus web_motion parameters,
+        // not a stored recording. Intent scripts are untouched.
+        val kept = all.filter { it.kind != MotionScripts.KIND_MOTION }
+        if (kept.size != all.size) writeUserScripts(kept)
+        return kept
+    }
+
+    // ------------------------------------------------------- touch profile
+
+    /** The one Touch Playground profile; createdAt stamps first sight. */
+    fun touchProfile(): TouchProfile = synchronized(lock) {
+        val profile = TouchSignature.decode(prefs.getString(KEY_TOUCH_PROFILE, null))
+        if (profile.createdAtMs > 0) profile
+        else profile.copy(createdAtMs = System.currentTimeMillis()).also { saveTouchProfileLocked(it) }
+    }
+
+    fun saveTouchProfile(profile: TouchProfile) {
+        synchronized(lock) { saveTouchProfileLocked(profile) }
+    }
+
+    private fun saveTouchProfileLocked(profile: TouchProfile) {
+        prefs.edit().putString(KEY_TOUCH_PROFILE, TouchSignature.encode(profile)).apply()
+    }
 
     private fun writeUserScripts(scripts: List<UserScript>) {
         prefs.edit().putString(KEY_USER_SCRIPTS, UserScripts.encode(scripts)).apply()
@@ -686,6 +711,7 @@ class BrowserStore(context: Context) : UserScriptStore {
         private const val KEY_DOWNLOAD_GRANT_HOSTS = "v1_download_grant_hosts"
         private const val KEY_DOWNLOAD_GRANT_SUBDOMAINS = "v1_download_grant_subdomains"
         private const val KEY_USER_SCRIPTS = "v1_user_scripts"
+        private const val KEY_TOUCH_PROFILE = "v1_touch_profile"
 
         const val HISTORY_CAP = 2000
         const val PROFILE_NORMAL = "normal"

@@ -84,6 +84,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material3.AlertDialog
@@ -170,8 +171,6 @@ import com.example.byokchat.browser.DownloadFolder
 import com.example.byokchat.browser.DownloadFolderKind
 import com.example.byokchat.browser.HandbackState
 import com.example.byokchat.browser.LoginResolution
-import com.example.byokchat.browser.MotionRecording
-import com.example.byokchat.browser.MotionScripts
 import com.example.byokchat.browser.ScriptScopeLevel
 import com.example.byokchat.browser.SearchEngine
 import com.example.byokchat.browser.UserScript
@@ -551,19 +550,6 @@ fun BrowserScreen(
     val fullscreenView by session.fullscreenView.collectAsState()
     val findResult by session.findResult.collectAsState()
     val selectedTextForAi by session.selectedTextForAi.collectAsState()
-    // Motion recorder: live gesture for the floating Stop pill, and
-    // the stopped recording waiting for review/save/discard.
-    val motionRecording by session.motionRecording.collectAsState()
-    var pendingRecording by remember { mutableStateOf<MotionRecording?>(null) }
-    var lastRecorderNoticeSeq by remember { mutableStateOf(0L) }
-    LaunchedEffect(motionRecording?.noticeSeq) {
-        val recording = motionRecording ?: return@LaunchedEffect
-        if (recording.noticeSeq > lastRecorderNoticeSeq) {
-            lastRecorderNoticeSeq = recording.noticeSeq
-            recording.notice?.let { toast(context, it) }
-        }
-    }
-
     // The address bar follows the ACTIVE TAB, never the agent's last
     // snapshot (which can be stale or from another tab).
     val activeTab = tabs.firstOrNull { it.isActive }
@@ -684,7 +670,7 @@ fun BrowserScreen(
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var showDownloadsSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var showBrowserLogSheet by remember { mutableStateOf(false) }
+    var showTouchPlayground by remember { mutableStateOf(false) }
     var showUserScriptsSheet by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showFindBar by remember { mutableStateOf(false) }
@@ -2414,53 +2400,6 @@ fun BrowserScreen(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Motion recorder Stop pill (Duy, 17/12/2026):
-                    // floats over the page, gesture live, and
-                    // blocks nothing but its own small area. Hidden
-                    // during a screenshot capture like every overlay.
-                    motionRecording?.takeIf { !overlaysHiddenForScreenshot }
-                        ?.let { recording ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                shape = RoundedCornerShape(24.dp),
-                                shadowElevation = 4.dp,
-                                modifier = Modifier.align(Alignment.CenterHorizontally),
-                            ) {
-                                Row(
-                                    Modifier.padding(
-                                        start = 14.dp, end = 6.dp,
-                                        top = 4.dp, bottom = 4.dp,
-                                    ),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Box(
-                                        Modifier.size(10.dp).background(
-                                            MaterialTheme.colorScheme.error,
-                                            CircleShape,
-                                        ),
-                                    )
-                                    Text(
-                                        recording.profile?.let {
-                                            "Recording · ${it.gesture} captured"
-                                        } ?: "Recording · do the gesture",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    Button(onClick = {
-                                        pendingRecording =
-                                            session.stopMotionRecording()
-                                    }) {
-                                        Icon(
-                                            Icons.Default.Stop,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Stop")
-                                    }
-                                }
-                            }
-                        }
                     if (showNarration && narrationText != null) {
                         Surface(
                             color = MaterialTheme.colorScheme
@@ -3001,54 +2940,19 @@ fun BrowserScreen(
                     Spacer(Modifier.width(12.dp))
                     Text("Find in page", modifier = Modifier.weight(1f))
                 }
-                // Record script = record motion (Duy, 17/12/2026 evening):
-                // immediately above
-                // Desktop site. While recording it stops instead,
-                // same as the floating pill.
                 TextButton(
                     onClick = {
                         showOverflowSheet = false
-                        if (motionRecording != null) {
-                            pendingRecording = session.stopMotionRecording()
-                        } else {
-                            session.startMotionRecording()?.let { cause ->
-                                toast(context, cause)
-                            } ?: toast(
-                                context,
-                                "Recording movement. Swipe, drag, tap, hold or pinch, then tap Stop.",
-                            )
-                        }
+                        showTouchPlayground = true
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Box(
-                        Modifier.size(20.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            Modifier.size(12.dp).background(
-                                MaterialTheme.colorScheme.error,
-                                CircleShape,
-                            ),
-                        )
-                    }
+                    Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
+                        Text("Touch Playground")
                         Text(
-                            if (motionRecording != null) {
-                                "Stop recording"
-                            } else {
-                                "Record script"
-                            },
-                        )
-                        Text(
-                            if (motionRecording != null) {
-                                motionRecording?.profile?.let {
-                                    "${it.gesture} captured — tap to stop"
-                                } ?: "Do the gesture, then tap to stop"
-                            } else {
-                                "Record a hand movement (swipe, drag, pinch) as a motion"
-                            },
+                            "Teach the app how your hand moves",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -3160,7 +3064,7 @@ fun BrowserScreen(
                     onClick = {
                         val log = session.pageLogText()
                         if (log.isBlank()) {
-                            toast(context, "No page log yet — turn on Browser log in Browser settings to record it")
+                            toast(context, "No page log yet")
                         } else {
                             clipboard.setText(AnnotatedString(log))
                             toast(context, "Page log copied")
@@ -3181,7 +3085,7 @@ fun BrowserScreen(
                     onClick = {
                         val log = session.pageLogText()
                         if (log.isBlank()) {
-                            toast(context, "No page log yet — turn on Browser log in Browser settings to record it")
+                            toast(context, "No page log yet")
                         } else {
                             exportPageLog(context, log)
                         }
@@ -3832,28 +3736,6 @@ fun BrowserScreen(
         )
     }
 
-    if (showBrowserLogSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showBrowserLogSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .navigationBarsPadding(),
-            ) {
-                Text("Browser log", style = MaterialTheme.typography.titleMedium)
-                val logText = session.browserLogText()
-                Text(
-                    if (logText.isBlank()) "No browser log yet. Turn Browser log on, then tap a page."
-                    else logText,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 8.dp),
-                )
-            }
-        }
-    }
     // ---------- Browser settings sheet ----------
     if (showSettingsSheet) {
         var draft by remember { mutableStateOf(session.browserSettings()) }
@@ -4085,42 +3967,32 @@ fun BrowserScreen(
                     )
                 }
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth()
+                        .clickable { showTouchPlayground = true }
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Browser log", style = MaterialTheme.typography.bodyMedium)
+                        Text("Touch Playground", style = MaterialTheme.typography.bodyMedium)
+                        val touchProfile = remember(libraryTick, showTouchPlayground) {
+                            session.touchProfile()
+                        }
                         Text(
-                            "Record touch behaviour, yours and the agent's, to compare. " +
-                                "Metadata only, never page content. Stays on this device.",
+                            when {
+                                touchProfile.motionUnlocked ->
+                                    "Your signature is learned. Hand gestures are unlocked."
+                                com.example.byokchat.browser.TouchSignature.needsReminder(
+                                    touchProfile, System.currentTimeMillis(),
+                                ) -> "Your touch signature is not learned yet. " +
+                                    "Tap, Swipe and Drag unlock hand gestures."
+                                else -> "Teach the app how your hand moves. " +
+                                    "Tap, Swipe and Drag unlock hand gestures."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Switch(
-                        checked = draft.browserLog,
-                        onCheckedChange = { saveSettings(draft.copy(browserLog = it)) },
-                    )
-                }
-                Row(Modifier.fillMaxWidth()) {
-                    TextButton(onClick = { showBrowserLogSheet = true }) { Text("View log") }
-                    TextButton(onClick = {
-                        val log = session.browserLogText()
-                        if (log.isBlank()) toast(context, "No browser log yet")
-                        else {
-                            clipboard.setText(AnnotatedString(log))
-                            toast(context, "Browser log copied")
-                        }
-                    }) { Text("Copy") }
-                    TextButton(onClick = {
-                        val log = session.browserLogText()
-                        if (log.isBlank()) toast(context, "No browser log yet")
-                        else exportPageLog(context, log, "browser-log", "Export browser log")
-                    }) { Text("Export") }
-                    TextButton(onClick = {
-                        session.clearBrowserLog()
-                        toast(context, "Browser log cleared")
-                    }) { Text("Clear") }
+                    TextButton(onClick = { showTouchPlayground = true }) { Text("Open") }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Saved scripts", style = MaterialTheme.typography.titleSmall)
@@ -4154,7 +4026,7 @@ fun BrowserScreen(
                 Text("Script scope", style = MaterialTheme.typography.titleSmall)
                 Text(
                     "How far every script may live, saved scripts and " +
-                        "recorded motions included. The app enforces it, " +
+                        "hand gestures included. The app enforces it, " +
                         "so script code needs no scope of its own. A " +
                         "script never reaches other tabs.",
                     style = MaterialTheme.typography.bodySmall,
@@ -4361,124 +4233,18 @@ fun BrowserScreen(
         }
     }
 
+    if (showTouchPlayground) {
+        TouchPlaygroundSheet(
+            loadProfile = { session.touchProfile() },
+            saveProfile = { session.saveTouchProfile(it) },
+            onDismiss = { showTouchPlayground = false },
+        )
+    }
+
     // ---------- Saved scripts sheet (from Browser settings) ----------
     if (showUserScriptsSheet) {
         session.store?.let { store ->
             UserScriptsSheet(store = store, onDismiss = { showUserScriptsSheet = false })
-        }
-    }
-
-    // ---------- Recorded motion review sheet ----------
-    // Stop lands here: the captured gesture in plain words, then the
-    // same form as a hand-written entry — name, description, scope
-    // and the editable motion profile — saved tagged "motion".
-    // Cancel or swipe away discards; nothing saves until Save.
-    pendingRecording?.let { recording ->
-        val store = session.store
-        if (store == null) {
-            LaunchedEffect(recording) {
-                toast(context, "Saved scripts are not available here, so the recording was discarded.")
-                pendingRecording = null
-            }
-        } else {
-            ModalBottomSheet(
-                onDismissRequest = {
-                    pendingRecording = null
-                    toast(context, "Recording discarded.")
-                },
-                sheetState = rememberModalBottomSheetState(
-                    skipPartiallyExpanded = true,
-                ),
-            ) {
-                Column(
-                    Modifier.fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .navigationBarsPadding().imePadding()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        "Save recorded motion",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    val profile = recording.profile
-                    if (profile == null) {
-                        Text(
-                            "No gesture was captured. Cancel and record " +
-                                "again: swipe, drag, tap, hold or pinch " +
-                                "on the page, then tap Stop.",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        TextButton(onClick = { pendingRecording = null }) {
-                            Text("Cancel")
-                        }
-                    } else {
-                        Text(
-                            "Captured a ${profile.gesture} (${profile.durationMs} ms, " +
-                                "${profile.points.size} samples). It is saved as a " +
-                                "motion: the agent runs it with from/to points " +
-                                "to place the movement where needed.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        val host = AddressInput.hostOf(recording.startUrl)
-                            .removePrefix("www.")
-                        val initial = remember(recording) {
-                            UserScript(
-                                id = "",
-                                name = MotionScripts.uniqueName(
-                                    MotionScripts.suggestedName(profile, host),
-                                    store.list().map { it.name },
-                                ),
-                                description =
-                                    MotionScripts.suggestedDescription(profile),
-                                code = MotionScripts.encode(profile),
-                                params = MotionScripts.defaultParams(profile.gesture),
-                                sites = UserScripts.normalizeSites(listOf(host)),
-                                enabled = true,
-                                kind = MotionScripts.KIND_MOTION,
-                            )
-                        }
-                        key("motion-${recording.startedAtMs}") {
-                            UserScriptForm(
-                                title = "Motion details",
-                                saveLabel = "Save motion",
-                                initial = initial,
-                                onCancel = {
-                                    pendingRecording = null
-                                    toast(context, "Recording discarded.")
-                                },
-                                onSave = { draft, enabled ->
-                                    val (script, cause) =
-                                        UserScripts.buildManualScript(
-                                            draft = draft,
-                                            existingNames =
-                                                store.list().map { it.name },
-                                            enabled = enabled,
-                                            id = UUID.randomUUID().toString(),
-                                            createdAt = System.currentTimeMillis(),
-                                        )
-                                    if (script == null) {
-                                        cause
-                                    } else {
-                                        store.upsert(script)
-                                        pendingRecording = null
-                                        libraryTick++
-                                        toast(
-                                            context,
-                                            "Saved motion \"${script.name}\". " +
-                                                "The agent can run it on " +
-                                                "${script.scopeSummary()}.",
-                                        )
-                                        null
-                                    }
-                                },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(16.dp))
-                }
-            }
         }
     }
 

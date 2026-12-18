@@ -2165,7 +2165,7 @@ class WebViewDriver(
             throw IllegalStateException(
                 "Could not measure that media element on the page, so it was not tapped " +
                     "(${e.message ?: e.javaClass.simpleName}). Re-read the page, or " +
-                    "screenshot and click by coordinates.",
+                    "screenshot and tap by coordinates with web_motion.",
             )
         }
         if (measured.optString("state") == "not-found") {
@@ -2183,7 +2183,7 @@ class WebViewDriver(
                 radiusFraction = if (inner) 0.0..0.25 else 0.05..0.10,
             ) ?: throw IllegalStateException(
                 "That media element has no tappable area in the viewport, so it was not " +
-                    "tapped. Screenshot to see the page, then click by coordinates " +
+                    "tapped. Screenshot to see the page, then tap by coordinates with web_motion " +
                     "or re-read the page for a fresh reference.",
             )
         val safeRect = CssRect(
@@ -2205,7 +2205,7 @@ class WebViewDriver(
         if (mediaPlayingWithSound(selector)) return
         throw IllegalStateException(
             "The media is still paused or muted after two taps. " +
-                "Screenshot to see the player, then click by coordinates " +
+                "Screenshot to see the player, then tap by coordinates with web_motion " +
                 "on its play or unmute control, or re-read the page.",
         )
     }
@@ -2404,25 +2404,34 @@ class WebViewDriver(
         try {
             withContext(Dispatchers.Main) {
                 if (view.width <= 0 || view.height <= 0) throw noViewportSizeError()
-                val downTime = SystemClock.uptimeMillis()
+                var downTime = SystemClock.uptimeMillis()
                 var secondDown = false
                 var lastAt = 0L
                 plan.frames.forEachIndexed { index, frame ->
                     val wait = frame.atMs - lastAt
-                    if (index == 1 && plan.holdMs > 0) delay(plan.holdMs)
+                    if (index == 1 && plan.holdMs > 0 && frame.action == "move") delay(plan.holdMs)
                     else if (wait > 0) delay(wait)
                     lastAt = frame.atMs
-                    val action = when {
-                        index == 0 -> MotionEvent.ACTION_DOWN
-                        index == plan.frames.lastIndex -> MotionEvent.ACTION_UP
-                        frame.x2 != null && !secondDown ->
-                            MotionEvent.ACTION_POINTER_DOWN or
-                                (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
-                        else -> MotionEvent.ACTION_MOVE
+                    if (frame.action == "down") downTime = SystemClock.uptimeMillis()
+                    val action = when (frame.action) {
+                        "down" -> MotionEvent.ACTION_DOWN
+                        "up" -> MotionEvent.ACTION_UP
+                        "pointer_down" -> MotionEvent.ACTION_POINTER_DOWN or
+                            (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                        "pointer_up" -> MotionEvent.ACTION_POINTER_UP or
+                            (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                        else -> when {
+                            index == 0 -> MotionEvent.ACTION_DOWN
+                            index == plan.frames.lastIndex -> MotionEvent.ACTION_UP
+                            frame.x2 != null && !secondDown ->
+                                MotionEvent.ACTION_POINTER_DOWN or
+                                    (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                            else -> MotionEvent.ACTION_MOVE
+                        }
                     }
                     if (frame.x2 != null) secondDown = true
                     val accepted = dispatchMotionFrame(view, action, downTime, frame)
-                    if (index == 0) {
+                    if (frame.action == "down" || index == 0) {
                         onAgentTap?.invoke(frame.x.toInt(), frame.y.toInt())
                         if (!accepted) {
                             throw IllegalStateException(

@@ -149,6 +149,7 @@ private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
     // its underscored name.
     "web.create_script" to ToolDisplayInfo("create saved script", "Save a script after your approval"),
     "web.run_script" to ToolDisplayInfo("run saved script", "Run a script you approved"),
+    "web.motion" to ToolDisplayInfo("hand gesture on page", "Tap, swipe, drag with your touch"),
 )
 
 /** Nhãn hiển thị của một tool: theo bảng riêng; tool mới chưa có trong bảng thì suy ra từ UID/name. Nhóm luôn lấy từ registry ([Tool.group]). */

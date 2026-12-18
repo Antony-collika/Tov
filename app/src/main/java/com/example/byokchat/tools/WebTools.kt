@@ -192,16 +192,6 @@ interface BrowserSessionGateway {
         "Reading downloads is not available in this browser session."
     suspend fun click(ref: Int): Snapshot
 
-    /**
-     * C4: real tap at a relative viewport point (0..1000 across
-     * width/height, the screenshot scale). Default refuses with the
-     * cause so test fakes keep compiling.
-     */
-    suspend fun clickPoint(x: Int, y: Int): Snapshot = Snapshot(
-        ok = false, url = currentUrl(), title = currentTitle(),
-        error = "A real tap is not available in this browser session.",
-    )
-
     /** C4: what a relative-point tap would hit (label + locked), for the sensitive checkpoint. */
     suspend fun tapTargetAt(x: Int, y: Int): TapTarget = TapTarget("", false)
     suspend fun fill(ref: Int, text: String): Snapshot
@@ -230,11 +220,18 @@ interface BrowserSessionGateway {
         continuationSites: List<String> = emptyList(),
         continuationAllSites: Boolean = false,
     ): String
-    /** Replay a recorded motion entry. Default refuses for test fakes. */
-    suspend fun runMotion(
-        script: com.example.byokchat.browser.UserScript,
-        values: kotlinx.serialization.json.JsonObject,
-    ): String = "Motion replay is not available in this browser session."
+    /**
+     * web_motion: one learned hand gesture (Touch Playground
+     * signature). Locked until the core tap/swipe/drag is learned;
+     * there is no default template. Default refuses for test fakes.
+     */
+    suspend fun runWebMotion(values: JsonObject): String =
+        "web_motion is locked: the user has not finished the Touch Playground " +
+            "core yet (tap, swipe, drag). Ask the user to practise in Browser " +
+            "settings, Touch Playground. Meanwhile click by ref with web_click."
+
+    /** True once the Touch Playground core unlocks web_motion. */
+    fun motionUnlocked(): Boolean = false
     fun currentUrl(): String
     fun currentTitle(): String
     /** Ref entries of the latest snapshot (ref + element), for ref resolution. Empty before the first snapshot. */
@@ -303,7 +300,7 @@ object WebTools {
     val WEB_TOOL_UIDS: List<String> = listOf(
         "web.navigate", "web.back", "web.forward", "web.reload", "web.stop",
         "web.read_page", "web.find", "web.get_text", "web.read_download",
-        "web.click", "web.fill", "web.select", "web.scroll", "web.key",
+        "web.click", "web.motion", "web.fill", "web.select", "web.scroll", "web.key",
         "web.wait", "web.screenshot", "web.new_tab", "web.list_tabs",
         "web.switch_tab", "web.close_tab", "web.script",
         "web.create_script", "web.run_script", "web.done",
@@ -507,20 +504,69 @@ object WebTools {
             ) { _, a -> session.readDownload(a.reqStr("download_id")).cap() },
             webTool(
                 "web.click", Risk.READ,
-                "Click on the page by ref, or by point (x and y) — not both. " +
-                    "Always try ref first. " +
-                    "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates. " +
-                    "If clicking fails about twice, stop repeating clicks. When the target or page structure is unclear, use web_script to investigate the element and its event path; script approval still applies. " +
-                    "Coordinate parameters must be read from the red grid on the latest screenshot, on its 0-1000 scale across the viewport. " +
-                    "Never use pixel-dimension coordinates as parameters, and never guess a position or assume a default one (for example that a play button is at the centre): " +
-                    "if you have not seen the target on a screenshot, call web_screenshot first. " +
+                "Click an element by its reference number from the snapshot. " +
+                    "Always try ref first. If the target has no ref, or a ref click " +
+                    "fails or changes nothing, call web_screenshot to learn coordinates " +
+                    "and tap by coordinates with web_motion (gesture tap). " +
+                    "If clicking fails about twice, stop repeating clicks. When the " +
+                    "target or page structure is unclear, use web_script to investigate " +
+                    "the element and its event path; script approval still applies. " +
                     POPUP_LINE,
                 schema {
-                    int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
-                    int("x", "Point to tap instead of a ref: 0-1000 across the viewport width, as seen in a screenshot. Give x and y together, without ref.")
-                    int("y", "Point to tap instead of a ref: 0-1000 across the viewport height, as seen in a screenshot. Give x and y together, without ref.")
+                    int("ref", "Reference number of the element to click, from the snapshot.", required = true)
                 },
-            ) { _, a -> executeClick(session, a.int("ref"), a.int("x"), a.int("y")) },
+            ) { _, a -> executeClick(session, a.int("ref")) },
+            webTool(
+                "web.motion", Risk.READ,
+                "Perform one real hand gesture on the page: tap, double_tap, long_press, " +
+                    "swipe, scroll, drag or pinch. Use it when the target has no ref, " +
+                    "or the job needs a hand movement clicking cannot do (swipe through " +
+                    "videos, drag a slider, pinch to zoom). Coordinates are on the " +
+                    "0-1000 scale across the viewport and must be read from the red grid " +
+                    "on the latest screenshot. Never use pixel-dimension coordinates as " +
+                    "parameters, and never guess a position or assume a default one (for " +
+                    "example that a play button is at the centre): if you have not seen " +
+                    "the target on a screenshot, call web_screenshot first. " +
+                    "tap and double_tap and long_press take x and y (tap also count and " +
+                    "interval_ms; long_press also hold_ms, the minimum hold). " +
+                    "swipe and drag take x1, y1, x2, y2 and optional speed " +
+                    "(slow, normal, fast); drag also hold_before_ms for hold-then-drag. " +
+                    "scroll takes direction and amount in screens (0.5, 1, 2), optional " +
+                    "x, y start point and speed. Direction is the way the CONTENT moves: " +
+                    "direction down means the content moves down and the finger swipes up, " +
+                    "so to read further down a feed, where new content comes from below, " +
+                    "use direction up with amount 1. " +
+                    "pinch takes x, y centre and scale (above 1 zooms in, below 1 zooms out). " +
+                    "Give only the parameters of the chosen gesture. " +
+                    POPUP_LINE,
+                schema {
+                    str("gesture", "Gesture to perform", required = true,
+                        enum = listOf("tap", "double_tap", "long_press", "swipe", "scroll", "drag", "pinch"))
+                    num("x", "Point x, 0-1000 across the viewport width, from the latest screenshot grid. For tap, double_tap, long_press, pinch; optional start for scroll.")
+                    num("y", "Point y, 0-1000 down the viewport height, from the latest screenshot grid. For tap, double_tap, long_press, pinch; optional start for scroll.")
+                    num("x1", "Start x for swipe or drag, 0-1000 across the viewport width.")
+                    num("y1", "Start y for swipe or drag, 0-1000 down the viewport height.")
+                    num("x2", "End x for swipe or drag, 0-1000 across the viewport width.")
+                    num("y2", "End y for swipe or drag, 0-1000 down the viewport height.")
+                    int("count", "Tap only: how many taps, 1 to 5.")
+                    int("interval_ms", "Tap only: pause between taps in milliseconds.")
+                    int("hold_ms", "Long press only: minimum hold in milliseconds.")
+                    int("hold_before_ms", "Drag only: hold still this long before moving, in milliseconds.")
+                    str("speed", "Swipe, scroll or drag pace", enum = listOf("slow", "normal", "fast"))
+                    str("direction", "Scroll only: the way the content moves", enum = listOf("up", "down", "left", "right"))
+                    num("amount", "Scroll only: how many screens of content, e.g. 0.5, 1, 2.")
+                    num("scale", "Pinch only: above 1 zooms in, below 1 zooms out.")
+                },
+            ) { _, a -> executeMotion(session, a) }.let { tool ->
+                // Locked until the Touch Playground core is learned:
+                // the tool is not offered at all before that.
+                Tool(
+                    tool.uid, tool.group, tool.risk, tool.defaultName, tool.defaultDescription,
+                    tool.schema, needsWorkspace = false,
+                    isAvailable = { session.motionUnlocked() },
+                    run = tool.run,
+                )
+            },
             webTool(
                 // READ/AUTO on purpose (12/12/2026): typing into an
                 // ordinary field (search included) is not submitting.
@@ -619,7 +665,7 @@ object WebTools {
             // any code executes; nothing runs without the user.
             webTool(
                 "web.script", Risk.READ,
-                "Run a short JavaScript snippet on the current page. The script is checked first and the user is asked before it runs. Use it to investigate page structure and event paths when refs and coordinate clicks cannot explain or reach the target. Do not add scope or lifetime limits to the code: the app enforces the user's script scope setting (current page or current tab) and stops the script, loops included, when it leaves that scope.",
+                "Run a short JavaScript snippet on the current page. The script is checked first and the user is asked before it runs. Use it to investigate page structure and event paths when refs and web_motion gestures cannot explain or reach the target. Do not add scope or lifetime limits to the code: the app enforces the user's script scope setting (current page or current tab) and stops the script, loops included, when it leaves that scope.",
                 schema { str("code", "JavaScript code to run on the current page", required = true) },
             ) { _, a ->
                 executeScript(session, interpreter, audit, auditSessionId, taskProvider(), a.reqStr("code"))
@@ -663,12 +709,10 @@ object WebTools {
             // point of approving it once at creation.
             webTool(
                 "web.run_script", Risk.READ,
-                "Run a saved entry the user already approved. The catalog is split by tag: " +
-                    "intent entries are sequenced multi-step work — use them when the job has " +
-                    "steps in an order. Motion entries are recorded human movements (swipe, " +
-                    "drag, tap, hold, pinch) — use them when the job needs a real hand movement " +
-                    "that clicking and scrolling cannot do, and pass from_x/from_y/to_x/to_y " +
-                    "(0-1000) to place the movement. If no saved entry fits, use the normal web " +
+                "Run a saved script the user already approved: sequenced multi-step work — " +
+                    "use it when the job has steps in an order. For a real hand movement " +
+                    "(tap by coordinates, swipe, drag, pinch), use web_motion instead. " +
+                    "If no saved script fits, use the normal web " +
                     "tools; new ad-hoc code still goes through web_script and its approval. " +
                     "The app enforces the user's script scope setting (current page or " +
                     "current tab) for every entry and stops it when it leaves that scope.",
@@ -899,54 +943,64 @@ object WebTools {
     }
 
     /**
-     * C4: one click tool, two ways to point. [ref] is the default
-     * (structured click on a snapshot element); [x]/[y] is the
-     * visual fallback — a real tap at a relative viewport point
-     * (0..1000, the screenshot scale). Exactly one way per call.
-     * Both go through the sensitive-action checkpoint: by ref label,
-     * or by the label of what the point would hit, read fresh from
-     * the page. A point on a locked field is refused like a locked
-     * ref.
+     * web_click is ref-only (18/12/2026): coordinate taps moved to
+     * web_motion, which carries the learned hand signature. The
+     * sensitive-action checkpoint runs by ref label.
      */
     internal suspend fun executeClick(
         session: BrowserSessionGateway,
         ref: Int?,
-        x: Int? = null,
-        y: Int? = null,
     ): String {
-        if (ref != null && (x != null || y != null)) {
-            return "Give either ref or a point (x and y), not both. " +
-                "Use ref when the element is in the snapshot; use a point only as a visual fallback."
+        if (ref == null) {
+            return "Give ref, the element's reference number from the snapshot. " +
+                "To tap by coordinates, call web_screenshot, read the point from " +
+                "its grid, then use web_motion with gesture tap."
         }
-        if (ref != null) {
-            sensitiveCheckpoint(session, ref)?.let { return it }
-            return renderSnapshot(session.click(ref))
+        sensitiveCheckpoint(session, ref)?.let { return it }
+        return renderSnapshot(session.click(ref))
+    }
+
+    /**
+     * web_motion: point gestures (tap, double_tap, long_press) and
+     * drag starts go through the same locked-field and sensitive
+     * checkpoint as a coordinate tap before the hand moves.
+     */
+    internal suspend fun executeMotion(
+        session: BrowserSessionGateway,
+        args: JsonObject,
+    ): String {
+        val gesture = args.str("gesture")
+        val point: Pair<Int, Int>? = when (gesture) {
+            "tap", "double_tap", "long_press" -> {
+                val x = args.num("x"); val y = args.num("y")
+                if (x != null && y != null) x.toInt() to y.toInt() else null
+            }
+            "drag" -> {
+                val x = args.num("x1"); val y = args.num("y1")
+                if (x != null && y != null) x.toInt() to y.toInt() else null
+            }
+            else -> null
         }
-        if (x == null || y == null) {
-            return "Give ref (the element's reference number from the snapshot), " +
-                "or both x and y for a point tap on the 0-1000 viewport scale."
-        }
-        if (!isValidRelativePoint(x, y)) {
-            return "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height."
-        }
-        val target = try {
-            session.tapTargetAt(x, y)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            return "Could not tap that point: ${e.message ?: e.javaClass.simpleName}"
-        }
-        if (target.locked) {
-            return "That point is on a locked field (password, one-time code or payment). " +
-                "Locked fields cannot be tapped — ask the user to type it."
-        }
-        if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
-            val actionLabel = target.label.ifBlank { "Tap at ($x, $y)" }
-            if (!session.requestSensitiveApproval(actionLabel)) {
-                return sensitiveRefusalMessage(actionLabel)
+        if (point != null && isValidRelativePoint(point.first, point.second)) {
+            val target = try {
+                session.tapTargetAt(point.first, point.second)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return "Could not perform that gesture: ${e.message ?: e.javaClass.simpleName}"
+            }
+            if (target.locked) {
+                return "That point is on a locked field (password, one-time code or payment). " +
+                    "Locked fields cannot be touched — ask the user to type it."
+            }
+            if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
+                val actionLabel = target.label.ifBlank { "Tap at (${point.first}, ${point.second})" }
+                if (!session.requestSensitiveApproval(actionLabel)) {
+                    return sensitiveRefusalMessage(actionLabel)
+                }
             }
         }
-        return renderSnapshot(session.clickPoint(x, y))
+        return session.runWebMotion(args)
     }
 
     internal suspend fun executeSelect(
@@ -1221,12 +1275,14 @@ object WebTools {
     }
 
     /**
-     * Catalog split by tag (Duy, 17/12/2026 evening): intent entries
-     * (sequenced programs) and motion entries (recorded hand
-     * movements), each with scope and parameters. No code/profile.
+     * Saved-script catalog: intent entries only (old recorded-motion
+     * entries were dropped with the Touch Playground store,
+     * 18/12/2026), each with scope and parameters. No code.
      */
     internal fun userScriptCatalog(store: UserScriptStore): String {
-        val scripts = store.list()
+        val scripts = store.list().filter {
+            it.kind != com.example.byokchat.browser.MotionScripts.KIND_MOTION
+        }
         if (scripts.isEmpty()) return "No saved scripts yet."
         fun line(script: com.example.byokchat.browser.UserScript): String = buildString {
             append("\"${script.name}\" — ${script.description}")
@@ -1244,19 +1300,9 @@ object WebTools {
                 append(".")
             }
         }
-        val intent = scripts.filter {
-            it.kind != com.example.byokchat.browser.MotionScripts.KIND_MOTION
-        }
-        val motion = scripts.filter {
-            it.kind == com.example.byokchat.browser.MotionScripts.KIND_MOTION
-        }
         return buildString {
-            append("Intent (sequenced multi-step work):")
-            if (intent.isEmpty()) append("\n(none)")
-            else intent.forEach { append("\n").append(line(it)) }
-            append("\nMotion (recorded hand movements; pass from_x/from_y/to_x/to_y 0-1000):")
-            if (motion.isEmpty()) append("\n(none)")
-            else motion.forEach { append("\n").append(line(it)) }
+            append("Saved scripts (sequenced multi-step work):")
+            scripts.forEach { append("\n").append(line(it)) }
         }
     }
 
@@ -1446,17 +1492,8 @@ object WebTools {
                 "under Saved scripts."
         }
         if (script.kind == com.example.byokchat.browser.MotionScripts.KIND_MOTION) {
-            audit.log(
-                auditSessionId(), "motion.run",
-                mapOf("name" to script.name, "url" to url),
-            )
-            val result = try {
-                withTimeout(SCRIPT_TIMEOUT_MS) { session.runMotion(script, values) }
-            } catch (e: TimeoutCancellationException) {
-                return "Motion \"${script.name}\" timed out after " +
-                    "${SCRIPT_TIMEOUT_MS / 1000} seconds."
-            }
-            return "$result\n" + renderSnapshot(session.readPage())
+            return "Saved motion recordings were removed when Touch Playground " +
+                "replaced them. Use web_motion for hand gestures instead."
         }
         val wrapped = UserScripts.wrapCode(script, values)
         val origin = ScriptCheckpoint.normalizeOrigin(url)

@@ -48,7 +48,7 @@ class WebToolsTest {
     ) : BrowserSessionGateway {
         val navigateCalls = mutableListOf<String>()
         val clickCalls = mutableListOf<Int>()
-        val clickPointCalls = mutableListOf<Pair<Int, Int>>()
+        val motionGestureCalls = mutableListOf<String>()
         var tapTarget: com.example.byokchat.browser.TapTarget =
             com.example.byokchat.browser.TapTarget("", false)
         var tapTargetError: Exception? = null
@@ -57,7 +57,6 @@ class WebToolsTest {
         var endTaskCalls = 0
         val fillCalls = mutableListOf<Pair<Int, String>>()
         val scriptCalls = mutableListOf<String>()
-        val motionCalls = mutableListOf<String>()
         val approvalCalls = mutableListOf<ApprovalCall>()
         val userScriptCalls =
             mutableListOf<com.example.byokchat.browser.UserScriptDraft>()
@@ -81,11 +80,6 @@ class WebToolsTest {
         override suspend fun click(ref: Int): Snapshot {
             clickCalls += ref
             return snap()
-        }
-
-        override suspend fun clickPoint(x: Int, y: Int): Snapshot {
-            clickPointCalls += x to y
-            return snap(changed = true)
         }
 
         override suspend fun tapTargetAt(x: Int, y: Int): com.example.byokchat.browser.TapTarget {
@@ -136,13 +130,14 @@ class WebToolsTest {
             else snap().copy(tabs = tabs)
         override suspend fun switchTab(id: String): Snapshot = snap()
         override suspend fun closeTab(id: String): Snapshot = snap()
-        override suspend fun runMotion(
-            script: com.example.byokchat.browser.UserScript,
+        override suspend fun runWebMotion(
             values: kotlinx.serialization.json.JsonObject,
         ): String {
-            motionCalls += script.name + ":" + values.toString()
-            return "Motion \"${script.name}\" (swipe) done."
+            motionGestureCalls += values.toString()
+            return "Motion tap done."
         }
+
+        override fun motionUnlocked(): Boolean = true
 
         override suspend fun runScriptApproved(
         code: String,
@@ -376,81 +371,90 @@ class WebToolsTest {
         assertEquals(listOf(1), gateway.clickCalls)
     }
 
-    // ---------- web.click point fallback (C4) ----------
+    // ---------- web.click ref-only + web.motion ----------
+
+    private fun motionArgs(json: String): kotlinx.serialization.json.JsonObject =
+        kotlinx.serialization.json.Json.parseToJsonElement(json)
+            as kotlinx.serialization.json.JsonObject
 
     @Test
-    fun clickPointTapsRelativeCoordinates() = runBlocking {
+    fun motionTapRunsGesture() = runBlocking {
         val gateway = FakeGateway()
-        val result = WebTools.executeClick(gateway, ref = null, x = 500, y = 250)
-        assertEquals(listOf(500 to 250), gateway.clickPointCalls)
+        val result = WebTools.executeMotion(
+            gateway, motionArgs("{\"gesture\":\"tap\",\"x\":500,\"y\":250}"),
+        )
+        assertEquals(1, gateway.motionGestureCalls.size)
         assertTrue(gateway.clickCalls.isEmpty())
-        assertTrue(result.startsWith("ok=true"))
+        assertTrue(result.contains("Motion tap done."))
     }
 
     @Test
-    fun clickRejectsBothOrNeitherTarget() = runBlocking {
+    fun clickWithoutRefPointsToMotion() = runBlocking {
         val gateway = FakeGateway()
-        val both = WebTools.executeClick(gateway, ref = 1, x = 500, y = 250)
-        assertTrue(both.contains("not both"))
         val neither = WebTools.executeClick(gateway, ref = null)
         assertTrue(neither.contains("Give ref"))
-        val halfPoint = WebTools.executeClick(gateway, ref = null, x = 500)
-        assertTrue(halfPoint.contains("both x and y"))
-        val outside = WebTools.executeClick(gateway, ref = null, x = 1001, y = 0)
-        assertTrue(outside.contains("0-1000"))
+        assertTrue(neither.contains("web_motion"))
         assertTrue(gateway.clickCalls.isEmpty())
-        assertTrue(gateway.clickPointCalls.isEmpty())
+        assertTrue(gateway.motionGestureCalls.isEmpty())
     }
 
     @Test
-    fun clickPointOnSensitiveTargetAsksFirst() = runBlocking {
+    fun motionTapOnSensitiveTargetAsksFirst() = runBlocking {
         val denied = FakeGateway(sensitiveAnswer = false)
         denied.tapTarget = com.example.byokchat.browser.TapTarget("Pay now", locked = false)
-        val refused = WebTools.executeClick(denied, ref = null, x = 500, y = 900)
+        val refused = WebTools.executeMotion(
+            denied, motionArgs("{\"gesture\":\"tap\",\"x\":500,\"y\":900}"),
+        )
         assertEquals(listOf("Pay now"), denied.sensitiveCalls)
         assertTrue(refused.contains("did not approve"))
-        assertTrue(denied.clickPointCalls.isEmpty())
+        assertTrue(denied.motionGestureCalls.isEmpty())
 
         val approved = FakeGateway(sensitiveAnswer = true)
         approved.tapTarget = com.example.byokchat.browser.TapTarget("Pay now", locked = false)
-        WebTools.executeClick(approved, ref = null, x = 500, y = 900)
-        assertEquals(listOf(500 to 900), approved.clickPointCalls)
+        WebTools.executeMotion(
+            approved, motionArgs("{\"gesture\":\"tap\",\"x\":500,\"y\":900}"),
+        )
+        assertEquals(1, approved.motionGestureCalls.size)
     }
 
     @Test
-    fun clickPointOnLockedFieldRefusedAndPeekErrorIsSpecific() = runBlocking {
+    fun motionTapOnLockedFieldRefusedAndPeekErrorIsSpecific() = runBlocking {
         val locked = FakeGateway()
         locked.tapTarget = com.example.byokchat.browser.TapTarget("Password", locked = true)
-        val refused = WebTools.executeClick(locked, ref = null, x = 500, y = 500)
+        val refused = WebTools.executeMotion(
+            locked, motionArgs("{\"gesture\":\"tap\",\"x\":500,\"y\":500}"),
+        )
         assertTrue(refused.contains("locked field"))
-        assertTrue(locked.clickPointCalls.isEmpty())
+        assertTrue(locked.motionGestureCalls.isEmpty())
 
         val notShown = FakeGateway()
         notShown.tapTargetError = IllegalStateException(
             "The browser tab is not on screen right now, so a real tap cannot land on it.",
         )
-        val error = WebTools.executeClick(notShown, ref = null, x = 500, y = 500)
+        val error = WebTools.executeMotion(
+            notShown, motionArgs("{\"gesture\":\"tap\",\"x\":500,\"y\":500}"),
+        )
         assertTrue(error.contains("not on screen"))
-        assertTrue(notShown.clickPointCalls.isEmpty())
+        assertTrue(notShown.motionGestureCalls.isEmpty())
     }
 
     @Test
-    fun clickDescriptionExplainsRefDefaultAndPointFallback() {
-        val tool = tools().first { it.uid == "web.click" }
-        assertTrue(
-            tool.defaultDescription.contains(
-                "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates.",
-            ),
-        )
-        assertTrue(tool.defaultDescription.contains("0-1000"))
-        assertTrue(tool.defaultDescription.contains("Always try ref first."))
-        assertTrue(tool.defaultDescription.contains("stop repeating clicks"))
-        assertTrue(tool.defaultDescription.contains("use web_script to investigate"))
-        assertFalse(tool.defaultDescription.contains("instead of trying workarounds"))
+    fun clickAndMotionDescriptionsRouteCorrectly() {
+        val click = tools().first { it.uid == "web.click" }
+        assertTrue(click.defaultDescription.contains("Always try ref first."))
+        assertTrue(click.defaultDescription.contains("web_motion"))
+        assertTrue(click.defaultDescription.contains("stop repeating clicks"))
+        assertTrue(click.defaultDescription.contains("use web_script to investigate"))
+        assertFalse(click.schema.toString().contains("\"x\""))
+        val motion = tools().first { it.uid == "web.motion" }
         // Coordinate guidance: grid system only, never pixel, never guess.
-        assertTrue(tool.defaultDescription.contains("read from the red grid on the latest screenshot"))
-        assertTrue(tool.defaultDescription.contains("Never use pixel-dimension coordinates"))
-        assertTrue(tool.defaultDescription.contains("never guess a position"))
+        assertTrue(motion.defaultDescription.contains("read from the red grid"))
+        assertTrue(motion.defaultDescription.contains("Never use pixel-dimension coordinates"))
+        assertTrue(motion.defaultDescription.contains("never guess a position"))
+        // Scroll direction is content movement, with the feed example.
+        assertTrue(motion.defaultDescription.contains("Direction is the way the CONTENT moves"))
+        assertTrue(motion.defaultDescription.contains("direction down means the content moves down"))
+        assertTrue(motion.defaultDescription.contains("amount in screens"))
     }
 
     @Test
@@ -943,41 +947,26 @@ class WebToolsTest {
     }
 
     @Test
-    fun catalogSplitsIntentAndMotionAndRunsMotion() = runBlocking {
+    fun catalogListsIntentOnlyAndOldMotionIsRefused() = runBlocking {
         val store = storeWithSeek()
-        val profile = com.example.byokchat.browser.MotionScripts.fromSamples(
-            (0..5).map { i ->
-                com.example.byokchat.browser.RawTouchSample(
-                    i * 50L, listOf(0.5 to 0.8 - i * 0.1),
-                )
-            },
-        )!!
         store.upsert(
             com.example.byokchat.browser.UserScript(
                 id = "m1", name = "Swipe up", description = "Recorded swipe up.",
-                code = com.example.byokchat.browser.MotionScripts.encode(profile),
-                params = com.example.byokchat.browser.MotionScripts.defaultParams("swipe"),
+                code = "{}",
                 sites = listOf("youtube.com"),
                 kind = com.example.byokchat.browser.MotionScripts.KIND_MOTION,
             ),
         )
         val catalog = WebTools.userScriptCatalog(store)
-        assertTrue(catalog.contains("Intent (sequenced"))
-        assertTrue(catalog.contains("Motion (recorded hand movements"))
-        assertTrue(catalog.indexOf("YouTube seek") < catalog.indexOf("Motion ("))
-        assertTrue(catalog.indexOf("Swipe up") > catalog.indexOf("Motion ("))
+        assertTrue(catalog.contains("YouTube seek"))
+        assertFalse(catalog.contains("Swipe up"))
         val gateway = FakeGateway(url = "https://www.youtube.com/shorts")
         val audit = tempAudit()
         val result = WebTools.executeRunScript(
             gateway, store, audit, { audit.startSession() },
-            runArgs(
-                "{\"script\":\"Swipe up\",\"params\":" +
-                    "{\"from_x\":500,\"from_y\":800,\"to_x\":500,\"to_y\":300}}",
-            ),
+            runArgs("{\"script\":\"Swipe up\"}"),
         )
-        assertTrue(result.contains("Motion \"Swipe up\" (swipe) done."))
-        assertEquals(1, gateway.motionCalls.size)
-        assertTrue(gateway.motionCalls.single().contains("from_y"))
+        assertTrue(result.contains("web_motion"))
         assertTrue(gateway.scriptCalls.isEmpty())
     }
 }
