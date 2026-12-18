@@ -144,6 +144,11 @@ private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
     "sub.wake" to ToolDisplayInfo("Wake inactive agent (sub-only)", "Wake Main or agent with message"),
     "sub.send" to ToolDisplayInfo("Send message (sub-only)", "Send a message to the user or to Main."),
     "ask.user" to ToolDisplayInfo("Ask the user (main only)", "Ask the user a question with options."),
+    // Web — saved user scripts (16/12/2026). English labels, like the
+    // other new entries; the rest of the web group still falls back to
+    // its underscored name.
+    "web.create_script" to ToolDisplayInfo("create saved script", "Save a script after your approval"),
+    "web.run_script" to ToolDisplayInfo("run saved script", "Run a script you approved"),
 )
 
 /** Nhãn hiển thị của một tool: theo bảng riêng; tool mới chưa có trong bảng thì suy ra từ UID/name. Nhóm luôn lấy từ registry ([Tool.group]). */

@@ -74,6 +74,121 @@ class BrowserResultPolicyTest {
     }
 
     @Test
+    fun screenshotReadinessWaitsOnLoadingImagesNotWhiteness() {
+        // No loading images: capture immediately, however white
+        // the page is (whiteness is not the criterion).
+        assertFalse(ScreenshotImageReadiness.shouldRetake(0, 0))
+        assertNull(ScreenshotImageReadiness.incompleteCause(0, 0))
+        // Loading viewport images: retake, bounded at 2.
+        assertTrue(ScreenshotImageReadiness.shouldRetake(3, 0))
+        assertTrue(ScreenshotImageReadiness.shouldRetake(3, 1))
+        assertFalse(ScreenshotImageReadiness.shouldRetake(3, 2))
+        assertFalse(ScreenshotImageReadiness.shouldRetake(3, 5))
+        // Still loading after the bound: specific cause, and only
+        // then — a retake that fixed it says nothing.
+        assertNull(ScreenshotImageReadiness.incompleteCause(3, 1))
+        val cause = ScreenshotImageReadiness.incompleteCause(3, 2)
+        assertTrue(cause!!.contains("3 image(s)"))
+        assertTrue(cause.contains("still loading after 2 retakes"))
+        assertTrue(ScreenshotImageReadiness.retakeDelayMs(1) > 0)
+        assertTrue(
+            ScreenshotImageReadiness.retakeDelayMs(2) >
+                ScreenshotImageReadiness.retakeDelayMs(1),
+        )
+    }
+
+    @Test
+    fun transitionFrameIsNeverCaptured() {
+        fun reason(
+            phase: BrowserScreenTransition.Phase =
+                BrowserScreenTransition.Phase.SETTLED,
+            phaseAgeMs: Long = 5_000,
+            alpha: Float = 1f,
+            translated: Boolean = false,
+            layoutRequested: Boolean = false,
+            attached: Boolean = true,
+            shown: Boolean = true,
+            attachAgeMs: Long = 5_000,
+        ) = ScreenshotTransitionReadiness.unstableReason(
+            phase, phaseAgeMs, alpha, translated, layoutRequested,
+            attached, shown, attachAgeMs,
+        )
+        // Settled screen, opaque, layout done, stable frame: capture.
+        assertNull(reason())
+        // Crossfade either way: blended Chat+Browser, never capture.
+        assertTrue(
+            reason(BrowserScreenTransition.Phase.ENTERING)!!
+                .contains("still entering"),
+        )
+        assertTrue(
+            reason(BrowserScreenTransition.Phase.EXITING)!!
+                .contains("leaving"),
+        )
+        // Just closed: exit transition may still be running.
+        assertTrue(
+            reason(BrowserScreenTransition.Phase.ABSENT, phaseAgeMs = 100)!!
+                .contains("just closed"),
+        )
+        // Never registered / long absent does not block.
+        assertNull(
+            reason(
+                BrowserScreenTransition.Phase.ABSENT,
+                phaseAgeMs = Long.MAX_VALUE,
+            ),
+        )
+        // Alpha blending, translation, pending layout, fresh attach.
+        assertTrue(reason(alpha = 0.5f)!!.contains("alpha-blended"))
+        assertTrue(reason(translated = true)!!.contains("translated"))
+        assertTrue(reason(layoutRequested = true)!!.contains("not settled"))
+        assertTrue(reason(attachAgeMs = 10)!!.contains("just attached"))
+        assertTrue(reason(attached = false)!!.contains("not attached"))
+        assertTrue(reason(shown = false)!!.contains("not shown"))
+        // Bounded retakes, then a specific-cause refusal.
+        assertTrue(ScreenshotTransitionReadiness.shouldRetake("x", 0))
+        assertTrue(ScreenshotTransitionReadiness.shouldRetake("x", 2))
+        assertFalse(ScreenshotTransitionReadiness.shouldRetake("x", 3))
+        assertFalse(ScreenshotTransitionReadiness.shouldRetake(null, 0))
+        val cause = ScreenshotTransitionReadiness.unstableCause(
+            "the Browser screen was still entering (transition not finished)", 3,
+        )
+        assertTrue(cause.contains("still entering"))
+        assertTrue(cause.contains("after 3 retakes"))
+        assertTrue(cause.contains("mix two screens"))
+        // Total wait covers a full crossfade but stays bounded.
+        val total = (1..ScreenshotTransitionReadiness.MAX_RETAKES)
+            .sumOf { ScreenshotTransitionReadiness.retakeDelayMs(it) }
+        assertTrue(total in 700..2_000)
+    }
+
+    @Test
+    fun staleParkedGeometryNeedsFullFrameRestore() {
+        val matchParent = -1
+        fun needs(
+            width: Int = matchParent,
+            height: Int = matchParent,
+            left: Int = 0,
+            top: Int = 0,
+            right: Int = 0,
+            bottom: Int = 0,
+            tx: Float = 0f,
+            ty: Float = 0f,
+        ) = WebViewFramePolicy.needsFullFrameRestore(
+            width, height, left, top, right, bottom, tx, ty, matchParent,
+        )
+        // Already full-frame: no restore, no relayout churn.
+        assertFalse(needs())
+        // Parked fixed size / margins / translation: restore.
+        assertTrue(needs(width = 1080, height = 1800))
+        assertTrue(needs(left = 0, top = 240))
+        assertTrue(needs(right = 12))
+        assertTrue(needs(bottom = 8))
+        assertTrue(needs(tx = -40f))
+        assertTrue(needs(ty = 16f))
+        // Missing params (0) also restore.
+        assertTrue(needs(width = 0, height = 0))
+    }
+
+    @Test
     fun handbackOnlyWhileTaskAliveAfterTakeover() {
         assertTrue(
             HandbackPolicy.visible(

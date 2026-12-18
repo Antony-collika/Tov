@@ -1,7 +1,6 @@
 package com.example.byokchat.ui
 
 import android.Manifest
-import android.app.DownloadManager
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -165,17 +164,23 @@ import com.example.byokchat.ai.ImageStore
 import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.AgentRunEnd
 import com.example.byokchat.browser.BrowserOwnership
+import com.example.byokchat.browser.BrowserScreenTransition
 import com.example.byokchat.browser.BrowserSettings
 import com.example.byokchat.browser.DownloadFolder
 import com.example.byokchat.browser.DownloadFolderKind
-import com.example.byokchat.browser.DownloadStatus
 import com.example.byokchat.browser.HandbackState
 import com.example.byokchat.browser.LoginResolution
+import com.example.byokchat.browser.MotionRecording
+import com.example.byokchat.browser.MotionScripts
+import com.example.byokchat.browser.ScriptScopeLevel
 import com.example.byokchat.browser.SearchEngine
+import com.example.byokchat.browser.UserScript
+import com.example.byokchat.browser.UserScripts
 import com.example.byokchat.browser.SiteApproval
 import com.example.byokchat.browser.SitePermissionKind
 import com.example.byokchat.browser.TabMode
 import com.example.byokchat.browser.TouchLockPolicy
+import com.example.byokchat.browser.restoreWebViewFullFrame
 import com.example.byokchat.browser.UserAgentChoice
 import androidx.core.content.FileProvider
 import com.example.byokchat.chat.temporaryTitle
@@ -470,7 +475,42 @@ fun BrowserScreen(
     conversationId: String?,
     onBack: () -> Unit,
     onOpenChat: () -> Unit,
+    lifecycleOwner: androidx.lifecycle.LifecycleOwner? = null,
 ) {
+    // Report the nav-entry lifecycle so the screenshot gate can
+    // wait out the Chat <-> Browser crossfade instead of
+    // PixelCopying both screens blended (Duy, 18/12/2026):
+    // STARTED while entering, RESUMED once settled, PAUSED
+    // while leaving.
+    val transitionToken = remember { Any() }
+    DisposableEffect(lifecycleOwner) {
+        val owner = lifecycleOwner
+        if (owner == null) {
+            onDispose { }
+        } else {
+            BrowserScreenTransition.claim(transitionToken)
+            val lifecycle = owner.lifecycle
+            fun report() {
+                BrowserScreenTransition.mark(
+                    when (lifecycle.currentState) {
+                        androidx.lifecycle.Lifecycle.State.RESUMED ->
+                            BrowserScreenTransition.Phase.SETTLED
+                        androidx.lifecycle.Lifecycle.State.STARTED ->
+                            BrowserScreenTransition.Phase.ENTERING
+                        else -> BrowserScreenTransition.Phase.EXITING
+                    },
+                    transitionToken,
+                )
+            }
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, _ -> report() }
+            lifecycle.addObserver(observer)
+            report()
+            onDispose {
+                lifecycle.removeObserver(observer)
+                BrowserScreenTransition.release(transitionToken)
+            }
+        }
+    }
     val context = LocalContext.current
     val container = context.container
     val session = container.browserSession
@@ -484,6 +524,12 @@ fun BrowserScreen(
     val taskBrief by session.taskBrief.collectAsState()
     val taskActive by session.taskActive.collectAsState()
     val agentTap by session.agentTapIndicator.collectAsState()
+    // While a visible-tab screenshot is captured, app overlays over
+    // the page are hidden so PixelCopy does not bake them into the
+    // image (Duy, 17/12/2026). State is preserved; they return
+    // right after the capture.
+    val overlaysHiddenForScreenshot by
+        session.pageOverlaysHiddenForScreenshot.collectAsState()
     val takeoverActive by session.takeoverActiveFlow.collectAsState()
     val takeoverRemaining by session.takeoverSecondsRemaining.collectAsState()
     val takeoverExpired by session.takeoverExpired.collectAsState()
@@ -492,6 +538,7 @@ fun BrowserScreen(
     val pendingScript by session.pendingScriptApproval.collectAsState()
     val pendingSite by session.pendingSiteApproval.collectAsState()
     val pendingSensitive by session.pendingSensitiveApproval.collectAsState()
+    val pendingUserScript by session.pendingUserScriptApproval.collectAsState()
     val notice by session.notice.collectAsState()
     val externalLink by session.externalLink.collectAsState()
     val permissionAsk by session.permissionAsk.collectAsState()
@@ -499,9 +546,23 @@ fun BrowserScreen(
     val fileChooserAsk by session.fileChooserAsk.collectAsState()
     val jsDialogAsk by session.jsDialogAsk.collectAsState()
     val downloadFolderAsk by session.downloadFolderAsk.collectAsState()
+    val downloads by session.downloads.collectAsState()
+    val downloadProgress by session.downloadProgress.collectAsState()
     val fullscreenView by session.fullscreenView.collectAsState()
     val findResult by session.findResult.collectAsState()
     val selectedTextForAi by session.selectedTextForAi.collectAsState()
+    // Motion recorder: live gesture for the floating Stop pill, and
+    // the stopped recording waiting for review/save/discard.
+    val motionRecording by session.motionRecording.collectAsState()
+    var pendingRecording by remember { mutableStateOf<MotionRecording?>(null) }
+    var lastRecorderNoticeSeq by remember { mutableStateOf(0L) }
+    LaunchedEffect(motionRecording?.noticeSeq) {
+        val recording = motionRecording ?: return@LaunchedEffect
+        if (recording.noticeSeq > lastRecorderNoticeSeq) {
+            lastRecorderNoticeSeq = recording.noticeSeq
+            recording.notice?.let { toast(context, it) }
+        }
+    }
 
     // The address bar follows the ACTIVE TAB, never the agent's last
     // snapshot (which can be stale or from another tab).
@@ -518,7 +579,7 @@ fun BrowserScreen(
         ownership == BrowserOwnership.Paused ||
         ownership == BrowserOwnership.Stopped
     val anyApprovalWaiting = pendingScript != null || pendingSite != null ||
-        pendingSensitive != null || loginNeeded != null
+        pendingSensitive != null || pendingUserScript != null || loginNeeded != null
 
     var browserSettings by remember { mutableStateOf(session.browserSettings()) }
     var bookmarkTick by remember { mutableStateOf(0) }
@@ -574,44 +635,30 @@ fun BrowserScreen(
     // Resolved conversation for Main's replies: the one passed in, or
     // the one the first send created.
     var resolvedCid by remember { mutableStateOf<String?>(conversationId) }
-    val replyCid = resolvedCid ?: ""
-    val replyMessagesFlow = remember(replyCid) { container.db.messages().observe(replyCid) }
-    val replyMessages by replyMessagesFlow.collectAsState(initial = emptyList())
     val generatingCids by container.engine.activeConversations.collectAsState()
     val mainGenerating = resolvedCid != null && resolvedCid in generatingCids
+    val activeSubs by container.subRunner.activeSubs.collectAsState()
+    val subWorking = resolvedCid != null &&
+        activeSubs.keys.any { it.conversationId == resolvedCid }
     var lastSentAt by remember { mutableStateOf(0L) }
-    var replyDismissed by remember { mutableStateOf(false) }
-    // Agent narration on the Browser screen (restored, Duy
-    // 16/12/2026): the latest agent text — streamed live or
-    // settled — floats over the page while the agent works, no
-    // matter whether the task was sent from Chat or Browser.
-    // Before, only replies to sends made from this screen showed
-    // (lastSentAt gate) and streaming text never did, so watching
-    // the agent drive meant switching to Chat to read it.
-    val liveText by container.engine.liveText.collectAsState()
-    val subNarration by container.subRunner.narration.collectAsState()
+    // Agent narration on the Browser screen (Duy, 16/12/2026;
+    // timing reordered 17/12/2026): the gate decides what floats
+    // over the page — previous round's text while the next round
+    // streams, hidden immediately before a tool runs, current
+    // round's text only once the action is executed (navigate: at
+    // load issue, not after the page settles) or the tool finishes.
+    // A screenshot therefore never contains the pop; the
+    // overlay-hide during PixelCopy below stays as a safety net.
+    // Chat narration is unchanged — this only times the pop.
+    val narrationPops by container.browserNarration.visible.collectAsState()
     var dismissedNarrationId by remember { mutableStateOf<String?>(null) }
-    val narrationMessage = replyMessages.lastOrNull {
-        it.role == "assistant" &&
-            (it.text.isNotBlank() || !liveText[it.id].isNullOrBlank())
-    }
-    val mainNarrationText = narrationMessage?.let {
-        liveText[it.id]?.takeIf { t -> t.isNotBlank() } ?: it.text
-    }?.takeIf { it.isNotBlank() }
-    val subNarrationEntry = resolvedCid?.let { subNarration[it] }
-    val narrationText = when {
-        subNarrationEntry != null && (taskActive || agentDriving) &&
-            subNarrationEntry.second >= (narrationMessage?.createdAt ?: 0L) ->
-            subNarrationEntry.first
-        else -> mainNarrationText
-    }
-    val narrationKey = if (narrationText == subNarrationEntry?.first) {
-        "sub:${subNarrationEntry?.second}"
-    } else narrationMessage?.id
-    val showNarration = narrationText != null &&
+    val narrationPop = resolvedCid?.let { narrationPops[it] }
+    val narrationText = narrationPop?.text
+    val narrationKey = narrationPop?.key
+    val showNarration = !overlaysHiddenForScreenshot && narrationText != null &&
         narrationKey != dismissedNarrationId &&
-        (taskActive || agentDriving || mainGenerating ||
-            (lastSentAt > 0L && (narrationMessage?.createdAt ?: 0L) >= lastSentAt))
+        (taskActive || agentDriving || mainGenerating || subWorking ||
+            (lastSentAt > 0L && (narrationPop?.at ?: 0L) >= lastSentAt))
 
     var messageText by rememberSaveable { mutableStateOf("") }
     var showFabSheet by remember { mutableStateOf(false) }
@@ -638,6 +685,7 @@ fun BrowserScreen(
     var showDownloadsSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showBrowserLogSheet by remember { mutableStateOf(false) }
+    var showUserScriptsSheet by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by rememberSaveable { mutableStateOf("") }
@@ -864,7 +912,6 @@ fun BrowserScreen(
             if (cid != null) {
                 resolvedCid = cid
                 lastSentAt = System.currentTimeMillis()
-                replyDismissed = false
             }
         }
     }
@@ -1736,6 +1783,14 @@ fun BrowserScreen(
                                 if (!session.isViewedWebViewVirtualHosted()) {
                                     wv.scaleX = 1f
                                     wv.scaleY = 1f
+                                    // Full current frame, no stale
+                                    // parked size/margins: the frame
+                                    // may have changed while parked
+                                    // (keyboard, rotation, tab
+                                    // switch), and the old geometry
+                                    // left the page offset/clipped
+                                    // (Duy, 17/12/2026).
+                                    restoreWebViewFullFrame(wv)
                                 }
                                 wv
                             },
@@ -1757,6 +1812,13 @@ fun BrowserScreen(
                                 if (view.visibility != View.VISIBLE) {
                                     view.visibility = View.VISIBLE
                                 }
+                                // Same full-frame invariant on every
+                                // recomposition: a no-op when already
+                                // full-frame, so this cannot loop or
+                                // hitch playback.
+                                if (!session.isViewedWebViewVirtualHosted()) {
+                                    restoreWebViewFullFrame(view)
+                                }
                                 // No onResume here: update runs on
                                 // every recomposition, and poking
                                 // Chromium that often can hitch
@@ -1774,7 +1836,8 @@ fun BrowserScreen(
                     // or covers the target. Hidden-tab taps are
                     // filtered out by tab id; nothing replays later.
                     agentTap?.takeIf {
-                        it.tabId == activeTabId &&
+                        !overlaysHiddenForScreenshot &&
+                            it.tabId == activeTabId &&
                             System.currentTimeMillis() - it.atMs < 600
                     }?.let { tap ->
                         key(tap.seq) {
@@ -1934,7 +1997,7 @@ fun BrowserScreen(
                         ) {
                             val s = dragStart
                             val e = dragEnd
-                            if (s != null && e != null) {
+                            if (!overlaysHiddenForScreenshot && s != null && e != null) {
                                 val rect = Rect(
                                     Offset(minOf(s.x, e.x), minOf(s.y, e.y)),
                                     Offset(maxOf(s.x, e.x), maxOf(s.y, e.y)),
@@ -2095,7 +2158,7 @@ fun BrowserScreen(
                 }
                 // Loading progress: a thin line over the top of the
                 // page, never permanent chrome height.
-                if (activeTab?.loading == true) {
+                if (!overlaysHiddenForScreenshot && activeTab?.loading == true) {
                     val progress = activeTab.progress
                     if (progress in 1..99) {
                         LinearProgressIndicator(
@@ -2114,7 +2177,7 @@ fun BrowserScreen(
                 // the page (mockup v3), tap outside to cancel.
                 // Current page first, then a search line, then
                 // history / bookmarks / open tabs matching the draft.
-                if (editingAddress) {
+                if (editingAddress && !overlaysHiddenForScreenshot) {
                     Box(
                         Modifier.fillMaxSize()
                             .background(
@@ -2351,6 +2414,53 @@ fun BrowserScreen(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    // Motion recorder Stop pill (Duy, 17/12/2026):
+                    // floats over the page, gesture live, and
+                    // blocks nothing but its own small area. Hidden
+                    // during a screenshot capture like every overlay.
+                    motionRecording?.takeIf { !overlaysHiddenForScreenshot }
+                        ?.let { recording ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = RoundedCornerShape(24.dp),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier.align(Alignment.CenterHorizontally),
+                            ) {
+                                Row(
+                                    Modifier.padding(
+                                        start = 14.dp, end = 6.dp,
+                                        top = 4.dp, bottom = 4.dp,
+                                    ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        Modifier.size(10.dp).background(
+                                            MaterialTheme.colorScheme.error,
+                                            CircleShape,
+                                        ),
+                                    )
+                                    Text(
+                                        recording.profile?.let {
+                                            "Recording · ${it.gesture} captured"
+                                        } ?: "Recording · do the gesture",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Button(onClick = {
+                                        pendingRecording =
+                                            session.stopMotionRecording()
+                                    }) {
+                                        Icon(
+                                            Icons.Default.Stop,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Stop")
+                                    }
+                                }
+                            }
+                        }
                     if (showNarration && narrationText != null) {
                         Surface(
                             color = MaterialTheme.colorScheme
@@ -2385,7 +2495,6 @@ fun BrowserScreen(
                                     TextButton(
                                         onClick = {
                                             dismissedNarrationId = narrationKey
-                                            replyDismissed = true
                                         },
                                     ) { Text("Stay on page") }
                                     TextButton(onClick = onOpenChat) {
@@ -2892,6 +3001,59 @@ fun BrowserScreen(
                     Spacer(Modifier.width(12.dp))
                     Text("Find in page", modifier = Modifier.weight(1f))
                 }
+                // Record script = record motion (Duy, 17/12/2026 evening):
+                // immediately above
+                // Desktop site. While recording it stops instead,
+                // same as the floating pill.
+                TextButton(
+                    onClick = {
+                        showOverflowSheet = false
+                        if (motionRecording != null) {
+                            pendingRecording = session.stopMotionRecording()
+                        } else {
+                            session.startMotionRecording()?.let { cause ->
+                                toast(context, cause)
+                            } ?: toast(
+                                context,
+                                "Recording movement. Swipe, drag, tap, hold or pinch, then tap Stop.",
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Box(
+                        Modifier.size(20.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier.size(12.dp).background(
+                                MaterialTheme.colorScheme.error,
+                                CircleShape,
+                            ),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (motionRecording != null) {
+                                "Stop recording"
+                            } else {
+                                "Record script"
+                            },
+                        )
+                        Text(
+                            if (motionRecording != null) {
+                                motionRecording?.profile?.let {
+                                    "${it.gesture} captured — tap to stop"
+                                } ?: "Do the gesture, then tap to stop"
+                            } else {
+                                "Record a hand movement (swipe, drag, pinch) as a motion"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -3262,7 +3424,6 @@ fun BrowserScreen(
                             if (cid != null) {
                                 resolvedCid = cid
                                 lastSentAt = System.currentTimeMillis()
-                                replyDismissed = false
                             }
                         }
                     }) { Text("Send to Main") }
@@ -3384,7 +3545,6 @@ fun BrowserScreen(
                             if (cid != null) {
                                 resolvedCid = cid
                                 lastSentAt = System.currentTimeMillis()
-                                replyDismissed = false
                             }
                         }
                     }
@@ -3634,176 +3794,42 @@ fun BrowserScreen(
 
     // ---------- Downloads sheet ----------
     if (showDownloadsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showDownloadsSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text("Downloads", style = MaterialTheme.typography.titleMedium)
-                val currentFolder = remember(libraryTick, downloadFolderTick) {
-                    session.downloadFolder()
+        val currentFolder = remember(libraryTick, downloadFolderTick) {
+            session.downloadFolder()
+        }
+        DownloadsSheet(
+            downloads = downloads,
+            progress = downloadProgress,
+            folderLabel = currentFolder?.label,
+            onDismiss = { showDownloadsSheet = false },
+            onChooseFolder = { chooseDownloadFolder(forAsk = false) },
+            onUseDeviceDownloads = { useDeviceDownloads(forAsk = false) },
+            onCancel = { entry ->
+                if (!session.cancelDownload(entry.id)) {
+                    toast(context, "That download is no longer running.")
                 }
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clickable { chooseDownloadFolder(forAsk = false) }
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Save downloads to", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            currentFolder?.label
-                                ?: "Not chosen yet — the first download will ask",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(onClick = { useDeviceDownloads(forAsk = false) }) {
-                        Text("Downloads")
-                    }
-                    TextButton(onClick = { chooseDownloadFolder(forAsk = false) }) {
-                        Text("Change…")
-                    }
-                }
-                val downloads = remember(libraryTick) {
-                    session.store?.downloads().orEmpty()
-                }
-                if (downloads.isEmpty()) {
-                    Text(
-                        "Nothing downloaded yet.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 16.dp),
+            },
+            onRetry = { entry ->
+                if (session.retryDownload(entry.id)) {
+                    toast(context, "Downloading ${entry.fileName} again.")
+                } else {
+                    toast(
+                        context,
+                        "This download cannot be retried here. " +
+                            "Download it again from the page.",
                     )
                 }
-                Column(
-                    Modifier.fillMaxWidth().heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    downloads.forEach { download ->
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clickable {
-                                    val file = File(download.path)
-                                    if (download.path.startsWith("content://")) {
-                                        val uri = Uri.parse(download.path)
-                                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(
-                                                uri,
-                                                download.mimeType.ifBlank {
-                                                    context.contentResolver.getType(uri)
-                                                        ?: "*/*"
-                                                },
-                                            )
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        runCatching { context.startActivity(intent) }
-                                            .onFailure {
-                                                toast(
-                                                    context,
-                                                    "No app found to open that file, " +
-                                                        "or it was moved.",
-                                                )
-                                            }
-                                    } else if (download.path.isNotBlank() && file.exists()) {
-                                        val uri = runCatching {
-                                            FileProvider.getUriForFile(
-                                                context,
-                                                "${context.packageName}.fileprovider",
-                                                file,
-                                            )
-                                        }.getOrNull()
-                                        if (uri != null) {
-                                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                setDataAndType(
-                                                    uri,
-                                                    context.contentResolver.getType(uri) ?: "*/*",
-                                                )
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            runCatching { context.startActivity(intent) }
-                                                .onFailure {
-                                                    toast(context, "No app found to open that file.")
-                                                }
-                                        } else {
-                                            toast(context, "Could not open that file.")
-                                        }
-                                    } else {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(DownloadManager.ACTION_VIEW_DOWNLOADS),
-                                            )
-                                        }.onFailure {
-                                            toast(context, "Could not open downloads.")
-                                        }
-                                    }
-                                }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Default.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    download.fileName.ifBlank { download.url },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                                Text(
-                                    buildString {
-                                        append(
-                                            when (download.status) {
-                                                DownloadStatus.RUNNING -> "Downloading…"
-                                                DownloadStatus.DONE -> "Done"
-                                                DownloadStatus.FAILED -> "Failed"
-                                            },
-                                        )
-                                        val size = formatBytes(
-                                            if (download.status == DownloadStatus.RUNNING) {
-                                                download.downloadedBytes
-                                            } else {
-                                                download.totalBytes
-                                            },
-                                        )
-                                        if (size.isNotBlank()) append(" · ").append(size)
-                                        if (download.status == DownloadStatus.FAILED &&
-                                            download.error.isNotBlank()
-                                        ) {
-                                            append(" · ").append(download.error)
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    session.store?.removeDownload(download.id)
-                                    libraryTick++
-                                },
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = "Remove from list",
-                                )
-                            }
-                        }
-                    }
+            },
+            onRemove = { entry ->
+                if (session.removeDownloadRecord(entry.id)) {
+                    toast(context, "Removed from the list. The file stays on your device.")
                 }
-                Spacer(Modifier.height(16.dp))
-            }
-        }
+            },
+            onClearFinished = {
+                session.clearFinishedDownloads()
+                toast(context, "Finished downloads cleared. The files stay on your device.")
+            },
+        )
     }
 
     if (showBrowserLogSheet) {
@@ -4097,6 +4123,65 @@ fun BrowserScreen(
                     }) { Text("Clear") }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Saved scripts", style = MaterialTheme.typography.titleSmall)
+                val savedScriptCount = remember(libraryTick, showUserScriptsSheet) {
+                    session.store?.list()?.size ?: 0
+                }
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { showUserScriptsSheet = true }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (savedScriptCount == 0) "No saved scripts yet"
+                            else if (savedScriptCount == 1) "1 saved script"
+                            else "$savedScriptCount saved scripts",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            "Scripts you approved once. The agent runs an enabled " +
+                                "script without asking again, only on its sites.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = { showUserScriptsSheet = true }) {
+                        Text("Open")
+                    }
+                }
+                Text("Script scope", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "How far every script may live, saved scripts and " +
+                        "recorded motions included. The app enforces it, " +
+                        "so script code needs no scope of its own. A " +
+                        "script never reaches other tabs.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ScriptScopeLevel.entries.forEach { level ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { saveSettings(draft.copy(scriptScope = level)) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = draft.scriptScope == level,
+                            onClick = { saveSettings(draft.copy(scriptScope = level)) },
+                        )
+                        Column {
+                            Text(level.label, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                level.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 Text("Downloads", style = MaterialTheme.typography.titleSmall)
                 val settingsFolder = remember(libraryTick, downloadFolderTick) {
                     session.downloadFolder()
@@ -4272,6 +4357,127 @@ fun BrowserScreen(
                     )
                 }
                 Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // ---------- Saved scripts sheet (from Browser settings) ----------
+    if (showUserScriptsSheet) {
+        session.store?.let { store ->
+            UserScriptsSheet(store = store, onDismiss = { showUserScriptsSheet = false })
+        }
+    }
+
+    // ---------- Recorded motion review sheet ----------
+    // Stop lands here: the captured gesture in plain words, then the
+    // same form as a hand-written entry — name, description, scope
+    // and the editable motion profile — saved tagged "motion".
+    // Cancel or swipe away discards; nothing saves until Save.
+    pendingRecording?.let { recording ->
+        val store = session.store
+        if (store == null) {
+            LaunchedEffect(recording) {
+                toast(context, "Saved scripts are not available here, so the recording was discarded.")
+                pendingRecording = null
+            }
+        } else {
+            ModalBottomSheet(
+                onDismissRequest = {
+                    pendingRecording = null
+                    toast(context, "Recording discarded.")
+                },
+                sheetState = rememberModalBottomSheetState(
+                    skipPartiallyExpanded = true,
+                ),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .navigationBarsPadding().imePadding()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "Save recorded motion",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    val profile = recording.profile
+                    if (profile == null) {
+                        Text(
+                            "No gesture was captured. Cancel and record " +
+                                "again: swipe, drag, tap, hold or pinch " +
+                                "on the page, then tap Stop.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        TextButton(onClick = { pendingRecording = null }) {
+                            Text("Cancel")
+                        }
+                    } else {
+                        Text(
+                            "Captured a ${profile.gesture} (${profile.durationMs} ms, " +
+                                "${profile.points.size} samples). It is saved as a " +
+                                "motion: the agent runs it with from/to points " +
+                                "to place the movement where needed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val host = AddressInput.hostOf(recording.startUrl)
+                            .removePrefix("www.")
+                        val initial = remember(recording) {
+                            UserScript(
+                                id = "",
+                                name = MotionScripts.uniqueName(
+                                    MotionScripts.suggestedName(profile, host),
+                                    store.list().map { it.name },
+                                ),
+                                description =
+                                    MotionScripts.suggestedDescription(profile),
+                                code = MotionScripts.encode(profile),
+                                params = MotionScripts.defaultParams(profile.gesture),
+                                sites = UserScripts.normalizeSites(listOf(host)),
+                                enabled = true,
+                                kind = MotionScripts.KIND_MOTION,
+                            )
+                        }
+                        key("motion-${recording.startedAtMs}") {
+                            UserScriptForm(
+                                title = "Motion details",
+                                saveLabel = "Save motion",
+                                initial = initial,
+                                onCancel = {
+                                    pendingRecording = null
+                                    toast(context, "Recording discarded.")
+                                },
+                                onSave = { draft, enabled ->
+                                    val (script, cause) =
+                                        UserScripts.buildManualScript(
+                                            draft = draft,
+                                            existingNames =
+                                                store.list().map { it.name },
+                                            enabled = enabled,
+                                            id = UUID.randomUUID().toString(),
+                                            createdAt = System.currentTimeMillis(),
+                                        )
+                                    if (script == null) {
+                                        cause
+                                    } else {
+                                        store.upsert(script)
+                                        pendingRecording = null
+                                        libraryTick++
+                                        toast(
+                                            context,
+                                            "Saved motion \"${script.name}\". " +
+                                                "The agent can run it on " +
+                                                "${script.scopeSummary()}.",
+                                        )
+                                        null
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                }
             }
         }
     }
@@ -4622,7 +4828,7 @@ fun BrowserScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                IconButton(
+                if (!overlaysHiddenForScreenshot) IconButton(
                     onClick = { session.exitFullscreen() },
                     modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
                 ) {

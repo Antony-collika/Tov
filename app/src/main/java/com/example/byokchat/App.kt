@@ -6,6 +6,7 @@ import android.content.Intent
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.byokchat.browser.AdBlockManager
+import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.browser.BrowserSession
 import com.example.byokchat.browser.BrowserSessionGatewayAdapter
 import com.example.byokchat.chat.AppVisibility
@@ -148,6 +149,11 @@ class AppContainer(val context: Context) {
     /** Web-session audit log (brief §5 layer 8): append-only per-session file. */
     val browserAuditLog = BrowserAuditLog.create(context)
     /**
+     * Browser narration pop timing (17/12/2026), shared by Main, the
+     * subs and the browser session's action-executed signal.
+     */
+    val browserNarration = BrowserNarrationGate()
+    /**
      * Web browsing session (web-session MVP, 11/12/2026): single owner of the WebView + tab/ownership state.
      * Declared before the registry because ToolRegistry builds the web.* tools at construction from
      * `browserDeps` (see below) — the session must already exist then.
@@ -155,7 +161,15 @@ class AppContainer(val context: Context) {
     val browserSession = BrowserSession(context, settings, browserVault, browserAuditLog)
     /** Nhật ký request/response (Đợt B): ghi ra file trong bộ nhớ riêng của app. Moved above the registry (11/12/2026): the script interpreter deps need it at registry construction time. */
     val requestLog = RequestLog(java.io.File(context.filesDir, "request-log"), enabled = { settings.requestLogEnabled.value })
-    val registry = ToolRegistry(env, toolPrefs, confirmations, { agentStore.team.value.agents }, diagnosticsLog, agentStore = { agentStore }, askUserBroker = askUser, browserDeps = BrowserDeps(BrowserSessionGatewayAdapter(browserSession), WebTools.interpreterDeps(settings, requestLog), browserVault, browserAuditLog))
+    val registry = ToolRegistry(env, toolPrefs, confirmations, { agentStore.team.value.agents }, diagnosticsLog, agentStore = { agentStore }, askUserBroker = askUser, browserDeps = BrowserDeps(
+            BrowserSessionGatewayAdapter(browserSession),
+            WebTools.interpreterDeps(settings, requestLog),
+            browserVault,
+            browserAuditLog,
+            // The session's BrowserStore is the on-device user script
+            // store, so tools and the Browser settings UI share it.
+            userScripts = browserSession.store,
+        ))
     /** Phát nhạc (kế hoạch media player): một controller duy nhất cho tool, service và UI. */
     val media = MediaPlayback(context)
     /** Những bài AI đã phát trong từng cuộc trò chuyện ("Recently played", menu ⋮): lưu vào DB (bảng recently_played) nên không mất khi app bị kill; store giữ một bản sao trong bộ nhớ để UI đọc ngay. */
@@ -166,11 +180,20 @@ class AppContainer(val context: Context) {
     /** Đồng bộ hai chiều history.md (Đợt E): hash + parse khi mở chat + ghi ra ngay khi sửa trong app. */
     val historySync = HistorySync(context, db, fs)
     /** Sub-agent runner (Phase 2): runs a sub synchronously inside Main's turn; the delegate tool calls it through the registry. Declared after historySync because it takes historySync as a constructor argument (Phase 4 fix, 18/11/2026). */
-    val subRunner = SubAgentRunner(settings, db, registry, fs, requestLog, diagnosticsLog, historySync)
-    val engine = ChatEngine(db, settings, registry, notifier, requestLog, layoutStore, fs, historySync, diagnosticsLog)
+    val subRunner = SubAgentRunner(settings, db, registry, fs, requestLog, diagnosticsLog, historySync, browserNarration = browserNarration)
+    val engine = ChatEngine(db, settings, registry, notifier, requestLog, layoutStore, fs, historySync, diagnosticsLog, browserNarration = browserNarration)
 
     /** Mở cuộc trò chuyện được yêu cầu từ thông báo (MainActivity ghi vào, AppNav đọc rồi xóa). */
     val pendingConversation = MutableStateFlow<String?>(null)
+
+    /**
+     * A link shared into Tov (ACTION_SEND text / ACTION_VIEW http(s),
+     * 17/12/2026): MainActivity extracts the URL and writes it here,
+     * AppNav opens it in a new user tab (private from the AI) in the
+     * Browser and clears it. A StateFlow like [pendingConversation],
+     * so a cold start holds the link until the UI is ready.
+     */
+    val pendingBrowserUrl = MutableStateFlow<String?>(null)
 
     /** Lúc (ms, giờ hệ thống) danh sách mô hình được làm mới thành công lần gần nhất; 0 = chưa. */
     @Volatile var modelsRefreshedAt = 0L
@@ -206,6 +229,11 @@ class AppContainer(val context: Context) {
         subRunner.onRunEnded = { runKey, kind -> browserSession.endAgentRun(runKey, kind) }
         engine.onTurnEnded = { turnId, kind ->
             browserSession.endAgentRun("main:$turnId", kind)
+        }
+        // Navigate/action executed (before the page settles): the
+        // current round's narration pop shows now.
+        browserSession.onAgentActionExecuted = { conversationId ->
+            if (conversationId != null) browserNarration.actionExecuted(conversationId)
         }
         browserSession.onUserStopBrowser = { runKey ->
             when {

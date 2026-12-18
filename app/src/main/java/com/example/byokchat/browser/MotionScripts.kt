@@ -1,0 +1,401 @@
+package com.example.byokchat.browser
+
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.random.Random
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.put
+
+/**
+ * Motion layer of the saved-script store (Duy, 17/12/2026 evening).
+ *
+ * The store holds two kinds, tagged on every entry:
+ *  - intent: a semantic program (steps, order, conditions) written as
+ *    JavaScript by the AI or by the user. Easy to write as code.
+ *  - motion: a recorded human movement skill (swipe, drag, tap/hold,
+ *    pinch). This is what code cannot invent without many trials —
+ *    the same lesson as the finger tap — so it is recorded from a
+ *    real hand instead.
+ *
+ * A motion entry stores the FIXED profile of the recorded hand: path
+ * shape and curvature, velocity profile (sample times), pressure,
+ * contact size, hold. What changes per run is parameters: start
+ * point, end point, direction/distance (through those points),
+ * overall speed, hold time; pinch takes a centre and a scale.
+ * Replay maps the recorded shape onto the requested points and
+ * varies it inside the human range, so no two replays are identical.
+ *
+ * The profile is stored as readable JSON in the entry's code field,
+ * so it stays editable in the same form as an intent script.
+ */
+
+/** One recorded sample. x/y are viewport fractions relative to the first touch point. */
+data class MotionPoint(
+    /** Fraction of the gesture duration, 0..1. */
+    val t: Double,
+    val x: Double,
+    val y: Double,
+    /** Second finger, same frame; null for one-finger gestures. */
+    val x2: Double? = null,
+    val y2: Double? = null,
+    val pressure: Double = 1.0,
+    val contactPx: Double = 6.0,
+)
+
+/** The fixed hand profile of one recorded gesture. */
+data class MotionProfile(
+    /** swipe | drag | tap | hold | pinch */
+    val gesture: String,
+    val durationMs: Long,
+    /** Recorded start/end as viewport fractions — the parameter defaults. */
+    val startX: Double,
+    val startY: Double,
+    val endX: Double,
+    val endY: Double,
+    val pressure: Double = 1.0,
+    val contactPx: Double = 6.0,
+    val points: List<MotionPoint> = emptyList(),
+) {
+    val twoFinger: Boolean get() = gesture == "pinch"
+}
+
+/** Raw touch sample from the WebView, viewport fractions, before classification. */
+data class RawTouchSample(
+    val timeMs: Long,
+    val pointers: List<Pair<Double, Double>>,
+    val pressure: Double = 1.0,
+    val contactPx: Double = 6.0,
+)
+
+/** One replay frame: absolute 0-1000 points for one or two fingers. */
+data class PlannedMotionFrame(
+    val atMs: Long,
+    val x: Double,
+    val y: Double,
+    val x2: Double? = null,
+    val y2: Double? = null,
+    val pressure: Double = 1.0,
+    val contactPx: Double = 6.0,
+)
+
+data class PlannedMotion(
+    val gesture: String,
+    val durationMs: Long,
+    val holdMs: Long,
+    val frames: List<PlannedMotionFrame>,
+)
+
+object MotionScripts {
+
+    const val KIND_INTENT = "intent"
+    const val KIND_MOTION = "motion"
+    val KINDS = setOf(KIND_INTENT, KIND_MOTION)
+    val GESTURES = setOf("swipe", "drag", "tap", "hold", "pinch")
+
+    /** Parameters every motion entry declares; all optional, recorded values are defaults. */
+    fun defaultParams(gesture: String): List<UserScriptParam> = buildList {
+        add(UserScriptParam("from_x", "number", false, "Start x, 0-1000 across the viewport width"))
+        add(UserScriptParam("from_y", "number", false, "Start y, 0-1000 down the viewport height"))
+        if (gesture != "tap" && gesture != "hold") {
+            add(UserScriptParam("to_x", "number", false, "End x, 0-1000 across the viewport width"))
+            add(UserScriptParam("to_y", "number", false, "End y, 0-1000 down the viewport height"))
+        }
+        if (gesture == "pinch") {
+            add(UserScriptParam("scale", "number", false, "Pinch scale: above 1 zooms in, below 1 zooms out"))
+        }
+        add(UserScriptParam("speed", "number", false, "Overall speed multiplier, 1 is the recorded speed"))
+        add(UserScriptParam("hold_ms", "number", false, "Hold still this long before moving, in milliseconds"))
+    }
+
+    /**
+     * Classify raw samples into a profile. Distance is in viewport
+     * fractions: a short, quick touch is a tap; a short, long one a
+     * hold; a long travel done fast is a swipe, done slowly a drag
+     * (the page follows the finger); two fingers is a pinch.
+     */
+    fun fromSamples(samples: List<RawTouchSample>): MotionProfile? {
+        if (samples.isEmpty()) return null
+        val first = samples.first()
+        val last = samples.last()
+        val duration = (last.timeMs - first.timeMs).coerceAtLeast(1)
+        val twoFinger = samples.any { it.pointers.size >= 2 }
+        val start = first.pointers.firstOrNull() ?: return null
+        val end = last.pointers.firstOrNull() ?: start
+        val distance = hypot(end.first - start.first, end.second - start.second)
+        val gesture = when {
+            twoFinger -> "pinch"
+            distance < 0.03 && duration < 350 -> "tap"
+            distance < 0.03 -> "hold"
+            duration <= 600 -> "swipe"
+            else -> "drag"
+        }
+        val points = downsample(samples).map { s ->
+            val p = s.pointers.first()
+            val q = s.pointers.getOrNull(1)
+            MotionPoint(
+                t = ((s.timeMs - first.timeMs).toDouble() / duration).coerceIn(0.0, 1.0),
+                x = p.first - start.first,
+                y = p.second - start.second,
+                x2 = q?.let { it.first - start.first },
+                y2 = q?.let { it.second - start.second },
+                pressure = s.pressure.coerceIn(0.1, 1.0),
+                contactPx = s.contactPx.coerceIn(1.0, 40.0),
+            )
+        }
+        return MotionProfile(
+            gesture = gesture,
+            durationMs = duration,
+            startX = start.first.coerceIn(0.0, 1.0),
+            startY = start.second.coerceIn(0.0, 1.0),
+            endX = end.first.coerceIn(0.0, 1.0),
+            endY = end.second.coerceIn(0.0, 1.0),
+            pressure = samples.map { it.pressure }.average().coerceIn(0.1, 1.0),
+            contactPx = samples.map { it.contactPx }.average().coerceIn(1.0, 40.0),
+            points = points,
+        )
+    }
+
+    /** Keep the shape, cap the size: at most ~60 samples, first and last always kept. */
+    private fun downsample(samples: List<RawTouchSample>): List<RawTouchSample> {
+        if (samples.size <= 60) return samples
+        val step = samples.size / 59.0
+        val out = (0 until 59).map { samples[(it * step).toInt()] }.toMutableList()
+        out += samples.last()
+        return out
+    }
+
+    fun encode(profile: MotionProfile): String = buildJsonObject {
+        put("gesture", profile.gesture)
+        put("durationMs", profile.durationMs)
+        put("start", buildJsonArray { add(JsonPrimitive(round4(profile.startX))); add(JsonPrimitive(round4(profile.startY))) })
+        put("end", buildJsonArray { add(JsonPrimitive(round4(profile.endX))); add(JsonPrimitive(round4(profile.endY))) })
+        put("pressure", round4(profile.pressure))
+        put("contactPx", round4(profile.contactPx))
+        put("points", buildJsonArray {
+            profile.points.forEach { p ->
+                add(buildJsonArray {
+                    add(JsonPrimitive(round4(p.t)))
+                    add(JsonPrimitive(round4(p.x)))
+                    add(JsonPrimitive(round4(p.y)))
+                    add(JsonPrimitive(p.x2?.let { round4(it) } ?: 0.0))
+                    add(JsonPrimitive(p.y2?.let { round4(it) } ?: 0.0))
+                    add(JsonPrimitive(round4(p.pressure)))
+                    add(JsonPrimitive(round4(p.contactPx)))
+                })
+            }
+        })
+    }.toString()
+
+    /** Parse an edited profile; null (with the cause in [error]) when it cannot replay. */
+    fun decode(code: String): Pair<MotionProfile?, String?> {
+        val o = runCatching { Json.parseToJsonElement(code) as? JsonObject }.getOrNull()
+            ?: return null to "The motion profile is not readable JSON. Record the gesture again, or fix the profile text."
+        fun num(key: String): Double? = (o[key] as? JsonPrimitive)?.doubleOrNull
+        fun pair(key: String): Pair<Double, Double>? {
+            val a = o[key] as? JsonArray ?: return null
+            val x = (a.getOrNull(0) as? JsonPrimitive)?.doubleOrNull ?: return null
+            val y = (a.getOrNull(1) as? JsonPrimitive)?.doubleOrNull ?: return null
+            return x to y
+        }
+        val gesture = (o["gesture"] as? JsonPrimitive)?.contentOrNull?.lowercase()
+            ?: return null to "The motion profile has no gesture (swipe, drag, tap, hold or pinch)."
+        if (gesture !in GESTURES) {
+            return null to "Gesture \"$gesture\" is not one of swipe, drag, tap, hold, pinch."
+        }
+        val start = pair("start") ?: return null to "The motion profile has no start point."
+        val end = pair("end") ?: start
+        val rawPoints = o["points"] as? JsonArray
+            ?: return null to "The motion profile has no recorded points."
+        if (rawPoints.isEmpty()) return null to "The motion profile has no recorded points."
+        val points = rawPoints.mapNotNull { el ->
+            val a = el as? JsonArray ?: return@mapNotNull null
+            fun at(i: Int): Double? = (a.getOrNull(i) as? JsonPrimitive)?.doubleOrNull
+            val t = at(0) ?: return@mapNotNull null
+            val x = at(1) ?: return@mapNotNull null
+            val y = at(2) ?: return@mapNotNull null
+            MotionPoint(
+                t = t.coerceIn(0.0, 1.0), x = x, y = y,
+                x2 = if (gesture == "pinch") at(3) else null,
+                y2 = if (gesture == "pinch") at(4) else null,
+                pressure = (at(5) ?: 1.0).coerceIn(0.1, 1.0),
+                contactPx = (at(6) ?: 6.0).coerceIn(1.0, 40.0),
+            )
+        }
+        if (points.isEmpty()) return null to "The motion profile points are not readable."
+        return MotionProfile(
+            gesture = gesture,
+            durationMs = (num("durationMs")?.toLong() ?: 300L).coerceIn(16, 10_000),
+            startX = start.first.coerceIn(0.0, 1.0),
+            startY = start.second.coerceIn(0.0, 1.0),
+            endX = end.first.coerceIn(0.0, 1.0),
+            endY = end.second.coerceIn(0.0, 1.0),
+            pressure = (num("pressure") ?: 1.0).coerceIn(0.1, 1.0),
+            contactPx = (num("contactPx") ?: 6.0).coerceIn(1.0, 40.0),
+            points = points.sortedBy { it.t },
+        ) to null
+    }
+
+    /**
+     * Map the recorded shape onto the requested run. The recorded
+     * path is expressed in its own start->end frame (along / across),
+     * then laid onto the requested from->to, so curvature and the
+     * velocity profile survive a different direction or distance.
+     * Human-range variation: slight perpendicular bow, timing and
+     * pressure/contact jitter — never an identical repeat.
+     */
+    fun plan(
+        profile: MotionProfile,
+        values: JsonObject,
+        random: Random = Random,
+    ): Pair<PlannedMotion?, String?> {
+        fun given(name: String): Double? =
+            (values[name] as? JsonPrimitive)?.doubleOrNull
+        fun coord(name: String, fallback: Double): Pair<Double?, String?> {
+            val v = given(name) ?: return fallback to null
+            if (v < 0.0 || v > 1000.0) {
+                return null to "Parameter \"$name\" must be between 0 and 1000; $v was given."
+            }
+            return v to null
+        }
+        val (fromX, e1) = coord("from_x", profile.startX * 1000); if (e1 != null) return null to e1
+        val (fromY, e2) = coord("from_y", profile.startY * 1000); if (e2 != null) return null to e2
+        val (toX, e3) = coord("to_x", profile.endX * 1000); if (e3 != null) return null to e3
+        val (toY, e4) = coord("to_y", profile.endY * 1000); if (e4 != null) return null to e4
+        val speed = given("speed") ?: 1.0
+        if (speed <= 0.1 || speed > 5.0) {
+            return null to "Parameter \"speed\" must be above 0.1 and at most 5; $speed was given."
+        }
+        val holdMs = (given("hold_ms") ?: 0.0).toLong()
+        if (holdMs < 0 || holdMs > 10_000) {
+            return null to "Parameter \"hold_ms\" must be between 0 and 10000; $holdMs was given."
+        }
+        val scale = given("scale")
+        if (scale != null && (scale < 0.2 || scale > 5.0)) {
+            return null to "Parameter \"scale\" must be between 0.2 and 5; $scale was given."
+        }
+
+        val duration = (profile.durationMs / speed *
+            (0.92 + random.nextDouble() * 0.16)).toLong().coerceIn(16, 10_000)
+        // Recorded frame: along = start->end unit, across = perpendicular.
+        val recDx = profile.endX - profile.startX
+        val recDy = profile.endY - profile.startY
+        val recLen = hypot(recDx, recDy)
+        val runDx = (toX!! - fromX!!) / 1000.0
+        val runDy = (toY!! - fromY!!) / 1000.0
+        val runLen = hypot(runDx, runDy)
+        // Tap/hold (or a degenerate request): stay at the point, tiny drift only.
+        val stationary = recLen < 0.01 || runLen < 0.001
+        val bow = (random.nextDouble() - 0.5) * 0.012 // perpendicular bow, viewport fraction
+        val frames = profile.points.map { p ->
+            val mapped: Pair<Double, Double> = if (stationary) {
+                (fromX / 1000.0 + p.x * 0.3) to (fromY / 1000.0 + p.y * 0.3)
+            } else {
+                val along = (p.x * recDx + p.y * recDy) / recLen // in recorded-length units
+                val across = (-p.x * recDy + p.y * recDx) / recLen
+                val frac = along / recLen
+                val bowHere = bow * kotlin.math.sin(Math.PI * frac.coerceIn(0.0, 1.0))
+                val px = fromX / 1000.0 + runDx * frac +
+                    (-runDy / runLen) * (across * (runLen / recLen) + bowHere)
+                val py = fromY / 1000.0 + runDy * frac +
+                    (runDx / runLen) * (across * (runLen / recLen) + bowHere)
+                px to py
+            }
+            val second: Pair<Double, Double>? = if (p.x2 != null && p.y2 != null) {
+                // Second finger keeps its recorded offset from the first,
+                // scaled around the pair centre when a scale is requested.
+                var sx = mapped.first + (p.x2 - p.x)
+                var sy = mapped.second + (p.y2 - p.y)
+                if (scale != null) {
+                    val cx = (mapped.first + sx) / 2
+                    val cy = (mapped.second + sy) / 2
+                    val target = scale.coerceIn(0.2, 5.0)
+                    val cur = hypot(sx - mapped.first, sy - mapped.second)
+                    if (cur > 0.001) {
+                        val want = cur * target
+                        val ux = (sx - mapped.first) / cur
+                        val uy = (sy - mapped.second) / cur
+                        val fx = cx - ux * want / 2
+                        val fy = cy - uy * want / 2
+                        sx = cx + ux * want / 2
+                        sy = cy + uy * want / 2
+                        // First finger moves too; handled below via mapped override.
+                        return@map PlannedMotionFrame(
+                            atMs = (p.t * duration).toLong(),
+                            x = (fx * 1000).coerceIn(0.0, 999.0),
+                            y = (fy * 1000).coerceIn(0.0, 999.0),
+                            x2 = (sx * 1000).coerceIn(0.0, 999.0),
+                            y2 = (sy * 1000).coerceIn(0.0, 999.0),
+                            pressure = jitter(p.pressure, random),
+                            contactPx = jitterContact(p.contactPx, random),
+                        )
+                    }
+                }
+                sx to sy
+            } else null
+            PlannedMotionFrame(
+                atMs = (p.t * duration).toLong(),
+                x = (mapped.first * 1000).coerceIn(0.0, 999.0),
+                y = (mapped.second * 1000).coerceIn(0.0, 999.0),
+                x2 = second?.let { (it.first * 1000).coerceIn(0.0, 999.0) },
+                y2 = second?.let { (it.second * 1000).coerceIn(0.0, 999.0) },
+                pressure = jitter(p.pressure, random),
+                contactPx = jitterContact(p.contactPx, random),
+            )
+        }
+        if (frames.isEmpty()) return null to "The motion profile has no points to replay."
+        return PlannedMotion(profile.gesture, duration, holdMs, frames) to null
+    }
+
+    private fun jitter(pressure: Double, random: Random): Double =
+        (pressure * (0.96 + random.nextDouble() * 0.08)).coerceIn(0.1, 1.0)
+
+    private fun jitterContact(contactPx: Double, random: Random): Double =
+        (contactPx * (0.9 + random.nextDouble() * 0.2)).coerceIn(1.0, 40.0)
+
+    fun suggestedName(profile: MotionProfile, host: String): String {
+        val dir = when {
+            profile.gesture == "pinch" -> "pinch"
+            abs(profile.endY - profile.startY) >= abs(profile.endX - profile.startX) ->
+                if (profile.endY < profile.startY) "up" else "down"
+            else -> if (profile.endX < profile.startX) "left" else "right"
+        }
+        val base = when (profile.gesture) {
+            "swipe" -> "Swipe $dir"
+            "drag" -> "Drag $dir"
+            "tap" -> "Tap"
+            "hold" -> "Hold"
+            else -> "Pinch"
+        }
+        return if (host.isBlank()) base else "$base on $host"
+    }
+
+    fun suggestedDescription(profile: MotionProfile): String =
+        "Recorded ${profile.gesture} movement (${profile.durationMs} ms). " +
+            "Run it with from_x/from_y/to_x/to_y to place it where needed."
+
+    fun uniqueName(base: String, existing: List<String>): String {
+        if (existing.none { it.equals(base, ignoreCase = true) }) return base
+        var n = 2
+        while (existing.any { it.equals("$base $n", ignoreCase = true) }) n++
+        return "$base $n"
+    }
+
+    private fun round4(v: Double): Double = kotlin.math.round(v * 10_000) / 10_000
+}
+
+/** A motion recording in progress / awaiting review. One gesture per recording. */
+data class MotionRecording(
+    val tabId: String,
+    val startUrl: String,
+    val profile: MotionProfile? = null,
+    val notice: String? = null,
+    val noticeSeq: Long = 0L,
+    val startedAtMs: Long = 0L,
+)

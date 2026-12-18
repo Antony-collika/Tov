@@ -180,8 +180,18 @@ class BrowserSessionGatewayAdapter(
     override suspend fun closeTab(id: String): Snapshot =
         toSnapshot(session.closeTab(id))
 
-    override suspend fun runScriptApproved(code: String): String =
-        session.runScriptApproved(code)
+    override suspend fun runScriptApproved(
+        code: String,
+        continuationSites: List<String>,
+        continuationAllSites: Boolean,
+    ): String = session.runScriptApproved(
+        code, continuationSites, continuationAllSites,
+    )
+
+    override suspend fun runMotion(
+        script: UserScript,
+        values: kotlinx.serialization.json.JsonObject,
+    ): String = session.runMotion(script, values)
 
     override fun currentUrl(): String = session.currentUrlNow()
 
@@ -197,4 +207,8 @@ class BrowserSessionGatewayAdapter(
         reason: String?,
         code: String,
     ): Boolean = session.requestScriptApproval(explanation, verdictClean, reason, code)
+
+    override suspend fun requestUserScriptApproval(
+        draft: UserScriptDraft,
+    ): UserScriptApprovalDecision? = session.requestUserScriptApproval(draft)
 }

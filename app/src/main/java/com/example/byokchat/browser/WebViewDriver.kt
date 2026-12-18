@@ -94,6 +94,16 @@ data class DriverScreenshot(
     val captureMethod: String = "redraw",
     /** Legacy field; agent screenshots carry no snapshot/ref table. */
     val snapshotText: String = "",
+    /** Images inside the viewport still loading at capture time. */
+    val loadingImageCount: Int = 0,
+    /** Bounded waits/retakes spent on loading viewport images. */
+    val imageRetakes: Int = 0,
+    /** Sideways page scroll at capture time, CSS px (0 = flush left). */
+    val horizontalScrollCss: Int = 0,
+    /** Bounded waits spent on the Chat <-> Browser transition. */
+    val transitionRetakes: Int = 0,
+    /** Browser screen phase at capture: settled | entering | ... */
+    val transitionPhase: String = "settled",
 )
 
 /** Real page events from the WebView — the session's source of truth for tab state. */
@@ -211,6 +221,11 @@ interface BrowserDriver {
      */
     suspend fun tapRelativePoint(x: Int, y: Int) {
         throw IllegalStateException("A real tap is not available in this browser session.")
+    }
+
+    /** Replay a recorded motion plan as real finger touches. */
+    suspend fun replayMotion(plan: PlannedMotion) {
+        throw IllegalStateException("Motion replay is not available in this browser session.")
     }
 
     /** C4: what a tap at the relative point would hit, for the sensitive-action checkpoint. */
@@ -350,6 +365,43 @@ internal fun shouldForwardDetach(keepVisible: Boolean): Boolean = !keepVisible
  */
 internal fun shouldParkForPlayback(keepVisible: Boolean, virtualHosted: Boolean): Boolean =
     keepVisible && !virtualHosted
+
+/**
+ * Restore a WebView to full current frame: MATCH_PARENT size, no
+ * margins, no translation (Duy, 17/12/2026). Parking assigns the
+ * exact old size/position as fixed layout params; if the Browser
+ * frame changed while parked (keyboard, rotation, another tab),
+ * reclaiming with that stale geometry left the page offset and
+ * clipped. Called when Browser reclaims the view and when
+ * parking ends detached — never while still parked (resizing in
+ * the decor would change the CSS viewport behind Chat and hitch
+ * playback) and never while virtual-hosted (the presentation
+ * owns the geometry then). No-op when already full-frame, so
+ * calling it from every recomposition costs nothing.
+ */
+internal fun restoreWebViewFullFrame(wv: WebView) {
+    val params = wv.layoutParams
+    val margins = params as? ViewGroup.MarginLayoutParams
+    val needsRestore = WebViewFramePolicy.needsFullFrameRestore(
+        width = params?.width ?: 0,
+        height = params?.height ?: 0,
+        leftMargin = margins?.leftMargin ?: 0,
+        topMargin = margins?.topMargin ?: 0,
+        rightMargin = margins?.rightMargin ?: 0,
+        bottomMargin = margins?.bottomMargin ?: 0,
+        translationX = wv.translationX,
+        translationY = wv.translationY,
+        matchParent = ViewGroup.LayoutParams.MATCH_PARENT,
+    )
+    if (!needsRestore) return
+    wv.translationX = 0f
+    wv.translationY = 0f
+    wv.layoutParams = android.widget.FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT,
+    )
+    wv.requestLayout()
+}
 
 class TovWebView(context: Context) : WebView(context) {
     var onSendSelectedText: ((String) -> Unit)? = null
@@ -576,11 +628,16 @@ class WebViewDriver(
     internal fun logViewState(event: String) {
         if (!browserLogEnabled) return
         val wv = webView
+        val params = wv?.layoutParams
+        val margins = params as? ViewGroup.MarginLayoutParams
         onBrowserLogInteraction?.invoke(
             "view",
             "event=$event parked=$parkedForPlayback " +
                 "alpha=${wv?.alpha} attached=${wv?.isAttachedToWindow} " +
-                "parent=${wv?.parent?.javaClass?.simpleName}",
+                "parent=${wv?.parent?.javaClass?.simpleName} " +
+                "size=${wv?.width}x${wv?.height} " +
+                "layout=${params?.width}x${params?.height} " +
+                "margins=${margins?.leftMargin ?: 0},${margins?.topMargin ?: 0}",
         )
     }
 
@@ -591,7 +648,11 @@ class WebViewDriver(
      * until composition attached it — the video surface died in
      * that gap and media hitched pause-then-play on every
      * Chat -> Browser switch (Duy, 16/12/2026). The AndroidView
-     * factory removes + re-adds in the same frame instead.
+     * factory removes + re-adds in the same frame instead, and
+     * restores full-frame layout there ([restoreWebViewFullFrame])
+     * so no stale parked size/margins survive the return; doing
+     * it here, still parked in the decor, would resize the CSS
+     * viewport behind Chat before the Browser frame is known.
      */
     fun prepareReclaimFromPark() {
         if (!parkedForPlayback) return
@@ -611,6 +672,10 @@ class WebViewDriver(
         parkedForPlayback = false
         (wv.parent as? ViewGroup)?.removeView(wv)
         wv.alpha = 1f
+        // Detached now: drop the parked fixed size/margins so the
+        // next attach (Browser frame, whatever it is by then)
+        // starts full-frame instead of at the old position.
+        restoreWebViewFullFrame(wv)
         logViewState("unparked")
         wv.isFocusable = true
         wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -1076,6 +1141,61 @@ class WebViewDriver(
     }
 
     /**
+     * Motion recorder (Duy, 17/12/2026 evening): while recording,
+     * real user touches are sampled with the same detail the
+     * Browser log keeps — path, timing, pressure, contact — and
+     * handed to the session on release as one gesture. Agent
+     * touches are never recorded. Observation only; the touch
+     * still reaches the page, so the user sees what they did.
+     */
+    @Volatile
+    var motionCapture: ((List<RawTouchSample>) -> Unit)? = null
+    private var motionSamples = mutableListOf<RawTouchSample>()
+
+    private fun captureMotionTouch(event: MotionEvent) {
+        val callback = motionCapture ?: return
+        if (agentTouchActive) return
+        val view = webView ?: return
+        if (view.width <= 0 || view.height <= 0) return
+        runCatching {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> motionSamples = mutableListOf()
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_POINTER_UP -> Unit
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    motionSamples += sampleOf(event, view)
+                    val done = motionSamples.toList()
+                    motionSamples = mutableListOf()
+                    if (event.actionMasked == MotionEvent.ACTION_UP && done.isNotEmpty()) {
+                        callback(done)
+                    }
+                    return
+                }
+                else -> return
+            }
+            motionSamples += sampleOf(event, view)
+            if (motionSamples.size > 600) {
+                // A very long gesture: keep the shape, drop density.
+                motionSamples = motionSamples.filterIndexed { i, _ -> i % 2 == 0 }
+                    .toMutableList()
+            }
+        }
+    }
+
+    private fun sampleOf(event: MotionEvent, view: WebView): RawTouchSample {
+        val pointers = (0 until event.pointerCount).map { i ->
+            (event.getX(i) / view.width).toDouble() to
+                (event.getY(i) / view.height).toDouble()
+        }
+        return RawTouchSample(
+            timeMs = event.eventTime,
+            pointers = pointers,
+            pressure = event.pressure.toDouble(),
+            contactPx = maxOf(event.touchMajor, event.touchMinor).toDouble(),
+        )
+    }
+
+    /**
      * Blocked-request response, shaped like a connection error —
      * not the old empty 200, which left video players waiting
      * forever for an ad that would never arrive (browser audit
@@ -1150,6 +1270,10 @@ class WebViewDriver(
         private set
 
     private var webView: WebView? = null
+
+    /** Last window attach; a just-attached view has no stable frame. */
+    @Volatile
+    private var lastAttachAtMs: Long = 0L
     private val pendingLoad = AtomicReference<CompletableDeferred<LoadResult>?>(null)
     private var defaultUserAgent: String? = null
 
@@ -1222,6 +1346,13 @@ class WebViewDriver(
         if (profile != null && IncognitoProfiles.supported()) {
             runCatching { WebViewCompat.setProfile(wv, profile) }
         }
+        wv.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                lastAttachAtMs = System.currentTimeMillis()
+            }
+
+            override fun onViewDetachedFromWindow(view: View) = Unit
+        })
         wv.onSendSelectedText = { text -> onSendSelectedText?.invoke(text) }
         wv.keepWindowVisible = backgroundKeepVisible
         with(wv.settings) {
@@ -1256,6 +1387,7 @@ class WebViewDriver(
         wv.setOnTouchListener { _, event ->
             recordAndroidTouch(event)
             trackUserMediaTouch(event)
+            captureMotionTouch(event)
             false
         }
         if (browserLogEnabled) {
@@ -1287,6 +1419,13 @@ class WebViewDriver(
                 }
                 if ((adBlockEnabled || hideNotices) && !documentStartSupported) {
                     runCatching { view.evaluateJavascript(cosmeticScript(), null) }
+                }
+                if (!desktopSite && !documentStartSupported) {
+                    runCatching {
+                        view.evaluateJavascript(
+                            HorizontalOverflowGuard.INSTALL_JS, null,
+                        )
+                    }
                 }
                 applyCosmeticFallback(view, url)
                 if (!documentStartSupported) {
@@ -1697,6 +1836,45 @@ class WebViewDriver(
         webView?.let { applyDisplaySettings(it) }
     }
 
+    private var overflowGuardHandler: ScriptHandler? = null
+
+    /** Last (WebView, desktopSite) the overflow guard was applied
+     *  to; driverFor re-asserts display settings on every
+     *  hand-out, and re-evaluating the script each time would be
+     *  pure overhead. */
+    private var overflowGuardApplied: Pair<WebView, Boolean>? = null
+
+    /**
+     * Install/remove the light horizontal-overflow guard to match
+     * the tab's desktop-site choice (Duy, 17/12/2026). Mobile
+     * layout: document-start where supported, plus the live page
+     * at once. Desktop layout is wider than the screen on
+     * purpose, so the handler is removed and the live page is
+     * unclamped. Idempotent per (WebView, desktopSite).
+     */
+    private fun applyOverflowGuard(wv: WebView) {
+        if (overflowGuardApplied == (wv to desktopSite)) return
+        overflowGuardApplied = wv to desktopSite
+        if (!desktopSite) {
+            if (documentStartSupported && overflowGuardHandler == null) {
+                overflowGuardHandler = runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        wv, HorizontalOverflowGuard.INSTALL_JS, setOf("*"),
+                    )
+                }.getOrNull()
+            }
+            runCatching {
+                wv.evaluateJavascript(HorizontalOverflowGuard.INSTALL_JS, null)
+            }
+        } else {
+            runCatching { overflowGuardHandler?.remove() }
+            overflowGuardHandler = null
+            runCatching {
+                wv.evaluateJavascript(HorizontalOverflowGuard.REMOVE_JS, null)
+            }
+        }
+    }
+
     private fun applyDisplaySettings(wv: WebView) {
         wv.settings.textZoom = textZoom.coerceIn(50, 300)
         // Desktop site (per tab) overrides the picker while on;
@@ -1705,6 +1883,7 @@ class WebViewDriver(
             UserAgents.resolve(userAgentChoice, desktopSite, defaultUserAgent)
         wv.settings.loadWithOverviewMode = true
         wv.settings.useWideViewPort = true
+        applyOverflowGuard(wv)
     }
 
     private suspend fun awaitLoad(deferred: CompletableDeferred<LoadResult>, url: String): LoadResult =
@@ -2089,6 +2268,95 @@ class WebViewDriver(
         }
     }
 
+    /**
+     * Replay a planned motion: real finger touches with the
+     * recorded path/velocity shape, pressure and contact, mapped
+     * onto the requested points. Two-finger pinch dispatches
+     * pointer down/up for the second finger. Visible or hidden,
+     * like the coordinate tap; the touch indicator follows.
+     */
+    override suspend fun replayMotion(plan: PlannedMotion) {
+        val view = sizedWebViewOrThrow()
+        agentTouchActive = true
+        try {
+            withContext(Dispatchers.Main) {
+                if (view.width <= 0 || view.height <= 0) throw noViewportSizeError()
+                val downTime = SystemClock.uptimeMillis()
+                var secondDown = false
+                var lastAt = 0L
+                plan.frames.forEachIndexed { index, frame ->
+                    val wait = frame.atMs - lastAt
+                    if (index == 1 && plan.holdMs > 0) delay(plan.holdMs)
+                    else if (wait > 0) delay(wait)
+                    lastAt = frame.atMs
+                    val action = when {
+                        index == 0 -> MotionEvent.ACTION_DOWN
+                        index == plan.frames.lastIndex -> MotionEvent.ACTION_UP
+                        frame.x2 != null && !secondDown ->
+                            MotionEvent.ACTION_POINTER_DOWN or
+                                (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                        else -> MotionEvent.ACTION_MOVE
+                    }
+                    if (frame.x2 != null) secondDown = true
+                    val accepted = dispatchMotionFrame(view, action, downTime, frame)
+                    if (index == 0) {
+                        onAgentTap?.invoke(frame.x.toInt(), frame.y.toInt())
+                        if (!accepted) {
+                            throw IllegalStateException(
+                                "The WebView did not accept the motion touch, " +
+                                    "so the ${plan.gesture} was not performed.",
+                            )
+                        }
+                    }
+                }
+            }
+        } finally {
+            agentTouchActive = false
+        }
+    }
+
+    private fun dispatchMotionFrame(
+        view: WebView,
+        action: Int,
+        downTime: Long,
+        frame: PlannedMotionFrame,
+    ): Boolean {
+        val points = listOfNotNull(
+            frame.x to frame.y,
+            if (frame.x2 != null && frame.y2 != null) frame.x2 to frame.y2 else null,
+        )
+        val properties = points.indices.map { i ->
+            MotionEvent.PointerProperties().apply {
+                id = i
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+        }.toTypedArray()
+        val coords = points.map { (rx, ry) ->
+            MotionEvent.PointerCoords().apply {
+                x = relativePointToViewPx(rx.toInt(), view.width.toDouble()).toFloat() +
+                    ((rx - rx.toInt()) / 1000.0 * view.width).toFloat()
+                y = relativePointToViewPx(ry.toInt(), view.height.toDouble()).toFloat() +
+                    ((ry - ry.toInt()) / 1000.0 * view.height).toFloat()
+                pressure = frame.pressure.toFloat().coerceIn(0.1f, 1f)
+                size = (frame.contactPx / maxOf(view.width, view.height).coerceAtLeast(1))
+                    .toFloat().coerceIn(0f, 1f)
+                touchMajor = frame.contactPx.toFloat()
+                touchMinor = frame.contactPx.toFloat()
+                orientation = 0f
+            }
+        }.toTypedArray()
+        val event = MotionEvent.obtain(
+            downTime, SystemClock.uptimeMillis(), action, points.size,
+            properties, coords, 0, 0, 1f, 1f, 0, 0,
+            InputDevice.SOURCE_TOUCHSCREEN, 0,
+        )
+        return try {
+            view.dispatchTouchEvent(event)
+        } finally {
+            event.recycle()
+        }
+    }
+
     /** One MotionEvent of a finger touch: finger tool, touchscreen source, human pressure/contact. */
     private fun dispatchFingerTouch(
         view: WebView,
@@ -2318,6 +2586,87 @@ class WebViewDriver(
         runCatching { screenshotChecked().bytes }.getOrNull()
 
     /**
+     * One Browser-log line per screenshot when the log is on
+     * (Duy, 17/12/2026): capture method, sideways scroll,
+     * document vs viewport width, viewport images still loading
+     * and retakes spent — the numbers that separate "page sat
+     * shifted" from "captured before thumbnails arrived".
+     * Geometry and counts only, never page content.
+     */
+    private fun logScreenshot(
+        method: String,
+        metrics: org.json.JSONObject,
+        imageRetakes: Int,
+        attempts: Int,
+        transitionRetakes: Int = 0,
+        transitionPhase: String = "settled",
+    ) {
+        if (!browserLogEnabled) return
+        onBrowserLogInteraction?.invoke(
+            "screenshot",
+            "screenshot method=$method attempts=$attempts " +
+                "transition=$transitionPhase " +
+                "transitionRetakes=$transitionRetakes " +
+                "imageRetakes=$imageRetakes " +
+                "imgLoading=${metrics.optInt("imgLoading", 0)} " +
+                "scrollX=${metrics.optInt("scrollX", 0)} " +
+                "scrollY=${metrics.optInt("scrollY", 0)} " +
+                "docW=${metrics.optInt("docW", 0)} " +
+                "viewport=${metrics.optInt("w", 0)}x${metrics.optInt("h", 0)}",
+        )
+    }
+
+    /** Screenshot metrics; fail closed when the page cannot be checked. */
+    private suspend fun screenshotMetrics(): org.json.JSONObject = try {
+        org.json.JSONObject(unquoteJsResult(evaluateJs(SCREENSHOT_METRICS_JS, 2_000)))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        throw IllegalStateException(
+            "Could not check the page for sensitive fields, so no screenshot was taken (${e.message ?: e.javaClass.simpleName}).",
+        )
+    }
+
+    /**
+     * Why the viewed frame is mid-transition, or null when the
+     * Browser screen has settled. Screen phase comes from the
+     * nav-entry lifecycle ([BrowserScreenTransition]); the view
+     * chain probe catches alpha/translation/layout that lifecycle
+     * cannot see (keyboard, tab reclaim, parked restore).
+     */
+    private suspend fun transitionUnstableReason(): String? =
+        withContext(Dispatchers.Main) {
+            val wv = getOrCreate()
+            var minAlpha = wv.alpha
+            var translated = wv.translationX != 0f || wv.translationY != 0f
+            var layoutRequested = wv.isLayoutRequested
+            var parent = wv.parent as? View
+            while (parent != null) {
+                if (parent.alpha < minAlpha) minAlpha = parent.alpha
+                if (parent.translationX != 0f || parent.translationY != 0f) {
+                    translated = true
+                }
+                if (parent.isLayoutRequested) layoutRequested = true
+                parent = parent.parent as? View
+            }
+            val now = System.currentTimeMillis()
+            ScreenshotTransitionReadiness.unstableReason(
+                phase = BrowserScreenTransition.phase,
+                phaseAgeMs = BrowserScreenTransition.phaseAgeMs(now),
+                minChainAlpha = minAlpha,
+                chainTranslated = translated,
+                layoutRequested = layoutRequested,
+                attached = wv.isAttachedToWindow,
+                shown = wv.isShown && wv.windowVisibility == View.VISIBLE,
+                attachAgeMs = if (lastAttachAtMs == 0L) {
+                    Long.MAX_VALUE
+                } else {
+                    now - lastAttachAtMs
+                },
+            )
+        }
+
+    /**
      * C2: capture the viewport, then mask every visible sensitive
      * field that holds a value (password — including a shown
      * password — one-time code, payment) with an opaque box before
@@ -2330,19 +2679,58 @@ class WebViewDriver(
         ensureViewport()
         val started = System.currentTimeMillis()
         var lastCause = "the page had not rendered a complete frame"
+        var imageRetakes = 0
+        var transitionRetakes = 0
+        var transitionPhase = BrowserScreenTransition.phase.label
         // Wait longer inside the tool rather than return a partial
         // image: visual-state callback + repaint + redraw, bounded.
-        for (attempt in 1..SCREENSHOT_ATTEMPTS) {
+        // Readiness is judged by images inside the viewport still
+        // loading, never by whiteness (many sites are white as
+        // their main colour): while such images are incomplete,
+        // wait and retake at most MAX_RETAKES times; a white page
+        // with no loading images is captured immediately. After
+        // the bound the frame is sent with the loading count
+        // attached so the result can name the specific cause.
+        val maxAttempts = SCREENSHOT_ATTEMPTS + ScreenshotImageReadiness.MAX_RETAKES +
+            ScreenshotTransitionReadiness.MAX_RETAKES
+        for (attempt in 1..maxAttempts) {
             awaitVisualFrame()
             val presentation = presentation()
-            val metrics = try {
-                org.json.JSONObject(unquoteJsResult(evaluateJs(SCREENSHOT_METRICS_JS, 2_000)))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                throw IllegalStateException(
-                    "Could not check the page for sensitive fields, so no screenshot was taken (${e.message ?: e.javaClass.simpleName}).",
-                )
+            // Transition gate (Duy, 18/12/2026): PixelCopy during
+            // the Chat <-> Browser crossfade captures both screens
+            // blended, or blank before Browser draws. Wait bounded
+            // retakes for the screen to settle — lifecycle resumed,
+            // no alpha/translation, layout settled, stable frame
+            // drawn (awaitVisualFrame above) — and never send a
+            // blended frame: still unstable after the bound is a
+            // specific-cause refusal, not an image.
+            if (presentation == BrowserPresentation.FULL) {
+                transitionPhase = BrowserScreenTransition.phase.label
+                val unstable = transitionUnstableReason()
+                if (unstable != null) {
+                    if (!ScreenshotTransitionReadiness.shouldRetake(
+                            unstable, transitionRetakes,
+                        )
+                    ) {
+                        throw IllegalStateException(
+                            ScreenshotTransitionReadiness.unstableCause(
+                                unstable, transitionRetakes,
+                            ),
+                        )
+                    }
+                    transitionRetakes++
+                    delay(
+                        ScreenshotTransitionReadiness.retakeDelayMs(transitionRetakes),
+                    )
+                    continue
+                }
+            }
+            val metrics = screenshotMetrics()
+            val loadingImages = metrics.optInt("imgLoading", 0)
+            if (ScreenshotImageReadiness.shouldRetake(loadingImages, imageRetakes)) {
+                imageRetakes++
+                delay(ScreenshotImageReadiness.retakeDelayMs(imageRetakes))
+                continue
             }
             val (bitmap, captureMethod) = captureViewportBitmap(presentation, allowRedraw)
             try {
@@ -2353,7 +2741,7 @@ class WebViewDriver(
                 else ScreenshotFramePolicy.rejectionCause(frameStats(bitmap))
                 if (cause != null) {
                     lastCause = cause
-                    if (attempt < SCREENSHOT_ATTEMPTS) {
+                    if (attempt < maxAttempts) {
                         delay(SCREENSHOT_RETRY_MS * attempt)
                         continue
                     }
@@ -2387,6 +2775,10 @@ class WebViewDriver(
                 if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                     throw IllegalStateException("The screenshot image could not be encoded.")
                 }
+                logScreenshot(
+                    captureMethod, metrics, imageRetakes, attempt,
+                    transitionRetakes, transitionPhase,
+                )
                 return DriverScreenshot(
                     bytes = out.toByteArray(),
                     viewportCssWidth = cssWidth.toInt(),
@@ -2396,6 +2788,11 @@ class WebViewDriver(
                     attempts = attempt,
                     waitedMs = System.currentTimeMillis() - started,
                     captureMethod = captureMethod,
+                    loadingImageCount = loadingImages,
+                    imageRetakes = imageRetakes,
+                    horizontalScrollCss = metrics.optInt("scrollX", 0),
+                    transitionRetakes = transitionRetakes,
+                    transitionPhase = transitionPhase,
                 )
             } finally {
                 bitmap.recycle()
@@ -2623,10 +3020,36 @@ class WebViewDriver(
                 wv.alpha = virtualOriginalAlpha
                 wv.isFocusable = virtualOriginalFocusable
                 wv.importantForAccessibility = virtualOriginalAccessibility
-                wv.layoutParams = originalLayoutParams ?: ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                )
+                // Restore the original layout only when it is
+                // still the home geometry: a parked fixed size
+                // with margins is stale once parking has ended,
+                // and restoring it into the Browser frame left
+                // the page offset/clipped (Duy, 17/12/2026).
+                val originalMargins =
+                    originalLayoutParams as? ViewGroup.MarginLayoutParams
+                val staleParkedGeometry = !parkedForPlayback &&
+                    WebViewFramePolicy.needsFullFrameRestore(
+                        width = originalLayoutParams?.width ?: 0,
+                        height = originalLayoutParams?.height ?: 0,
+                        leftMargin = originalMargins?.leftMargin ?: 0,
+                        topMargin = originalMargins?.topMargin ?: 0,
+                        rightMargin = originalMargins?.rightMargin ?: 0,
+                        bottomMargin = originalMargins?.bottomMargin ?: 0,
+                        translationX = 0f,
+                        translationY = 0f,
+                        matchParent = ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                wv.layoutParams = if (staleParkedGeometry) {
+                    android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                } else {
+                    originalLayoutParams ?: ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                }
                 if (originalParent != null && originalParent.isAttachedToWindow &&
                     wv.parent == null
                 ) {
@@ -2759,6 +3182,17 @@ class WebViewDriver(
             )
         }
         val plan = withContext(Dispatchers.Main) { ensureVirtualScreen(wv) }
+        // Same image-readiness gate as the viewed tab: bounded
+        // wait/retake while images inside the viewport are still
+        // loading, judged by the images, never by whiteness.
+        var imageRetakes = 0
+        while (true) {
+            awaitVisualFrame()
+            val loading = screenshotMetrics().optInt("imgLoading", 0)
+            if (!ScreenshotImageReadiness.shouldRetake(loading, imageRetakes)) break
+            imageRetakes++
+            delay(ScreenshotImageReadiness.retakeDelayMs(imageRetakes))
+        }
         // Bounded wait for a real frame only. A real page image is
         // sent as-is, however much whitespace it has: no blank-band
         // or blank-frame rejection on the virtual path, and no
@@ -2777,15 +3211,7 @@ class WebViewDriver(
                 "over ${System.currentTimeMillis() - started}ms, so no screenshot was taken.",
         )
         try {
-            val metrics = try {
-                org.json.JSONObject(unquoteJsResult(evaluateJs(SCREENSHOT_METRICS_JS, 2_000)))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                throw IllegalStateException(
-                    "Could not check the page for sensitive fields, so no screenshot was taken (${e.message ?: e.javaClass.simpleName}).",
-                )
-            }
+            val metrics = screenshotMetrics()
             val cssWidth = metrics.optDouble("w", 0.0)
             val cssHeight = metrics.optDouble("h", 0.0)
             val dpr = metrics.optDouble("dpr", 1.0)
@@ -2820,6 +3246,7 @@ class WebViewDriver(
             if (!frame.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                 throw IllegalStateException("The screenshot image could not be encoded.")
             }
+            logScreenshot("virtual", metrics, imageRetakes, 1)
             return DriverScreenshot(
                 bytes = out.toByteArray(),
                 viewportCssWidth = cssWidth.toInt(),
@@ -2829,6 +3256,9 @@ class WebViewDriver(
                 attempts = 1,
                 waitedMs = System.currentTimeMillis() - started,
                 captureMethod = "virtual",
+                loadingImageCount = metrics.optInt("imgLoading", 0),
+                imageRetakes = imageRetakes,
+                horizontalScrollCss = metrics.optInt("scrollX", 0),
             )
         } finally {
             frame.recycle()
@@ -3037,8 +3467,11 @@ class WebViewDriver(
 
         /**
          * Viewport metrics + visible sensitive fields holding a value,
-         * for screenshot masking (C2). Same sensitive detection as the
-         * distiller; only geometry leaves the page, never a value.
+         * for screenshot masking (C2), plus sideways scroll, document
+         * width and the count of viewport images still loading for
+         * screenshot readiness/diagnostics. Same sensitive detection
+         * as the distiller; only geometry and counts leave the page,
+         * never a value or page content.
          */
         const val SCREENSHOT_METRICS_JS = """
             (function() {
@@ -3068,11 +3501,43 @@ class WebViewDriver(
                 if (cs.display === 'none' || cs.visibility === 'hidden') continue;
                 rects.push({ x: r.x, y: r.y, w: r.width, h: r.height });
               }
+              // Images inside the viewport still loading: the
+              // screenshot readiness criterion (Duy, 17/12/2026).
+              // Whiteness proves nothing — many sites are white —
+              // but a thumbnail slot whose image has not arrived
+              // is exactly the blank region in the defect. Broken
+              // images (complete, no pixels) are settled: waiting
+              // cannot fix them, so they do not count. A lazy
+              // placeholder with a pending data-src counts.
+              var imgLoading = 0;
+              var imgs = document.images;
+              for (var j = 0; j < imgs.length; j++) {
+                var img = imgs[j];
+                var pending = !img.complete &&
+                  !!(img.currentSrc || img.getAttribute('src') ||
+                     img.getAttribute('srcset'));
+                if (!pending && !img.currentSrc &&
+                    (img.getAttribute('data-src') ||
+                     img.getAttribute('data-srcset'))) {
+                  pending = true;
+                }
+                if (!pending) continue;
+                var ir = img.getBoundingClientRect();
+                if (ir.width <= 0 || ir.height <= 0) continue;
+                if (ir.bottom <= 0 || ir.top >= window.innerHeight) continue;
+                if (ir.right <= 0 || ir.left >= window.innerWidth) continue;
+                imgLoading++;
+              }
               var vv = window.visualViewport;
+              var de = document.documentElement;
               return JSON.stringify({
                 w: window.innerWidth, h: window.innerHeight,
                 dpr: window.devicePixelRatio || 1,
                 scale: vv ? vv.scale : 1,
+                scrollX: window.scrollX || 0,
+                scrollY: window.scrollY || 0,
+                docW: de ? de.scrollWidth : window.innerWidth,
+                imgLoading: imgLoading,
                 rects: rects
               });
             })()

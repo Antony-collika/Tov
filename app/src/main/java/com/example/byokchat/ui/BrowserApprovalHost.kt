@@ -23,9 +23,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.browser.SiteApproval
+import com.example.byokchat.browser.UserScriptApprovalDecision
+import com.example.byokchat.browser.UserScripts
 import com.example.byokchat.container
 
 /**
@@ -43,6 +46,7 @@ fun BrowserApprovalHost() {
     val pendingSite by session.pendingSiteApproval.collectAsState()
     val pendingSensitive by session.pendingSensitiveApproval.collectAsState()
     val pendingDownload by session.pendingDownloadApproval.collectAsState()
+    val pendingUserScript by session.pendingUserScriptApproval.collectAsState()
 
     pendingScript?.let { req ->
         var showDetails by remember(req) { mutableStateOf(false) }
@@ -249,6 +253,115 @@ fun BrowserApprovalHost() {
             dismissButton = {
                 TextButton(onClick = { session.resolveSensitiveApproval(false) }) {
                     Text("Don't allow")
+                }
+            },
+        )
+    }
+
+    pendingUserScript?.let { req ->
+        val draft = req.draft
+        var allSites by remember(req) { mutableStateOf(draft.allSites) }
+        var sitesText by remember(req) { mutableStateOf(draft.sites.joinToString("\n")) }
+        var showDetails by remember(req) { mutableStateOf(false) }
+        val rawSites = sitesText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val invalidSites = if (allSites) emptyList() else UserScripts.invalidSites(rawSites)
+        val scopeValid = allSites ||
+            (invalidSites.isEmpty() && UserScripts.normalizeSites(rawSites).isNotEmpty())
+        AlertDialog(
+            onDismissRequest = { session.resolveUserScriptApproval(null) },
+            title = { Text("Save this script?") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(draft.name, fontWeight = FontWeight.SemiBold)
+                        Text(draft.description, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            if (draft.params.isEmpty()) {
+                                "No parameters."
+                            } else {
+                                "Parameters: " + draft.params.joinToString(", ") { param ->
+                                    "${param.name} (${param.type}" +
+                                        (if (param.required) ", required" else "") + ")" +
+                                        (if (param.description.isNotBlank()) {
+                                            " — ${param.description}"
+                                        } else {
+                                            ""
+                                        })
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "After you save it, the agent can run it without asking " +
+                                "again, only within the sites below. You can change " +
+                                "or delete it later in Browser settings, under " +
+                                "Saved scripts.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    UserScriptScopeEditor(
+                        allSites = allSites,
+                        onAllSitesChange = { allSites = it },
+                        sitesText = sitesText,
+                        onSitesTextChange = { sitesText = it },
+                    )
+                    if (!scopeValid) {
+                        Text(
+                            if (invalidSites.isNotEmpty()) {
+                                "These are not site hosts: " +
+                                    invalidSites.joinToString(", ") +
+                                    ". Write hosts like youtube.com."
+                            } else {
+                                "Add at least one site, or allow all sites."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Row(
+                        Modifier.clickable { showDetails = !showDetails },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "See technical details",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (showDetails) {
+                        Text(
+                            draft.code,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.fillMaxWidth()
+                                .height(160.dp)
+                                .verticalScroll(rememberScrollState()),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        session.resolveUserScriptApproval(
+                            UserScriptApprovalDecision(
+                                sites = if (allSites) emptyList()
+                                else UserScripts.normalizeSites(rawSites),
+                                allSites = allSites,
+                            ),
+                        )
+                    },
+                    enabled = scopeValid,
+                ) { Text("Save script") }
+            },
+            dismissButton = {
+                TextButton(onClick = { session.resolveUserScriptApproval(null) }) {
+                    Text("Don't save")
                 }
             },
         )

@@ -52,7 +52,11 @@ class ToolNamesTest {
         override suspend fun listTabs() = snap().copy(tabs = listOf(TabInfo("t1", "https://example.com", "Example")))
         override suspend fun switchTab(id: String) = snap()
         override suspend fun closeTab(id: String) = snap()
-        override suspend fun runScriptApproved(code: String) = ""
+        override suspend fun runScriptApproved(
+        code: String,
+        continuationSites: List<String>,
+        continuationAllSites: Boolean,
+    ) = ""
         override fun currentUrl() = "https://example.com"
         override fun currentTitle() = "Example"
         override fun currentRefs() = emptyList<RefEntry>()

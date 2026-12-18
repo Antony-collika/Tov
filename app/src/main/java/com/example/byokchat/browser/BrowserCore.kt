@@ -340,6 +340,12 @@ data class BrowserSettings(
     val browserLog: Boolean = false,
     /** Let video with sound autoplay without a tap (normal tabs). */
     val videoAutoplay: Boolean = false,
+    /**
+     * How far every script may live (intent, ad-hoc, motion):
+     * current page by default, or the whole current tab. The app
+     * enforces it; script code carries no scope of its own.
+     */
+    val scriptScope: ScriptScopeLevel = ScriptScopeLevel.CURRENT_PAGE,
 )
 
 data class PersistedTab(
@@ -358,7 +364,7 @@ data class PersistedTab(
 data class HistoryEntry(val url: String, val title: String, val visitedAt: Long)
 data class BookmarkEntry(val url: String, val title: String, val createdAt: Long)
 
-enum class DownloadStatus { RUNNING, DONE, FAILED }
+enum class DownloadStatus { RUNNING, DONE, FAILED, CANCELLED }
 
 data class DownloadEntry(
     val id: String,

@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.URLUtil
+import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewDatabase
@@ -40,16 +41,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URI
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import okhttp3.Call
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 
 /**
@@ -132,6 +139,9 @@ const val APPROVAL_TIMEOUT_MS = 10 * 60 * 1000L
 /** Per-action timeout for page actions and script runs (brief §2/§6: script 30s, load 30s). */
 const val ACTION_TIMEOUT_MS = 30_000L
 
+/** Page-load continuations one saved script run may take (loop guard). */
+const val MAX_SCRIPT_CONTINUATIONS = 10
+
 /**
  * Settle wait (Duy, 12/12/2026): after a navigating action the app
  * waits until the page has loaded and the DOM has been quiet for
@@ -171,6 +181,9 @@ const val STOPPED_MESSAGE: String =
 /** How long a popup background tab is watched for an ad redirect chain. */
 const val POPUP_WATCH_MS = 60_000L
 const val POPUP_WATCH_POLL_MS = 2_000L
+
+/** Beat for Compose to drop page overlays from the frame before PixelCopy. */
+const val OVERLAY_HIDE_SETTLE_MS = 90L
 
 /** Who is driving the browser right now. Single-driver exclusivity (brief §7). */
 enum class BrowserOwnership {
@@ -440,6 +453,21 @@ class BrowserSession(
     val agentTabId: StateFlow<String?> = _agentTabId.asStateFlow()
     private val _agentTapIndicator = MutableStateFlow<AgentTapIndicator?>(null)
     val agentTapIndicator: StateFlow<AgentTapIndicator?> = _agentTapIndicator.asStateFlow()
+    private val _pageOverlaysHiddenForScreenshot = MutableStateFlow(false)
+    /**
+     * True only while a PixelCopy capture of the visible tab is in
+     * flight. PixelCopy copies the real composited frame, so app
+     * overlays drawn over the page (agent narration, touch ripple,
+     * address suggestions, loading line) would be baked into the
+     * screenshot and cover the page (Duy, 17/12/2026 — he has the
+     * agent narrate every tool call, so the narration card is up
+     * almost whenever a screenshot is taken). The UI hides those
+     * overlays while this is true and shows them again after;
+     * their state is untouched. Virtual-screen capture of a hidden
+     * tab never sets it.
+     */
+    val pageOverlaysHiddenForScreenshot: StateFlow<Boolean> =
+        _pageOverlaysHiddenForScreenshot.asStateFlow()
     private var agentTapSeq = 0L
     private val _taskActive = MutableStateFlow(false)
     val taskActive: StateFlow<Boolean> = _taskActive.asStateFlow()
@@ -487,6 +515,20 @@ class BrowserSession(
 
     private val _pendingSensitiveApproval = MutableStateFlow<SensitiveApprovalRequest?>(null)
     val pendingSensitiveApproval: StateFlow<SensitiveApprovalRequest?> = _pendingSensitiveApproval.asStateFlow()
+
+    private val _pendingUserScriptApproval = MutableStateFlow<UserScriptApprovalRequest?>(null)
+    val pendingUserScriptApproval: StateFlow<UserScriptApprovalRequest?> =
+        _pendingUserScriptApproval.asStateFlow()
+
+    /**
+     * Motion recording in progress (Duy, 17/12/2026 evening): the
+     * recorder records movement only — one gesture with its hand
+     * profile. Intent scripts are written as code, never recorded.
+     * Null when not recording; stopping hands the snapshot to the
+     * review sheet and nothing is saved until the user saves it.
+     */
+    private val _motionRecording = MutableStateFlow<MotionRecording?>(null)
+    val motionRecording: StateFlow<MotionRecording?> = _motionRecording.asStateFlow()
 
     /** Popups to report once in the next tool result (Duy, 12/12/2026). */
     private val popupEvents = PopupEventQueue()
@@ -605,8 +647,39 @@ class BrowserSession(
     private val _downloadFolderAsk = MutableStateFlow<DownloadFolderAsk?>(null)
     val downloadFolderAsk: StateFlow<DownloadFolderAsk?> = _downloadFolderAsk.asStateFlow()
     private val downloadAskMutex = Mutex()
+    /**
+     * One HTTP client (and connection pool) for every download and
+     * every retry attempt; the HTTP/1.1 fallback is derived from
+     * it and shares the pool. Built lazily so unit tests that never
+     * download never touch OkHttp.
+     */
+    private val downloadHttpClient: OkHttpClient by lazy {
+        DownloadHttpPolicy.sharedClient()
+    }
+    private val downloadHttp1Client: OkHttpClient by lazy {
+        DownloadHttpPolicy.http1Client(downloadHttpClient)
+    }
     /** Download outcomes to report once in the next agent snapshot. */
     private val downloadLines = ArrayDeque<String>()
+
+    /**
+     * The Downloads list as the UI sees it, newest first, updated
+     * live as downloads progress and finish. The store persists the
+     * same records; this flow is what makes the sheet truthful
+     * without reopening it.
+     */
+    private val _downloads = MutableStateFlow<List<DownloadEntry>>(emptyList())
+    val downloads: StateFlow<List<DownloadEntry>> = _downloads.asStateFlow()
+
+    /** Live speed/ETA per running download id; never persisted. */
+    private val _downloadProgress =
+        MutableStateFlow<Map<String, DownloadProgress>>(emptyMap())
+    val downloadProgress: StateFlow<Map<String, DownloadProgress>> =
+        _downloadProgress.asStateFlow()
+
+    /** Running download jobs and their in-flight HTTP calls, for Cancel. */
+    private val downloadJobs = ConcurrentHashMap<String, Job>()
+    private val downloadCalls = ConcurrentHashMap<String, Call>()
     private val _waitingForUser = MutableStateFlow<BrowserWaiting?>(null)
     /** Non-null while the agent waits for the user; the chat screen shows this as a banner. */
     val waitingForUser: StateFlow<BrowserWaiting?> = _waitingForUser.asStateFlow()
@@ -680,6 +753,23 @@ class BrowserSession(
      * blocked errors. Set by the app container; null in tests.
      */
     var onUserStopBrowser: ((String?) -> Unit)? = null
+
+    /**
+     * The agent's page action has just been executed — navigation
+     * load issued, reload/history move started, tap/fill/scroll
+     * dispatched — while the tool still waits for the page to settle
+     * and snapshot (17/12/2026). Wired to the narration gate so the
+     * current round's pop shows at execution, not after the settle.
+     * Never signalled on the screenshot/read paths: there the pop
+     * stays down until the tool finishes, so a capture cannot
+     * contain it. Receives the driving run's conversation id.
+     */
+    var onAgentActionExecuted: ((String?) -> Unit)? = null
+
+    private fun signalActionExecuted() {
+        runCatching { onAgentActionExecuted?.invoke(currentConversationId) }
+    }
+
     private var pausedStepIndex = 0
     private var pausedUrl = ""
     private var pausedTitle = ""
@@ -711,13 +801,14 @@ class BrowserSession(
         store?.downloads()
             ?.filter { it.status == DownloadStatus.RUNNING }
             ?.forEach { stale ->
-                store.upsertDownload(
+                upsertDownloadRecord(
                     stale.copy(
                         status = DownloadStatus.FAILED,
                         error = "Interrupted when the app closed. Download it again.",
                     ),
                 )
             }
+        _downloads.value = store?.downloads().orEmpty()
         // Clean up incognito profiles orphaned by a previous process.
         store?.orphanIncognitoProfiles()?.forEach { name ->
             if (IncognitoProfiles.deleteProfile(name)) store.removeOrphanIncognitoProfile(name)
@@ -756,10 +847,13 @@ class BrowserSession(
                 ) { login, script, site, sensitive, js ->
                     listOf(login, script, site, sensitive, js)
                 },
-                combine(_downloadFolderAsk, _pendingDownloadApproval) { a, b -> a to b },
+                combine(
+                    _downloadFolderAsk, _pendingDownloadApproval, _pendingUserScriptApproval,
+                ) { a, b, c -> Triple(a, b, c) },
             ) { parts, downloadPair ->
                 val downloadAsk = downloadPair.first
                 val downloadApproval = downloadPair.second
+                val userScriptApproval = downloadPair.third
                 val login = parts[0] as LoginNeededEvent?
                 val script = parts[1] as ScriptApprovalRequest?
                 val site = parts[2] as SiteApprovalRequest?
@@ -778,6 +872,11 @@ class BrowserSession(
                     )
                     login != null -> BrowserWaiting(
                         "The web agent is waiting for you to sign in to ${login.host}.",
+                        currentConversationId,
+                    )
+                    userScriptApproval != null -> BrowserWaiting(
+                        "The web agent is waiting for your approval to save the script " +
+                            "\"${userScriptApproval.draft.name}\".",
                         currentConversationId,
                     )
                     script != null -> BrowserWaiting(
@@ -1200,7 +1299,9 @@ class BrowserSession(
             is DriverEvent.Finished -> {
                 tab.loading = false; tab.progress = 100
                 tab.renderGoneReloads = 0
-                if (event.url.isNotBlank()) tab.url = event.url
+                if (event.url.isNotBlank()) {
+                    tab.url = event.url
+                }
                 if (event.title.isNotBlank()) tab.title = event.title
                 recordHistory(tab)
                 refreshNavState(tab)
@@ -1266,6 +1367,13 @@ class BrowserSession(
                     tab.pendingRestoreUrl = tab.url
                 }
                 _webViewGeneration.value++
+                if (_motionRecording.value?.tabId == tabId) {
+                    onMotionNotice(
+                        tabId,
+                        "The page stopped, so recording cannot continue. " +
+                            "Tap Stop to review the gesture recorded so far.",
+                    )
+                }
             }
             is DriverEvent.Popup -> {
                 if (event.url.isNotBlank()) {
@@ -1347,6 +1455,92 @@ class BrowserSession(
     /** Save a folder choice from settings / Downloads / the first ask. */
     fun setDownloadFolder(folder: DownloadFolder) {
         store?.setDownloadFolder(folder)
+    }
+
+    /** Persist a download record and publish it to the Downloads list. */
+    private fun upsertDownloadRecord(entry: DownloadEntry) {
+        store?.upsertDownload(entry)
+        _downloads.update { BrowserStore.upsertDownloadEntry(it, entry) }
+    }
+
+    /**
+     * Cancel a running download (Downloads list). The HTTP call is
+     * cancelled too, so a slow site cannot keep the download alive
+     * until the read timeout; the partial file is discarded and
+     * the record ends CANCELLED, ready to Retry. There is no
+     * pause: no partial is kept for a later resume.
+     */
+    fun cancelDownload(id: String): Boolean {
+        val entry = _downloads.value.firstOrNull { it.id == id }
+            ?: store?.downloads()?.firstOrNull { it.id == id }
+            ?: return false
+        if (entry.status != DownloadStatus.RUNNING) return false
+        val job = downloadJobs[id] ?: return false
+        downloadCalls[id]?.cancel()
+        job.cancel()
+        return true
+    }
+
+    /**
+     * Retry a failed/cancelled download from the Downloads list,
+     * in place (same record, back to RUNNING). The user tapping
+     * Retry is the approval — no agent approval is asked again.
+     * Only http(s) records can retry; see
+     * [DownloadPresentation.canRetry].
+     */
+    fun retryDownload(id: String): Boolean {
+        val entry = _downloads.value.firstOrNull { it.id == id }
+            ?: store?.downloads()?.firstOrNull { it.id == id }
+            ?: return false
+        if (!DownloadPresentation.canRetry(entry)) return false
+        if (downloadJobs[id]?.isActive == true) return false
+        val reset = entry.copy(
+            status = DownloadStatus.RUNNING,
+            path = "",
+            createdAt = System.currentTimeMillis(),
+            downloadedBytes = 0L,
+            error = "",
+        )
+        upsertDownloadRecord(reset)
+        _notice.value = BrowserNotice("Downloading ${reset.fileName} again.")
+        val userAgent = appContext?.let {
+            runCatching { WebSettings.getDefaultUserAgent(it) }.getOrNull()
+        }.orEmpty()
+        launchDownload(
+            tab = null,
+            event = DriverEvent.Download(
+                url = entry.url,
+                userAgent = userAgent,
+                contentDisposition = "",
+                mimeType = entry.mimeType,
+                contentLength = entry.totalBytes,
+            ),
+            entry = reset,
+        )
+        return true
+    }
+
+    /**
+     * Remove one finished record from the list. The file itself
+     * stays where it was saved. Running downloads refuse — Cancel
+     * first, so a progress update cannot resurrect the record.
+     */
+    fun removeDownloadRecord(id: String): Boolean {
+        if (downloadJobs[id]?.isActive == true) return false
+        store?.removeDownload(id)
+        _downloads.update { list -> list.filterNot { it.id == id } }
+        _downloadProgress.update { it - id }
+        return true
+    }
+
+    /** Clear every finished record; running downloads and files stay. */
+    fun clearFinishedDownloads() {
+        store?.clearFinishedDownloads()
+        _downloads.update { BrowserStore.downloadsAfterClearFinished(it) }
+        val runningIds = _downloads.value.map { it.id }.toSet()
+        _downloadProgress.update { progress ->
+            progress.filterKeys { it in runningIds }
+        }
     }
 
     /** UI answer to the first-download ask; null = cancelled (nothing remembered). */
@@ -1491,17 +1685,44 @@ class BrowserSession(
             totalBytes = event.contentLength,
             mimeType = event.mimeType,
         )
-        store?.upsertDownload(entry)
+        upsertDownloadRecord(entry)
         _notice.value = BrowserNotice(
             if (tab.mode == TabMode.INCOGNITO) {
                 "Downloading $fileName. The file stays on this device after incognito ends."
             } else "Downloading $fileName.",
         )
-        scope.launch(Dispatchers.IO) { runDownload(tab, event, entry) }
+        launchDownload(tab, event, entry)
+    }
+
+    /**
+     * Run one download as a tracked job: registered so the
+     * Downloads list can Cancel it, and its live progress entry is
+     * cleaned up however it ends. [tab] is null for a Retry from
+     * the list, which has no page (http only, no Referer).
+     */
+    private fun launchDownload(
+        tab: TabState?,
+        event: DriverEvent.Download,
+        entry: DownloadEntry,
+    ) {
+        _downloadProgress.update {
+            it + (entry.id to DownloadProgress(entry.id, 0L, entry.totalBytes))
+        }
+        val job = scope.launch(Dispatchers.IO) { runDownload(tab, event, entry) }
+        downloadJobs[entry.id] = job
+        job.invokeOnCompletion {
+            // Only clean up if a Retry has not already replaced
+            // this job with a newer run of the same record.
+            val wasCurrent = downloadJobs.remove(entry.id, job)
+            if (wasCurrent || downloadJobs[entry.id] == null) {
+                downloadCalls.remove(entry.id)
+                _downloadProgress.update { it - entry.id }
+            }
+        }
     }
 
     private suspend fun runDownload(
-        tab: TabState,
+        tab: TabState?,
         event: DriverEvent.Download,
         entry: DownloadEntry,
     ) {
@@ -1554,7 +1775,11 @@ class BrowserSession(
                         "fr.readAsDataURL(b);})" +
                         ".catch(function(){window[${jsString(key)}]='error'});" +
                         "return 'started'})()"
-                    val driver = driverFor(tab)
+                    val blobTab = tab ?: throw IllegalStateException(
+                        "The page-generated file can only be downloaded " +
+                            "while its page is open. Download it again from the page.",
+                    )
+                    val driver = driverFor(blobTab)
                     driver.evaluateJs(script, 10_000)
                     var dataUrl = ""
                     val deadline = System.currentTimeMillis() + 60_000
@@ -1596,10 +1821,26 @@ class BrowserSession(
                     event.url.startsWith("https://", true) -> {
                     val downloadJob =
                         kotlinx.coroutines.currentCoroutineContext()[Job]
+                    val speed = DownloadSpeedTracker()
+                    var lastProgressEmitMs = 0L
                     writeBytes = {
                         downloadHttp(
-                            tab, event, entry, ctx, folder,
+                            event, entry, ctx, folder,
+                            pageUrl = tab?.url ?: "",
+                            storeResponseCookies = tab?.mode != TabMode.INCOGNITO,
                             isCancelled = { downloadJob?.isCancelled == true },
+                            onProgress = { writtenNow, totalNow ->
+                                // Sample at most ~2-3x a second: the
+                                // list stays live, the flow stays calm.
+                                val nowMs = System.currentTimeMillis()
+                                if (nowMs - lastProgressEmitMs >= 400L) {
+                                    lastProgressEmitMs = nowMs
+                                    val sample = speed.sample(
+                                        entry.id, writtenNow, totalNow, nowMs,
+                                    )
+                                    _downloadProgress.update { it + (entry.id to sample) }
+                                }
+                            },
                         ) { name, m, tot ->
                             fileName = name; mime = m; total = tot
                         }.also { target = it.first }
@@ -1621,7 +1862,7 @@ class BrowserSession(
                 mimeType = mime,
                 error = "",
             )
-            store?.upsertDownload(done)
+            upsertDownloadRecord(done)
             _notice.value = BrowserNotice(
                 "Downloaded ${done.fileName} to ${folder.label}.",
             )
@@ -1638,12 +1879,41 @@ class BrowserSession(
             )
         } catch (e: CancellationException) {
             target?.abort()
+            // The user's Cancel: end the record as CANCELLED (not
+            // stuck on RUNNING), keeping how far it got. The
+            // partial file is already discarded.
+            val latest = _downloads.value.firstOrNull { it.id == entry.id } ?: entry
+            upsertDownloadRecord(
+                latest.copy(
+                    status = DownloadStatus.CANCELLED,
+                    path = "",
+                    error = "Cancelled by you.",
+                ),
+            )
+            _notice.value = BrowserNotice("Download cancelled: ${latest.fileName}")
+            synchronized(downloadLines) {
+                downloadLines.addLast(
+                    "download: cancelled id=${entry.id} " +
+                        "file=\"${latest.fileName}\" cause=\"The user cancelled " +
+                        "this download. Do not restart it; ask the user, or " +
+                        "continue without it.\"",
+                )
+            }
+            auditLog.log(
+                sessionId, "download_cancelled",
+                mapOf("file" to latest.fileName),
+            )
             throw e
         } catch (e: Exception) {
             target?.abort()
             val cause = e.message ?: e.javaClass.simpleName
-            store?.upsertDownload(
-                entry.copy(status = DownloadStatus.FAILED, error = cause),
+            val latest = _downloads.value.firstOrNull { it.id == entry.id } ?: entry
+            upsertDownloadRecord(
+                latest.copy(
+                    status = DownloadStatus.FAILED,
+                    path = "",
+                    error = cause,
+                ),
             )
             _notice.value = BrowserNotice("Download failed: $cause")
             synchronized(downloadLines) {
@@ -1662,18 +1932,31 @@ class BrowserSession(
      * HTTP download with resilience (Android guidance: the app
      * owns the download and must ensure retries on network
      * loss). Transient failures — stream reset, dropped
-     * connection, timeout, 5xx — retry with backoff; a partial
-     * file resumes via Range when the server honours it and
-     * restarts cleanly when it does not; the last attempt falls
-     * back to HTTP/1.1 in case HTTP/2 streams keep resetting.
+     * connection, timeout, 5xx — retry with backoff (honouring
+     * `Retry-After`); a partial file resumes via Range when the
+     * server honours it and restarts cleanly when it does not;
+     * the last attempt falls back to HTTP/1.1 in case HTTP/2
+     * streams keep resetting. All attempts share one client and
+     * connection pool ([downloadHttpClient]); the HTTP/1.1 client
+     * is derived from it, so it shares the pool too.
+     *
+     * The request presents like the browser's (FRED audit,
+     * 16/12/2026): 15s connect / 60s read timeouts for slowly
+     * generated files, Accept / Accept-Language from the device,
+     * `Accept-Encoding: identity` so Range offsets and totals are
+     * exact, and Cookie/Referer re-scoped on every redirect hop by
+     * [DownloadHopHeadersInterceptor] instead of riding along to
+     * whatever host a redirect lands on.
      */
     private fun downloadHttp(
-        tab: TabState,
         event: DriverEvent.Download,
         entry: DownloadEntry,
         ctx: Context,
         folder: DownloadFolder,
+        pageUrl: String,
+        storeResponseCookies: Boolean,
         isCancelled: () -> Boolean = { false },
+        onProgress: (written: Long, total: Long) -> Unit = { _, _ -> },
         onHeaders: (String, String, Long) -> Unit,
     ): Pair<DownloadTarget, Long> {
         var target: DownloadTarget? = null
@@ -1691,37 +1974,123 @@ class BrowserSession(
             written = 0L
         }
 
+        /** Sleep that still notices cancellation (Retry-After can be long). */
+        fun sleepCancellable(ms: Long) {
+            var remaining = ms
+            while (remaining > 0) {
+                if (isCancelled()) throw CancellationException("Download cancelled.")
+                val chunk = minOf(remaining, 250L)
+                try {
+                    Thread.sleep(chunk)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    if (isCancelled()) throw CancellationException("Download cancelled.")
+                    throw e
+                }
+                remaining -= chunk
+            }
+        }
+
         try {
             var attempt = 0
             while (attempt < DownloadRetry.MAX_ATTEMPTS) {
                 if (isCancelled()) throw CancellationException("Download cancelled.")
                 attempt++
                 val lastAttempt = attempt == DownloadRetry.MAX_ATTEMPTS
+                // Diagnostic record for this attempt: timing, status
+                // and host only — never path/query/cookie/token.
+                val attemptStartedNs = System.nanoTime()
+                val attemptHosts = mutableListOf<String>()
+                var attemptStatus: Int? = null
+                var attemptProtocol: String? = null
+                var attemptLogged = false
+                fun logAttempt(outcome: String, errorType: String? = null) {
+                    if (attemptLogged) return
+                    attemptLogged = true
+                    auditLog.log(
+                        sessionId, "download_http_attempt",
+                        DownloadHttpPolicy.diagnosticDetail(
+                            attempt = attempt,
+                            hosts = attemptHosts.ifEmpty {
+                                listOf(
+                                    runCatching { URI(event.url).host }
+                                        .getOrNull() ?: "",
+                                )
+                            },
+                            status = attemptStatus,
+                            protocol = attemptProtocol,
+                            elapsedMs =
+                                (System.nanoTime() - attemptStartedNs) / 1_000_000L,
+                            bytesWritten = written,
+                            outcome = outcome,
+                            errorType = errorType,
+                        ),
+                    )
+                }
                 try {
                     val builder = Request.Builder().url(event.url)
                     if (event.userAgent.isNotBlank()) {
                         builder.header("User-Agent", event.userAgent)
                     }
-                    val cookies = runCatching {
-                        CookieManager.getInstance().getCookie(event.url)
-                    }.getOrNull()
-                    if (!cookies.isNullOrBlank()) builder.header("Cookie", cookies)
-                    if (tab.url.startsWith("http")) builder.header("Referer", tab.url)
+                    builder.header("Accept", DownloadHttpPolicy.acceptHeader(event.mimeType))
+                    builder.header(
+                        "Accept-Language",
+                        DownloadHttpPolicy.acceptLanguageHeader(
+                            java.util.Locale.getDefault().toLanguageTag(),
+                        ),
+                    )
+                    // No compression: Range resume and the known total
+                    // must describe the bytes actually written.
+                    builder.header("Accept-Encoding", "identity")
+                    // Cookie and Referer are NOT set here: the hop
+                    // interceptor sets them fresh for each request
+                    // URL, so they never leak across a redirect.
                     if (written > 0) {
                         builder.header("Range", "bytes=$written-")
                         validator?.let { builder.header("If-Range", it) }
                     }
-                    val client = OkHttpClient.Builder()
-                        .followRedirects(true)
-                        .followSslRedirects(true)
-                        .apply {
-                            if (lastAttempt) protocols(listOf(Protocol.HTTP_1_1))
-                        }
+                    val baseClient =
+                        if (lastAttempt) downloadHttp1Client else downloadHttpClient
+                    val client = baseClient.newBuilder()
+                        .addNetworkInterceptor(
+                            DownloadHopHeadersInterceptor(
+                                pageUrl = pageUrl,
+                                cookieProvider = { url ->
+                                    runCatching {
+                                        CookieManager.getInstance().getCookie(url)
+                                    }.getOrNull()
+                                },
+                                storeCookies = { url, setCookies ->
+                                    // A redirect may plant the session
+                                    // cookie the next hop needs. Never
+                                    // write an incognito download's
+                                    // cookies into the normal profile.
+                                    if (storeResponseCookies) {
+                                        setCookies.forEach { header ->
+                                            runCatching {
+                                                CookieManager.getInstance()
+                                                    .setCookie(url, header)
+                                            }
+                                        }
+                                    }
+                                },
+                                onHost = { host -> attemptHosts += host },
+                            ),
+                        )
                         .build()
-                    client.newCall(builder.build()).execute().use { response ->
+                    val call = client.newCall(builder.build())
+                    downloadCalls[entry.id] = call
+                    try {
+                    call.execute().use { response ->
+                        attemptStatus = response.code
+                        attemptProtocol = response.protocol.toString()
                         if (DownloadRetry.isTransientHttp(response.code)) {
-                            throw java.io.IOException(
-                                "The site answered HTTP ${response.code}.",
+                            throw TransientDownloadHttpException(
+                                response.code,
+                                DownloadRetry.retryAfterMs(
+                                    response.header("Retry-After"),
+                                    System.currentTimeMillis(),
+                                ),
                             )
                         }
                         if (!response.isSuccessful && response.code != 416) {
@@ -1742,6 +2111,7 @@ class BrowserSession(
                                         "The download could not be completed.",
                                     )
                                 runCatching { done.output.close() }
+                                logAttempt("complete")
                                 return done to written
                             }
                             DownloadRetry.ResumeAction.RESTART_NEW_REQUEST -> {
@@ -1752,6 +2122,7 @@ class BrowserSession(
                                     )
                                 }
                                 discardPartial()
+                                logAttempt("restart")
                                 attempt-- // restart does not burn a retry
                                 return@use
                             }
@@ -1802,10 +2173,11 @@ class BrowserSession(
                                     )
                                 }
                                 written += read
+                                onProgress(written, total)
                                 if (written - lastReport >= 256 * 1024) {
                                     lastReport = written
                                     target?.let { t ->
-                                        store?.upsertDownload(
+                                        upsertDownloadRecord(
                                             entry.copy(
                                                 fileName = t.displayName,
                                                 path = t.location,
@@ -1819,6 +2191,9 @@ class BrowserSession(
                             }
                         }
                     }
+                    } finally {
+                        downloadCalls.remove(entry.id, call)
+                    }
                     if (target == null) continue // clean restart requested
                     if (total > 0 && written < total) {
                         throw java.io.EOFException(
@@ -1827,18 +2202,39 @@ class BrowserSession(
                     }
                     val done = target!!
                     runCatching { done.output.close() }
+                    logAttempt("ok")
                     return done to written
                 } catch (e: CancellationException) {
+                    logAttempt("cancelled", e.javaClass.simpleName)
                     throw e
                 } catch (e: IllegalStateException) {
+                    logAttempt("failed", e.javaClass.simpleName)
                     throw e // definitive answer (HTTP 4xx, storage, ...)
                 } catch (e: java.io.IOException) {
-                    if (!DownloadRetry.isTransientError(e) &&
-                        e.message?.contains("HTTP ") != true
-                    ) throw e
+                    if (isCancelled()) {
+                        // Call.cancel() surfaces as an IOException;
+                        // the user's cancel is the real cause.
+                        logAttempt("cancelled", e.javaClass.simpleName)
+                        throw CancellationException("Download cancelled.")
+                    }
+                    val retryable = e is TransientDownloadHttpException ||
+                        DownloadRetry.isTransientError(e)
+                    if (!retryable) {
+                        logAttempt("failed", e.javaClass.simpleName)
+                        throw e
+                    }
                     lastFailure = DownloadRetry.plainCause(e)
-                    if (lastAttempt) break
-                    Thread.sleep(DownloadRetry.backoffMs(attempt))
+                    if (lastAttempt) {
+                        logAttempt("failed", e.javaClass.simpleName)
+                        break
+                    }
+                    logAttempt("retry", e.javaClass.simpleName)
+                    sleepCancellable(
+                        DownloadRetry.waitMs(
+                            attempt,
+                            (e as? TransientDownloadHttpException)?.retryAfterMs,
+                        ),
+                    )
                 }
             }
             throw IllegalStateException(
@@ -1870,6 +2266,10 @@ class BrowserSession(
                     "${entry.downloadedBytes} bytes so far. Wait, then read it again."
             DownloadStatus.FAILED ->
                 "Download ${entry.id} (\"${entry.fileName}\") failed: ${entry.error}"
+            DownloadStatus.CANCELLED ->
+                "Download ${entry.id} (\"${entry.fileName}\") was cancelled by " +
+                    "the user, so there is no file. Do not restart it; ask " +
+                    "the user, or continue without it."
             DownloadStatus.DONE -> {
                 val ctx = appContext
                     ?: return "Downloads are not available in this session."
@@ -2064,6 +2464,143 @@ class BrowserSession(
     suspend fun evaluateForUi(js: String): String {
         val tab = viewedTab() ?: return "null"
         return runCatching { unquoteJsResult(driverFor(tab).evaluateJs(js)) }.getOrDefault("null")
+    }
+
+    // ---------- Motion recorder ----------
+
+    /**
+     * Start recording one hand movement on the viewed tab. Refusals
+     * name the cause in place: no page, incognito (a private visit
+     * must not land in the store), or the agent driving.
+     */
+    fun startMotionRecording(): String? {
+        if (_motionRecording.value != null) {
+            return "Already recording. Do the gesture, then tap Stop."
+        }
+        val tab = viewedTab()
+            ?: return "Open a web page first, then tap Record script."
+        if (tab.mode == TabMode.INCOGNITO) {
+            return "Recording is not available in an incognito tab, " +
+                "so a private visit never lands in Saved scripts. " +
+                "Open the page in a normal tab to record it."
+        }
+        if (_ownership.value == BrowserOwnership.AgentDriving) {
+            return "The agent is driving this tab, so your touches are " +
+                "locked out. Take over first, then record."
+        }
+        val url = tab.url
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            return "Open a web page first, then tap Record script."
+        }
+        val driver = driverFor(tab) as? WebViewDriver
+            ?: return "Recording is not available in this browser session."
+        _motionRecording.value = MotionRecording(
+            tabId = tab.id,
+            startUrl = url,
+            startedAtMs = System.currentTimeMillis(),
+        )
+        driver.motionCapture = { samples -> onMotionGesture(tab.id, samples) }
+        return null
+    }
+
+    /** Stop recording; the review sheet decides save or discard. */
+    fun stopMotionRecording(): MotionRecording? {
+        val recording = _motionRecording.value ?: return null
+        _motionRecording.value = null
+        (drivers[recording.tabId] as? WebViewDriver)?.motionCapture = null
+        return recording
+    }
+
+    private fun onMotionGesture(tabId: String, samples: List<RawTouchSample>) {
+        val profile = MotionScripts.fromSamples(samples) ?: return
+        _motionRecording.update { current ->
+            if (current == null || current.tabId != tabId) current
+            else current.copy(
+                profile = profile,
+                notice = "Recorded a ${profile.gesture} (${profile.durationMs} ms). " +
+                    "Tap Stop to save it, or do it again to replace it.",
+                noticeSeq = current.noticeSeq + 1,
+            )
+        }
+    }
+
+    private fun onMotionNotice(tabId: String, notice: String) {
+        _motionRecording.update { current ->
+            if (current == null || current.tabId != tabId) current
+            else current.copy(notice = notice, noticeSeq = current.noticeSeq + 1)
+        }
+    }
+
+    /**
+     * Why a script/motion run must stop now under the user's
+     * script-scope setting (or Stop), or null while it may run.
+     */
+    private fun scriptLifetimeViolation(
+        level: ScriptScopeLevel,
+        tabId: String,
+        startUrl: String,
+    ): String? {
+        if (_ownership.value == BrowserOwnership.Stopped || stopGuardActive()) {
+            return "the user stopped the agent"
+        }
+        val tab = tabsMap[tabId]
+        return ScriptLifetime.violation(level, startUrl, tab != null, tab?.url ?: "")
+    }
+
+    /**
+     * Replay one recorded motion on the AI tab as real finger
+     * touches. Returns a plain result line; refusals name the cause.
+     */
+    suspend fun runMotion(
+        script: UserScript,
+        values: kotlinx.serialization.json.JsonObject,
+        lifetimeLevel: ScriptScopeLevel? = null,
+        lifetimeStartUrl: String? = null,
+    ): String {
+        agentBlockedReason()?.let { return "Could not run the motion: $it" }
+        ensureAgentTask(createTabIfMissing = false)
+        if (!awaitLoginGateIfNeeded()) return "Could not run the motion: ${loginTimeoutMessage()}"
+        val tab = agentTab()
+            ?: return "Could not run the motion: no AI tab is open. " +
+                "Next step: web_navigate or web_new_tab to open an AI tab."
+        val (profile, decodeError) = MotionScripts.decode(script.code)
+        if (profile == null) return "Motion \"${script.name}\" cannot run: $decodeError"
+        val (plan, planError) = MotionScripts.plan(profile, values)
+        if (plan == null) return "Motion \"${script.name}\" was not run: $planError"
+        signalActionExecuted()
+        val scopeLevel = lifetimeLevel ?: browserSettings().scriptScope
+        val startUrl = lifetimeStartUrl ?: tab.url
+        return try {
+            // Lifetime scope: leaving the page (Current page), closing
+            // the tab, or Stop ends the replay promptly, mid-gesture.
+            val stoppedCause = coroutineScope {
+                val replay = async { driverFor(tab).replayMotion(plan) }
+                var cause: String? = null
+                while (!replay.isCompleted) {
+                    cause = scriptLifetimeViolation(scopeLevel, tab.id, startUrl)
+                    if (cause != null) {
+                        replay.cancel()
+                        break
+                    }
+                    delay(50)
+                }
+                if (cause == null) replay.await()
+                cause
+            }
+            if (stoppedCause != null) {
+                return "Motion \"${script.name}\" stopped: $stoppedCause."
+            }
+            val settle = settleForRead(tab)
+            auditLog.log(sessionId, "motion_run", mapOf("name" to script.name, "gesture" to plan.gesture))
+            "Motion \"${script.name}\" (${plan.gesture}) done." +
+                if (settle != null && !settle.settled) {
+                    "\n[readiness: ${settle.reason}; page may still be changing]"
+                } else ""
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "Motion \"${script.name}\" failed: ${e.message ?: e.javaClass.simpleName}"
+        }
     }
 
     /** Clears [selectedTextForAi] after the UI has opened the brief popup for it. */
@@ -2880,6 +3417,52 @@ class BrowserSession(
         _pendingSensitiveApproval.value?.result?.complete(approved)
     }
 
+    /**
+     * Asks the user to approve saving a user script (16/12/2026): the
+     * dialog shows the name, the AI-written description, the declared
+     * parameters and the proposed site scope (editable there); the code
+     * stays behind technical details. Queued on the same approval mutex
+     * as every other browser approval, so it works from Chat and from
+     * Browser and never inherits another request's answer. Returns the
+     * approved scope, or null when the user rejected it or time ran out.
+     * The code itself is never logged.
+     */
+    suspend fun requestUserScriptApproval(
+        draft: UserScriptDraft,
+    ): UserScriptApprovalDecision? {
+        val generation = taskGeneration
+        val deadline = System.currentTimeMillis() + approvalTimeoutMs
+        val decision = withTimeoutOrNull(approvalTimeoutMs) {
+            approvalMutex.withLock {
+                if (generation != taskGeneration) return@withLock null
+                val req = UserScriptApprovalRequest(draft)
+                _pendingUserScriptApproval.value = req
+                auditLog.log(
+                    sessionId, "user_script_approval_requested",
+                    mapOf("name" to draft.name),
+                )
+                try {
+                    val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1)
+                    awaitingUser { withTimeoutOrNull(remaining) { req.result.await() } }
+                } finally {
+                    if (_pendingUserScriptApproval.value == req) {
+                        _pendingUserScriptApproval.value = null
+                    }
+                }
+            }
+        }
+        auditLog.log(
+            sessionId, "user_script_approval_answered",
+            mapOf("name" to draft.name, "approved" to (decision != null).toString()),
+        )
+        return decision
+    }
+
+    /** The UI's answer to [pendingUserScriptApproval]: approved scope, or null = don't save. */
+    fun resolveUserScriptApproval(decision: UserScriptApprovalDecision?) {
+        _pendingUserScriptApproval.value?.result?.complete(decision)
+    }
+
     // ---------- Page actions ----------
 
     private fun siteDeniedMessage(host: String): String =
@@ -3042,6 +3625,9 @@ class BrowserSession(
         val hostBefore = hostOf(tab.url)
         val urlBefore = runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url)
         val actionStartMs = System.currentTimeMillis()
+        // The action is about to be dispatched; narration shows now,
+        // not after the settle + snapshot below.
+        signalActionExecuted()
         try {
             withTimeout(ACTION_TIMEOUT_MS) { block(tab) }
         } catch (e: TimeoutCancellationException) {
@@ -3238,6 +3824,9 @@ class BrowserSession(
         var stillLoading = false
         val result = try {
             if (agentDriven) {
+                // Load issued = navigate executed: narration shows
+                // now, not after load + settle + snapshot.
+                signalActionExecuted()
                 withTimeoutOrNull(settleTimeoutMs) { driver.loadUrl(full) }
                     ?: run {
                         stillLoading = true
@@ -3347,6 +3936,7 @@ class BrowserSession(
         var stillLoading = false
         val ok = try {
             if (agentDriven) {
+                signalActionExecuted()
                 withTimeoutOrNull(settleTimeoutMs) {
                     if (pending != null) {
                         tab.pendingRestoreUrl = null
@@ -3472,6 +4062,7 @@ class BrowserSession(
         var moved = true
         try {
             if (agentDriven) {
+                signalActionExecuted()
                 moved = withTimeoutOrNull(settleTimeoutMs) {
                     if (action == "back") driver.goBack() else driver.goForward()
                 } ?: run { stillLoading = true; true }
@@ -3799,7 +4390,25 @@ class BrowserSession(
         if (tab.url.isBlank() || tab.url == "about:blank") {
             throw IllegalStateException("This tab is blank, so there is nothing to screenshot yet. Open a page first.")
         }
-        return driverFor(tab).screenshotChecked().bytes
+        return withPageOverlaysHidden { driverFor(tab).screenshotChecked().bytes }
+    }
+
+    /**
+     * Hides app overlays over the page for one visible-tab capture
+     * and restores them after, on success, failure and cancel
+     * alike. Waits a beat after hiding so Compose has removed the
+     * overlays from the composited frame before PixelCopy reads it
+     * (same settle the capture-region rectangle already used).
+     */
+    private suspend fun <T> withPageOverlaysHidden(block: suspend () -> T): T {
+        if (_pageOverlaysHiddenForScreenshot.value) return block()
+        _pageOverlaysHiddenForScreenshot.value = true
+        try {
+            delay(OVERLAY_HIDE_SETTLE_MS)
+            return block()
+        } finally {
+            _pageOverlaysHiddenForScreenshot.value = false
+        }
     }
 
     /**
@@ -3852,7 +4461,9 @@ class BrowserSession(
         // PixelCopy, failure is an honest error. Hidden tab:
         // virtual screen. No wireframe, no redraw fallback.
         val shot = if (presentation == BrowserPresentation.FULL) {
-            val captured = driverFor(tab).screenshotChecked(allowRedraw = false, drawGrid = true)
+            val captured = withPageOverlaysHidden {
+                driverFor(tab).screenshotChecked(allowRedraw = false, drawGrid = true)
+            }
             if (captured.captureMethod != "pixelcopy") {
                 throw IllegalStateException(
                     "PixelCopy did not capture the visible AI tab (capture returned ${captured.captureMethod}).",
@@ -3871,6 +4482,18 @@ class BrowserSession(
                 if (settle != null) {
                     append(" · readiness: ${settle.reason}")
                     if (!settle.settled) append("; image may be incomplete")
+                }
+                // Specific cause, only when it applies: viewport
+                // images still loading after the bounded retakes,
+                // or the page sitting scrolled sideways.
+                ScreenshotImageReadiness.incompleteCause(
+                    shot.loadingImageCount, shot.imageRetakes,
+                )?.let { append(" · $it") }
+                if (shot.horizontalScrollCss > 0) {
+                    append(
+                        " · page is scrolled sideways by " +
+                            "${shot.horizontalScrollCss} CSS px",
+                    )
                 }
             },
         )
@@ -4300,7 +4923,11 @@ class BrowserSession(
         downloadsList: Boolean,
     ) {
         if (history) store?.clearHistory(0)
-        if (downloadsList) store?.clearDownloadsList()
+        if (downloadsList) {
+            store?.clearDownloadsList()
+            _downloads.value = emptyList()
+            _downloadProgress.value = emptyMap()
+        }
         if (sitePermissions) store?.clearSitePermissions()
         if (cookiesAndSiteData) {
             runCatching {
@@ -4352,8 +4979,75 @@ class BrowserSession(
      * never executes. Returns the script's result as text (NOT a
      * snapshot; call [readPage] for a fresh snapshot). The code itself
      * is never logged.
+     *
+     * Async scripts (saved scripts, recorded ones with per-step
+     * bounded waits) run through the [AsyncScriptRun] harness: the
+     * outcome slot is polled under one overall deadline, a thrown
+     * error returns with its specific cause, and a full page load
+     * that destroys the slot is not a silent end — a saved script
+     * continues from its next step on the new page when that page is
+     * inside the approved scope ([continuationSites] /
+     * [continuationAllSites], passed by the run-saved-script tool;
+     * ad-hoc code continues only on the same site family), the
+     * checkpoint is re-run against the new origin first, and every
+     * stop names the step reached and why it stopped.
      */
-    suspend fun runScriptApproved(code: String): String {
+    /**
+     * One intent-script motion step, if queued: look the motion up
+     * in the store, check enabled + scope against the current page,
+     * replay it, resolve/reject the page promise with the cause.
+     */
+    private suspend fun serviceMotionQueue(
+        tab: TabState,
+        driver: BrowserDriver,
+        scopeLevel: ScriptScopeLevel,
+        scopeStartUrl: String,
+    ) {
+        val raw = runCatching {
+            unquoteJsResult(driver.evaluateJs(MotionBridge.POLL_JS, 3_000))
+        }.getOrDefault("")
+        val request = MotionBridge.parseRequest(raw) ?: return
+        val scriptStore = store
+        val script = scriptStore?.find(request.name)
+        val lifetimeCause = scriptLifetimeViolation(scopeLevel, tab.id, scopeStartUrl)
+        val (ok, message) = when {
+            lifetimeCause != null -> false to
+                "Motion \"${request.name}\" was not run: $lifetimeCause."
+            scriptStore == null -> false to "Saved scripts are not available in this session."
+            script == null -> false to
+                "There is no saved motion named \"${request.name}\"."
+            script.kind != MotionScripts.KIND_MOTION -> false to
+                "\"${script.name}\" is an intent script, not a motion. " +
+                "Call a motion-tagged entry from motion()."
+            !script.enabled -> false to
+                "Motion \"${script.name}\" is disabled, so it was not run."
+            !UserScripts.matchesScope(script, tab.url) -> false to
+                "Motion \"${script.name}\" is outside its approved scope " +
+                "(${script.scopeSummary()}) on this page."
+            else -> {
+                val params = runCatching {
+                    kotlinx.serialization.json.Json.parseToJsonElement(request.paramsJson)
+                        as? kotlinx.serialization.json.JsonObject
+                }.getOrNull() ?: kotlinx.serialization.json.JsonObject(emptyMap())
+                when (val check = UserScripts.validateParams(script, params)) {
+                    is UserScripts.ParamCheck.Error -> false to check.cause
+                    is UserScripts.ParamCheck.Ok -> {
+                        val result = runMotion(
+                            script, check.values, scopeLevel, scopeStartUrl,
+                        )
+                        (!result.contains("failed") && !result.contains("Could not")) to result
+                    }
+                }
+            }
+        }
+        runCatching { driver.evaluateJs(MotionBridge.resolveJs(ok, message), 3_000) }
+    }
+
+    suspend fun runScriptApproved(
+        code: String,
+        continuationSites: List<String> = emptyList(),
+        continuationAllSites: Boolean = false,
+    ): String {
         agentBlockedReason()?.let { return "Could not run the script: $it" }
         ensureAgentTask(createTabIfMissing = false)
         if (!awaitLoginGateIfNeeded()) return "Could not run the script: ${loginTimeoutMessage()}"
@@ -4366,13 +5060,220 @@ class BrowserSession(
             auditLog.log(sessionId, "script_blocked", mapOf("reason" to checkpoint.reason))
             return "Blocked: ${checkpoint.reason}"
         }
-        val result = try {
-            withTimeout(ACTION_TIMEOUT_MS) { driverFor(tab).evaluateJs(code, ACTION_TIMEOUT_MS) }
+        // Script about to run in the page: narration shows now, not
+        // after the settle below.
+        signalActionExecuted()
+        val driver = driverFor(tab)
+        val deadlineMs = System.currentTimeMillis() + ACTION_TIMEOUT_MS
+        // Lifetime scope ceiling (user setting): Current page stops
+        // on leaving this page, Current tab only on tab close.
+        // Per-script site scope still decides where it may run.
+        val scopeLevel = browserSettings().scriptScope
+        val scopeStartUrl = tab.url
+        val guardRunId = UUID.randomUUID().toString()
+        var segmentStartUrl = tab.url
+        var continuations = 0
+        var resumeAt = 0
+        var lastProgress: AsyncScriptRun.Progress? = null
+        var guardStopped = false
+        suspend fun stopGuard() {
+            if (guardStopped) return
+            guardStopped = true
+            // Tab closed: its document and timers are already gone;
+            // evaluating would resurrect a WebView for a dead tab.
+            if (tab.id !in tabsMap) return
+            runCatching {
+                driver.evaluateJs(ScriptLifetime.stopGuardJs(guardRunId), 3_000)
+            }
+        }
+
+        fun progressNote(): String = lastProgress?.let {
+            " (it was on step ${it.step} of ${it.total}: ${it.label})"
+        } ?: ""
+        fun timeoutText(): String =
+            "Timed out after ${ACTION_TIMEOUT_MS / 1000} seconds while " +
+                "running the script${progressNote()}."
+
+        val text: String = try {
+            var outcome: String? = null
+            while (outcome == null) {
+                val remaining = deadlineMs - System.currentTimeMillis()
+                if (remaining <= 0) {
+                    outcome = timeoutText()
+                    break
+                }
+                val runId = UUID.randomUUID().toString()
+                if (continuations > 0) {
+                    runCatching {
+                        driver.evaluateJs(
+                            AsyncScriptRun.startAtJs(resumeAt, runId), 3_000,
+                        )
+                    }
+                }
+                // Guard first, so timers the script creates are
+                // registered to this run from the first line.
+                runCatching {
+                    driver.evaluateJs(
+                        ScriptLifetime.installGuardJs(
+                            scopeLevel, segmentStartUrl, guardRunId,
+                        ),
+                        3_000,
+                    )
+                }
+                val started = driver.evaluateJs(
+                    AsyncScriptRun.harnessJs(code, runId), remaining,
+                )
+                if (unquoteJsResult(started) != "started") {
+                    // Not an expression (statement code): evaluate it
+                    // directly, exactly as before the harness existed.
+                    // A parse failure ran nothing, so this cannot
+                    // double-run side effects. Continuation segments
+                    // are always the same recorded expression, so a
+                    // failure there is a specific stop, not a retry.
+                    outcome = if (continuations == 0) {
+                        unquoteJsResult(driver.evaluateJs(code, remaining))
+                    } else {
+                        "Saved script stopped${progressNote()}: it could " +
+                            "not continue on ${SavedScriptRun.shortUrl(tab.url)}."
+                    }
+                    break
+                }
+                var missingPolls = 0
+                var segmentDone = false
+                while (!segmentDone && outcome == null) {
+                    if (System.currentTimeMillis() >= deadlineMs) {
+                        outcome = timeoutText()
+                        break
+                    }
+                    delay(150)
+                    serviceMotionQueue(tab, driver, scopeLevel, scopeStartUrl)
+                    val poll = runCatching {
+                        AsyncScriptRun.parsePoll(
+                            unquoteJsResult(
+                                driver.evaluateJs(AsyncScriptRun.pollJs(runId), 3_000),
+                            ),
+                        )
+                    }.getOrDefault(AsyncScriptRun.Poll.Missing)
+                    when (poll) {
+                        is AsyncScriptRun.Poll.Running -> {
+                            poll.progress?.let { lastProgress = it }
+                            missingPolls = 0
+                            val cause = scriptLifetimeViolation(
+                                scopeLevel, tab.id, scopeStartUrl,
+                            )
+                            if (cause != null) {
+                                stopGuard()
+                                outcome = "Script stopped${progressNote()}: $cause."
+                            }
+                        }
+                        is AsyncScriptRun.Poll.Done -> {
+                            poll.progress?.let { lastProgress = it }
+                            outcome = poll.value
+                        }
+                        is AsyncScriptRun.Poll.Failed -> {
+                            poll.progress?.let { lastProgress = it }
+                            stopGuard()
+                            outcome = "The script failed: " +
+                                poll.error.ifBlank { "unknown error in the page" }
+                        }
+                        AsyncScriptRun.Poll.Missing -> {
+                            val cause = scriptLifetimeViolation(
+                                scopeLevel, tab.id, scopeStartUrl,
+                            )
+                            val finishedAll = lastProgress?.let {
+                                it.total > 0 && it.step >= it.total
+                            } == true
+                            if (cause != null && !finishedAll) {
+                                stopGuard()
+                                outcome = "Script stopped${progressNote()}: $cause."
+                                break
+                            }
+                            missingPolls++
+                            val navigated = tab.url != segmentStartUrl || tab.loading
+                            if (!navigated && missingPolls < 10) {
+                                // The navigation event may lag the slot
+                                // loss by a beat; give it ~1.5s.
+                                continue
+                            }
+                            // The document was replaced: wait (bounded
+                            // by the same deadline) for the load to
+                            // finish, then decide from the last step
+                            // the script reported.
+                            while (tab.loading &&
+                                System.currentTimeMillis() < deadlineMs
+                            ) {
+                                delay(150)
+                            }
+                            if (System.currentTimeMillis() >= deadlineMs) {
+                                outcome = timeoutText()
+                                break
+                            }
+                            val progress = lastProgress
+                            val newUrl = tab.url
+                            when {
+                                progress != null && progress.total > 0 &&
+                                    progress.step >= progress.total -> {
+                                    outcome = "Saved script finished all " +
+                                        "${progress.total} step(s); the last " +
+                                        "step opened " +
+                                        "${SavedScriptRun.shortUrl(newUrl)}."
+                                }
+                                progress == null -> {
+                                    outcome = "The script opened " +
+                                        "${SavedScriptRun.shortUrl(newUrl)} " +
+                                        "and the page load ended it, so its " +
+                                        "result is unknown. Read the page " +
+                                        "to see where it landed."
+                                }
+                                continuations >= MAX_SCRIPT_CONTINUATIONS -> {
+                                    outcome = "Saved script stopped" +
+                                        "${progressNote()}: it already " +
+                                        "continued after " +
+                                        "$MAX_SCRIPT_CONTINUATIONS page " +
+                                        "loads, so the remaining steps " +
+                                        "were not run."
+                                }
+                                !SavedScriptRun.canContinueAfterLoad(
+                                    newUrl, segmentStartUrl,
+                                    continuationSites, continuationAllSites,
+                                ) -> {
+                                    outcome = "Saved script stopped" +
+                                        "${progressNote()}: the page moved " +
+                                        "to ${AddressInput.hostOf(newUrl)}, " +
+                                        "outside the script's approved " +
+                                        "scope, so the remaining steps " +
+                                        "were not run."
+                                }
+                                else -> {
+                                    val recheck = ScriptCheckpoint.check(
+                                        code, originOf(newUrl),
+                                    )
+                                    if (recheck is CheckpointResult.Blocked) {
+                                        outcome = "Saved script stopped" +
+                                            "${progressNote()}: ${recheck.reason}"
+                                    } else {
+                                        continuations++
+                                        resumeAt = progress.resumeAt
+                                        segmentStartUrl = newUrl
+                                        segmentDone = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (outcome == null || outcome == timeoutText()) stopGuard()
+            outcome ?: timeoutText()
         } catch (e: TimeoutCancellationException) {
-            return "Timed out after 30 seconds while running the script."
+            withContext(NonCancellable) { stopGuard() }
+            return timeoutText()
         } catch (e: CancellationException) {
+            // Stop agent cancels the tool: leftover loops stop too.
+            withContext(NonCancellable) { stopGuard() }
             throw e
         } catch (e: Exception) {
+            stopGuard()
             return "Could not run the script: ${e.message ?: e.javaClass.simpleName}"
         }
         // The script may have triggered loading; settle before the
@@ -4381,9 +5282,8 @@ class BrowserSession(
         auditLog.log(
             sessionId,
             "script_run",
-            mapOf("result_chars" to result.length.toString(), "checkpoint" to "allowed"),
+            mapOf("result_chars" to text.length.toString(), "checkpoint" to "allowed"),
         )
-        val text = unquoteJsResult(result)
         return if (settle != null && !settle.settled) {
             text + "\n[readiness: ${settle.reason}; page may still be changing]"
         } else text
@@ -4448,6 +5348,8 @@ class BrowserSession(
         _pendingSensitiveApproval.value = null
         _pendingDownloadApproval.value?.result?.complete(SiteApproval.Denied)
         _pendingDownloadApproval.value = null
+        _pendingUserScriptApproval.value?.result?.complete(null)
+        _pendingUserScriptApproval.value = null
         timerJob?.cancel()
         _takeoverExpired.value = false
         stepCounter = 0
@@ -4532,6 +5434,8 @@ class BrowserSession(
         _pendingSensitiveApproval.value = null
         _pendingDownloadApproval.value?.result?.complete(SiteApproval.Denied)
         _pendingDownloadApproval.value = null
+        _pendingUserScriptApproval.value?.result?.complete(null)
+        _pendingUserScriptApproval.value = null
         // Agent stopped for any reason: takeover ends with the task.
         // There is no Hand back when nobody is working; the next
         // explicit user message gives driving rights to the agent.

@@ -15,6 +15,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import com.example.byokchat.browser.SharedLink
 import com.example.byokchat.browser.WebViewActivityContext
 import com.example.byokchat.chat.AppVisibility
 import com.example.byokchat.chat.ChatNotifier
@@ -41,6 +42,7 @@ class MainActivity : ComponentActivity() {
         WebViewActivityContext.register(this)
         val settings = container.settings
         handleNotificationIntent(intent)
+        handleShareIntent(intent)
 
         // Cho phép công cụ (lịch...) xin quyền Android khi cần
         container.permissions.requester = { perms ->
@@ -83,6 +85,31 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleNotificationIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    /**
+     * A link shared from another app (ACTION_SEND text/plain) or a
+     * tapped http/https link opened with Tov (ACTION_VIEW): extract
+     * the URL and hand it to AppNav, which opens it in a new user tab
+     * in the Browser — private from the AI by default, on cold start
+     * (onCreate) and warm start (onNewIntent, singleTop) alike. The
+     * link is cleared from the intent so a recreation (rotation) does
+     * not open it a second time.
+     */
+    private fun handleShareIntent(intent: Intent?) {
+        intent ?: return
+        val url = SharedLink.urlFromIntent(
+            action = intent.action,
+            type = intent.type,
+            text = intent.getStringExtra(Intent.EXTRA_TEXT),
+            subject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
+            data = intent.dataString,
+        ) ?: return
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        intent.removeExtra(Intent.EXTRA_SUBJECT)
+        intent.data = null
+        container.pendingBrowserUrl.value = url
     }
 
     /** Bấm vào thông báo "AI đã trả lời": nhờ AppNav mở đúng cuộc trò chuyện. */

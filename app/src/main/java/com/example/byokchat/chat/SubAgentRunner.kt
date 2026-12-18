@@ -11,6 +11,7 @@ import com.example.byokchat.data.AppDatabase
 import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.encodeImages
 import com.example.byokchat.browser.AgentRunEnd
+import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.util.ModelTimeBudget
 import com.example.byokchat.data.SubRunEntity
 import com.example.byokchat.data.ProviderConfig
@@ -125,6 +126,13 @@ class SubAgentRunner(
      *  the same one ChatEngine uses — so a sub's messages also reach
      *  history.md. Null = no file export. */
     private val historySync: HistorySync? = null,
+    /**
+     * Browser narration pop timing (17/12/2026), shared with
+     * ChatEngine: this sub's round text is held pending under its
+     * own owner id, hidden before each tool, shown after the action.
+     * Null = no Browser pop (tests).
+     */
+    private val browserNarration: BrowserNarrationGate? = null,
 ) {
     companion object {
         /** Uid + model-facing name of the sub's send tool (Phase 3).
@@ -157,16 +165,6 @@ class SubAgentRunner(
 
     private val _activeSubs = MutableStateFlow<Map<SubRunKey, ActiveSubRun>>(emptyMap())
     val activeSubs: StateFlow<Map<SubRunKey, ActiveSubRun>> = _activeSubs.asStateFlow()
-
-    /**
-     * Latest per-round narration text per conversation (text to
-     * update time), for surfaces watching the agent work — the
-     * Browser screen card (Duy, 16/12/2026). Round text was
-     * never persisted, so without this the Web agent's words
-     * were invisible outside Chat. In-memory only.
-     */
-    private val _narration = MutableStateFlow<Map<String, Pair<String, Long>>>(emptyMap())
-    val narration: StateFlow<Map<String, Pair<String, Long>>> = _narration.asStateFlow()
 
     /** The run currently in progress for one agent in a conversation, if any (recall refusal, 24/11/2026). */
     fun activeRun(conversationId: String, agentId: String): ActiveSubRun? =
@@ -591,13 +589,16 @@ class SubAgentRunner(
                             is AiEvent.Text -> {
                                 text.append(ev.delta)
                                 ev.signature?.let { textSignature = it }
-                                val narrationText = text.toString().trim()
-                                if (narrationText.isNotBlank()) {
-                                    _narration.update {
-                                        it + (conversationId to
-                                            (narrationText to System.currentTimeMillis()))
-                                    }
-                                }
+                                // Held pending for the Browser pop; the
+                                // previous round's pop stays up meanwhile.
+                                // Round text is never persisted, so this
+                                // gate is how the Web agent's words reach
+                                // the Browser screen at all.
+                                browserNarration?.roundText(
+                                    conversationId, agent.id,
+                                    "sub:${agent.id}:$turnId:$rounds",
+                                    text.toString().trim(),
+                                )
                             }
                             is AiEvent.Reasoning -> reasoning.append(ev.delta)
                             is AiEvent.Replay -> replayJson = ev.json
@@ -613,6 +614,12 @@ class SubAgentRunner(
                     allReasoning.append(reasoning)
                     if (calls.isEmpty()) {
                         finalText = text.toString()
+                        // No tool will run: the final text is the pop now.
+                        browserNarration?.roundFinished(
+                            conversationId, agent.id,
+                            "sub:${agent.id}:$turnId:$rounds",
+                            finalText.trim(),
+                        )
                         break
                     }
                     rounds++
@@ -648,60 +655,74 @@ class SubAgentRunner(
                         // error-blocker đếm. Khớp theo tên hoặc uid đã tra
                         // — đổi tên tool cũng không lọt qua tools.execute.
                         val callUid = call.uid ?: tools.uidForName(call.name, exposed)
-                        val outcome = if (call.name == SEND_TOOL_NAME || callUid == SEND_TOOL_UID) {
-                            handleSend(call, agent, key, title, conversationId, turnId, turnNo, mainOutbox, sentToUser, runReasoningEpoch)
-                        } else {
-                            workCallRecords += SubRunToolCall(call.name, call.argsJson)
-                            // Written lazily at the first work call, not
-                            // before the loop, so a greeting sent in the
-                            // same round stays before the cards. The round's
-                            // reasoning rides on the same row (17/11/2026):
-                            // providers that return readable reasoning
-                            // (DeepSeek via Custom) show it as a step in
-                            // the sub's pill; Gemini returns none, so the
-                            // pill holds tool calls only — never invented.
-                            if (!toolRowWritten) {
-                                runCatching {
-                                    writeSubToolCalls(
-                                        conversationId, turnId, turnNo, agent, workCalls,
-                                        reasoningText = reasoning.toString().takeIf { it.isNotBlank() },
-                                        reasoningEpoch = runReasoningEpoch,
-                                    )
+                        // Pop down immediately before the tool runs; the current
+                        // round's text shows when the action is executed
+                        // (BrowserSession signal, before the settle) or when the
+                        // tool finishes, whichever comes first.
+                        browserNarration?.toolStarting(conversationId)
+                        val outcome = try {
+                            if (call.name == SEND_TOOL_NAME || callUid == SEND_TOOL_UID) {
+                                handleSend(call, agent, key, title, conversationId, turnId, turnNo, mainOutbox, sentToUser, runReasoningEpoch)
+                            } else {
+                                workCallRecords += SubRunToolCall(call.name, call.argsJson)
+                                // Written lazily at the first work call, not
+                                // before the loop, so a greeting sent in the
+                                // same round stays before the cards. The round's
+                                // reasoning rides on the same row (17/11/2026):
+                                // providers that return readable reasoning
+                                // (DeepSeek via Custom) show it as a step in
+                                // the sub's pill; Gemini returns none, so the
+                                // pill holds tool calls only — never invented.
+                                if (!toolRowWritten) {
+                                    runCatching {
+                                        writeSubToolCalls(
+                                            conversationId, turnId, turnNo, agent, workCalls,
+                                            reasoningText = reasoning.toString().takeIf { it.isNotBlank() },
+                                            reasoningEpoch = runReasoningEpoch,
+                                        )
+                                    }
+                                    toolRowWritten = true
                                 }
-                                toolRowWritten = true
+                                // CallerScope (peer mode, 19/11/2026): the
+                                // tool runs as this agent, so a tool that needs
+                                // to know who called it (wake_agent) can read
+                                // it. execute() only adds context elements, so
+                                // the scope survives into the tool's run.
+                                val toolUid = call.uid ?: tools.uidForName(call.name, exposed) ?: call.name
+                                val result = errorBlocker.refusalFor(toolUid, call.name)?.let { refusal ->
+                                    ToolOutcome(toolUid, refusal, false)
+                                } ?: withContext(CallerScope(agent.id) + RunScope(runKey)) {
+                                    tools.execute(call, turnId, exposed, conversationId)
+                                }.also { errorBlocker.recordOutcome(toolUid, it.isError, it.resultText) }
+                                runCatching {
+                                    writeSubToolResult(conversationId, turnId, turnNo, call, result, runReasoningEpoch)
+                                }
+                                // Per-step result for the stored record
+                                // (25/11/2026): the call's returned text, cut
+                                // to the per-call and per-run caps, so a run
+                                // that ends early still shows what its steps
+                                // already found. A finished run's results are
+                                // dropped at finish time instead.
+                                val lastIdx = workCallRecords.lastIndex
+                                if (lastIdx >= 0) {
+                                    val stored = truncateStepResult(
+                                        result.resultText,
+                                        RUN_STEP_RESULTS_MAX_CHARS - stepResultsChars,
+                                    )
+                                    stepResultsChars += stored.length
+                                    workCallRecords[lastIdx] =
+                                        workCallRecords[lastIdx].copy(result = stored)
+                                }
+                                result
                             }
-                            // CallerScope (peer mode, 19/11/2026): the
-                            // tool runs as this agent, so a tool that needs
-                            // to know who called it (wake_agent) can read
-                            // it. execute() only adds context elements, so
-                            // the scope survives into the tool's run.
-                            val toolUid = call.uid ?: tools.uidForName(call.name, exposed) ?: call.name
-                            val result = errorBlocker.refusalFor(toolUid, call.name)?.let { refusal ->
-                                ToolOutcome(toolUid, refusal, false)
-                            } ?: withContext(CallerScope(agent.id) + RunScope(runKey)) {
-                                tools.execute(call, turnId, exposed, conversationId)
-                            }.also { errorBlocker.recordOutcome(toolUid, it.isError, it.resultText) }
-                            runCatching {
-                                writeSubToolResult(conversationId, turnId, turnNo, call, result, runReasoningEpoch)
-                            }
-                            // Per-step result for the stored record
-                            // (25/11/2026): the call's returned text, cut
-                            // to the per-call and per-run caps, so a run
-                            // that ends early still shows what its steps
-                            // already found. A finished run's results are
-                            // dropped at finish time instead.
-                            val lastIdx = workCallRecords.lastIndex
-                            if (lastIdx >= 0) {
-                                val stored = truncateStepResult(
-                                    result.resultText,
-                                    RUN_STEP_RESULTS_MAX_CHARS - stepResultsChars,
-                                )
-                                stepResultsChars += stored.length
-                                workCallRecords[lastIdx] =
-                                    workCallRecords[lastIdx].copy(result = stored)
-                            }
-                            result
+                        } catch (e: CancellationException) {
+                            browserNarration?.toolFinished(conversationId, agent.id, completed = false)
+                            throw e
+                        } catch (e: Exception) {
+                            browserNarration?.toolFinished(conversationId, agent.id, completed = false)
+                            throw e
                         }
+                        browserNarration?.toolFinished(conversationId, agent.id, completed = true)
                         timeBudget.addApprovalWait(outcome.approvalWaitMs)
                         toolCalls += call.name
                         subMessages += AiMessage(

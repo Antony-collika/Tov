@@ -3,8 +3,16 @@ package com.example.byokchat.browser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import okhttp3.Call
+import okhttp3.Connection
+import okhttp3.Interceptor
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 class DownloadsTest {
 
@@ -166,5 +174,335 @@ class DownloadsTest {
         assertTrue(DownloadNames.isTextLike("text/csv; charset=utf-8", "data"))
         assertFalse(DownloadNames.isTextLike("image/png", "photo.png"))
         assertFalse(DownloadNames.isTextLike("application/zip", "a.zip"))
+    }
+
+    @Test
+    fun `download client waits 15s connect and 60s read, http1 shares the pool`() {
+        val shared = DownloadHttpPolicy.sharedClient()
+        assertEquals(15_000, shared.connectTimeoutMillis)
+        assertEquals(60_000, shared.readTimeoutMillis)
+        assertTrue(shared.followRedirects)
+        assertTrue(shared.followSslRedirects)
+        val http1 = DownloadHttpPolicy.http1Client(shared)
+        assertEquals(listOf(Protocol.HTTP_1_1), http1.protocols)
+        // Derived, not fresh: retries reuse connections/DNS/TLS.
+        assertSame(shared.connectionPool, http1.connectionPool)
+        assertEquals(60_000, http1.readTimeoutMillis)
+    }
+
+    @Test
+    fun `accept and accept-language headers look like a browser`() {
+        assertEquals("text/csv,*/*;q=0.8", DownloadHttpPolicy.acceptHeader("text/csv"))
+        assertEquals(
+            "application/pdf,*/*;q=0.8",
+            DownloadHttpPolicy.acceptHeader("application/pdf; charset=binary"),
+        )
+        assertEquals("*/*", DownloadHttpPolicy.acceptHeader(""))
+        assertEquals("*/*", DownloadHttpPolicy.acceptHeader("application/octet-stream"))
+        // A hostile mime type cannot smuggle header content.
+        assertEquals("*/*", DownloadHttpPolicy.acceptHeader("text/csv\r\nX-Evil: 1"))
+
+        assertEquals(
+            "vi-VN,vi;q=0.9,en;q=0.8",
+            DownloadHttpPolicy.acceptLanguageHeader("vi-VN"),
+        )
+        assertEquals("en-US,en;q=0.9", DownloadHttpPolicy.acceptLanguageHeader("en-US"))
+        assertEquals("en;q=0.8", DownloadHttpPolicy.acceptLanguageHeader(""))
+        assertEquals(
+            "en;q=0.8",
+            DownloadHttpPolicy.acceptLanguageHeader("vi\r\nX-Evil: 1"),
+        )
+    }
+
+    @Test
+    fun `referer is full same-origin, origin cross-origin, none on downgrade`() {
+        // Same origin: full page URL, fragment and userinfo stripped.
+        assertEquals(
+            "https://fred.stlouisfed.org/series/USEPUINDXD?x=1",
+            DownloadHttpPolicy.refererFor(
+                "https://fred.stlouisfed.org/series/USEPUINDXD?x=1#chart",
+                "https://fred.stlouisfed.org/graph/fredgraph.csv?id=USEPUINDXD",
+            ),
+        )
+        assertEquals(
+            "https://example.com/page",
+            DownloadHttpPolicy.refererFor(
+                "https://user:secret@example.com/page",
+                "https://example.com/file.zip",
+            ),
+        )
+        // Default port spelled out is still the same origin.
+        assertEquals(
+            "https://example.com:443/page",
+            DownloadHttpPolicy.refererFor(
+                "https://example.com:443/page",
+                "https://example.com/file.zip",
+            ),
+        )
+        // Cross-origin: origin only, no path or query leaks.
+        assertEquals(
+            "https://example.com/",
+            DownloadHttpPolicy.refererFor(
+                "https://example.com/private/page?token=abc",
+                "https://cdn.other.net/file.zip",
+            ),
+        )
+        // https page to http download: no Referer at all.
+        assertNull(
+            DownloadHttpPolicy.refererFor(
+                "https://example.com/page",
+                "http://example.com/file.zip",
+            ),
+        )
+        // Non-http page (about:blank, data:) sends nothing.
+        assertNull(DownloadHttpPolicy.refererFor("about:blank", "https://example.com/f"))
+        assertNull(DownloadHttpPolicy.refererFor("", "https://example.com/f"))
+    }
+
+    @Test
+    fun `retry-after delta and date are honoured and capped`() {
+        val now = 1_700_000_000_000L
+        assertEquals(5_000L, DownloadRetry.retryAfterMs("5", now))
+        assertEquals(0L, DownloadRetry.retryAfterMs("0", now))
+        assertEquals(
+            DownloadRetry.MAX_RETRY_AFTER_MS,
+            DownloadRetry.retryAfterMs("3600", now),
+        )
+        assertNull(DownloadRetry.retryAfterMs(null, now))
+        assertNull(DownloadRetry.retryAfterMs("soon", now))
+        assertNull(DownloadRetry.retryAfterMs("-5", now))
+        // HTTP-date 30s ahead of `now` (Tue, 14 Nov 2023 22:13:50 GMT).
+        assertEquals(
+            30_000L,
+            DownloadRetry.retryAfterMs("Tue, 14 Nov 2023 22:13:50 GMT", now),
+        )
+        // A date in the past means retry now, not a negative wait.
+        assertEquals(
+            0L,
+            DownloadRetry.retryAfterMs("Tue, 14 Nov 2023 22:12:50 GMT", now),
+        )
+        // The wait is whichever is longer: backoff or Retry-After.
+        assertEquals(1_000L, DownloadRetry.waitMs(1, null))
+        assertEquals(30_000L, DownloadRetry.waitMs(1, 30_000L))
+        assertEquals(4_000L, DownloadRetry.waitMs(3, 500L))
+    }
+
+    @Test
+    fun `diagnostic detail carries timing status and host only`() {
+        val detail = DownloadHttpPolicy.diagnosticDetail(
+            attempt = 2,
+            hosts = listOf(
+                "https://user:secret@fred.stlouisfed.org:443/graph?token=abc",
+                "cdn.example.net",
+                "cdn.example.net",
+            ),
+            status = 503,
+            protocol = "http/2",
+            elapsedMs = 12_345L,
+            bytesWritten = 31_000L,
+            outcome = "retry",
+            errorType = "TransientDownloadHttpException",
+        )
+        assertEquals("cdn.example.net", detail["host"])
+        assertEquals("fred.stlouisfed.org>cdn.example.net", detail["hosts"])
+        assertEquals("503", detail["status"])
+        assertEquals("12345", detail["elapsedMs"])
+        val joined = detail.entries.joinToString(" ") { "${it.key}=${it.value}" }
+        assertFalse(joined.contains("secret"))
+        assertFalse(joined.contains("token"))
+        assertFalse(joined.contains("graph"))
+        assertFalse(joined.contains("cookie", ignoreCase = true))
+    }
+
+    /** Captures the request the interceptor forwards; answers 200 + Set-Cookie. */
+    private class FakeChain(private val req: Request) : Interceptor.Chain {
+        var forwarded: Request? = null
+        override fun request(): Request = req
+        override fun proceed(request: Request): Response {
+            forwarded = request
+            return Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Set-Cookie", "session=planted; Path=/")
+                .body("".toResponseBody(null))
+                .build()
+        }
+        override fun call(): Call = error("not used")
+        override fun connection(): Connection? = null
+        override fun connectTimeoutMillis(): Int = 0
+        override fun withConnectTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit) = this
+        override fun readTimeoutMillis(): Int = 0
+        override fun withReadTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit) = this
+        override fun writeTimeoutMillis(): Int = 0
+        override fun withWriteTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit) = this
+    }
+
+    @Test
+    fun `hop interceptor replaces cookie and referer for each host`() {
+        val stored = mutableListOf<Pair<String, List<String>>>()
+        val hosts = mutableListOf<String>()
+        val interceptor = DownloadHopHeadersInterceptor(
+            pageUrl = "https://example.com/private/page?token=abc",
+            cookieProvider = { url ->
+                when {
+                    url.startsWith("https://example.com/") -> "site=one"
+                    url.startsWith("https://cdn.other.net/") -> "cdn=two"
+                    else -> null
+                }
+            },
+            storeCookies = { url, headers -> stored += url to headers },
+            onHost = { hosts += it },
+        )
+        // A redirect hop arrives with the previous host's headers
+        // already copied onto it by OkHttp: both must be replaced.
+        val hop = Request.Builder()
+            .url("https://cdn.other.net/file.zip?sig=xyz")
+            .header("Cookie", "site=one")
+            .header("Referer", "https://example.com/private/page?token=abc")
+            .build()
+        val chain = FakeChain(hop)
+        interceptor.intercept(chain)
+        val forwarded = chain.forwarded!!
+        assertEquals("cdn=two", forwarded.header("Cookie"))
+        // Cross-origin from the page: origin only, token never sent.
+        assertEquals("https://example.com/", forwarded.header("Referer"))
+        assertEquals(listOf("cdn.other.net"), hosts)
+        // Set-Cookie is stored against the hop that sent it.
+        assertEquals(1, stored.size)
+        assertEquals("https://cdn.other.net/file.zip?sig=xyz", stored[0].first)
+        assertEquals(listOf("session=planted; Path=/"), stored[0].second)
+
+        // A host with no cookies gets no Cookie header at all —
+        // the previous host's cookie does not ride along.
+        val bare = Request.Builder()
+            .url("https://elsewhere.example/file.zip")
+            .header("Cookie", "cdn=two")
+            .build()
+        val bareChain = FakeChain(bare)
+        interceptor.intercept(bareChain)
+        assertNull(bareChain.forwarded!!.header("Cookie"))
+    }
+
+    private fun entry(
+        status: DownloadStatus,
+        url: String = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=X",
+        total: Long = 31_744L,
+        downloaded: Long = 0L,
+        path: String = "",
+    ) = DownloadEntry(
+        id = "d1",
+        url = url,
+        fileName = "USEPUINDXD.csv",
+        status = status,
+        path = path,
+        createdAt = 0L,
+        totalBytes = total,
+        downloadedBytes = downloaded,
+        mimeType = "text/csv",
+    )
+
+    @Test
+    fun `row meta shows source host and size`() {
+        assertEquals(
+            "fred.stlouisfed.org · 31 KB",
+            DownloadPresentation.metaText(entry(DownloadStatus.DONE, downloaded = 31_744L)),
+        )
+        // Blob/data and incognito records have no host to show.
+        assertEquals(
+            "31 KB",
+            DownloadPresentation.metaText(entry(DownloadStatus.DONE, url = "")),
+        )
+        assertEquals("", DownloadPresentation.hostOf("blob:https://example.com/abc"))
+        assertEquals("example.com", DownloadPresentation.hostOf("https://EXAMPLE.com/f"))
+    }
+
+    @Test
+    fun `size percent and eta text are plain and rounded`() {
+        assertEquals("0 B", DownloadPresentation.sizeText(0L))
+        assertEquals("512 B", DownloadPresentation.sizeText(512L))
+        assertEquals("1 KB", DownloadPresentation.sizeText(1024L))
+        assertEquals("1.5 KB", DownloadPresentation.sizeText(1536L))
+        assertEquals("2.9 MB", DownloadPresentation.sizeText(3_041_745L))
+        assertEquals("1 MB", DownloadPresentation.sizeText(1_048_575L))
+        assertEquals("", DownloadPresentation.sizeText(-1L))
+
+        assertEquals(42, DownloadPresentation.percent(42L, 100L))
+        assertEquals(100, DownloadPresentation.percent(150L, 100L))
+        assertNull(DownloadPresentation.percent(10L, -1L))
+
+        assertEquals("5s", DownloadPresentation.etaText(5L))
+        assertEquals("2m", DownloadPresentation.etaText(120L))
+        assertEquals("2m 10s", DownloadPresentation.etaText(130L))
+        assertEquals("1h 5m", DownloadPresentation.etaText(3900L))
+    }
+
+    @Test
+    fun `progress line carries percent size speed and time left`() {
+        val running = entry(DownloadStatus.RUNNING, total = 2_971_520L)
+        val progress = DownloadProgress(
+            id = "d1",
+            downloadedBytes = 1_258_291L,
+            totalBytes = 2_971_520L,
+            bytesPerSecond = 348_160L,
+            etaSeconds = 5L,
+        )
+        assertEquals(
+            "42% · 1.2 MB of 2.8 MB · 340 KB/s · 5s left",
+            DownloadPresentation.progressText(running, progress),
+        )
+        // Unknown total: still says how much has arrived.
+        val unknown = entry(DownloadStatus.RUNNING, total = -1L, downloaded = 2048L)
+        assertEquals(
+            "2 KB so far",
+            DownloadPresentation.progressText(unknown, null),
+        )
+    }
+
+    @Test
+    fun `retry only for failed or cancelled http downloads`() {
+        assertTrue(DownloadPresentation.canRetry(entry(DownloadStatus.FAILED)))
+        assertTrue(DownloadPresentation.canRetry(entry(DownloadStatus.CANCELLED)))
+        assertFalse(DownloadPresentation.canRetry(entry(DownloadStatus.RUNNING)))
+        assertFalse(DownloadPresentation.canRetry(entry(DownloadStatus.DONE)))
+        // Page-generated and incognito files keep no reusable URL.
+        assertFalse(
+            DownloadPresentation.canRetry(
+                entry(DownloadStatus.FAILED, url = "blob:https://example.com/abc"),
+            ),
+        )
+        assertFalse(
+            DownloadPresentation.canRetry(entry(DownloadStatus.FAILED, url = "")),
+        )
+        assertTrue(
+            DownloadPresentation.canOpen(
+                entry(DownloadStatus.DONE, path = "content://downloads/1"),
+            ),
+        )
+        assertFalse(DownloadPresentation.canOpen(entry(DownloadStatus.DONE)))
+        assertEquals("Cancelled", DownloadPresentation.statusText(entry(DownloadStatus.CANCELLED)))
+    }
+
+    @Test
+    fun `speed tracker smooths rate and estimates time left`() {
+        val tracker = DownloadSpeedTracker()
+        val first = tracker.sample("d1", 0L, 10_000L, nowMs = 0L)
+        assertEquals(0L, first.bytesPerSecond)
+        assertNull(first.etaSeconds)
+        // 1000 bytes in 1s.
+        val second = tracker.sample("d1", 1000L, 10_000L, nowMs = 1000L)
+        assertEquals(1000L, second.bytesPerSecond)
+        assertEquals(9L, second.etaSeconds)
+        // A burst is smoothed, not taken at face value.
+        val third = tracker.sample("d1", 3000L, 10_000L, nowMs = 2000L)
+        assertTrue(third.bytesPerSecond in 1001L..1999L)
+        // Restart (byte count drops) resets the rate.
+        val restarted = tracker.sample("d1", 100L, 10_000L, nowMs = 3000L)
+        assertEquals(0L, restarted.bytesPerSecond)
+        // Unknown total: rate known, ETA not invented.
+        val unknownTotal = tracker.sample("d1", 1100L, -1L, nowMs = 4000L)
+        assertTrue(unknownTotal.bytesPerSecond > 0L)
+        assertNull(unknownTotal.etaSeconds)
     }
 }

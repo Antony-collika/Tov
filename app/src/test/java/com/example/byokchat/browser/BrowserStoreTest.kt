@@ -208,6 +208,22 @@ class BrowserStoreTest {
         assertEquals(100L, result.first().downloadedBytes)
     }
 
+    @Test
+    fun `clear finished keeps only running downloads`() {
+        val existing = listOf(
+            download("run", DownloadStatus.RUNNING, downloaded = 10L),
+            download("done", DownloadStatus.DONE, downloaded = 100L),
+            download("bad", DownloadStatus.FAILED),
+            download("stop", DownloadStatus.CANCELLED, downloaded = 40L),
+        )
+        val result = BrowserStore.downloadsAfterClearFinished(existing)
+        assertEquals(listOf("run"), result.map { it.id })
+        assertEquals(
+            emptyList<String>(),
+            BrowserStore.downloadsAfterClearFinished(existing.drop(1)).map { it.id },
+        )
+    }
+
     // ------------------------------------------------------ permissions
 
     @Test

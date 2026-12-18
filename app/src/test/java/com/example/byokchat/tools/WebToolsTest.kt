@@ -57,7 +57,14 @@ class WebToolsTest {
         var endTaskCalls = 0
         val fillCalls = mutableListOf<Pair<Int, String>>()
         val scriptCalls = mutableListOf<String>()
+        val motionCalls = mutableListOf<String>()
         val approvalCalls = mutableListOf<ApprovalCall>()
+        val userScriptCalls =
+            mutableListOf<com.example.byokchat.browser.UserScriptDraft>()
+        var userScriptDecision: com.example.byokchat.browser.UserScriptApprovalDecision? =
+            com.example.byokchat.browser.UserScriptApprovalDecision(
+                sites = listOf("youtube.com"), allSites = false,
+            )
 
         private fun snap(ok: Boolean = true, error: String? = null, changed: Boolean = false) =
             Snapshot(ok, url, title, error, changed, snapshotText)
@@ -129,7 +136,19 @@ class WebToolsTest {
             else snap().copy(tabs = tabs)
         override suspend fun switchTab(id: String): Snapshot = snap()
         override suspend fun closeTab(id: String): Snapshot = snap()
-        override suspend fun runScriptApproved(code: String): String {
+        override suspend fun runMotion(
+            script: com.example.byokchat.browser.UserScript,
+            values: kotlinx.serialization.json.JsonObject,
+        ): String {
+            motionCalls += script.name + ":" + values.toString()
+            return "Motion \"${script.name}\" (swipe) done."
+        }
+
+        override suspend fun runScriptApproved(
+        code: String,
+        continuationSites: List<String>,
+        continuationAllSites: Boolean,
+    ): String {
             scriptCalls += code
             return scriptResult
         }
@@ -146,6 +165,13 @@ class WebToolsTest {
         ): Boolean {
             approvalCalls += ApprovalCall(explanation, verdictClean, reason, code)
             return approvalAnswer
+        }
+
+        override suspend fun requestUserScriptApproval(
+            draft: com.example.byokchat.browser.UserScriptDraft,
+        ): com.example.byokchat.browser.UserScriptApprovalDecision? {
+            userScriptCalls += draft
+            return userScriptDecision
         }
     }
 
@@ -208,6 +234,12 @@ class WebToolsTest {
         assertEquals(Risk.READ, byUid.getValue("web.fill").risk)
         assertEquals(Risk.READ, byUid.getValue("web.script").risk)
         assertEquals(Risk.DELETE, byUid.getValue("web.close_tab").risk)
+        // Saved scripts: create carries its own approval dialog, run
+        // needs no re-approval — both READ/AUTO like web.script.
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.create_script").defaultMode)
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.run_script").defaultMode)
+        assertEquals(Risk.READ, byUid.getValue("web.create_script").risk)
+        assertEquals(Risk.READ, byUid.getValue("web.run_script").risk)
     }
 
     // ---------- Snapshot result shape ----------
@@ -712,5 +744,236 @@ class WebToolsTest {
         assertTrue(readPage.contains("instead of re-reading"))
         assertTrue(tools.getValue("web.list_tabs").defaultDescription.contains("AI tabs"))
         assertTrue(tools.getValue("web.new_tab").defaultDescription.contains("Start here"))
+    }
+
+    // ---------- Saved user scripts (create / run) ----------
+
+    private fun seekArgs(): kotlinx.serialization.json.JsonObject =
+        kotlinx.serialization.json.Json.parseToJsonElement(
+            """
+            {
+              "name": "YouTube seek",
+              "description": "Seek the YouTube video to an exact second.",
+              "code": "var v = document.querySelector('video'); if (!v) return 'no video'; v.currentTime = args.seconds; return v.currentTime;",
+              "params": [
+                {"name": "seconds", "type": "number", "required": true,
+                 "description": "Second to seek to"}
+              ],
+              "sites": ["youtube.com"]
+            }
+            """.trimIndent(),
+        ) as kotlinx.serialization.json.JsonObject
+
+    private fun runArgs(text: String): kotlinx.serialization.json.JsonObject =
+        kotlinx.serialization.json.Json.parseToJsonElement(text)
+            as kotlinx.serialization.json.JsonObject
+
+    @Test
+    fun createScriptApprovedEntersStoreWithEditedScope() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.userScriptDecision = com.example.byokchat.browser.UserScriptApprovalDecision(
+            sites = listOf("www.youtube.com", "music.youtube.com"),
+            allSites = false,
+        )
+        val store = com.example.byokchat.browser.InMemoryUserScriptStore()
+        val audit = tempAudit()
+        val result = WebTools.executeCreateScript(
+            gateway, store, audit, { audit.startSession() }, seekArgs(),
+        )
+        assertTrue(result.startsWith("Saved script \"YouTube seek\""))
+        assertEquals(1, gateway.userScriptCalls.size)
+        val saved = store.list().single()
+        assertTrue(saved.enabled)
+        // The scope the user approved (normalized), not the proposal.
+        assertEquals(listOf("youtube.com", "music.youtube.com"), saved.sites)
+        assertEquals("seconds", saved.params.single().name)
+    }
+
+    @Test
+    fun createScriptRejectedSavesNothing() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.userScriptDecision = null
+        val store = com.example.byokchat.browser.InMemoryUserScriptStore()
+        val audit = tempAudit()
+        val result = WebTools.executeCreateScript(
+            gateway, store, audit, { audit.startSession() }, seekArgs(),
+        )
+        assertTrue(result.contains("did not approve saving"))
+        assertTrue(store.list().isEmpty())
+    }
+
+    @Test
+    fun createScriptInvalidDraftNeverAsksUser() = runBlocking {
+        val gateway = FakeGateway()
+        val store = com.example.byokchat.browser.InMemoryUserScriptStore()
+        val audit = tempAudit()
+        val bad = runArgs(
+            """{"name":"X","description":"d","code":"return 1;","sites":["not a host"]}""",
+        )
+        val result = WebTools.executeCreateScript(
+            gateway, store, audit, { audit.startSession() }, bad,
+        )
+        assertTrue(result.contains("not site hosts"))
+        assertTrue(gateway.userScriptCalls.isEmpty())
+        assertTrue(store.list().isEmpty())
+    }
+
+    private fun storeWithSeek(enabled: Boolean = true):
+        com.example.byokchat.browser.InMemoryUserScriptStore {
+        val store = com.example.byokchat.browser.InMemoryUserScriptStore()
+        store.upsert(
+            com.example.byokchat.browser.UserScript(
+                id = "seek-1",
+                name = "YouTube seek",
+                description = "Seek the YouTube video to an exact second.",
+                code = "var v = document.querySelector('video'); " +
+                    "v.currentTime = args.seconds; return v.currentTime;",
+                params = listOf(
+                    com.example.byokchat.browser.UserScriptParam(
+                        "seconds", "number", required = true,
+                    ),
+                ),
+                sites = listOf("youtube.com"),
+                enabled = enabled,
+            ),
+        )
+        return store
+    }
+
+    @Test
+    fun runSavedSeekScriptInjectsSecondsWithoutApproval() = runBlocking {
+        val gateway = FakeGateway(url = "https://www.youtube.com/watch?v=x")
+        gateway.scriptResult = "90"
+        val audit = tempAudit()
+        val result = WebTools.executeRunScript(
+            gateway, storeWithSeek(), audit, { audit.startSession() },
+            runArgs("""{"script":"YouTube seek","params":{"seconds":90}}"""),
+        )
+        assertTrue(result.startsWith("Saved script \"YouTube seek\" result: 90\n"))
+        // No approval of any kind was asked on the run path.
+        assertTrue(gateway.approvalCalls.isEmpty())
+        assertTrue(gateway.userScriptCalls.isEmpty())
+        assertTrue(gateway.sensitiveCalls.isEmpty())
+        val ran = gateway.scriptCalls.single()
+        assertTrue(ran.contains("v.currentTime = args.seconds;"))
+        assertTrue(ran.endsWith("""})({"seconds":90})"""))
+    }
+
+    @Test
+    fun runSavedScriptRefusalsNameTheCause() = runBlocking {
+        val audit = tempAudit()
+        val sessionId = { audit.startSession() }
+        // Missing script lists what exists.
+        val missing = WebTools.executeRunScript(
+            FakeGateway(url = "https://www.youtube.com/"), storeWithSeek(), audit, sessionId,
+            runArgs("""{"script":"Nope","params":{}}"""),
+        )
+        assertTrue(missing.contains("no saved script named \"Nope\""))
+        assertTrue(missing.contains("\"YouTube seek\""))
+        // Disabled.
+        val disabled = WebTools.executeRunScript(
+            FakeGateway(url = "https://www.youtube.com/"),
+            storeWithSeek(enabled = false), audit, sessionId,
+            runArgs("""{"script":"YouTube seek","params":{"seconds":5}}"""),
+        )
+        assertTrue(disabled.contains("is disabled"))
+        // Out of scope: specific cause, nothing ran.
+        val gateway = FakeGateway(url = "https://example.com/")
+        val outOfScope = WebTools.executeRunScript(
+            gateway, storeWithSeek(), audit, sessionId,
+            runArgs("""{"script":"YouTube seek","params":{"seconds":5}}"""),
+        )
+        assertTrue(outOfScope.contains("outside its approved scope (youtube.com)"))
+        assertTrue(gateway.scriptCalls.isEmpty())
+        // Unknown and mistyped parameters.
+        val unknown = WebTools.executeRunScript(
+            FakeGateway(url = "https://www.youtube.com/"), storeWithSeek(), audit, sessionId,
+            runArgs("""{"script":"YouTube seek","params":{"seconds":5,"speed":2}}"""),
+        )
+        assertTrue(unknown.contains("has no parameter named \"speed\""))
+        val mistyped = WebTools.executeRunScript(
+            FakeGateway(url = "https://www.youtube.com/"), storeWithSeek(), audit, sessionId,
+            runArgs("""{"script":"YouTube seek","params":{"seconds":"90"}}"""),
+        )
+        assertTrue(mistyped.contains("must be a number"))
+        // No page open.
+        val noPage = WebTools.executeRunScript(
+            FakeGateway(url = "about:blank"), storeWithSeek(), audit, sessionId,
+            runArgs("""{"script":"YouTube seek","params":{"seconds":5}}"""),
+        )
+        assertTrue(noPage.contains("no page is open"))
+    }
+
+    @Test
+    fun runSavedScriptStillHitsTheStaticCheckpoint() = runBlocking {
+        val store = com.example.byokchat.browser.InMemoryUserScriptStore()
+        store.upsert(
+            com.example.byokchat.browser.UserScript(
+                id = "bad-1", name = "Cookie reader", description = "Reads cookies.",
+                code = "return document.cookie;",
+                sites = listOf("example.com"),
+            ),
+        )
+        val gateway = FakeGateway(url = "https://example.com/")
+        val audit = tempAudit()
+        val result = WebTools.executeRunScript(
+            gateway, store, audit, { audit.startSession() },
+            runArgs("""{"script":"Cookie reader"}"""),
+        )
+        assertTrue(result.contains("cannot run"))
+        assertTrue(result.contains("cookie"))
+        assertTrue(gateway.scriptCalls.isEmpty())
+    }
+
+    @Test
+    fun runScriptSchemaCatalogListsScriptsWithoutCode() {
+        val schema = WebTools.runScriptSchema(storeWithSeek()).toString()
+        assertTrue(schema.contains("YouTube seek"))
+        assertTrue(schema.contains("seconds:number required"))
+        assertTrue(schema.contains("youtube.com"))
+        assertFalse(schema.contains("currentTime"))
+        val empty = WebTools.runScriptSchema(
+            com.example.byokchat.browser.InMemoryUserScriptStore(),
+        ).toString()
+        assertTrue(empty.contains("No saved scripts yet."))
+    }
+
+    @Test
+    fun catalogSplitsIntentAndMotionAndRunsMotion() = runBlocking {
+        val store = storeWithSeek()
+        val profile = com.example.byokchat.browser.MotionScripts.fromSamples(
+            (0..5).map { i ->
+                com.example.byokchat.browser.RawTouchSample(
+                    i * 50L, listOf(0.5 to 0.8 - i * 0.1),
+                )
+            },
+        )!!
+        store.upsert(
+            com.example.byokchat.browser.UserScript(
+                id = "m1", name = "Swipe up", description = "Recorded swipe up.",
+                code = com.example.byokchat.browser.MotionScripts.encode(profile),
+                params = com.example.byokchat.browser.MotionScripts.defaultParams("swipe"),
+                sites = listOf("youtube.com"),
+                kind = com.example.byokchat.browser.MotionScripts.KIND_MOTION,
+            ),
+        )
+        val catalog = WebTools.userScriptCatalog(store)
+        assertTrue(catalog.contains("Intent (sequenced"))
+        assertTrue(catalog.contains("Motion (recorded hand movements"))
+        assertTrue(catalog.indexOf("YouTube seek") < catalog.indexOf("Motion ("))
+        assertTrue(catalog.indexOf("Swipe up") > catalog.indexOf("Motion ("))
+        val gateway = FakeGateway(url = "https://www.youtube.com/shorts")
+        val audit = tempAudit()
+        val result = WebTools.executeRunScript(
+            gateway, store, audit, { audit.startSession() },
+            runArgs(
+                "{\"script\":\"Swipe up\",\"params\":" +
+                    "{\"from_x\":500,\"from_y\":800,\"to_x\":500,\"to_y\":300}}",
+            ),
+        )
+        assertTrue(result.contains("Motion \"Swipe up\" (swipe) done."))
+        assertEquals(1, gateway.motionCalls.size)
+        assertTrue(gateway.motionCalls.single().contains("from_y"))
+        assertTrue(gateway.scriptCalls.isEmpty())
     }
 }
