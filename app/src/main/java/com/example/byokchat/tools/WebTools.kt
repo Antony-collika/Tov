@@ -617,7 +617,7 @@ object WebTools {
             // any code executes; nothing runs without the user.
             webTool(
                 "web.script", Risk.READ,
-                "Run a short JavaScript snippet on the current page. The script is checked first and the user is asked before it runs. Use it to investigate page structure and event paths when refs and coordinate clicks cannot explain or reach the target.",
+                "Run a short JavaScript snippet on the current page. The script is checked first and the user is asked before it runs. Use it to investigate page structure and event paths when refs and coordinate clicks cannot explain or reach the target. Do not add scope or lifetime limits to the code: the app enforces the user's script scope setting (current page or current tab) and stops the script, loops included, when it leaves that scope.",
                 schema { str("code", "JavaScript code to run on the current page", required = true) },
             ) { _, a ->
                 executeScript(session, interpreter, audit, auditSessionId, taskProvider(), a.reqStr("code"))
@@ -667,7 +667,9 @@ object WebTools {
                     "drag, tap, hold, pinch) — use them when the job needs a real hand movement " +
                     "that clicking and scrolling cannot do, and pass from_x/from_y/to_x/to_y " +
                     "(0-1000) to place the movement. If no saved entry fits, use the normal web " +
-                    "tools; new ad-hoc code still goes through web_script and its approval.",
+                    "tools; new ad-hoc code still goes through web_script and its approval. " +
+                    "The app enforces the user's script scope setting (current page or " +
+                    "current tab) for every entry and stops it when it leaves that scope.",
                 runScriptSchema(userScripts),
             ) { _, a ->
                 executeRunScript(session, userScripts, audit, auditSessionId, a)

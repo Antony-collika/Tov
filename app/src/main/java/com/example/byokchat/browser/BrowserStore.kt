@@ -641,6 +641,7 @@ class BrowserStore(context: Context) : UserScriptStore {
             hideNotices = o.optBoolean("hideNotices", defaults.hideNotices),
             browserLog = o.optBoolean("browserLog", defaults.browserLog),
             videoAutoplay = o.optBoolean("videoAutoplay", defaults.videoAutoplay),
+            scriptScope = ScriptScopeLevel.fromName(o.optString("scriptScope")),
             userAgent = UserAgentChoice.fromName(o.optString("userAgent")),
         )
     }
@@ -660,6 +661,7 @@ class BrowserStore(context: Context) : UserScriptStore {
             .put("hideNotices", s.hideNotices)
             .put("browserLog", s.browserLog)
             .put("videoAutoplay", s.videoAutoplay)
+            .put("scriptScope", s.scriptScope.name)
             .put("userAgent", s.userAgent.name)
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }

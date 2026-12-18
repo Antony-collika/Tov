@@ -42,8 +42,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -2528,10 +2532,31 @@ class BrowserSession(
     }
 
     /**
+     * Why a script/motion run must stop now under the user's
+     * script-scope setting (or Stop), or null while it may run.
+     */
+    private fun scriptLifetimeViolation(
+        level: ScriptScopeLevel,
+        tabId: String,
+        startUrl: String,
+    ): String? {
+        if (_ownership.value == BrowserOwnership.Stopped || stopGuardActive()) {
+            return "the user stopped the agent"
+        }
+        val tab = tabsMap[tabId]
+        return ScriptLifetime.violation(level, startUrl, tab != null, tab?.url ?: "")
+    }
+
+    /**
      * Replay one recorded motion on the AI tab as real finger
      * touches. Returns a plain result line; refusals name the cause.
      */
-    suspend fun runMotion(script: UserScript, values: kotlinx.serialization.json.JsonObject): String {
+    suspend fun runMotion(
+        script: UserScript,
+        values: kotlinx.serialization.json.JsonObject,
+        lifetimeLevel: ScriptScopeLevel? = null,
+        lifetimeStartUrl: String? = null,
+    ): String {
         agentBlockedReason()?.let { return "Could not run the motion: $it" }
         ensureAgentTask(createTabIfMissing = false)
         if (!awaitLoginGateIfNeeded()) return "Could not run the motion: ${loginTimeoutMessage()}"
@@ -2543,8 +2568,28 @@ class BrowserSession(
         val (plan, planError) = MotionScripts.plan(profile, values)
         if (plan == null) return "Motion \"${script.name}\" was not run: $planError"
         signalActionExecuted()
+        val scopeLevel = lifetimeLevel ?: browserSettings().scriptScope
+        val startUrl = lifetimeStartUrl ?: tab.url
         return try {
-            driverFor(tab).replayMotion(plan)
+            // Lifetime scope: leaving the page (Current page), closing
+            // the tab, or Stop ends the replay promptly, mid-gesture.
+            val stoppedCause = coroutineScope {
+                val replay = async { driverFor(tab).replayMotion(plan) }
+                var cause: String? = null
+                while (!replay.isCompleted) {
+                    cause = scriptLifetimeViolation(scopeLevel, tab.id, startUrl)
+                    if (cause != null) {
+                        replay.cancel()
+                        break
+                    }
+                    delay(50)
+                }
+                if (cause == null) replay.await()
+                cause
+            }
+            if (stoppedCause != null) {
+                return "Motion \"${script.name}\" stopped: $stoppedCause."
+            }
             val settle = settleForRead(tab)
             auditLog.log(sessionId, "motion_run", mapOf("name" to script.name, "gesture" to plan.gesture))
             "Motion \"${script.name}\" (${plan.gesture}) done." +
@@ -4952,14 +4997,22 @@ class BrowserSession(
      * in the store, check enabled + scope against the current page,
      * replay it, resolve/reject the page promise with the cause.
      */
-    private suspend fun serviceMotionQueue(tab: TabState, driver: BrowserDriver) {
+    private suspend fun serviceMotionQueue(
+        tab: TabState,
+        driver: BrowserDriver,
+        scopeLevel: ScriptScopeLevel,
+        scopeStartUrl: String,
+    ) {
         val raw = runCatching {
             unquoteJsResult(driver.evaluateJs(MotionBridge.POLL_JS, 3_000))
         }.getOrDefault("")
         val request = MotionBridge.parseRequest(raw) ?: return
         val scriptStore = store
         val script = scriptStore?.find(request.name)
+        val lifetimeCause = scriptLifetimeViolation(scopeLevel, tab.id, scopeStartUrl)
         val (ok, message) = when {
+            lifetimeCause != null -> false to
+                "Motion \"${request.name}\" was not run: $lifetimeCause."
             scriptStore == null -> false to "Saved scripts are not available in this session."
             script == null -> false to
                 "There is no saved motion named \"${request.name}\"."
@@ -4979,7 +5032,9 @@ class BrowserSession(
                 when (val check = UserScripts.validateParams(script, params)) {
                     is UserScripts.ParamCheck.Error -> false to check.cause
                     is UserScripts.ParamCheck.Ok -> {
-                        val result = runMotion(script, check.values)
+                        val result = runMotion(
+                            script, check.values, scopeLevel, scopeStartUrl,
+                        )
                         (!result.contains("failed") && !result.contains("Could not")) to result
                     }
                 }
@@ -5010,10 +5065,27 @@ class BrowserSession(
         signalActionExecuted()
         val driver = driverFor(tab)
         val deadlineMs = System.currentTimeMillis() + ACTION_TIMEOUT_MS
+        // Lifetime scope ceiling (user setting): Current page stops
+        // on leaving this page, Current tab only on tab close.
+        // Per-script site scope still decides where it may run.
+        val scopeLevel = browserSettings().scriptScope
+        val scopeStartUrl = tab.url
+        val guardRunId = UUID.randomUUID().toString()
         var segmentStartUrl = tab.url
         var continuations = 0
         var resumeAt = 0
         var lastProgress: AsyncScriptRun.Progress? = null
+        var guardStopped = false
+        suspend fun stopGuard() {
+            if (guardStopped) return
+            guardStopped = true
+            // Tab closed: its document and timers are already gone;
+            // evaluating would resurrect a WebView for a dead tab.
+            if (tab.id !in tabsMap) return
+            runCatching {
+                driver.evaluateJs(ScriptLifetime.stopGuardJs(guardRunId), 3_000)
+            }
+        }
 
         fun progressNote(): String = lastProgress?.let {
             " (it was on step ${it.step} of ${it.total}: ${it.label})"
@@ -5037,6 +5109,16 @@ class BrowserSession(
                             AsyncScriptRun.startAtJs(resumeAt, runId), 3_000,
                         )
                     }
+                }
+                // Guard first, so timers the script creates are
+                // registered to this run from the first line.
+                runCatching {
+                    driver.evaluateJs(
+                        ScriptLifetime.installGuardJs(
+                            scopeLevel, segmentStartUrl, guardRunId,
+                        ),
+                        3_000,
+                    )
                 }
                 val started = driver.evaluateJs(
                     AsyncScriptRun.harnessJs(code, runId), remaining,
@@ -5064,7 +5146,7 @@ class BrowserSession(
                         break
                     }
                     delay(150)
-                    serviceMotionQueue(tab, driver)
+                    serviceMotionQueue(tab, driver, scopeLevel, scopeStartUrl)
                     val poll = runCatching {
                         AsyncScriptRun.parsePoll(
                             unquoteJsResult(
@@ -5076,6 +5158,13 @@ class BrowserSession(
                         is AsyncScriptRun.Poll.Running -> {
                             poll.progress?.let { lastProgress = it }
                             missingPolls = 0
+                            val cause = scriptLifetimeViolation(
+                                scopeLevel, tab.id, scopeStartUrl,
+                            )
+                            if (cause != null) {
+                                stopGuard()
+                                outcome = "Script stopped${progressNote()}: $cause."
+                            }
                         }
                         is AsyncScriptRun.Poll.Done -> {
                             poll.progress?.let { lastProgress = it }
@@ -5083,10 +5172,22 @@ class BrowserSession(
                         }
                         is AsyncScriptRun.Poll.Failed -> {
                             poll.progress?.let { lastProgress = it }
+                            stopGuard()
                             outcome = "The script failed: " +
                                 poll.error.ifBlank { "unknown error in the page" }
                         }
                         AsyncScriptRun.Poll.Missing -> {
+                            val cause = scriptLifetimeViolation(
+                                scopeLevel, tab.id, scopeStartUrl,
+                            )
+                            val finishedAll = lastProgress?.let {
+                                it.total > 0 && it.step >= it.total
+                            } == true
+                            if (cause != null && !finishedAll) {
+                                stopGuard()
+                                outcome = "Script stopped${progressNote()}: $cause."
+                                break
+                            }
                             missingPolls++
                             val navigated = tab.url != segmentStartUrl || tab.loading
                             if (!navigated && missingPolls < 10) {
@@ -5162,12 +5263,17 @@ class BrowserSession(
                     }
                 }
             }
+            if (outcome == null || outcome == timeoutText()) stopGuard()
             outcome ?: timeoutText()
         } catch (e: TimeoutCancellationException) {
+            withContext(NonCancellable) { stopGuard() }
             return timeoutText()
         } catch (e: CancellationException) {
+            // Stop agent cancels the tool: leftover loops stop too.
+            withContext(NonCancellable) { stopGuard() }
             throw e
         } catch (e: Exception) {
+            stopGuard()
             return "Could not run the script: ${e.message ?: e.javaClass.simpleName}"
         }
         // The script may have triggered loading; settle before the

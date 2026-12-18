@@ -171,6 +171,7 @@ import com.example.byokchat.browser.HandbackState
 import com.example.byokchat.browser.LoginResolution
 import com.example.byokchat.browser.MotionRecording
 import com.example.byokchat.browser.MotionScripts
+import com.example.byokchat.browser.ScriptScopeLevel
 import com.example.byokchat.browser.SearchEngine
 import com.example.byokchat.browser.UserScript
 import com.example.byokchat.browser.UserScripts
@@ -4112,6 +4113,36 @@ fun BrowserScreen(
                     }
                     TextButton(onClick = { showUserScriptsSheet = true }) {
                         Text("Open")
+                    }
+                }
+                Text("Script scope", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "How far every script may live, saved scripts and " +
+                        "recorded motions included. The app enforces it, " +
+                        "so script code needs no scope of its own. A " +
+                        "script never reaches other tabs.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ScriptScopeLevel.entries.forEach { level ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { saveSettings(draft.copy(scriptScope = level)) }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = draft.scriptScope == level,
+                            onClick = { saveSettings(draft.copy(scriptScope = level)) },
+                        )
+                        Column {
+                            Text(level.label, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                level.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
