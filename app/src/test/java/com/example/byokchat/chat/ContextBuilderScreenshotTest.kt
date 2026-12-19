@@ -81,7 +81,7 @@ class ContextBuilderScreenshotTest {
         val imageMessage = plan.messages[3]
         assertEquals(listOf("/img/shot1.jpg"), imageMessage.imagePaths)
         assertTrue(imageMessage.isToolScreenshot)
-        assertTrue(imageMessage.text.contains("columns A-J"))
+        assertTrue(imageMessage.text.contains("Columns A-J"))
     }
 
     @Test

@@ -956,7 +956,7 @@ class BrowserSessionTest {
         assertTrue(snap.ok)
         assertTrue(
             (snap.note ?: "").contains(
-                "effect: click delivered; page changed; " +
+                "effect: click delivered; snapshot changed; " +
                     "no destination-state change observed.",
             ),
         )
