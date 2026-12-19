@@ -1073,7 +1073,7 @@ object WebTools {
             append("Near a corner of A1 -> A1+A2+B1+B2.\n")
             append("Zoom takes one cell or an area like A1:F5. ")
             append("Choose the cell or cluster (at most 2 by 2) whose centre is nearest ")
-            append("the target centre, and tap it directly. Zoom only when the target is very small.")
+            append("the target object's centre — not just any part of the object — and tap it directly. Zoom only when the target is very small.")
             if (capture.maskedFieldCount > 0) {
                 append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
             }
@@ -1096,7 +1096,7 @@ object WebTools {
         if (!attach(path)) return "Could not zoom cell ${cell.uppercase()}: the image could not be attached to the tool result."
         return "Zoomed ${region.label} attached. Sub-columns A-F across the top, " +
             "sub-rows 1-9 down the left; name a sub-cell as ${region.label}.D2, " +
-            "clusters joined with + (at most 2 by 2, centre nearest the target centre)."
+            "clusters joined with + (at most 2 by 2, centre nearest the target object's centre, not just any part of the object)."
     }
 
     internal suspend fun executeDrag(session: BrowserSessionGateway, from: String, to: String): String {
