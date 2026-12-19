@@ -19,7 +19,7 @@ import kotlinx.coroutines.sync.withLock
  *   the snapshot failed — the tools render that as the result);
  * - `newTab` → the new active AI-collab tab as a [ToolsTabInfo];
  * - `listTabs` → the AI-collab tab list ([BrowserSession.agentTabs]);
- * - `scroll` amount null → one screen (600px, the session default);
+ * - `scroll` amount null → one screen (driver viewport);
  * - `currentUrl()`/`currentTitle()` → the session's cached values
  *   ([BrowserSession.currentUrlNow]/[currentTitleNow]) — the gateway
  *   calls them synchronously, so they may be stale until the next
@@ -112,8 +112,8 @@ class BrowserSessionGatewayAdapter(
     override suspend fun click(ref: Int): Snapshot =
         toSnapshot(session.click(ref))
 
-    override suspend fun clickPoint(x: Int, y: Int): Snapshot =
-        toSnapshot(session.clickPoint(x, y))
+    override suspend fun clickPoint(x: Int, y: Int, target: String?): Snapshot =
+        toSnapshot(session.clickPoint(x, y, target))
 
     override suspend fun tapTargetAt(x: Int, y: Int): TapTarget =
         session.tapTargetAt(x, y)
@@ -125,7 +125,7 @@ class BrowserSessionGatewayAdapter(
         toSnapshot(session.select(ref, values))
 
     override suspend fun scroll(direction: String, amount: Int?): Snapshot =
-        toSnapshot(session.scroll(direction, amount ?: 600))
+        toSnapshot(session.scroll(direction, amount ?: 0))
 
     override suspend fun key(keys: String): Snapshot =
         toSnapshot(session.key(keys))
@@ -148,6 +148,19 @@ class BrowserSessionGatewayAdapter(
             snapshotText = shot.snapshotText,
         )
     }
+
+    override suspend fun zoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): ScreenshotCapture {
+        val shot = session.zoomForAgentRegion(col0, row0, col1, row1)
+        return ScreenshotCapture(shot.bytes, shot.viewportCssWidth, shot.viewportCssHeight,
+            shot.maskedFieldCount, shot.presentation.label, shot.attempts, shot.waitedMs,
+            shot.stateLine, shot.captureMethod, shot.snapshotText)
+    }
+
+    override suspend fun dragPoint(fromX: Int, fromY: Int, toX: Int, toY: Int, target: String?): Snapshot =
+        toSnapshot(session.dragPoint(fromX, fromY, toX, toY, target))
+
+    override suspend fun swipePoint(x: Int, y: Int, direction: String, target: String?): Snapshot =
+        toSnapshot(session.swipePoint(x, y, direction, target))
 
     override suspend fun beginAgentRun(runKey: String?, conversationId: String?): String? =
         session.beginAgentRun(runKey, conversationId)

@@ -231,26 +231,38 @@ class BrowserResultPolicyTest {
     }
 
     @Test
-    fun coordinateGridLinesAndLabels() {
-        assertEquals(listOf(100, 200, 300, 400, 500, 600, 700, 800, 900), CoordinateGrid.lineUnits)
-        // Exactly one origin label; axes run 100..1000.
-        assertEquals(0, CoordinateGrid.originLabelUnit)
-        assertEquals((100..1000 step 100).toList(), CoordinateGrid.topLabelUnits)
-        assertEquals((100..1000 step 100).toList(), CoordinateGrid.leftLabelUnits)
-        assertFalse(0 in CoordinateGrid.topLabelUnits)
-        assertFalse(0 in CoordinateGrid.leftLabelUnits)
-        assertEquals(0f, CoordinateGrid.positionPx(0, 540), 0.01f)
-        assertEquals(270f, CoordinateGrid.positionPx(500, 540), 0.01f)
-        assertEquals(540f, CoordinateGrid.positionPx(1000, 540), 0.01f)
-        // Edge labels clamp inside the bitmap.
-        assertEquals(12f, CoordinateGrid.labelAnchorPx(0, 540, 12f), 0.01f)
-        assertEquals(528f, CoordinateGrid.labelAnchorPx(1000, 540, 12f), 0.01f)
-        assertEquals(270f, CoordinateGrid.labelAnchorPx(500, 540, 12f), 0.01f)
-        // Five reference dots: centre + quadrant centres, no text.
-        assertEquals(
-            listOf(500 to 500, 250 to 250, 750 to 250, 250 to 750, 750 to 750),
-            CoordinateGrid.referenceDots,
-        )
+    fun cellGridParse() {
+        assertEquals("C10", CellGrid.name(2, 9))
+        val single = CellGrid.parse("C10") as CellGrid.Parsed.Ok
+        assertEquals(250, single.centreX)
+        val cluster = CellGrid.parse("A12+B12") as CellGrid.Parsed.Ok
+        assertEquals(100, cluster.centreX)
+        // Zoom sub-grid is sparse 6x9 (A-F, 1-9), same in drawing
+        // and tap parsing: A4.D2 centre is parent A4 + sub D2.
+        val sub = CellGrid.parse("A4.D2") as CellGrid.Parsed.Ok
+        assertEquals(58, sub.centreX)
+        assertEquals(175, sub.centreY)
+        assertTrue(CellGrid.parse("A4.G2") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A4.D10") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A4.D2+A4.E2") is CellGrid.Parsed.Ok)
+        assertTrue(CellGrid.parse("A4.D2+B4.D2") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A4.D2+B4") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A1+A1") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("Z99") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A1+C1") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A1+B1+A2+B2+C1") is CellGrid.Parsed.Error)
+        // Spreadsheet header: ~30px at 1011px wide, scaled by width.
+        val region = CellGrid.parseZoom("A1:F5")!!
+        assertEquals(6, region.cols); assertEquals(5, region.rows)
+        assertEquals("A1:F5", CellGrid.parseZoom("F5:A1")!!.label)
+        assertEquals("A4", CellGrid.parseZoom("A4")!!.label)
+        assertEquals(null, CellGrid.parseZoom("A1:K5"))
+        assertTrue(CellGrid.parse("A1:F5.D2") is CellGrid.Parsed.Ok)
+        assertTrue(CellGrid.parse("A1:F5.D2+A1:F5.E2") is CellGrid.Parsed.Ok)
+        assertTrue(CellGrid.parse("A1:F5.D2+B2:F5.D2") is CellGrid.Parsed.Error)
+        assertEquals(30f, CellGrid.headerTextPx(1011), 0.01f)
+        assertTrue(CellGrid.headerTextPx(588) in 17f..18f)
+        assertTrue(CellGrid.gutterPx(588) > CellGrid.headerTextPx(588))
     }
 
     @Test
@@ -341,5 +353,18 @@ class BrowserResultPolicyTest {
         }.exceptionOrNull()
         assertTrue(cancelled is CancellationException)
         assertEquals(3, releases)
+    }
+
+    @Test
+    fun scrollPositionReportsEdges() {
+        val bottom = ScrollPosition(0, 1400, 360, 640, 360, 2040)
+        assertTrue(bottom.atBottom)
+        assertTrue(bottom.render("down").contains("bottom reached"))
+        assertTrue(bottom.render("down").contains("y=1400"))
+        val middle = ScrollPosition(0, 600, 360, 640, 360, 2040)
+        assertFalse(middle.atBottom)
+        assertFalse(middle.render("down").contains("bottom reached"))
+        val top = ScrollPosition(0, 0, 360, 640, 360, 2040)
+        assertTrue(top.render("up").contains("top reached"))
     }
 }

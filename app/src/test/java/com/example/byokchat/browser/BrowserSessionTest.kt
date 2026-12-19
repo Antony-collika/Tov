@@ -130,7 +130,10 @@ private class FakeDriver : BrowserDriver {
 
     override suspend fun currentUrl(): String = pageUrl
     override suspend fun currentTitle(): String = pageTitle
+    /** Every JS evaluation, for auto-run wiring tests. */
+    val evaluated = mutableListOf<String>()
     override suspend fun evaluateJs(script: String, timeoutMs: Long): String {
+        evaluated += script
         if (script.contains("__tovSettle")) {
             probeCalls++
             if (hangProbe) delay(Long.MAX_VALUE)
@@ -169,19 +172,35 @@ private class FakeDriver : BrowserDriver {
 
     override suspend fun tapTargetAt(x: Int, y: Int): TapTarget = TapTarget("Play", locked = false)
 
-    override suspend fun fillField(selector: String, value: String) {
+    var fillTransform: (String) -> String = { it }
+    override suspend fun fillField(selector: String, value: String): String? {
         if (pageElements.none { it.selector == selector }) {
             throw IllegalStateException("Could not fill the field on the page.")
         }
         fills += selector to value
+        return fillTransform(value)
     }
 
     override suspend fun selectOptions(selector: String, values: List<String>) {
         selects += selector to values
     }
 
-    override suspend fun scroll(direction: String, amount: Int) {
+    var scrollPositionValue = ScrollPosition(0, 600, 360, 640, 360, 2040)
+    override suspend fun scroll(direction: String, amount: Int): ScrollPosition {
         scrolls += direction to amount
+        return scrollPositionValue
+    }
+    var keptScreenshotFake = false
+    var discardKeptCalls = 0
+    override fun discardKeptScreenshot() {
+        discardKeptCalls++
+        keptScreenshotFake = false
+    }
+    override suspend fun screenshotZoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): DriverScreenshot {
+        if (!keptScreenshotFake) throw IllegalStateException(
+            "No screenshot is kept to zoom into. Call web_screenshot first, then zoom a cell from it.",
+        )
+        return DriverScreenshot(byteArrayOf(7), 0, 0, 0, captureMethod = "zoom")
     }
 
     override suspend fun pressKeys(keys: String) {
@@ -195,6 +214,7 @@ private class FakeDriver : BrowserDriver {
     override suspend fun presentation(): BrowserPresentation = presentationValue
     override suspend fun screenshotChecked(allowRedraw: Boolean, drawGrid: Boolean): DriverScreenshot {
         screenshotCheckedCalls++
+        if (drawGrid) keptScreenshotFake = true
         overlayHiddenProbe?.let { overlayHiddenAtCapture?.add(it()) }
         screenshotError?.let { throw it }
         val bytes = screenshotBytes
@@ -216,6 +236,7 @@ private class FakeDriver : BrowserDriver {
     }
     override suspend fun screenshotVirtual(): DriverScreenshot {
         screenshotVirtualCalls++
+        keptScreenshotFake = true
         overlayHiddenProbe?.let { overlayHiddenAtCapture?.add(it()) }
         screenshotError?.let { throw it }
         return DriverScreenshot(
@@ -258,6 +279,7 @@ class BrowserSessionTest {
         settleQuietMs: Long = 50L,
         settleUnknownMs: Long = 100L,
         settleLoadedAcceptMs: Long = 300L,
+        userScriptStore: UserScriptStore? = null,
     ): BrowserSession {
         val dir = Files.createTempDirectory("browser-session-test").toFile()
         return BrowserSession(
@@ -265,6 +287,7 @@ class BrowserSessionTest {
             auditLog = BrowserAuditLog(dir),
             hostPolicy = fakePolicy,
             driverFactory = { fakeDriver },
+            userScriptStore = userScriptStore,
             scope = CoroutineScope(Dispatchers.Default),
             autoTickTimer = false,
             approvalTimeoutMs = approvalTimeoutMs,
@@ -933,7 +956,7 @@ class BrowserSessionTest {
         assertTrue(snap.ok)
         assertTrue(
             (snap.note ?: "").contains(
-                "effect: click delivered; page changed; " +
+                "effect: click delivered; snapshot changed; " +
                     "no destination-state change observed.",
             ),
         )
@@ -1044,7 +1067,7 @@ class BrowserSessionTest {
         val scrolled = session.scroll("down")
         assertTrue(scrolled.ok)
         assertTrue(fakeDriver.probeCalls > 1)
-        assertEquals(listOf("down" to 600), fakeDriver.scrolls)
+        assertEquals(listOf("down" to 0), fakeDriver.scrolls) // 0 = one screen, driver viewport
     }
 
     @Test
@@ -1556,10 +1579,11 @@ class BrowserSessionTest {
         assertTrue(session.click(1).changed)
         val second = session.click(1)
         assertTrue(second.ok)
-        assertEquals(BrowserEffect.UNVERIFIED, second.effect)
+        assertEquals(BrowserEffect.NO_EFFECT, second.effect)
         assertFalse(second.changed)
         assertTrue((second.note ?: "").contains("click delivered"))
-        assertTrue((second.note ?: "").contains("no observable change"))
+        assertTrue((second.note ?: "").contains("no observable change in snapshot or probed state"))
+        assertTrue((second.note ?: "").contains("tapped ref 1"))
         // No hard-coded refusal: repeated-failure guidance is in
         // the tool description, not a circuit breaker here.
         val third = session.click(1)
@@ -1579,7 +1603,44 @@ class BrowserSessionTest {
         assertTrue(clicked.ok)
         assertEquals(BrowserEffect.EVENT, clicked.effect)
         assertTrue((clicked.note ?: "").contains("media playing"))
-        assertTrue((clicked.note ?: "").contains("page unchanged"))
+        assertTrue((clicked.note ?: "").contains("snapshot unchanged"))
+    }
+
+    @Test
+    fun `scroll reports position and bottom, fill confirms final value`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        fakeDriver.pageElements = listOf(
+            DistilledElement(
+                selector = "input#q", role = "textbox", label = "Search box", type = "text",
+            ),
+        )
+        session.navigate("https://example.com")
+        fakeDriver.scrollPositionValue = ScrollPosition(0, 1400, 360, 640, 360, 2040)
+        val scrolled = session.scroll("down", 600)
+        assertTrue((scrolled.note ?: "").contains("scroll: now at x=0, y=1400"))
+        assertTrue((scrolled.note ?: "").contains("bottom reached"))
+        fakeDriver.fillTransform = { it.uppercase() }
+        val filled = session.fill(1, "lofi")
+        assertTrue((filled.note ?: "").contains("typed into ref 1"))
+        assertTrue((filled.note ?: "").contains("field now shows \"LOFI\""))
+        assertTrue((filled.note ?: "").contains("page changed what was typed"))
+    }
+
+    @Test
+    fun `zoom uses kept screenshot and scroll discards it`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        // No screenshot yet: specific-cause error, no recapture.
+        val noShot = runCatching { session.zoomForAgent(0, 3) }.exceptionOrNull()
+        assertTrue((noShot?.message ?: "").contains("web_screenshot first"))
+        session.screenshotForAgent()
+        assertEquals("zoom", session.zoomForAgent(0, 3).captureMethod)
+        // Scroll discards the kept original.
+        session.scroll("down", 600)
+        val stale = runCatching { session.zoomForAgent(0, 3) }.exceptionOrNull()
+        assertTrue((stale?.message ?: "").contains("web_screenshot first"))
     }
 
     @Test
@@ -1625,5 +1686,119 @@ class BrowserSessionTest {
         assertFalse(reread.changed)
         assertTrue(reread.snapshotText.startsWith("No change since the previous snapshot"))
         assertFalse(reread.includeTabs)
+    }
+
+    // ---------- Auto-run saved scripts ----------
+
+    private fun autoRunStore(timing: AutoRunTiming): InMemoryUserScriptStore =
+        InMemoryUserScriptStore(
+            listOf(
+                UserScript(
+                    id = "bag-1",
+                    name = "Remove floating bag",
+                    description = "Removes the floating bag ad.",
+                    code = "document.querySelectorAll(" +
+                        "'[id^=\"floating-ad-wrapper-\"]')" +
+                        ".forEach(function (el) { el.remove(); });" +
+                        " return 'clean';",
+                    sites = listOf("example.com"),
+                    autoRun = true,
+                    autoRunTiming = timing,
+                ),
+            ),
+        )
+
+    @Test
+    fun `after-load auto-run fires on page finish without any approval`() = runBlocking {
+        val session = newSession(
+            userScriptStore = autoRunStore(AutoRunTiming.AFTER_LOAD),
+        )
+        approveExample(session)
+        session.navigate("https://example.com")
+        val tabId = session.tabs.value.first { it.isAgentActive }.id
+        fakeDriver.evaluateResult = "\"started\""
+        fakeDriver.evaluated.clear()
+        session.onDriverEvent(
+            tabId,
+            DriverEvent.Finished("https://example.com/", "Example"),
+        )
+        // The fire is launched on the session scope; wait for it.
+        val deadline = System.currentTimeMillis() + 5_000
+        while (fakeDriver.evaluated.none {
+                it.contains("floating-ad-wrapper-")
+            } && System.currentTimeMillis() < deadline
+        ) {
+            delay(20)
+        }
+        assertTrue(
+            fakeDriver.evaluated.any { it.contains("floating-ad-wrapper-") },
+        )
+        // No approval dialog of any kind was raised.
+        assertNull(session.pendingUserScriptApproval.value)
+        assertNull(session.pendingScriptApproval.value)
+        // A second Finished for the same page does not re-fire.
+        val fired = fakeDriver.evaluated.count {
+            it.contains("floating-ad-wrapper-")
+        }
+        session.onDriverEvent(
+            tabId,
+            DriverEvent.Finished("https://example.com/", "Example"),
+        )
+        delay(200)
+        assertEquals(
+            fired,
+            fakeDriver.evaluated.count { it.contains("floating-ad-wrapper-") },
+        )
+    }
+
+    @Test
+    fun `early auto-run registers document-start variants, never for incognito`() {
+        val session = newSession(
+            userScriptStore = autoRunStore(AutoRunTiming.EARLY),
+        )
+        val registrations = session.earlyAutoRunRegistrations(TabMode.USER)
+        assertTrue(registrations.isNotEmpty())
+        assertTrue(
+            registrations.any { it.originRules == setOf("https://example.com") },
+        )
+        assertTrue(
+            registrations.all { it.js.contains("floating-ad-wrapper-") },
+        )
+        assertTrue(
+            session.earlyAutoRunRegistrations(TabMode.INCOGNITO).isEmpty(),
+        )
+        // After-load timing registers nothing at document start.
+        val afterLoad = newSession(
+            userScriptStore = autoRunStore(AutoRunTiming.AFTER_LOAD),
+        )
+        assertTrue(afterLoad.earlyAutoRunRegistrations(TabMode.USER).isEmpty())
+    }
+
+    @Test
+    fun `auto-run off by default fires nothing on page finish`() = runBlocking {
+        val store = InMemoryUserScriptStore(
+            listOf(
+                UserScript(
+                    id = "bag-1",
+                    name = "Remove floating bag",
+                    description = "Removes the floating bag ad.",
+                    code = "return 'clean';",
+                    sites = listOf("example.com"),
+                    autoRunTiming = AutoRunTiming.AFTER_LOAD,
+                ),
+            ),
+        )
+        val session = newSession(userScriptStore = store)
+        approveExample(session)
+        session.navigate("https://example.com")
+        val tabId = session.tabs.value.first { it.isAgentActive }.id
+        fakeDriver.evaluated.clear()
+        session.onDriverEvent(
+            tabId,
+            DriverEvent.Finished("https://example.com/", "Example"),
+        )
+        delay(200)
+        assertTrue(fakeDriver.evaluated.none { it.contains("__tovAutoRunDone") })
+        assertTrue(session.earlyAutoRunRegistrations(TabMode.USER).isEmpty())
     }
 }

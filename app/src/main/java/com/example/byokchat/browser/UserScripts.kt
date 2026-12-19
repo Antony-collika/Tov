@@ -52,6 +52,16 @@ data class UserScript(
     val createdAt: Long = 0L,
     /** Tag: "intent" (semantic program) or "motion" (recorded hand movement). */
     val kind: String = MotionScripts.KIND_INTENT,
+    /**
+     * Run by itself on every matching page load, without the AI
+     * and without asking again (see [AutoRunScripts]). Default
+     * OFF, for old scripts and new ones alike; only the user
+     * switches it on, per script, in Saved scripts. A draft the
+     * agent proposes never carries it.
+     */
+    val autoRun: Boolean = false,
+    /** When auto-run fires; early by default so removed ads never flash. */
+    val autoRunTiming: AutoRunTiming = AutoRunTiming.EARLY,
 ) {
     /** Plain scope summary for the user and for the model catalog. */
     fun scopeSummary(): String =
@@ -91,6 +101,12 @@ interface UserScriptStore {
     fun upsert(script: UserScript)
     fun delete(id: String)
     fun setEnabled(id: String, enabled: Boolean)
+
+    /** Switch one script's auto-run on or off, with its timing. User action only. */
+    fun setAutoRun(id: String, autoRun: Boolean, timing: AutoRunTiming) {
+        val script = list().firstOrNull { it.id == id } ?: return
+        upsert(script.copy(autoRun = autoRun, autoRunTiming = timing))
+    }
 
     /** By id, else by exact name, else by case-insensitive name. */
     fun find(idOrName: String): UserScript? {
@@ -245,6 +261,8 @@ object UserScripts {
         enabled: Boolean,
         id: String,
         createdAt: Long,
+        autoRun: Boolean = false,
+        autoRunTiming: AutoRunTiming = AutoRunTiming.EARLY,
     ): Pair<UserScript?, String?> {
         validateDraft(draft, existingNames, forUser = true)?.let { return null to it }
         return UserScript(
@@ -258,6 +276,11 @@ object UserScripts {
             enabled = enabled,
             createdAt = createdAt,
             kind = draft.kind,
+            // The user typing it in the sheet may switch auto-run
+            // on in the same form; that is their decision, made
+            // with the code and scope in front of them.
+            autoRun = autoRun,
+            autoRunTiming = autoRunTiming,
         ) to null
     }
 
@@ -443,6 +466,8 @@ object UserScripts {
                 put("enabled", script.enabled)
                 put("createdAt", script.createdAt)
                 put("kind", script.kind)
+                put("autoRun", script.autoRun)
+                put("autoRunTiming", script.autoRunTiming.name)
             })
         }
     }.toString()
@@ -488,6 +513,10 @@ object UserScripts {
                     ?.toLongOrNull() ?: 0L,
                 kind = o.str("kind")?.takeIf { it in MotionScripts.KINDS }
                     ?: MotionScripts.KIND_INTENT,
+                // Scripts saved before auto-run existed have no
+                // field: they decode with auto-run OFF, never on.
+                autoRun = (o["autoRun"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                autoRunTiming = AutoRunTiming.fromName(o.str("autoRunTiming")),
             )
         }
     }

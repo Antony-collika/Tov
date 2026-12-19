@@ -665,6 +665,8 @@ fun BrowserScreen(
     var showOverflowSheet by remember { mutableStateOf(false) }
     var showBriefSheet by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
+    var showAddressMenu by remember { mutableStateOf(false) }
+    var addressMenuClipboard by remember { mutableStateOf<String?>(null) }
     var focusedField by remember { mutableStateOf(false) }
     var showTabsSheet by remember { mutableStateOf(false) }
     var showStopConfirm by remember { mutableStateOf(false) }
@@ -1237,24 +1239,112 @@ fun BrowserScreen(
                             ) {
                                 Row(
                                     Modifier.fillMaxSize()
-                                        .padding(horizontal = 12.dp),
+                                        .padding(start = 4.dp, end = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    if (currentUrl.startsWith("https://")) {
-                                        Icon(
-                                            Icons.Default.Lock,
-                                            contentDescription = "Secure connection",
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                    } else if (currentUrl.startsWith("http://")) {
-                                        Icon(
-                                            Icons.Default.Warning,
-                                            contentDescription = "Not secure",
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Spacer(Modifier.width(6.dp))
+                                    // Lock (or warning on http) opens the
+                                    // address menu, Soul-style (Duy,
+                                    // 19/12/2026): copy / share / paste /
+                                    // open copied URL, clear browsing
+                                    // data. Tapping the rest of the pill
+                                    // still edits the address.
+                                    Box {
+                                        Box(
+                                            Modifier.size(32.dp).clickable {
+                                                addressMenuClipboard =
+                                                    clipboard.getText()?.text?.trim()
+                                                        ?.takeIf { it.isNotEmpty() }
+                                                showAddressMenu = true
+                                            },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            when {
+                                                currentUrl.startsWith("https://") ->
+                                                    Icon(
+                                                        Icons.Default.Lock,
+                                                        contentDescription =
+                                                            "Secure connection. Address menu",
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                currentUrl.startsWith("http://") ->
+                                                    Icon(
+                                                        Icons.Default.Warning,
+                                                        contentDescription =
+                                                            "Not secure. Address menu",
+                                                        tint = MaterialTheme
+                                                            .colorScheme.error,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                else -> Icon(
+                                                    Icons.Default.Lock,
+                                                    contentDescription = "Address menu",
+                                                    tint = MaterialTheme.colorScheme
+                                                        .onSurfaceVariant
+                                                        .copy(alpha = 0.5f),
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                            }
+                                        }
+                                        DropdownMenu(
+                                            expanded = showAddressMenu,
+                                            onDismissRequest = {
+                                                showAddressMenu = false
+                                            },
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Copy URL") },
+                                                enabled = currentUrl.isNotBlank(),
+                                                onClick = {
+                                                    showAddressMenu = false
+                                                    clipboard.setText(
+                                                        AnnotatedString(currentUrl),
+                                                    )
+                                                    toast(context, "URL copied")
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Share URL") },
+                                                enabled = currentUrl.isNotBlank(),
+                                                onClick = {
+                                                    showAddressMenu = false
+                                                    shareLink(
+                                                        context, currentUrl,
+                                                        currentTitle,
+                                                    )
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Paste URL") },
+                                                enabled = addressMenuClipboard != null,
+                                                onClick = {
+                                                    showAddressMenu = false
+                                                    val clip = addressMenuClipboard
+                                                        ?: return@DropdownMenuItem
+                                                    addressDraft = TextFieldValue(
+                                                        clip,
+                                                        selection = TextRange(
+                                                            clip.length, clip.length,
+                                                        ),
+                                                    )
+                                                    editingAddress = true
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Open copied URL") },
+                                                enabled = addressMenuClipboard != null,
+                                                onClick = {
+                                                    showAddressMenu = false
+                                                    addressMenuClipboard?.let { goTo(it) }
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Clear browsing data") },
+                                                onClick = {
+                                                    showAddressMenu = false
+                                                    showClearDataDialog = true
+                                                },
+                                            )
+                                        }
                                     }
                                     val rowTitle = BrowserUiText.topRowTitle(
                                         currentTitle, currentUrl,
@@ -1829,16 +1919,16 @@ fun BrowserScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
-                    // Agent touch indicator (Duy): a small circle
-                    // ripple at each agent finger tap on the viewed
-                    // tab, expanding and fading ~0.5s. Drawn only,
+                    // Agent cursor (Duy, 19/12/2026): a solid dot +
+                    // ring at the agent touch point on the viewed
+                    // tab, following motion updates. Drawn only,
                     // no pointer input, so it never blocks touches
                     // or covers the target. Hidden-tab taps are
                     // filtered out by tab id; nothing replays later.
                     agentTap?.takeIf {
                         !overlaysHiddenForScreenshot &&
                             it.tabId == activeTabId &&
-                            System.currentTimeMillis() - it.atMs < 600
+                            System.currentTimeMillis() - it.atMs < 900
                     }?.let { tap ->
                         key(tap.seq) {
                             val progress = remember { Animatable(0f) }
@@ -1857,27 +1947,37 @@ fun BrowserScreen(
                                 )
                             }
                             if (progress.value < 1f) {
+                                // Solid cursor (Duy, 19/12/2026): clear
+                                // filled dot + ring following the touch
+                                // point through motion; fades only at
+                                // the very end after the last update.
                                 val ringColor = MaterialTheme.colorScheme.primary
+                                val fade = if (progress.value < 0.75f) 1f
+                                    else 1f - (progress.value - 0.75f) / 0.25f
                                 Canvas(Modifier.fillMaxSize()) {
                                     val centre = Offset(
                                         size.width * tap.x / 1000f,
                                         size.height * tap.y / 1000f,
                                     )
-                                    val radius = 10.dp.toPx() +
-                                        progress.value * 26.dp.toPx()
                                     drawCircle(
-                                        color = ringColor.copy(
-                                            alpha = 0.55f * (1f - progress.value),
-                                        ),
-                                        radius = radius,
+                                        color = ringColor.copy(alpha = 0.25f * fade),
+                                        radius = 22.dp.toPx(),
                                         center = centre,
-                                        style = Stroke(width = 2.5.dp.toPx()),
                                     )
                                     drawCircle(
-                                        color = ringColor.copy(
-                                            alpha = 0.35f * (1f - progress.value),
-                                        ),
-                                        radius = 4.dp.toPx(),
+                                        color = ringColor.copy(alpha = 0.95f * fade),
+                                        radius = 16.dp.toPx(),
+                                        center = centre,
+                                        style = Stroke(width = 3.dp.toPx()),
+                                    )
+                                    drawCircle(
+                                        color = ringColor.copy(alpha = fade),
+                                        radius = 7.dp.toPx(),
+                                        center = centre,
+                                    )
+                                    drawCircle(
+                                        color = androidx.compose.ui.graphics.Color.White.copy(alpha = fade),
+                                        radius = 2.5.dp.toPx(),
                                         center = centre,
                                     )
                                 }
@@ -4141,8 +4241,8 @@ fun BrowserScreen(
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Text(
-                            "Scripts you approved once. The agent runs an enabled " +
-                                "script without asking again, only on its sites.",
+                            "The agent runs an enabled script without asking " +
+                                "again, only on its sites.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -4151,14 +4251,9 @@ fun BrowserScreen(
                         Text("Open")
                     }
                 }
-                Text("Script scope", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "How far every script may live, saved scripts and " +
-                        "recorded motions included. The app enforces it, " +
-                        "so script code needs no scope of its own. A " +
-                        "script never reaches other tabs.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    "AI written script scope",
+                    style = MaterialTheme.typography.titleSmall,
                 )
                 ScriptScopeLevel.entries.forEach { level ->
                     Row(
@@ -4171,14 +4266,7 @@ fun BrowserScreen(
                             selected = draft.scriptScope == level,
                             onClick = { saveSettings(draft.copy(scriptScope = level)) },
                         )
-                        Column {
-                            Text(level.label, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                level.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        Text(level.label, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
@@ -4364,7 +4452,17 @@ fun BrowserScreen(
     // ---------- Saved scripts sheet (from Browser settings) ----------
     if (showUserScriptsSheet) {
         session.store?.let { store ->
-            UserScriptsSheet(store = store, onDismiss = { showUserScriptsSheet = false })
+            UserScriptsSheet(
+                store = store,
+                onDismiss = {
+                    showUserScriptsSheet = false
+                    // Auto-run switches, edits and deletions in
+                    // the sheet take effect from the next load;
+                    // runs living on open pages whose script was
+                    // switched off stop now.
+                    session.refreshAutoRunScripts(stopCurrentRuns = true)
+                },
+            )
         }
     }
 
@@ -4397,10 +4495,6 @@ fun BrowserScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        "Save recorded motion",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
                     val profile = recording.profile
                     if (profile == null) {
                         Text(
@@ -4441,14 +4535,15 @@ fun BrowserScreen(
                         }
                         key("motion-${recording.startedAtMs}") {
                             UserScriptForm(
-                                title = "Motion details",
-                                saveLabel = "Save motion",
+                                title = "Save recorded motion",
+                                saveLabel = "Save",
+                                fullScreen = false,
                                 initial = initial,
                                 onCancel = {
                                     pendingRecording = null
                                     toast(context, "Recording discarded.")
                                 },
-                                onSave = { draft, enabled ->
+                                onSave = { draft, enabled, _, _ ->
                                     val (script, cause) =
                                         UserScripts.buildManualScript(
                                             draft = draft,

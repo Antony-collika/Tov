@@ -83,8 +83,10 @@ class WebToolsTest {
             return snap()
         }
 
-        override suspend fun clickPoint(x: Int, y: Int): Snapshot {
+        val clickPointTargets = mutableListOf<String?>()
+        override suspend fun clickPoint(x: Int, y: Int, target: String?): Snapshot {
             clickPointCalls += x to y
+            clickPointTargets += target
             return snap(changed = true)
         }
 
@@ -388,6 +390,18 @@ class WebToolsTest {
     }
 
     @Test
+    fun clickCellEchoesCellName() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.tapTarget = com.example.byokchat.browser.TapTarget("Play", locked = false)
+        WebTools.executeClick(gateway, ref = null, cell = "A12+B12")
+        assertEquals(1, gateway.clickPointCalls.size)
+        assertEquals("cell A12+B12 \"Play\"", gateway.clickPointTargets.single())
+        // Sub-cell cluster inside one parent parses with the 6x9 zoom grid.
+        WebTools.executeClick(gateway, ref = null, cell = "A4.D2")
+        assertEquals("cell A4.D2 \"Play\"", gateway.clickPointTargets.last())
+    }
+
+    @Test
     fun clickRejectsBothOrNeitherTarget() = runBlocking {
         val gateway = FakeGateway()
         val both = WebTools.executeClick(gateway, ref = 1, x = 500, y = 250)
@@ -395,7 +409,7 @@ class WebToolsTest {
         val neither = WebTools.executeClick(gateway, ref = null)
         assertTrue(neither.contains("Give ref"))
         val halfPoint = WebTools.executeClick(gateway, ref = null, x = 500)
-        assertTrue(halfPoint.contains("both x and y"))
+        assertTrue(halfPoint.contains("cell name"))
         val outside = WebTools.executeClick(gateway, ref = null, x = 1001, y = 0)
         assertTrue(outside.contains("0-1000"))
         assertTrue(gateway.clickCalls.isEmpty())
@@ -438,19 +452,12 @@ class WebToolsTest {
     fun clickDescriptionExplainsRefDefaultAndPointFallback() {
         val tool = tools().first { it.uid == "web.click" }
         assertTrue(
-            tool.defaultDescription.contains(
-                "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates.",
-            ),
+            tool.defaultDescription.contains("Tap a cell or adjacent cluster"),
         )
-        assertTrue(tool.defaultDescription.contains("0-1000"))
-        assertTrue(tool.defaultDescription.contains("Always try ref first."))
+        assertTrue(tool.defaultDescription.contains("A12+B12"))
         assertTrue(tool.defaultDescription.contains("stop repeating clicks"))
         assertTrue(tool.defaultDescription.contains("use web_script to investigate"))
-        assertFalse(tool.defaultDescription.contains("instead of trying workarounds"))
-        // Coordinate guidance: grid system only, never pixel, never guess.
-        assertTrue(tool.defaultDescription.contains("read from the red grid on the latest screenshot"))
-        assertTrue(tool.defaultDescription.contains("Never use pixel-dimension coordinates"))
-        assertTrue(tool.defaultDescription.contains("never guess a position"))
+        assertTrue(tool.defaultDescription.contains("never guess a cell"))
     }
 
     @Test
@@ -593,22 +600,24 @@ class WebToolsTest {
         gateway.screenshotCapture = ScreenshotCapture(
             byteArrayOf(9, 9), viewportCssWidth = 360, viewportCssHeight = 640, maskedFieldCount = 1,
         )
-        var savedBytes: ByteArray? = null
+        val saved = mutableListOf<ByteArray>()
         var attachedPath: String? = null
         val result = WebTools.executeScreenshot(
             gateway,
-            saveImage = { bytes -> savedBytes = bytes; "/tmp/shot.jpg" },
+            saveImage = { bytes -> saved += bytes; "/tmp/shot.jpg" },
             attach = { path -> attachedPath = path; true },
         )
-        assertTrue(savedBytes!!.contentEquals(byteArrayOf(9, 9)))
+        assertTrue(saved.first().contentEquals(byteArrayOf(9, 9)))
+        assertEquals(1, saved.size) // no fewshot example image
         assertEquals("/tmp/shot.jpg", attachedPath)
-        assertTrue(result.startsWith("Screenshot attached. Use the red-grid coordinate system"))
-        assertTrue(result.contains("never use pixel-dimension coordinates"))
-        assertTrue(result.contains("500,500"))
-        assertTrue(result.contains("250,250 and 750,250 and 250,750 and 750,750"))
+        assertTrue(result.startsWith("Screenshot attached. Columns A-J across the top, rows 1-18 down the left"))
+        assertTrue(result.contains("Near the right edge of A1 -> A1+B1"))
+        assertTrue(result.contains("Near the bottom of A1 -> A1+A2"))
+        assertTrue(result.contains("Near a corner of A1 -> A1+A2+B1+B2"))
+        assertTrue(result.contains("at most 2 by 2"))
+        assertTrue(result.contains("nearest"))
+        assertTrue(result.contains("Zoom only when the target is very small"))
         assertFalse(result.contains("360x640"))
-        assertFalse(result.contains("Viewport"))
-        assertTrue(result.contains("0-1000"))
         assertTrue(result.contains("sensitive field(s) were covered"))
     }
 
@@ -631,7 +640,7 @@ class WebToolsTest {
     fun screenshotDescriptionIsOneSentenceAndToolHasNoModeParam() {
         val tool = tools().first { it.uid == "web.screenshot" }
         assertEquals(
-            "See the page layout as an attached image with coordinates on a 0-1000 scale.",
+            "Screenshot the page.",
             tool.defaultDescription,
         )
         assertFalse(tool.schema.toString().contains("\"mode\""))
@@ -642,9 +651,7 @@ class WebToolsTest {
     fun clickDescriptionCarriesRefFailureGuidance() {
         val tool = tools().first { it.uid == "web.click" }
         assertTrue(
-            tool.defaultDescription.contains(
-                "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates.",
-            ),
+            tool.defaultDescription.contains("Tap a cell or adjacent cluster"),
         )
         assertFalse(tool.defaultDescription.contains("mode="))
         assertFalse(tool.defaultDescription.contains("wireframe"))
@@ -661,7 +668,7 @@ class WebToolsTest {
         val result = WebTools.executeScreenshot(
             gateway, saveImage = { "/tmp/v.jpg" }, attach = { true },
         )
-        assertTrue(result.startsWith("Screenshot attached. Use the red-grid coordinate system"))
+        assertTrue(result.startsWith("Screenshot attached. Columns A-J"))
         assertTrue(result.endsWith("1 sensitive field(s) were covered before capture."))
         assertFalse(result.contains("[ref="))
         assertFalse(result.contains("wireframe"))

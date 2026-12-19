@@ -11,6 +11,7 @@ import com.example.byokchat.browser.FillFieldClassifier
 import com.example.byokchat.browser.FillFieldKind
 import com.example.byokchat.browser.SensitiveAction
 import com.example.byokchat.browser.InMemoryUserScriptStore
+import com.example.byokchat.browser.CellGrid
 import com.example.byokchat.browser.TapTarget
 import com.example.byokchat.browser.UserScript
 import com.example.byokchat.browser.UserScriptApprovalDecision
@@ -121,7 +122,7 @@ data class TabInfo(val id: String, val url: String, val title: String, val isAct
  *   (its error snapshots carry an empty snapshotText).
  * - newTab(url) → the active tab of the returned snapshot's tabs;
  *   listTabs() → the returned snapshot's tabs.
- * - scroll(direction, amount) → amount ?: 600.
+ * - scroll(direction, amount) → amount ?: one screen.
  * - requestScriptApproval(...) matches the session's signature exactly.
  *
  * Extra operation beyond the brief's list: [currentRefs] — web.fill's
@@ -197,7 +198,7 @@ interface BrowserSessionGateway {
      * width/height, the screenshot scale). Default refuses with the
      * cause so test fakes keep compiling.
      */
-    suspend fun clickPoint(x: Int, y: Int): Snapshot = Snapshot(
+    suspend fun clickPoint(x: Int, y: Int, target: String? = null): Snapshot = Snapshot(
         ok = false, url = currentUrl(), title = currentTitle(),
         error = "A real tap is not available in this browser session.",
     )
@@ -216,6 +217,17 @@ interface BrowserSessionGateway {
      * silent null the model cannot act on.
      */
     suspend fun screenshot(): ScreenshotCapture
+    suspend fun zoom(col: Int, row: Int): ScreenshotCapture = zoomRegion(col, row, col, row)
+    suspend fun zoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): ScreenshotCapture =
+        throw IllegalStateException("Zoom is not available in this browser session.")
+    suspend fun dragPoint(fromX: Int, fromY: Int, toX: Int, toY: Int, target: String? = null): Snapshot = Snapshot(
+        ok = false, url = currentUrl(), title = currentTitle(),
+        error = "A real drag is not available in this browser session.",
+    )
+    suspend fun swipePoint(x: Int, y: Int, direction: String, target: String? = null): Snapshot = Snapshot(
+        ok = false, url = currentUrl(), title = currentTitle(),
+        error = "A real swipe is not available in this browser session.",
+    )
     suspend fun newTab(url: String?): Snapshot
     suspend fun listTabs(): Snapshot
     suspend fun switchTab(id: String): Snapshot
@@ -304,7 +316,7 @@ object WebTools {
         "web.navigate", "web.back", "web.forward", "web.reload", "web.stop",
         "web.read_page", "web.find", "web.get_text", "web.read_download",
         "web.click", "web.fill", "web.select", "web.scroll", "web.key",
-        "web.wait", "web.screenshot", "web.new_tab", "web.list_tabs",
+        "web.wait", "web.screenshot", "web.zoom", "web.drag", "web.swipe", "web.new_tab", "web.list_tabs",
         "web.switch_tab", "web.close_tab", "web.script",
         "web.create_script", "web.run_script", "web.done",
     )
@@ -507,20 +519,18 @@ object WebTools {
             ) { _, a -> session.readDownload(a.reqStr("download_id")).cap() },
             webTool(
                 "web.click", Risk.READ,
-                "Click on the page by ref, or by point (x and y) — not both. " +
-                    "Always try ref first. " +
-                    "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates. " +
-                    "If clicking fails about twice, stop repeating clicks. When the target or page structure is unclear, use web_script to investigate the element and its event path; script approval still applies. " +
-                    "Coordinate parameters must be read from the red grid on the latest screenshot, on its 0-1000 scale across the viewport. " +
-                    "Never use pixel-dimension coordinates as parameters, and never guess a position or assume a default one (for example that a play button is at the centre): " +
-                    "if you have not seen the target on a screenshot, call web_screenshot first. " +
+                "Click by ref when the element is in the snapshot. " +
+                    "Tap a cell or adjacent cluster when you need to touch something you can see. " +
+                    "Pass the cell name, cluster names joined with +, or a zoomed sub-cell, " +
+                    "for example C10, A12+B12, or A4.D2. The tap lands on the centre of the cell or cluster. " +
+                    "If you have not seen the target, call web_screenshot first; never guess a cell. " +
+                    "If clicking fails about twice, stop repeating clicks and use web_script to investigate; script approval still applies. " +
                     POPUP_LINE,
                 schema {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
-                    int("x", "Point to tap instead of a ref: 0-1000 across the viewport width, as seen in a screenshot. Give x and y together, without ref.")
-                    int("y", "Point to tap instead of a ref: 0-1000 across the viewport height, as seen in a screenshot. Give x and y together, without ref.")
+                    str("cell", "Cell or cluster to tap, for example C10, A12+B12, or A4.D2. Give instead of ref.")
                 },
-            ) { _, a -> executeClick(session, a.int("ref"), a.int("x"), a.int("y")) },
+            ) { _, a -> executeClick(session, a.int("ref"), cell = a.str("cell")) },
             webTool(
                 // READ/AUTO on purpose (12/12/2026): typing into an
                 // ordinary field (search included) is not submitting.
@@ -555,7 +565,7 @@ object WebTools {
             },
             webTool(
                 "web.scroll", Risk.READ,
-                "Scroll the page up, down, left or right. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Scroll to see more of the page: down for content below, up for content above, left or right for content to that side. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
                 schema {
                     str("direction", "Which way to scroll", required = true, enum = listOf("up", "down", "left", "right"))
                     int("amount", "How far to scroll, in pixels. Leave empty for one screen.")
@@ -573,7 +583,7 @@ object WebTools {
             ) { _, a -> renderSnapshot(session.wait(a.int("seconds") ?: throw ToolException("Missing parameter 'seconds'."))) },
             webTool(
                 "web.screenshot", Risk.READ,
-                "See the page layout as an attached image with coordinates on a 0-1000 scale.",
+                "Screenshot the page.",
                 schema {},
             ) { env, _ ->
                 executeScreenshot(
@@ -582,6 +592,36 @@ object WebTools {
                     attach = { path -> attachToolImage(path) },
                 )
             },
+            webTool(
+                "web.zoom", Risk.READ,
+                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. Pass a cell like A4, or an area like A1:F5 (start and end cells, any size). Screenshot first if you have not seen the page yet.",
+                schema { str("cell", "Cell or area to zoom into, for example A4 or A1:F5", required = true) },
+            ) { env, a ->
+                executeZoom(
+                    session, a.reqStr("cell"),
+                    saveImage = { bytes -> com.example.byokchat.ai.ImageStore.importBytes(env.app, bytes) },
+                    attach = { path -> attachToolImage(path) },
+                )
+            },
+            webTool(
+                "web.drag", Risk.READ,
+                "Drag from one cell or cluster to another when you need to move something you can see, " +
+                    "for example from A4.D2 to D4.D2. Pass cell or cluster names like web_click.",
+                schema {
+                    str("from", "Start cell or cluster, for example A4.D2", required = true)
+                    str("to", "End cell or cluster, for example D4.D2", required = true)
+                },
+            ) { _, a -> executeDrag(session, a.reqStr("from"), a.reqStr("to")) },
+            webTool(
+                "web.swipe", Risk.READ,
+                "Swipe from one cell in a direction when you need to flick content aside, " +
+                    "for example swipe from C10 left for the next card. Pass a cell or cluster " +
+                    "name like web_click, plus the direction.",
+                schema {
+                    str("from", "Start cell or cluster, for example C10", required = true)
+                    str("direction", "Which way to swipe", required = true, enum = listOf("up", "down", "left", "right"))
+                },
+            ) { _, a -> executeSwipe(session, a.reqStr("from"), a.reqStr("direction")) },
             webTool(
                 "web.new_tab", Risk.READ,
                 "Open a new AI tab, optionally with a URL. Start here (or with web_navigate) when " +
@@ -913,7 +953,24 @@ object WebTools {
         ref: Int?,
         x: Int? = null,
         y: Int? = null,
+        cell: String? = null,
+        cellEcho: String? = null,
     ): String {
+        if (cell != null) {
+            if (ref != null) return "Give either ref or a cell, not both. Use ref when the element is in the snapshot; use a cell for something you can see."
+            return when (val parsed = CellGrid.parse(cell)) {
+                is CellGrid.Parsed.Error -> parsed.cause
+                is CellGrid.Parsed.Ok -> {
+                    // Bounded random deviation around the centre, human-like.
+                    val dx = kotlin.random.Random.nextInt(-10, 11)
+                    val dy = kotlin.random.Random.nextInt(-6, 7)
+                    executeClick(session, null,
+                        (parsed.centreX + dx).coerceIn(0, 1000),
+                        (parsed.centreY + dy).coerceIn(0, 1000),
+                        cellEcho = "cell ${cell.uppercase().replace(" ", "")}")
+                }
+            }
+        }
         if (ref != null && (x != null || y != null)) {
             return "Give either ref or a point (x and y), not both. " +
                 "Use ref when the element is in the snapshot; use a point only as a visual fallback."
@@ -924,7 +981,7 @@ object WebTools {
         }
         if (x == null || y == null) {
             return "Give ref (the element's reference number from the snapshot), " +
-                "or both x and y for a point tap on the 0-1000 viewport scale."
+                "or a cell name like C10 or A12+B12 from the latest screenshot."
         }
         if (!isValidRelativePoint(x, y)) {
             return "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height."
@@ -941,12 +998,16 @@ object WebTools {
                 "Locked fields cannot be tapped — ask the user to type it."
         }
         if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
-            val actionLabel = target.label.ifBlank { "Tap at ($x, $y)" }
+            val actionLabel = target.label.ifBlank { cellEcho ?: "Tap on the page" }
             if (!session.requestSensitiveApproval(actionLabel)) {
                 return sensitiveRefusalMessage(actionLabel)
             }
         }
-        return renderSnapshot(session.clickPoint(x, y))
+        val echo = listOfNotNull(
+            cellEcho,
+            target.label.takeIf { it.isNotBlank() }?.let { "\"${it.take(120)}\"" },
+        ).joinToString(" ").ifBlank { null }
+        return renderSnapshot(session.clickPoint(x, y, echo))
     }
 
     internal suspend fun executeSelect(
@@ -1005,16 +1066,77 @@ object WebTools {
             return "Could not take a screenshot: the image could not be attached to the tool result."
         }
         return buildString {
-            append(
-                "Screenshot attached. Use the red-grid coordinate system on the image " +
-                    "(0-1000 across the viewport); never use pixel-dimension coordinates as parameters. " +
-                    "Reference: the small cyan dot at the centre is 500,500; the four cyan dots at the " +
-                    "quadrant centres are 250,250 and 750,250 and 250,750 and 750,750.",
-            )
+            append("Screenshot attached. Columns A-J across the top, rows 1-18 down the left; ")
+            append("name a cell by column and row, for example C10.\n")
+            append("To tap: target near a cell centre -> that 1 cell, for example A1. ")
+            append("Near the right edge of A1 -> A1+B1. Near the bottom of A1 -> A1+A2. ")
+            append("Near a corner of A1 -> A1+A2+B1+B2.\n")
+            append("Zoom takes one cell or an area like A1:F5. ")
+            append("Choose the cell or cluster (at most 2 by 2) whose centre is nearest ")
+            append("the target object's centre — not just any part of the object — and tap it directly. Zoom only when the target is very small.")
             if (capture.maskedFieldCount > 0) {
                 append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
             }
         }
+    }
+
+    internal suspend fun executeZoom(
+        session: BrowserSessionGateway,
+        cell: String,
+        saveImage: suspend (ByteArray) -> String?,
+        attach: suspend (String) -> Boolean,
+    ): String {
+        val region = CellGrid.parseZoom(cell.trim())
+            ?: return "Cell \"$cell\" is outside the grid (columns A-J, rows 1-18). Zoom one cell like A4 or an area like A1:F5."
+        val capture = try { session.zoomRegion(region.col0, region.row0, region.col1, region.row1) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { return "Could not zoom cell ${cell.uppercase()}: ${e.message ?: e.javaClass.simpleName}" }
+        if (capture.bytes.isEmpty()) return "Could not zoom cell ${cell.uppercase()}: the page view returned an empty image."
+        val path = saveImage(capture.bytes) ?: return "Could not zoom cell ${cell.uppercase()}: the image could not be saved."
+        if (!attach(path)) return "Could not zoom cell ${cell.uppercase()}: the image could not be attached to the tool result."
+        return "Zoomed ${region.label} attached. Sub-columns A-F across the top, " +
+            "sub-rows 1-9 down the left; name a sub-cell as ${region.label}.D2, " +
+            "clusters joined with + (at most 2 by 2, centre nearest the target object's centre, not just any part of the object)."
+    }
+
+    internal suspend fun executeDrag(session: BrowserSessionGateway, from: String, to: String): String {
+        val start = when (val p = CellGrid.parse(from)) {
+            is CellGrid.Parsed.Error -> return "Drag start: ${p.cause}"
+            is CellGrid.Parsed.Ok -> p
+        }
+        val end = when (val p = CellGrid.parse(to)) {
+            is CellGrid.Parsed.Error -> return "Drag end: ${p.cause}"
+            is CellGrid.Parsed.Ok -> p
+        }
+        val target = try { session.tapTargetAt(start.centreX, start.centreY) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { return "Could not drag from $from: ${e.message ?: e.javaClass.simpleName}" }
+        if (target.locked) return "That drag starts on a locked field (password, one-time code or payment), so it was not performed."
+        if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
+            val label = target.label.ifBlank { "Drag from $from to $to" }
+            if (!session.requestSensitiveApproval(label)) return sensitiveRefusalMessage(label)
+        }
+        return renderSnapshot(session.dragPoint(start.centreX, start.centreY, end.centreX, end.centreY, "from ${from.uppercase().replace(" ", "")} to ${to.uppercase().replace(" ", "")}"))
+    }
+
+    internal suspend fun executeSwipe(session: BrowserSessionGateway, from: String, direction: String): String {
+        val dir = direction.lowercase()
+        if (dir !in setOf("up", "down", "left", "right")) {
+            return "Swipe direction must be up, down, left or right."
+        }
+        val start = when (val p = CellGrid.parse(from)) {
+            is CellGrid.Parsed.Error -> return "Swipe start: ${p.cause}"
+            is CellGrid.Parsed.Ok -> p
+        }
+        val target = try { session.tapTargetAt(start.centreX, start.centreY) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { return "Could not swipe from $from: ${e.message ?: e.javaClass.simpleName}" }
+        if (target.locked) return "That swipe starts on a locked field (password, one-time code or payment), so it was not performed."
+        if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
+            val label = target.label.ifBlank { "Swipe $dir from $from" }
+            if (!session.requestSensitiveApproval(label)) return sensitiveRefusalMessage(label)
+        }
+        return renderSnapshot(session.swipePoint(start.centreX, start.centreY, dir, from.uppercase().replace(" ", "")))
     }
 
     // ---------- web.done ----------
@@ -1232,6 +1354,13 @@ object WebTools {
             append("\"${script.name}\" — ${script.description}")
             append(" Sites: ${script.scopeSummary()}.")
             if (!script.enabled) append(" Disabled.")
+            if (script.autoRun && script.enabled) {
+                append(
+                    " Auto-run is on: it runs by itself on matching page " +
+                        "loads (${script.autoRunTiming.label.lowercase()}), " +
+                        "so do not run it again for that.",
+                )
+            }
             if (script.params.isEmpty()) {
                 append(" No parameters.")
             } else {

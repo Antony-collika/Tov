@@ -64,7 +64,8 @@ import kotlin.coroutines.resume
 
 const val LOAD_TIMEOUT_MS = 30_000L
 private const val SCREENSHOT_ATTEMPTS = 6
-private const val VIRTUAL_SCREENSHOT_ATTEMPTS = 3
+/** Poll cap for one real virtual-screen frame (Duy, 19/12/2026). */
+private const val VIRTUAL_FRAME_WAIT_MS = 6_000L
 private const val SCREENSHOT_RETRY_MS = 350L
 private const val SCROLL_SETTLE_MS = 500L
 
@@ -73,6 +74,9 @@ data class ActionProbe(
     val mediaState: String? = null,
     val focusedLabel: String? = null,
     val chosenFileCount: Int? = null,
+    /** Page scroll (CSS px) — visual state the snapshot cannot see. */
+    val scrollX: Int? = null,
+    val scrollY: Int? = null,
 )
 
 data class LoadResult(val url: String, val title: String, val ok: Boolean, val error: String?)
@@ -204,9 +208,11 @@ interface BrowserDriver {
 
     /** User explicitly paused/muted via notification/media keys. */
     fun noteExplicitUserMediaPause() {}
-    suspend fun fillField(selector: String, value: String)
+    /** Fill a field; returns the field's final value read back, or null when it cannot be read. */
+    suspend fun fillField(selector: String, value: String): String?
     suspend fun selectOptions(selector: String, values: List<String>)
-    suspend fun scroll(direction: String, amount: Int)
+    /** Scroll; returns where the page now sits (edges included). */
+    suspend fun scroll(direction: String, amount: Int): ScrollPosition
     suspend fun pressKeys(keys: String)
     suspend fun goBack(): Boolean
     suspend fun goForward(): Boolean
@@ -252,6 +258,35 @@ interface BrowserDriver {
      */
     suspend fun screenshotVirtual(): DriverScreenshot {
         throw IllegalStateException("A virtual screen is not available in this browser session.")
+    }
+
+    /**
+     * Zoom one cell: crop the kept full-resolution original of the
+     * latest agent screenshot (masked, no grid), sub-grid drawn.
+     * No kept screenshot = specific-cause error, never a recapture
+     * of a page that may have moved since the model saw it.
+     */
+    suspend fun screenshotZoom(col: Int, row: Int): DriverScreenshot =
+        screenshotZoomRegion(col, row, col, row)
+
+    /** Zoom an area A1:F5 (any rows/cols) from the kept screenshot. */
+    suspend fun screenshotZoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): DriverScreenshot {
+        throw IllegalStateException(
+            "No screenshot is kept to zoom into. Call web_screenshot first, then zoom a cell or area from it.",
+        )
+    }
+
+    /** Drop the kept screenshot (navigation/scroll/tab/task end). */
+    fun discardKeptScreenshot() {}
+
+    /** Finger drag between relative viewport points. */
+    suspend fun dragRelativePoint(fromX: Int, fromY: Int, toX: Int, toY: Int) {
+        throw IllegalStateException("A real drag is not available in this browser session.")
+    }
+
+    /** Swipe from a relative viewport point in a direction (up/down/left/right). */
+    suspend fun swipeRelativePoint(x: Int, y: Int, direction: String) {
+        throw IllegalStateException("A real swipe is not available in this browser session.")
     }
 
     /** Release the virtual screen (after capture / reclaim / destroy). */
@@ -1266,11 +1301,120 @@ class WebViewDriver(
         }
     }
 
+    /**
+     * Early auto-run registrations for this tab, computed by the
+     * session from the script store (empty for incognito tabs).
+     * Read live whenever registrations are refreshed, and at page
+     * start on WebViews without document-start support.
+     */
+    var autoRunProvider: () -> List<AutoRunScripts.EarlyRegistration> =
+        { emptyList() }
+
+    /**
+     * One auto-run outcome report from the page: the raw JSON and
+     * the message's real origin host. The session validates the
+     * token, scope and fences before anything reaches the audit
+     * log — page data is never trusted as-is.
+     */
+    var onAutoRunReport: ((json: String, originHost: String) -> Unit)? = null
+
+    private val autoRunHandlers = mutableMapOf<String, ScriptHandler>()
+    private var autoRunBridgeInstalled: Boolean = false
+
+    /**
+     * Reconcile document-start registrations with the provider:
+     * scripts the user just enabled, edited, disabled or deleted
+     * in Saved scripts take effect from the next page load, and
+     * a removed registration never fires again. Takes effect
+     * from the next load either way — a page already open keeps
+     * the run it started with (the session stops those timers
+     * and observers separately when auto-run is switched off).
+     */
+    fun applyAutoRunScripts() {
+        val wv = webView ?: return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            applyAutoRunScripts(wv)
+        } else {
+            wv.post { applyAutoRunScripts(wv) }
+        }
+    }
+
+    private fun applyAutoRunScripts(wv: WebView) {
+        applyAutoRunBridge(wv)
+        if (!documentStartSupported) return
+        val desired = runCatching { autoRunProvider() }
+            .getOrDefault(emptyList())
+            .associateBy { it.key }
+        val stale = autoRunHandlers.keys.filter { it !in desired }
+        stale.forEach { key ->
+            runCatching { autoRunHandlers.remove(key)?.remove() }
+        }
+        for ((key, registration) in desired) {
+            if (key in autoRunHandlers) continue
+            val handler = runCatching {
+                WebViewCompat.addDocumentStartJavaScript(
+                    wv, registration.js, registration.originRules,
+                )
+            }.getOrNull()
+            if (handler != null) autoRunHandlers[key] = handler
+        }
+    }
+
+    /**
+     * Report bridge: the wrapper posts started/done/error with a
+     * token only it knows. Installed once per WebView; where the
+     * platform has no message listener, auto-run still runs and
+     * only the outcome report is lost.
+     */
+    private fun applyAutoRunBridge(wv: WebView) {
+        if (autoRunBridgeInstalled || !webMessageListenerSupported) return
+        autoRunBridgeInstalled = runCatching {
+            WebViewCompat.addWebMessageListener(
+                wv, "tovAutoRun", setOf("*"),
+            ) { _, message, sourceOrigin, _, _ ->
+                val data = message.data ?: return@addWebMessageListener
+                if (data.length > 4096) return@addWebMessageListener
+                val originHost = sourceOrigin.host?.lowercase() ?: ""
+                runCatching { onAutoRunReport?.invoke(data, originHost) }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     @Volatile
     var favicon: Bitmap? = null
         private set
 
     private var webView: WebView? = null
+
+    /**
+     * Kept full-resolution original of the latest AGENT screenshot
+     * (sensitive fields already masked, no grid drawn), for zoom
+     * crops. One only: a new agent screenshot replaces it;
+     * navigation, scroll, tab change and task end discard it, so a
+     * zoom can never crop a page the model no longer sees.
+     */
+    @Volatile
+    private var keptScreenshot: Bitmap? = null
+    @Volatile
+    private var keptMaskedFieldCount: Int = 0
+
+    override fun discardKeptScreenshot() {
+        val old = keptScreenshot
+        keptScreenshot = null
+        if (old != null && !old.isRecycled) old.recycle()
+    }
+
+    /** Keep a copy of [bitmap] as the zoom source, replacing any old one. */
+    private fun keepScreenshotOriginal(bitmap: Bitmap, maskedFieldCount: Int) {
+        val copy = runCatching {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        }.getOrNull() ?: return
+        val old = keptScreenshot
+        keptScreenshot = copy
+        keptMaskedFieldCount = maskedFieldCount
+        if (old != null && old !== copy && !old.isRecycled) old.recycle()
+    }
 
     /** Last window attach; a just-attached view has no stable frame. */
     @Volatile
@@ -1384,6 +1528,7 @@ class WebViewDriver(
         applyAdBlock(wv)
         applyMediaSignal(wv)
         applyMutedAutoplay(wv)
+        applyAutoRunScripts(wv)
         // Browser log: observation only, never consumes the touch.
         wv.setOnTouchListener { _, event ->
             recordAndroidTouch(event)
@@ -1434,6 +1579,19 @@ class WebViewDriver(
                     if (mediaAutoplayPolicy == MediaAutoplayPolicy.MUTED_ONLY) {
                         runCatching {
                             view.evaluateJavascript(MutedAutoplay.INSTALL_JS, null)
+                        }
+                    }
+                    // Early auto-run fallback: no document-start
+                    // support, so inject at the earliest callback.
+                    // Later than ideal — an ad may flash once —
+                    // and each wrapper re-checks its own scope,
+                    // allowlist and Cloudflare fence in the page,
+                    // so evaluating a non-matching one is a no-op.
+                    runCatching {
+                        autoRunProvider().forEach { registration ->
+                            runCatching {
+                                view.evaluateJavascript(registration.js, null)
+                            }
                         }
                     }
                 }
@@ -1541,6 +1699,8 @@ class WebViewDriver(
                     cosmeticHandler = null
                     cosmeticKey = null
                     cosmeticBridgeInstalled = false
+                    autoRunHandlers.clear()
+                    autoRunBridgeInstalled = false
                 }
                 runCatching { view.destroy() }
                 return true
@@ -1895,6 +2055,7 @@ class WebViewDriver(
             }
 
     override suspend fun loadUrl(url: String): LoadResult {
+        discardKeptScreenshot()
         val deferred = CompletableDeferred<LoadResult>()
         withContext(Dispatchers.Main) {
             pendingLoad.set(deferred)
@@ -1911,6 +2072,7 @@ class WebViewDriver(
     }
 
     override suspend fun reloadPage(): Boolean {
+        discardKeptScreenshot()
         val deferred = CompletableDeferred<LoadResult>()
         val url = currentUrl()
         withContext(Dispatchers.Main) {
@@ -2561,7 +2723,7 @@ class WebViewDriver(
         }
     }
 
-    override suspend fun fillField(selector: String, value: String) {
+    override suspend fun fillField(selector: String, value: String): String? {
         val result = evaluateJs(
             "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
                 "if(!el) return 'not-found';" +
@@ -2576,19 +2738,23 @@ class WebViewDriver(
                 "if(!done){el.textContent=${jsString(value)};}" +
                 "el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:${jsString(value)}}));" +
                 "el.dispatchEvent(new Event('change',{bubbles:true}));" +
-                "return 'ok';}" +
+                "return JSON.stringify({s:'ok',v:el.textContent||''});}" +
                 "var win=el.ownerDocument.defaultView;" +
                 "var setter=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set;" +
                 "if (el.tagName==='TEXTAREA') setter=Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,'value').set;" +
                 "setter.call(el, ${jsString(value)});" +
                 "el.dispatchEvent(new Event('input',{bubbles:true}));" +
                 "el.dispatchEvent(new Event('change',{bubbles:true}));" +
-                "return 'ok';} catch(e) { return 'error:'+(e.message||e); }})()",
+                "return JSON.stringify({s:'ok',v:el.value==null?'':String(el.value)});" +
+                "} catch(e) { return 'error:'+(e.message||e); }})()",
         )
-        when (val r = unquoteJsResult(result)) {
-            "ok" -> Unit
-            "disabled" -> throw IllegalStateException("That field is disabled, so it cannot be filled.")
-            "not-found" -> throw IllegalStateException("Field not found on the page.")
+        val r = unquoteJsResult(result)
+        return when {
+            r.startsWith("{") -> runCatching {
+                org.json.JSONObject(r).optString("v")
+            }.getOrNull()
+            r == "disabled" -> throw IllegalStateException("That field is disabled, so it cannot be filled.")
+            r == "not-found" -> throw IllegalStateException("Field not found on the page.")
             else -> throw IllegalStateException("Could not fill the field on the page ($r).")
         }
     }
@@ -2628,15 +2794,235 @@ class WebViewDriver(
         }
     }
 
-    override suspend fun scroll(direction: String, amount: Int) {
-        val (dx, dy) = when (direction.lowercase()) {
-            "up" -> 0 to -amount
-            "down" -> 0 to amount
-            "left" -> -amount to 0
-            "right" -> amount to 0
-            else -> 0 to amount
+    /**
+     * Scroll by simulated human motion (Duy, 19/12/2026): same
+     * intent and parameters as before (direction + distance in
+     * pixels, amount <= 0 = one screen; down = see content below,
+     * up = see content above), but the movement is created by a
+     * recorded-rhythm touch instead of mechanical code. Behaviour
+     * is chosen by recorded frequency, parameters randomised in
+     * range; the page travels the requested distance, corrected
+     * when it lands more than 5% off. Edges are hard: travel is
+     * capped at the remaining distance, so scrolling up past the
+     * top stops at the top and never becomes pull-to-refresh.
+     * If an inner frame swallows the movement, other touch points
+     * are tried (bounded) before a specific-cause error.
+     */
+    override suspend fun scroll(direction: String, amount: Int): ScrollPosition {
+        discardKeptScreenshot()
+        val dir = direction.lowercase()
+        val vertical = dir == "up" || dir == "down"
+        val sign = if (dir == "down" || dir == "right") 1 else -1
+        var position = readScrollPosition()
+        val viewportCss = if (vertical) position.viewportHeight else position.viewportWidth
+        val requested = (if (amount > 0) amount else viewportCss).toDouble()
+        if (requested <= 0) return position
+        val start = if (vertical) position.scrollY else position.scrollX
+        val maxScroll = if (vertical) position.maxScrollY else position.maxScrollX
+        val remaining = if (sign > 0) (maxScroll - start).toDouble() else start.toDouble()
+        val target = requested.coerceAtMost(remaining.coerceAtLeast(0.0))
+        if (target <= 0) return position
+        val random = kotlin.random.Random
+        val touchFractions = listOf(0.5, 0.32, 0.68)
+        fun travelledNow(pos: ScrollPosition) =
+            ((if (vertical) pos.scrollY else pos.scrollX) - start) * sign.toDouble()
+        var attempt = 0
+        while (true) {
+            // Aim short, check position between strokes, correct
+            // forward (Duy, 19/12/2026): inertia is absorbed by the
+            // feedback loop instead of accumulating open-loop into a
+            // visible reverse correction at the end. Variation each
+            // time: behaviour by recorded frequency, every parameter
+            // randomised in range, cross point jittered per stroke.
+            val profile = MotionSimulation.scrollProfile(random)
+            var travelled = 0.0
+            var strokes = 0
+            while (target - travelled > MotionSimulation.tolerance(target) && strokes < 80) {
+                val left = target - travelled
+                val finalStroke = left <= viewportCss * 0.7
+                val chunk = if (finalStroke) left * random.nextDouble(0.96, 1.0)
+                    else (viewportCss * 0.7).coerceAtMost(left * profile.touchShare)
+                val strokeProfile = if (finalStroke) MotionSimulation.correctionProfile(random) else profile
+                val cross = (touchFractions[attempt % touchFractions.size] +
+                    random.nextDouble(-0.06, 0.06)).coerceIn(0.15, 0.85)
+                scrollStroke(dir, chunk, strokeProfile, cross)
+                strokes++
+                // Interleaved check: brief pause, real position,
+                // recompute what is left before the next stroke.
+                delay(random.nextLong(50, 121))
+                position = readScrollPosition()
+                travelled = travelledNow(position)
+                if (strokes >= 2 && travelled <= 1.0) break
+            }
+            if (travelled <= 1.0) {
+                attempt++
+                if (attempt >= MotionSimulation.MAX_SCROLL_TOUCH_POINTS) {
+                    throw IllegalStateException(
+                        "The page did not scroll: an inner frame at every tried point " +
+                            "absorbed the movement, so the main page stayed at " +
+                            "x=${position.scrollX}, y=${position.scrollY}. " +
+                            "Try web_drag on a visible part of the page, or read the page as it is.",
+                    )
+                }
+                continue
+            }
+            // Wait for the page to really settle before measuring:
+            // poll until two consecutive reads agree (capped).
+            position = awaitScrollSettle(vertical)
+            travelled = travelledNow(position)
+            var corrections = 0
+            while (corrections < 2) {
+                val decision = MotionSimulation.correction(target, travelled)
+                if (decision == MotionSimulation.Correction.NONE) break
+                val atEdge = if (sign > 0) {
+                    (if (vertical) position.scrollY else position.scrollX) >= maxScroll - 1
+                } else {
+                    (if (vertical) position.scrollY else position.scrollX) <= 0
+                }
+                if (atEdge) break
+                val missing = target - travelled
+                val fixDir = if (decision == MotionSimulation.Correction.FORWARD) dir
+                    else oppositeDirection(dir)
+                // One gentle correction stroke, capped to a viewport;
+                // a large reverse is the only reverse there is.
+                scrollStroke(
+                    fixDir,
+                    kotlin.math.abs(missing).coerceAtMost(viewportCss.toDouble()),
+                    MotionSimulation.correctionProfile(random),
+                    touchFractions[(attempt + corrections) % touchFractions.size],
+                )
+                position = awaitScrollSettle(vertical)
+                travelled = travelledNow(position)
+                corrections++
+            }
+            return position
         }
-        evaluateJs("window.scrollBy($dx, $dy); 'ok'")
+    }
+
+    /** Poll scroll position until two consecutive reads agree (real settle), capped ~2s. */
+    private suspend fun awaitScrollSettle(vertical: Boolean): ScrollPosition {
+        var pos = readScrollPosition()
+        val deadline = System.currentTimeMillis() + 2_000
+        while (System.currentTimeMillis() < deadline) {
+            delay(150)
+            val next = readScrollPosition()
+            val a = if (vertical) pos.scrollY else pos.scrollX
+            val b = if (vertical) next.scrollY else next.scrollX
+            pos = next
+            if (a == b) break
+        }
+        return pos
+    }
+
+    private fun oppositeDirection(dir: String): String = when (dir) {
+        "down" -> "up"; "up" -> "down"; "right" -> "left"; else -> "right"
+    }
+
+    private suspend fun readScrollPosition(): ScrollPosition {
+        val json = org.json.JSONObject(
+            unquoteJsResult(evaluateJs(SCROLL_POSITION_JS, 2_000)),
+        )
+        return ScrollPosition(
+            scrollX = json.optInt("x", 0),
+            scrollY = json.optInt("y", 0),
+            viewportWidth = json.optInt("vw", 0),
+            viewportHeight = json.optInt("vh", 0),
+            documentWidth = json.optInt("dw", 0),
+            documentHeight = json.optInt("dh", 0),
+        )
+    }
+
+    /**
+     * One scroll stroke travelling [distanceCss] of page distance
+     * (caller chunks and checks position between strokes). Touch
+     * movement is opposite the viewing direction.
+     */
+    private suspend fun scrollStroke(
+        dir: String,
+        distanceCss: Double,
+        profile: MotionSimulation.Profile,
+        crossFraction: Double,
+    ) {
+        val view = sizedWebViewOrThrow()
+        val position = readScrollPosition()
+        val vertical = dir == "up" || dir == "down"
+        val viewportCss = (if (vertical) position.viewportHeight else position.viewportWidth)
+            .coerceAtLeast(1).toDouble()
+        val viewSize = if (vertical) view.height else view.width
+        val cssToView = viewSize / viewportCss
+        val strokeCss = distanceCss.coerceAtMost(viewportCss * 0.85)
+        val travelPx = (strokeCss * cssToView).toFloat()
+        val crossPx = ((if (vertical) view.width else view.height) * crossFraction).toFloat()
+        val centre = viewSize / 2f
+        // Viewing down/right: touch moves up/left, and vice versa.
+        val touchSign = if (dir == "down" || dir == "right") -1f else 1f
+        val startAlong = (centre - touchSign * travelPx / 2f)
+            .coerceIn(viewSize * 0.06f, viewSize * 0.94f)
+        val endAlong = (startAlong + touchSign * travelPx)
+            .coerceIn(viewSize * 0.04f, viewSize * 0.96f)
+        val sx = if (vertical) crossPx else startAlong
+        val sy = if (vertical) startAlong else crossPx
+        val ex = if (vertical) crossPx else endAlong
+        val ey = if (vertical) endAlong else crossPx
+        dispatchMotionPath(view, sx, sy, ex, ey, profile)
+    }
+
+    /**
+     * Dispatch one touch path with a simulated profile: hold,
+     * eased movement with a slight thumb arc, optional still hold
+     * before release. Endpoints are exact.
+     */
+    private suspend fun dispatchMotionPath(
+        view: WebView,
+        sx: Float, sy: Float, ex: Float, ey: Float,
+        profile: MotionSimulation.Profile,
+    ) {
+        agentTouchActive = true
+        try {
+            withContext(Dispatchers.Main) {
+                if (view.width <= 0 || view.height <= 0) throw noViewportSizeError()
+                val downTime = SystemClock.uptimeMillis()
+                if (!dispatchFingerTouch(view, MotionEvent.ACTION_DOWN, downTime, downTime, sx, sy, profile.contactPx)) {
+                    throw IllegalStateException(
+                        "The WebView did not accept the touch, so the movement was not performed.",
+                    )
+                }
+                onAgentTap?.invoke(
+                    (sx / view.width.coerceAtLeast(1) * 1000).toInt(),
+                    (sy / view.height.coerceAtLeast(1) * 1000).toInt(),
+                )
+                if (profile.holdBeforeMs > 0) delay(profile.holdBeforeMs)
+                val steps = (profile.durationMs / 16).toInt().coerceIn(4, 120)
+                val dx = ex - sx; val dy = ey - sy
+                val length = kotlin.math.hypot(dx, dy).coerceAtLeast(1f)
+                val perpX = -dy / length; val perpY = dx / length
+                for (i in 1..steps) {
+                    delay(profile.durationMs / steps)
+                    val p = profile.progress(i.toDouble() / steps)
+                    val curve = profile.curveOffset(p).toFloat()
+                    val x = if (i == steps) ex else sx + dx * p.toFloat() + perpX * curve
+                    val y = if (i == steps) ey else sy + dy * p.toFloat() + perpY * curve
+                    dispatchFingerTouch(
+                        view, MotionEvent.ACTION_MOVE, downTime,
+                        SystemClock.uptimeMillis(), x, y, profile.contactPx,
+                    )
+                    // Visible cursor follows the touch point through
+                    // the whole motion (Duy, 19/12/2026), not a faint
+                    // flash at the start.
+                    onAgentTap?.invoke(
+                        (x / view.width.coerceAtLeast(1) * 1000).toInt(),
+                        (y / view.height.coerceAtLeast(1) * 1000).toInt(),
+                    )
+                }
+                if (profile.settleHoldMs > 0) delay(profile.settleHoldMs)
+                dispatchFingerTouch(
+                    view, MotionEvent.ACTION_UP, downTime,
+                    SystemClock.uptimeMillis(), ex, ey, profile.contactPx,
+                )
+            }
+        } finally {
+            agentTouchActive = false
+        }
     }
 
     override suspend fun pressKeys(keys: String) {
@@ -2679,6 +3065,7 @@ class WebViewDriver(
     }
 
     override suspend fun goBack(): Boolean {
+        discardKeptScreenshot()
         val can = withContext(Dispatchers.Main) { getOrCreate().canGoBack() }
         if (!can) return false
         val deferred = CompletableDeferred<LoadResult>()
@@ -2691,6 +3078,7 @@ class WebViewDriver(
     }
 
     override suspend fun goForward(): Boolean {
+        discardKeptScreenshot()
         val can = withContext(Dispatchers.Main) { getOrCreate().canGoForward() }
         if (!can) return false
         val deferred = CompletableDeferred<LoadResult>()
@@ -2893,8 +3281,15 @@ class WebViewDriver(
                         masked++
                     }
                 }
+                // Keep the masked full-resolution original BEFORE
+                // standardising/gridding: zoom crops this, never a
+                // recapture. Only agent screenshots (drawGrid) are
+                // kept; the user's own screenshot replaces nothing.
+                if (drawGrid) keepScreenshotOriginal(bitmap, masked)
                 val shotBitmap = if (drawGrid) {
-                    standardiseScreenshot(bitmap).also { drawCoordinateGrid(it) }
+                    val page = standardiseScreenshot(bitmap)
+                    spreadsheetGridImage(page, CellGrid.COLS, CellGrid.ROWS)
+                        .also { if (page !== bitmap) page.recycle() }
                 } else bitmap
                 val out = ByteArrayOutputStream()
                 if (!shotBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
@@ -3005,20 +3400,27 @@ class WebViewDriver(
      * a page that never paints must not hang the tool.
      */
     private suspend fun awaitVisualFrame() {
-        withContext(Dispatchers.Main) {
-            val wv = getOrCreate()
-            wv.invalidate()
-            if (wv.isAttachedToWindow) {
-                withTimeoutOrNull(1_500) {
-                    suspendCancellableCoroutine<Unit> { cont ->
-                        wv.postVisualStateCallback(
-                            System.nanoTime(),
-                            object : WebView.VisualStateCallback() {
-                                override fun onComplete(requestId: Long) {
-                                    if (cont.isActive) cont.resume(Unit)
-                                }
-                            },
-                        )
+        // Stronger wait (Duy, 19/12/2026): invalidate, wait for the
+        // visual-state callback, then a SECOND callback after
+        // another invalidate — one callback can fire for the frame
+        // before the repaint lands. Bounded throughout: a page
+        // that never paints must not hang the tool.
+        repeat(2) {
+            withContext(Dispatchers.Main) {
+                val wv = getOrCreate()
+                wv.invalidate()
+                if (wv.isAttachedToWindow) {
+                    withTimeoutOrNull(2_500) {
+                        suspendCancellableCoroutine<Unit> { cont ->
+                            wv.postVisualStateCallback(
+                                System.nanoTime(),
+                                object : WebView.VisualStateCallback() {
+                                    override fun onComplete(requestId: Long) {
+                                        if (cont.isActive) cont.resume(Unit)
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -3029,9 +3431,10 @@ class WebViewDriver(
                     "requestAnimationFrame(function(){requestAnimationFrame(function(){})}); 'scheduled'",
                     1_500,
                 )
-                delay(150)
             }
         }
+        // Settle: let the compositor present the frame just drawn.
+        delay(150)
     }
 
     private fun frameStats(bitmap: Bitmap): ScreenshotFrameStats {
@@ -3283,7 +3686,9 @@ class WebViewDriver(
         return plan
     }
 
-    override suspend fun screenshotVirtual(): DriverScreenshot {
+    override suspend fun screenshotVirtual(): DriverScreenshot = screenshotVirtualDrawn(true)
+
+    private suspend fun screenshotVirtualDrawn(drawGrid: Boolean): DriverScreenshot {
         // Short lifecycle (Duy, 15/12/2026): the virtual screen
         // exists only for this capture. Keeping it for the whole
         // task made BrowserScreen fight the Presentation for the
@@ -3294,10 +3699,10 @@ class WebViewDriver(
             release = {
                 withContext(Dispatchers.Main) { releaseVirtualScreen() }
             },
-        ) { screenshotVirtualOnce() }
+        ) { screenshotVirtualOnce(drawGrid) }
     }
 
-    private suspend fun screenshotVirtualOnce(): DriverScreenshot {
+    private suspend fun screenshotVirtualOnce(drawGrid: Boolean = true): DriverScreenshot {
         ensureViewport()
         val started = System.currentTimeMillis()
         val wv = withContext(Dispatchers.Main) { getOrCreate() }
@@ -3324,16 +3729,13 @@ class WebViewDriver(
         // wording that locks later screenshots. Fail closed only
         // when no frame arrives or sensitive fields cannot be
         // checked.
-        var bitmap: Bitmap? = null
-        for (attempt in 1..VIRTUAL_SCREENSHOT_ATTEMPTS) {
-            awaitVisualFrame()
-            bitmap = acquireVirtualFrame(plan.surfaceWidthPx, plan.surfaceHeightPx)
-            if (bitmap != null) break
-            if (attempt < VIRTUAL_SCREENSHOT_ATTEMPTS) delay(SCREENSHOT_RETRY_MS * attempt)
-        }
+        awaitVisualFrame()
+        delay(200)
+        val bitmap = acquireVirtualFrame(plan.surfaceWidthPx, plan.surfaceHeightPx)
         val frame = bitmap ?: throw IllegalStateException(
-            "The virtual screen produced no frame after $VIRTUAL_SCREENSHOT_ATTEMPTS attempts " +
-                "over ${System.currentTimeMillis() - started}ms, so no screenshot was taken.",
+            "The virtual screen produced no frame within ${VIRTUAL_FRAME_WAIT_MS}ms " +
+                "(waited ${System.currentTimeMillis() - started}ms in total), so no screenshot was taken. " +
+                "The page may still be rendering; wait a moment and screenshot again, or read the page snapshot.",
         )
         try {
             val metrics = screenshotMetrics()
@@ -3366,7 +3768,12 @@ class WebViewDriver(
                     masked++
                 }
             }
-            val shotFrame = standardiseScreenshot(frame).also { drawCoordinateGrid(it) }
+            if (drawGrid) keepScreenshotOriginal(frame, masked)
+            val shotFrame = if (drawGrid) {
+                val page = standardiseScreenshot(frame)
+                spreadsheetGridImage(page, CellGrid.COLS, CellGrid.ROWS)
+                    .also { if (page !== frame) page.recycle() }
+            } else frame
             val out = ByteArrayOutputStream()
             if (!shotFrame.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                 throw IllegalStateException("The screenshot image could not be encoded.")
@@ -3400,91 +3807,165 @@ class WebViewDriver(
     }
 
     /**
-     * Two-layer 0-1000 coordinate grid on an agent screenshot
-     * (Duy, 18/12/2026): red line with white outline, numbers
-     * white-outlined, lines every 100 units, labels at the edges
-     * only — one layer always stands out whatever colour the page
-     * is. Five small cyan reference dots with black outline (centre
-     * and quadrant centres, no text) pin the model to this grid
-     * system instead of pixel-dimension coordinates. Drawn after
-     * sensitive masking, at the standard size.
+     * Spreadsheet grid image (Duy, 19/12/2026): column letters in a
+     * top gutter, row numbers in a left gutter, medium header font
+     * (~30px at 1011px wide, scaled by width), thin faint inner
+     * lines (alpha ~90, 1px), no per-cell labels, no crosshairs.
+     * The gutters are added AROUND the page image; the page area
+     * keeps its exact size and position offset only by the gutter,
+     * so cell mapping for tap stays page-only — the gutter is
+     * never part of a cell.
      */
-    private fun drawCoordinateGrid(bitmap: Bitmap) {
-        val canvas = Canvas(bitmap)
-        val outlinePaint = Paint().apply {
-            color = Color.argb(200, 255, 255, 255)
-            strokeWidth = (bitmap.width / 118f).coerceIn(3f, 6f)
+    private fun spreadsheetGridImage(page: Bitmap, cols: Int, rows: Int): Bitmap {
+        val gutter = CellGrid.gutterPx(page.width)
+        val out = Bitmap.createBitmap(
+            page.width + gutter, page.height + gutter, Bitmap.Config.ARGB_8888,
+        )
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.rgb(240, 240, 240))
+        canvas.drawBitmap(page, gutter.toFloat(), gutter.toFloat(), null)
+        val line = Paint().apply {
+            color = Color.argb(90, 255, 0, 0)
+            strokeWidth = 1f
             style = Paint.Style.STROKE
+            isAntiAlias = false
+        }
+        val cellW = page.width / cols.toFloat()
+        val cellH = page.height / rows.toFloat()
+        for (i in 0..cols) {
+            val x = gutter + i * cellW
+            canvas.drawLine(x, gutter.toFloat(), x, (gutter + page.height).toFloat(), line)
+        }
+        for (j in 0..rows) {
+            val y = gutter + j * cellH
+            canvas.drawLine(gutter.toFloat(), y, (gutter + page.width).toFloat(), y, line)
+        }
+        val header = Paint().apply {
+            color = Color.rgb(51, 51, 51)
+            textSize = CellGrid.headerTextPx(page.width)
             isAntiAlias = true
+            textAlign = Paint.Align.CENTER
+            typeface = runCatching {
+                android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            }.getOrDefault(android.graphics.Typeface.DEFAULT)
         }
-        val linePaint = Paint().apply {
-            color = Color.argb(230, 255, 0, 0)
-            strokeWidth = (bitmap.width / 294f).coerceIn(1.5f, 3f)
-            style = Paint.Style.STROKE
-            isAntiAlias = true
-        }
-        for (paint in listOf(outlinePaint, linePaint)) {
-            for (unit in CoordinateGrid.lineUnits) {
-                val x = CoordinateGrid.positionPx(unit, bitmap.width)
-                canvas.drawLine(x, 0f, x, bitmap.height.toFloat(), paint)
-                val y = CoordinateGrid.positionPx(unit, bitmap.height)
-                canvas.drawLine(0f, y, bitmap.width.toFloat(), y, paint)
-            }
-        }
-        val textSize = (bitmap.width * 0.04f).coerceIn(14f, 30f)
-        val labelOutline = Paint().apply {
-            color = Color.WHITE
-            this.textSize = textSize
-            style = Paint.Style.STROKE
-            strokeWidth = textSize / 5f
-            isAntiAlias = true
-        }
-        val labelPaint = Paint().apply {
-            color = Color.rgb(255, 0, 0)
-            this.textSize = textSize
-            isAntiAlias = true
-        }
-        // Exactly one "0" at the origin corner; both axes then run
-        // 100..1000 (two overlapping zeroes made the model hesitate).
-        for (paint in listOf(labelOutline, labelPaint)) {
+        val fm = header.fontMetrics
+        val baselineOffset = -(fm.ascent + fm.descent) / 2f
+        for (i in 0 until cols) {
             canvas.drawText(
-                CoordinateGrid.originLabelUnit.toString(), 2f, textSize + 2f, paint,
+                "${'A' + i}",
+                gutter + (i + 0.5f) * cellW,
+                gutter / 2f + baselineOffset,
+                header,
             )
-            for (unit in CoordinateGrid.topLabelUnits) {
-                val text = unit.toString()
-                val half = labelPaint.measureText(text) / 2f
-                val x = CoordinateGrid.labelAnchorPx(unit, bitmap.width, half)
-                canvas.drawText(text, x - half, textSize + 2f, paint)
+        }
+        for (j in 0 until rows) {
+            canvas.drawText(
+                "${j + 1}",
+                gutter / 2f,
+                gutter + (j + 0.5f) * cellH + baselineOffset,
+                header,
+            )
+        }
+        return out
+    }
+
+    /**
+     * Zoom crops the kept full-resolution original of the latest
+     * agent screenshot (masked, no grid) — no recapture and no
+     * virtual screen, so the zoomed cell is exactly what the model
+     * saw. Nothing kept (no screenshot yet, or navigation / scroll
+     * / tab change / task end discarded it) is a specific-cause
+     * error telling the model to screenshot first. The crop is
+     * drawn as its own sparse 6x9 spreadsheet sub-grid (A4.D2),
+     * matching [CellGrid.parse] sub-cell mapping.
+     */
+    override suspend fun screenshotZoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): DriverScreenshot {
+        val src = keptScreenshot ?: throw IllegalStateException(
+            "No screenshot is kept to zoom into: either no screenshot was taken yet, " +
+                "or the page navigated, scrolled, changed tab or the task ended since it. " +
+                "Call web_screenshot first, then zoom a cell from that screenshot.",
+        )
+        if (src.isRecycled) {
+            keptScreenshot = null
+            throw IllegalStateException(
+                "The kept screenshot is no longer available. Call web_screenshot first, then zoom a cell from it.",
+            )
+        }
+        val x0 = col0 * src.width / CellGrid.COLS
+        val x1 = (col1 + 1) * src.width / CellGrid.COLS
+        val y0 = row0 * src.height / CellGrid.ROWS
+        val y1 = (row1 + 1) * src.height / CellGrid.ROWS
+        val crop = Bitmap.createBitmap(src, x0, y0, (x1 - x0).coerceAtLeast(1), (y1 - y0).coerceAtLeast(1))
+        try {
+            // Fit width 588, cap height so a tall narrow area stays sendable.
+            val scale = minOf(
+                ScreenshotSize.WIDTH_PX.toFloat() / crop.width.coerceAtLeast(1),
+                1400f / crop.height.coerceAtLeast(1),
+            )
+            val scaled = Bitmap.createScaledBitmap(
+                crop,
+                (crop.width * scale).toInt().coerceAtLeast(1),
+                (crop.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+            val zoomed = spreadsheetGridImage(scaled, CellGrid.SUB_COLS, CellGrid.SUB_ROWS)
+            if (scaled !== crop) scaled.recycle()
+            val out = ByteArrayOutputStream()
+            if (!zoomed.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                throw IllegalStateException("The zoomed image could not be encoded.")
             }
-            for (unit in CoordinateGrid.leftLabelUnits) {
-                val text = unit.toString()
-                val y = CoordinateGrid.labelAnchorPx(unit, bitmap.height, textSize / 2f)
-                canvas.drawText(text, 2f, y + textSize / 3f, paint)
-            }
-        }
-        val dotRadius = (bitmap.width * 0.019f).coerceIn(6f, 14f)
-        val dotPaint = Paint().apply {
-            color = Color.rgb(0, 255, 255)
-            style = Paint.Style.FILL
-            isAntiAlias = true
-        }
-        val dotOutline = Paint().apply {
-            color = Color.BLACK
-            style = Paint.Style.STROKE
-            strokeWidth = (bitmap.width / 196f).coerceIn(2f, 4f)
-            isAntiAlias = true
-        }
-        for ((unitX, unitY) in CoordinateGrid.referenceDots) {
-            val cx = CoordinateGrid.positionPx(unitX, bitmap.width)
-            val cy = CoordinateGrid.positionPx(unitY, bitmap.height)
-            canvas.drawCircle(cx, cy, dotRadius, dotPaint)
-            canvas.drawCircle(cx, cy, dotRadius, dotOutline)
+            return DriverScreenshot(
+                bytes = out.toByteArray(),
+                viewportCssWidth = 0,
+                viewportCssHeight = 0,
+                maskedFieldCount = keptMaskedFieldCount,
+                captureMethod = "zoom",
+            )
+        } finally {
+            crop.recycle()
         }
     }
 
+    override suspend fun dragRelativePoint(fromX: Int, fromY: Int, toX: Int, toY: Int) {
+        val view = sizedWebViewOrThrow()
+        fun px(x: Int, size: Int) = relativePointToViewPx(x, size.toDouble()).coerceIn(0.0, (size - 1).toDouble()).toFloat()
+        // Exact endpoints; speed on the way varies per attempt
+        // inside the recorded range (Duy, 19/12/2026).
+        dispatchMotionPath(
+            view,
+            px(fromX, view.width), px(fromY, view.height),
+            px(toX, view.width), px(toY, view.height),
+            MotionSimulation.dragProfile(kotlin.random.Random),
+        )
+    }
+
+    override suspend fun swipeRelativePoint(x: Int, y: Int, direction: String) {
+        val view = sizedWebViewOrThrow()
+        fun px(v: Int, size: Int) = relativePointToViewPx(v, size.toDouble()).coerceIn(0.0, (size - 1).toDouble()).toFloat()
+        val sx = px(x, view.width); val sy = px(y, view.height)
+        val random = kotlin.random.Random
+        val vertical = direction == "up" || direction == "down"
+        val size = if (vertical) view.height else view.width
+        val travel = size * random.nextDouble(0.35, 0.51).toFloat()
+        val sign = if (direction == "down" || direction == "right") 1f else -1f
+        val ex = if (vertical) sx else (sx + sign * travel).coerceIn(view.width * 0.03f, view.width * 0.97f)
+        val ey = if (vertical) (sy + sign * travel).coerceIn(view.height * 0.03f, view.height * 0.97f) else sy
+        dispatchMotionPath(view, sx, sy, ex, ey, MotionSimulation.swipeProfile(random))
+    }
+
+    /**
+     * Poll for one real virtual-screen frame up to
+     * [VIRTUAL_FRAME_WAIT_MS] (~6s, Duy 19/12/2026): the old
+     * 10x100ms poll gave up before a slow first frame arrived.
+     * Invalidates periodically to prompt the WebView to draw into
+     * the presentation; returns null only at the cap.
+     */
     private suspend fun acquireVirtualFrame(vw: Int, vh: Int): Bitmap? {
         val reader = virtualReader ?: return null
-        repeat(10) {
+        val deadline = System.currentTimeMillis() + VIRTUAL_FRAME_WAIT_MS
+        var lastNudge = 0L
+        while (true) {
             val image = runCatching { reader.acquireLatestImage() }.getOrNull()
             if (image != null) {
                 try {
@@ -3503,9 +3984,14 @@ class WebViewDriver(
                     image.close()
                 }
             }
-            delay(100)
+            val now = System.currentTimeMillis()
+            if (now >= deadline) return null
+            if (now - lastNudge >= 500) {
+                lastNudge = now
+                withContext(Dispatchers.Main) { webView?.invalidate() }
+            }
+            delay(80)
         }
-        return null
     }
 
     override suspend fun actionProbe(): ActionProbe = try {
@@ -3515,6 +4001,8 @@ class WebViewDriver(
             mediaState = json.optString("mediaState", "").ifBlank { null },
             focusedLabel = json.optString("focus", "").ifBlank { null },
             chosenFileCount = if (json.isNull("files")) null else json.optInt("files"),
+            scrollX = if (json.isNull("scrollX")) null else json.optInt("scrollX"),
+            scrollY = if (json.isNull("scrollY")) null else json.optInt("scrollY"),
         )
     } catch (e: CancellationException) {
         throw e
@@ -3526,11 +4014,14 @@ class WebViewDriver(
         runCatching { getOrCreate() }.getOrNull()
 
     override suspend fun destroy() {
+        discardKeptScreenshot()
         releaseVirtualScreen()
         withContext(Dispatchers.Main) {
             val wv = webView ?: return@withContext
             unparkForPlayback()
             webView = null
+            autoRunHandlers.clear()
+            autoRunBridgeInstalled = false
             runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
             runCatching { wv.stopLoading(); wv.destroy() }
         }
@@ -3717,6 +4208,20 @@ class WebViewDriver(
         """
 
         /** Safe effect probe: no field values, no file names. */
+        const val SCROLL_POSITION_JS = """
+            (function() {
+              var de = document.documentElement;
+              return JSON.stringify({
+                x: Math.round(window.scrollX || 0),
+                y: Math.round(window.scrollY || 0),
+                vw: window.innerWidth || 0,
+                vh: window.innerHeight || 0,
+                dw: Math.max(de ? de.scrollWidth : 0, document.body ? document.body.scrollWidth : 0),
+                dh: Math.max(de ? de.scrollHeight : 0, document.body ? document.body.scrollHeight : 0)
+              });
+            })()
+        """
+
         const val ACTION_PROBE_JS = """
             (function() {
               var media = document.querySelectorAll('video,audio');
@@ -3751,7 +4256,8 @@ class WebViewDriver(
               for (var j = 0; j < inputs.length; j++) {
                 if (inputs[j].files) files += inputs[j].files.length;
               }
-              return JSON.stringify({ playing: playing, mediaState: mediaState, focus: focus, files: files });
+              return JSON.stringify({ playing: playing, mediaState: mediaState, focus: focus, files: files,
+                scrollX: Math.round(window.scrollX || 0), scrollY: Math.round(window.scrollY || 0) });
             })()
         """
 
