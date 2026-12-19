@@ -1067,7 +1067,7 @@ class BrowserSessionTest {
         val scrolled = session.scroll("down")
         assertTrue(scrolled.ok)
         assertTrue(fakeDriver.probeCalls > 1)
-        assertEquals(listOf("down" to 600), fakeDriver.scrolls)
+        assertEquals(listOf("down" to 0), fakeDriver.scrolls) // 0 = one screen, driver viewport
     }
 
     @Test
