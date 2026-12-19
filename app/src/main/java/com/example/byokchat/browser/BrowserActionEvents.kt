@@ -54,6 +54,9 @@ data class ActionEventBaseline(
     val fileChooserOpen: Boolean = false,
     val focusedLabel: String? = null,
     val chosenFileCount: Int? = null,
+    /** Visual state: page scroll (CSS px); null = could not observe. */
+    val scrollX: Int? = null,
+    val scrollY: Int? = null,
 )
 
 object ActionEventDiff {
@@ -127,10 +130,21 @@ object ActionEventDiff {
         ) {
             events += BrowserActionEvent(BrowserEventType.FOCUS_CHANGED, after.focusedLabel)
         }
+        // Visual change the snapshot text cannot see: the page
+        // scrolled (tap on a carousel/anchor, drag, scroll itself).
+        if (before.scrollX != null && after.scrollX != null &&
+            before.scrollY != null && after.scrollY != null &&
+            (before.scrollX != after.scrollX || before.scrollY != after.scrollY)
+        ) {
+            events += BrowserActionEvent(
+                BrowserEventType.PAGE_CHANGED,
+                "scrolled to x=${after.scrollX}, y=${after.scrollY}",
+            )
+        }
         return events
     }
 
-    /** "effect: click delivered; clipboard changed; page unchanged." */
+    /** "effect: click delivered; clipboard changed; snapshot unchanged." */
     fun renderEffect(
         action: String,
         events: List<BrowserActionEvent>,
@@ -146,14 +160,17 @@ object ActionEventDiff {
             // Movement/layout shift alone does not prove the target
             // was hit; destination state is reported separately.
             parts += if (events.isEmpty() && !navigated) {
-                "page changed; no destination-state change observed"
+                "snapshot changed; no destination-state change observed"
             } else {
                 BrowserEventType.PAGE_CHANGED.label
             }
         }
-        if (!pageChanged && !navigated) parts += "page unchanged"
+        // Truthful wording: the snapshot text is what was compared.
+        // A visual-only change (canvas, video frame) may not show
+        // in it; screenshot when the visual result matters.
+        if (!pageChanged && !navigated) parts += "snapshot unchanged"
         if (events.isEmpty() && !pageChanged && !navigated) {
-            parts += "no observable change"
+            parts += "no observable change in snapshot or probed state"
         }
         return "effect: " + parts.joinToString("; ") + "."
     }

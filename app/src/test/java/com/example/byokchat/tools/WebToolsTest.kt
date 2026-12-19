@@ -83,8 +83,10 @@ class WebToolsTest {
             return snap()
         }
 
-        override suspend fun clickPoint(x: Int, y: Int): Snapshot {
+        val clickPointTargets = mutableListOf<String?>()
+        override suspend fun clickPoint(x: Int, y: Int, target: String?): Snapshot {
             clickPointCalls += x to y
+            clickPointTargets += target
             return snap(changed = true)
         }
 
@@ -388,6 +390,18 @@ class WebToolsTest {
     }
 
     @Test
+    fun clickCellEchoesCellName() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.tapTarget = com.example.byokchat.browser.TapTarget("Play", locked = false)
+        WebTools.executeClick(gateway, ref = null, cell = "A12+B12")
+        assertEquals(1, gateway.clickPointCalls.size)
+        assertEquals("cell A12+B12 \"Play\"", gateway.clickPointTargets.single())
+        // Sub-cell cluster inside one parent parses with the 6x9 zoom grid.
+        WebTools.executeClick(gateway, ref = null, cell = "A4.D2")
+        assertEquals("cell A4.D2 \"Play\"", gateway.clickPointTargets.last())
+    }
+
+    @Test
     fun clickRejectsBothOrNeitherTarget() = runBlocking {
         val gateway = FakeGateway()
         val both = WebTools.executeClick(gateway, ref = 1, x = 500, y = 250)
@@ -594,13 +608,15 @@ class WebToolsTest {
             attach = { path -> attachedPath = path; true },
         )
         assertTrue(saved.first().contentEquals(byteArrayOf(9, 9)))
-        assertTrue(saved.size >= 2) // screenshot + fewshot example
+        assertEquals(1, saved.size) // no fewshot example image
         assertEquals("/tmp/shot.jpg", attachedPath)
-        assertTrue(result.startsWith("Screenshot attached, divided into labelled cells"))
-        assertTrue(result.contains("each cell about 40dp"))
-        assertTrue(result.contains("A12+B12"))
-        assertTrue(result.contains("within about 24dp"))
-        assertTrue(result.contains("Do not zoom"))
+        assertTrue(result.startsWith("Screenshot attached. Columns A-J across the top, rows 1-18 down the left"))
+        assertTrue(result.contains("Near the right edge of A1 -> A1+B1"))
+        assertTrue(result.contains("Near the bottom of A1 -> A1+A2"))
+        assertTrue(result.contains("Near a corner of A1 -> A1+A2+B1+B2"))
+        assertTrue(result.contains("at most 2 by 2"))
+        assertTrue(result.contains("nearest"))
+        assertTrue(result.contains("Zoom only when the target is very small"))
         assertFalse(result.contains("360x640"))
         assertTrue(result.contains("sensitive field(s) were covered"))
     }
@@ -652,7 +668,7 @@ class WebToolsTest {
         val result = WebTools.executeScreenshot(
             gateway, saveImage = { "/tmp/v.jpg" }, attach = { true },
         )
-        assertTrue(result.startsWith("Screenshot attached, divided into labelled cells"))
+        assertTrue(result.startsWith("Screenshot attached. Columns A-J"))
         assertTrue(result.endsWith("1 sensitive field(s) were covered before capture."))
         assertFalse(result.contains("[ref="))
         assertFalse(result.contains("wireframe"))

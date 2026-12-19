@@ -25,7 +25,7 @@ enum class BrowserEffect(val label: String) {
     PAGE_CHANGED("page changed"),
     EVENT("event"),
     NO_EFFECT("no effect"),
-    UNVERIFIED("effect unverified"),
+    DELIVERED("delivered"),
     REFUSED("refused"),
 }
 
@@ -287,48 +287,84 @@ object PresentationClassifier {
 }
 
 /**
- * Cell grid on agent screenshots (Duy, 19/12/2026): 10x18 labelled
- * cells, crosshair at each centre. The model chooses cells/clusters
- * by name; the app computes the centre. No coordinate parameters.
+ * Cell grid on agent screenshots (Duy, 19/12/2026): spreadsheet
+ * headers — column letters in a top gutter, row numbers in a left
+ * gutter, thin faint inner lines, no per-cell labels and no
+ * crosshairs. The gutters sit OUTSIDE the page image; cell mapping
+ * stays page-only, so a tap centre is computed from the page area
+ * alone and the gutter is never part of a cell. The model chooses
+ * cells/clusters by name; the app computes the centre. No
+ * coordinate parameters.
+ *
+ * Zoom sub-grid: a sparse 6x9 inside one parent cell (A4.D2),
+ * drawn with the same spreadsheet headers — never the whole 10x18
+ * shrunk into the cell. Tap parsing below uses the same 6x9, so
+ * the name the model reads is the centre the app taps.
  */
 object CellGrid {
     const val COLS = 10
     const val ROWS = 18
+    const val SUB_COLS = 6
+    const val SUB_ROWS = 9
+
+    /** Header font: ~30px on a 1011px-wide sample, scaled by width. */
+    fun headerTextPx(pageWidthPx: Int): Float =
+        (pageWidthPx * 30f / 1011f).coerceAtLeast(10f)
+
+    /** Top gutter height / left gutter width for [pageWidthPx]. */
+    fun gutterPx(pageWidthPx: Int): Int =
+        (headerTextPx(pageWidthPx) * 1.7f).toInt().coerceAtLeast(18)
+
     data class Cell(val col: Int, val row: Int)
     sealed interface Parsed {
         data class Ok(val centreX: Int, val centreY: Int) : Parsed
         data class Error(val cause: String) : Parsed
     }
     fun name(col: Int, row: Int): String = "${'A' + col}${row + 1}"
+    fun subName(col: Int, row: Int): String = "${'A' + col}${row + 1}"
     private fun parseCell(text: String): Cell? {
         val m = Regex("^([A-J])(1[0-8]|[1-9])$").matchEntire(text.trim().uppercase()) ?: return null
         return Cell(m.groupValues[1][0] - 'A', m.groupValues[2].toInt() - 1)
     }
-    /** Centre in 0-1000 viewport units for a cell/cluster/sub-cell name. */
+    private fun parseSubCell(text: String): Cell? {
+        val m = Regex("^([A-F])([1-9])$").matchEntire(text.trim().uppercase()) ?: return null
+        return Cell(m.groupValues[1][0] - 'A', m.groupValues[2].toInt() - 1)
+    }
+    /** Centre in 0-1000 page units for a cell/cluster/sub-cell name. */
     fun parse(spec: String): Parsed {
         val parts = spec.split('+').map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.isEmpty()) return Parsed.Error("No cell was named. Name a cell like C10, a cluster like A12+B12, or a zoomed sub-cell like A4.D2.")
         if (parts.size > 4) return Parsed.Error("Cluster \"$spec\" has ${parts.size} cells; clusters are at most 2 by 2 (four cells).")
         val centres = mutableListOf<Pair<Double, Double>>()
-        val cells = mutableListOf<Cell>()
+        // Grid coordinates for adjacency: plain cells, or sub-cells
+        // inside one shared parent. Mixing the two is not a cluster.
+        val coords = mutableListOf<Cell>()
+        var parent: Cell? = null
+        var sawPlain = false
+        var sawSub = false
         for (part in parts) {
             if ('.' in part) {
+                sawSub = true
                 val (parentText, subText) = part.split('.', limit = 2)
-                val parent = parseCell(parentText) ?: return Parsed.Error("Cell \"$parentText\" is outside the grid (columns A-J, rows 1-18).")
-                val sub = parseCell(subText) ?: return Parsed.Error("Sub-cell \"$subText\" is outside the zoom grid (columns A-J, rows 1-18).")
-                if (parts.size > 1 && cells.isNotEmpty()) { /* adjacency checked on parents below */ }
-                cells += parent
-                centres += ((parent.col + (sub.col + 0.5) / COLS) / COLS * 1000) to
-                    ((parent.row + (sub.row + 0.5) / ROWS) / ROWS * 1000)
+                val p = parseCell(parentText) ?: return Parsed.Error("Cell \"$parentText\" is outside the grid (columns A-J, rows 1-18).")
+                val sub = parseSubCell(subText) ?: return Parsed.Error("Sub-cell \"$subText\" is outside the zoom grid (columns A-F, rows 1-9). Name a sub-cell like A4.D2.")
+                if (parent == null) parent = p
+                else if (parent != p) return Parsed.Error("Cluster \"$spec\" mixes sub-cells of different cells; a sub-cell cluster stays inside one cell, for example A4.D2+A4.E2.")
+                coords += sub
+                centres += ((p.col + (sub.col + 0.5) / SUB_COLS) / COLS * 1000) to
+                    ((p.row + (sub.row + 0.5) / SUB_ROWS) / ROWS * 1000)
             } else {
+                sawPlain = true
                 val cell = parseCell(part) ?: return Parsed.Error("Cell \"$part\" is outside the grid (columns A-J, rows 1-18). Name a cell like C10.")
-                cells += cell
+                coords += cell
                 centres += ((cell.col + 0.5) / COLS * 1000) to ((cell.row + 0.5) / ROWS * 1000)
             }
         }
-        if (cells.distinct().size != cells.size && parts.none { '.' in it })
+        if (sawPlain && sawSub)
+            return Parsed.Error("Cluster \"$spec\" mixes cells and zoomed sub-cells; name either cells like A12+B12 or sub-cells inside one cell like A4.D2+A4.E2.")
+        if (coords.distinct().size != coords.size)
             return Parsed.Error("Cluster \"$spec\" names the same cell twice.")
-        val cols = cells.map { it.col }; val rows = cells.map { it.row }
+        val cols = coords.map { it.col }; val rows = coords.map { it.row }
         if (cols.max() - cols.min() > 1 || rows.max() - rows.min() > 1)
             return Parsed.Error("Cluster \"$spec\" is not adjacent cells in at most a 2 by 2 block.")
         return Parsed.Ok(
@@ -336,8 +372,39 @@ object CellGrid {
             centres.map { it.second }.average().toInt().coerceIn(0, 1000),
         )
     }
-    /** One parent cell for zoom; null + cause via [parse] when invalid. */
+    /** One parent cell for zoom; null when invalid. */
     fun parseParent(spec: String): Cell? = parseCell(spec)
+}
+
+/**
+ * Page scroll position after a scroll (CSS px), so the result can
+ * say where the page now sits and whether an edge was reached —
+ * "scrolled" alone leaves the model guessing whether more exists.
+ */
+data class ScrollPosition(
+    val scrollX: Int,
+    val scrollY: Int,
+    val viewportWidth: Int,
+    val viewportHeight: Int,
+    val documentWidth: Int,
+    val documentHeight: Int,
+) {
+    val maxScrollX: Int get() = (documentWidth - viewportWidth).coerceAtLeast(0)
+    val maxScrollY: Int get() = (documentHeight - viewportHeight).coerceAtLeast(0)
+    val atTop: Boolean get() = scrollY <= 0
+    val atBottom: Boolean get() = scrollY >= maxScrollY - 1
+    val atLeft: Boolean get() = scrollX <= 0
+    val atRight: Boolean get() = scrollX >= maxScrollX - 1
+
+    fun render(direction: String): String {
+        val edges = mutableListOf<String>()
+        if (atBottom && maxScrollY > 0) edges += "bottom reached"
+        if (atTop && direction == "up") edges += "top reached"
+        if (atRight && maxScrollX > 0) edges += "right edge reached"
+        if (atLeft && direction == "left") edges += "left edge reached"
+        val edgeText = if (edges.isEmpty()) "" else "; " + edges.joinToString(", ")
+        return "scroll: now at x=$scrollX, y=$scrollY of max x=$maxScrollX, y=$maxScrollY$edgeText."
+    }
 }
 
 /**

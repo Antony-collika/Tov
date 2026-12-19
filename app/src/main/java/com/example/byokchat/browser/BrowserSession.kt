@@ -2940,6 +2940,7 @@ class BrowserSession(
         if (profile == null) return "Motion \"${script.name}\" cannot run: $decodeError"
         val (plan, planError) = MotionScripts.plan(profile, values)
         if (plan == null) return "Motion \"${script.name}\" was not run: $planError"
+        runCatching { driverFor(tab).discardKeptScreenshot() }
         signalActionExecuted()
         val scopeLevel = lifetimeLevel ?: browserSettings().scriptScope
         val startUrl = lifetimeStartUrl ?: tab.url
@@ -3300,14 +3301,16 @@ class BrowserSession(
         val presentation = scanned.presentation
         val navigated = scanned.url.isNotBlank() && previousUrl.isNotBlank() &&
             scanned.url != previousUrl
+        // No "effect unverified" (Duy, 19/12/2026): say what was
+        // actually observed — navigated, an event, snapshot/probed
+        // state changed, or no observable change. The note line
+        // carries the detail; the header never hedges.
         val effect = effectHint ?: when {
             actionKey == null -> BrowserEffect.READ
             navigated -> BrowserEffect.NAVIGATED
             actionEvents.isNotEmpty() -> BrowserEffect.EVENT
-            changed && actionKey?.first in setOf("click", "click_point") ->
-                BrowserEffect.UNVERIFIED
             changed -> BrowserEffect.PAGE_CHANGED
-            actionKey != null -> BrowserEffect.UNVERIFIED
+            actionKey != null -> BrowserEffect.NO_EFFECT
             else -> BrowserEffect.READ
         }
         val effectiveNote = listOfNotNull(
@@ -3974,6 +3977,8 @@ class BrowserSession(
         auditDetail: () -> Map<String, String> = { emptyMap() },
         /** Report whether the action navigated (click: URL before/after, or no navigation). */
         reportNavigation: Boolean = false,
+        /** Echo of what was acted on, read after the block (target label / final value / scroll position). */
+        targetNote: () -> String? = { null },
         block: suspend (TabState) -> Unit,
     ): BrowserSnapshot {
         agentBlockedReason()?.let { return errorSnapshot(it) }
@@ -4002,6 +4007,9 @@ class BrowserSession(
         val hostBefore = hostOf(tab.url)
         val urlBefore = runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url)
         val actionStartMs = System.currentTimeMillis()
+        // Any mutating action can move/change the page: the kept
+        // screenshot no longer matches what the model would zoom.
+        runCatching { driverFor(tab).discardKeptScreenshot() }
         // The action is about to be dispatched; narration shows now,
         // not after the settle + snapshot below.
         signalActionExecuted()
@@ -4047,6 +4055,7 @@ class BrowserSession(
             runCatching { driverFor(tab).autoPlayGatedMedia() }.getOrNull()
         } else null
         val note = listOfNotNull(
+            runCatching { targetNote() }.getOrNull(),
             if (navigated) "navigated: $urlBefore -> $urlAfterAction" else null,
             mediaNote,
         ).joinToString("\n").ifBlank { null }
@@ -4087,6 +4096,8 @@ class BrowserSession(
             fileChooserOpen = _fileChooserAsk.value != null,
             focusedLabel = probe.focusedLabel,
             chosenFileCount = probe.chosenFileCount,
+            scrollX = probe.scrollX,
+            scrollY = probe.scrollY,
         )
     }
 
@@ -4639,6 +4650,10 @@ class BrowserSession(
             "click", ref,
             auditDetail = { mapOf("ref" to ref.toString(), "label" to label) },
             reportNavigation = true,
+            targetNote = {
+                if (label.isBlank()) "tapped ref $ref."
+                else "tapped ref $ref \"${label.take(120)}\"."
+            },
         ) { tab ->
             val entry = resolveRef(tab, ref)
             if (entry.element.isLocked) throw lockedRefError()
@@ -4656,7 +4671,7 @@ class BrowserSession(
      * straight to the WebView as a finger touch, visible or
      * hidden, and never triggers take-over or needs the tab on screen.
      */
-    suspend fun clickPoint(x: Int, y: Int): BrowserSnapshot {
+    suspend fun clickPoint(x: Int, y: Int, target: String? = null): BrowserSnapshot {
         if (!isValidRelativePoint(x, y)) {
             return errorSnapshot(
                 "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height.",
@@ -4666,6 +4681,10 @@ class BrowserSession(
             "click_point", null,
             auditDetail = { mapOf("x" to x.toString(), "y" to y.toString()) },
             reportNavigation = true,
+            targetNote = {
+                if (target.isNullOrBlank()) "tapped the page point."
+                else "tapped $target."
+            },
         ) { tab ->
             driverFor(tab).tapRelativePoint(x, y)
         }
@@ -4690,16 +4709,34 @@ class BrowserSession(
     /** Fills a field by ref. NEVER a password/OTP/payment field — hard block with a readable error (brief §2/§5). */
     suspend fun fill(ref: Int, text: String): BrowserSnapshot {
         var label = ""
+        var finalValue: String? = null
+        var sensitive = false
         return act(
             "fill", ref,
             auditDetail = { mapOf("ref" to ref.toString(), "label" to label) },
+            targetNote = {
+                val field = if (label.isBlank()) "ref $ref" else "ref $ref \"${label.take(120)}\""
+                when {
+                    sensitive -> "typed into $field; final value masked (sensitive field)."
+                    finalValue == null ->
+                        "typed into $field; the field's final value could not be read back."
+                    finalValue == text -> "typed into $field; field now shows \"${finalValue!!.take(120)}\"."
+                    else -> "typed into $field; field now shows \"${finalValue!!.take(120)}\" " +
+                        "(the page changed what was typed)."
+                }
+            },
         ) { tab ->
             val entry = resolveRef(tab, ref)
             if (entry.element.isLocked) throw lockedRefError()
             label = entry.element.label
-            // The filled TEXT is deliberately not in the audit detail (or
-            // anywhere else): a field's content is never logged.
-            driverFor(tab).fillField(entry.element.selector, text)
+            sensitive = entry.element.sensitiveKind != null ||
+                entry.element.isPassword ||
+                entry.element.type.lowercase() in setOf("password", "otp", "one-time-code")
+            // The filled TEXT is deliberately not in the audit detail:
+            // a field's content is never logged. The result note
+            // confirms the final value to the model that typed it,
+            // masked when the field is sensitive.
+            finalValue = driverFor(tab).fillField(entry.element.selector, text)
         }
     }
 
@@ -4721,8 +4758,13 @@ class BrowserSession(
         if (dir !in setOf("up", "down", "left", "right")) {
             return errorSnapshot("Scroll direction must be up, down, left or right.")
         }
-        return act("scroll", null, auditDetail = { mapOf("direction" to dir, "amount" to amount.toString()) }) { tab ->
-            driverFor(tab).scroll(dir, amount)
+        var position: ScrollPosition? = null
+        return act(
+            "scroll", null,
+            auditDetail = { mapOf("direction" to dir, "amount" to amount.toString()) },
+            targetNote = { position?.render(dir) },
+        ) { tab ->
+            position = driverFor(tab).scroll(dir, amount)
         }
     }
 
@@ -4882,15 +4924,22 @@ class BrowserSession(
         val tab = agentTab() ?: throw IllegalStateException(
             "No AI tab is open, so there is no page to zoom. Next step: web_navigate or web_new_tab to open an AI tab.",
         )
-        val presentation = runCatching { driverFor(tab).presentation() }.getOrDefault(BrowserPresentation.DETACHED)
-        return if (presentation == BrowserPresentation.FULL)
-            withPageOverlaysHidden { driverFor(tab).screenshotZoom(col, row) }
-        else driverFor(tab).screenshotZoom(col, row)
+        // Crop of the kept screenshot only — no recapture, so no
+        // overlay hiding and no virtual screen here.
+        return driverFor(tab).screenshotZoom(col, row)
     }
 
-    suspend fun dragPoint(fromX: Int, fromY: Int, toX: Int, toY: Int): BrowserSnapshot =
-        act("drag_point", null, auditDetail = { mapOf("from" to "$fromX,$fromY", "to" to "$toX,$toY") },
-            reportNavigation = true) { tab -> driverFor(tab).dragRelativePoint(fromX, fromY, toX, toY) }
+    suspend fun dragPoint(
+        fromX: Int, fromY: Int, toX: Int, toY: Int, target: String? = null,
+    ): BrowserSnapshot =
+        act(
+            "drag_point", null,
+            auditDetail = { mapOf("from" to "$fromX,$fromY", "to" to "$toX,$toY") },
+            reportNavigation = true,
+            targetNote = {
+                if (target.isNullOrBlank()) "dragged on the page." else "dragged $target."
+            },
+        ) { tab -> driverFor(tab).dragRelativePoint(fromX, fromY, toX, toY) }
 
     /** Agent opens a tab: always AI-collab. */
     suspend fun newTab(url: String? = null): BrowserSnapshot {
@@ -5105,6 +5154,8 @@ class BrowserSession(
     }
 
     private suspend fun activateTab(tab: TabState, agentDriven: Boolean): BrowserSnapshot {
+        // Tab change: no kept screenshot survives it.
+        drivers.values.forEach { runCatching { it.discardKeptScreenshot() } }
         // Chosen by the user/agent now: the popup auto-close rule
         // no longer applies to this tab, ever.
         tab.popupOpenedAtMs = null
@@ -5455,6 +5506,7 @@ class BrowserSession(
         }
         // Script about to run in the page: narration shows now, not
         // after the settle below.
+        runCatching { driverFor(tab).discardKeptScreenshot() }
         signalActionExecuted()
         val driver = driverFor(tab)
         val deadlineMs = System.currentTimeMillis() + ACTION_TIMEOUT_MS
@@ -5846,7 +5898,10 @@ class BrowserSession(
         // A tab closes only when the user closes it (or switches it
         // back to a user tab by hand). Refs are dropped so the next
         // turn re-reads the page instead of trusting stale refs.
-        drivers.values.forEach { runCatching { it.releaseVirtualScreen() } }
+        drivers.values.forEach {
+            runCatching { it.discardKeptScreenshot() }
+            runCatching { it.releaseVirtualScreen() }
+        }
         val aiTabs = tabsMap.values.filter { it.mode == TabMode.AI_COLLAB }
         aiTabs.forEach { tab ->
             tab.refMap.reset()

@@ -112,8 +112,8 @@ class BrowserSessionGatewayAdapter(
     override suspend fun click(ref: Int): Snapshot =
         toSnapshot(session.click(ref))
 
-    override suspend fun clickPoint(x: Int, y: Int): Snapshot =
-        toSnapshot(session.clickPoint(x, y))
+    override suspend fun clickPoint(x: Int, y: Int, target: String?): Snapshot =
+        toSnapshot(session.clickPoint(x, y, target))
 
     override suspend fun tapTargetAt(x: Int, y: Int): TapTarget =
         session.tapTargetAt(x, y)
@@ -156,8 +156,8 @@ class BrowserSessionGatewayAdapter(
             shot.stateLine, shot.captureMethod, shot.snapshotText)
     }
 
-    override suspend fun dragPoint(fromX: Int, fromY: Int, toX: Int, toY: Int): Snapshot =
-        toSnapshot(session.dragPoint(fromX, fromY, toX, toY))
+    override suspend fun dragPoint(fromX: Int, fromY: Int, toX: Int, toY: Int, target: String?): Snapshot =
+        toSnapshot(session.dragPoint(fromX, fromY, toX, toY, target))
 
     override suspend fun beginAgentRun(runKey: String?, conversationId: String?): String? =
         session.beginAgentRun(runKey, conversationId)

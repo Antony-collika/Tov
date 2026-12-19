@@ -134,8 +134,8 @@ object ModelFacingText {
      * be pointed at directly, whatever the screen or image size.
      */
     const val SCREENSHOT_FOLLOW_UP =
-        "Screenshot of the visible part of the page (the viewport), attached as an image, " +
-            "divided into labelled cells, columns A-J, rows 1-18."
+        "Screenshot of the visible part of the page (the viewport), attached as an image. " +
+            "Columns A-J across the top, rows 1-18 down the left."
 
     /** C2: an older screenshot whose image was dropped to save space; only the newest is kept. */
     const val SCREENSHOT_COMPACTED =

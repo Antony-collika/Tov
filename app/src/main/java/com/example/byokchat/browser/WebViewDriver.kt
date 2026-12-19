@@ -64,7 +64,8 @@ import kotlin.coroutines.resume
 
 const val LOAD_TIMEOUT_MS = 30_000L
 private const val SCREENSHOT_ATTEMPTS = 6
-private const val VIRTUAL_SCREENSHOT_ATTEMPTS = 3
+/** Poll cap for one real virtual-screen frame (Duy, 19/12/2026). */
+private const val VIRTUAL_FRAME_WAIT_MS = 6_000L
 private const val SCREENSHOT_RETRY_MS = 350L
 private const val SCROLL_SETTLE_MS = 500L
 
@@ -73,6 +74,9 @@ data class ActionProbe(
     val mediaState: String? = null,
     val focusedLabel: String? = null,
     val chosenFileCount: Int? = null,
+    /** Page scroll (CSS px) — visual state the snapshot cannot see. */
+    val scrollX: Int? = null,
+    val scrollY: Int? = null,
 )
 
 data class LoadResult(val url: String, val title: String, val ok: Boolean, val error: String?)
@@ -204,9 +208,11 @@ interface BrowserDriver {
 
     /** User explicitly paused/muted via notification/media keys. */
     fun noteExplicitUserMediaPause() {}
-    suspend fun fillField(selector: String, value: String)
+    /** Fill a field; returns the field's final value read back, or null when it cannot be read. */
+    suspend fun fillField(selector: String, value: String): String?
     suspend fun selectOptions(selector: String, values: List<String>)
-    suspend fun scroll(direction: String, amount: Int)
+    /** Scroll; returns where the page now sits (edges included). */
+    suspend fun scroll(direction: String, amount: Int): ScrollPosition
     suspend fun pressKeys(keys: String)
     suspend fun goBack(): Boolean
     suspend fun goForward(): Boolean
@@ -254,10 +260,20 @@ interface BrowserDriver {
         throw IllegalStateException("A virtual screen is not available in this browser session.")
     }
 
-    /** Zoom one cell: crop from the high-resolution capture, sub-grid drawn. */
+    /**
+     * Zoom one cell: crop the kept full-resolution original of the
+     * latest agent screenshot (masked, no grid), sub-grid drawn.
+     * No kept screenshot = specific-cause error, never a recapture
+     * of a page that may have moved since the model saw it.
+     */
     suspend fun screenshotZoom(col: Int, row: Int): DriverScreenshot {
-        throw IllegalStateException("Zoom is not available in this browser session.")
+        throw IllegalStateException(
+            "No screenshot is kept to zoom into. Call web_screenshot first, then zoom a cell from it.",
+        )
     }
+
+    /** Drop the kept screenshot (navigation/scroll/tab/task end). */
+    fun discardKeptScreenshot() {}
 
     /** Finger drag between relative viewport points. */
     suspend fun dragRelativePoint(fromX: Int, fromY: Int, toX: Int, toY: Int) {
@@ -1362,6 +1378,35 @@ class WebViewDriver(
 
     private var webView: WebView? = null
 
+    /**
+     * Kept full-resolution original of the latest AGENT screenshot
+     * (sensitive fields already masked, no grid drawn), for zoom
+     * crops. One only: a new agent screenshot replaces it;
+     * navigation, scroll, tab change and task end discard it, so a
+     * zoom can never crop a page the model no longer sees.
+     */
+    @Volatile
+    private var keptScreenshot: Bitmap? = null
+    @Volatile
+    private var keptMaskedFieldCount: Int = 0
+
+    override fun discardKeptScreenshot() {
+        val old = keptScreenshot
+        keptScreenshot = null
+        if (old != null && !old.isRecycled) old.recycle()
+    }
+
+    /** Keep a copy of [bitmap] as the zoom source, replacing any old one. */
+    private fun keepScreenshotOriginal(bitmap: Bitmap, maskedFieldCount: Int) {
+        val copy = runCatching {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        }.getOrNull() ?: return
+        val old = keptScreenshot
+        keptScreenshot = copy
+        keptMaskedFieldCount = maskedFieldCount
+        if (old != null && old !== copy && !old.isRecycled) old.recycle()
+    }
+
     /** Last window attach; a just-attached view has no stable frame. */
     @Volatile
     private var lastAttachAtMs: Long = 0L
@@ -2001,6 +2046,7 @@ class WebViewDriver(
             }
 
     override suspend fun loadUrl(url: String): LoadResult {
+        discardKeptScreenshot()
         val deferred = CompletableDeferred<LoadResult>()
         withContext(Dispatchers.Main) {
             pendingLoad.set(deferred)
@@ -2017,6 +2063,7 @@ class WebViewDriver(
     }
 
     override suspend fun reloadPage(): Boolean {
+        discardKeptScreenshot()
         val deferred = CompletableDeferred<LoadResult>()
         val url = currentUrl()
         withContext(Dispatchers.Main) {
@@ -2667,7 +2714,7 @@ class WebViewDriver(
         }
     }
 
-    override suspend fun fillField(selector: String, value: String) {
+    override suspend fun fillField(selector: String, value: String): String? {
         val result = evaluateJs(
             "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
                 "if(!el) return 'not-found';" +
@@ -2682,19 +2729,23 @@ class WebViewDriver(
                 "if(!done){el.textContent=${jsString(value)};}" +
                 "el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:${jsString(value)}}));" +
                 "el.dispatchEvent(new Event('change',{bubbles:true}));" +
-                "return 'ok';}" +
+                "return JSON.stringify({s:'ok',v:el.textContent||''});}" +
                 "var win=el.ownerDocument.defaultView;" +
                 "var setter=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set;" +
                 "if (el.tagName==='TEXTAREA') setter=Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,'value').set;" +
                 "setter.call(el, ${jsString(value)});" +
                 "el.dispatchEvent(new Event('input',{bubbles:true}));" +
                 "el.dispatchEvent(new Event('change',{bubbles:true}));" +
-                "return 'ok';} catch(e) { return 'error:'+(e.message||e); }})()",
+                "return JSON.stringify({s:'ok',v:el.value==null?'':String(el.value)});" +
+                "} catch(e) { return 'error:'+(e.message||e); }})()",
         )
-        when (val r = unquoteJsResult(result)) {
-            "ok" -> Unit
-            "disabled" -> throw IllegalStateException("That field is disabled, so it cannot be filled.")
-            "not-found" -> throw IllegalStateException("Field not found on the page.")
+        val r = unquoteJsResult(result)
+        return when {
+            r.startsWith("{") -> runCatching {
+                org.json.JSONObject(r).optString("v")
+            }.getOrNull()
+            r == "disabled" -> throw IllegalStateException("That field is disabled, so it cannot be filled.")
+            r == "not-found" -> throw IllegalStateException("Field not found on the page.")
             else -> throw IllegalStateException("Could not fill the field on the page ($r).")
         }
     }
@@ -2734,7 +2785,8 @@ class WebViewDriver(
         }
     }
 
-    override suspend fun scroll(direction: String, amount: Int) {
+    override suspend fun scroll(direction: String, amount: Int): ScrollPosition {
+        discardKeptScreenshot()
         val (dx, dy) = when (direction.lowercase()) {
             "up" -> 0 to -amount
             "down" -> 0 to amount
@@ -2743,6 +2795,20 @@ class WebViewDriver(
             else -> 0 to amount
         }
         evaluateJs("window.scrollBy($dx, $dy); 'ok'")
+        // Let a smooth-scroll page travel before reading where it
+        // landed; the position reported must be the real one.
+        delay(300)
+        val json = org.json.JSONObject(
+            unquoteJsResult(evaluateJs(SCROLL_POSITION_JS, 2_000)),
+        )
+        return ScrollPosition(
+            scrollX = json.optInt("x", 0),
+            scrollY = json.optInt("y", 0),
+            viewportWidth = json.optInt("vw", 0),
+            viewportHeight = json.optInt("vh", 0),
+            documentWidth = json.optInt("dw", 0),
+            documentHeight = json.optInt("dh", 0),
+        )
     }
 
     override suspend fun pressKeys(keys: String) {
@@ -2785,6 +2851,7 @@ class WebViewDriver(
     }
 
     override suspend fun goBack(): Boolean {
+        discardKeptScreenshot()
         val can = withContext(Dispatchers.Main) { getOrCreate().canGoBack() }
         if (!can) return false
         val deferred = CompletableDeferred<LoadResult>()
@@ -2797,6 +2864,7 @@ class WebViewDriver(
     }
 
     override suspend fun goForward(): Boolean {
+        discardKeptScreenshot()
         val can = withContext(Dispatchers.Main) { getOrCreate().canGoForward() }
         if (!can) return false
         val deferred = CompletableDeferred<LoadResult>()
@@ -2999,8 +3067,15 @@ class WebViewDriver(
                         masked++
                     }
                 }
+                // Keep the masked full-resolution original BEFORE
+                // standardising/gridding: zoom crops this, never a
+                // recapture. Only agent screenshots (drawGrid) are
+                // kept; the user's own screenshot replaces nothing.
+                if (drawGrid) keepScreenshotOriginal(bitmap, masked)
                 val shotBitmap = if (drawGrid) {
-                    standardiseScreenshot(bitmap).also { drawCellGrid(it) }
+                    val page = standardiseScreenshot(bitmap)
+                    spreadsheetGridImage(page, CellGrid.COLS, CellGrid.ROWS)
+                        .also { if (page !== bitmap) page.recycle() }
                 } else bitmap
                 val out = ByteArrayOutputStream()
                 if (!shotBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
@@ -3111,20 +3186,27 @@ class WebViewDriver(
      * a page that never paints must not hang the tool.
      */
     private suspend fun awaitVisualFrame() {
-        withContext(Dispatchers.Main) {
-            val wv = getOrCreate()
-            wv.invalidate()
-            if (wv.isAttachedToWindow) {
-                withTimeoutOrNull(1_500) {
-                    suspendCancellableCoroutine<Unit> { cont ->
-                        wv.postVisualStateCallback(
-                            System.nanoTime(),
-                            object : WebView.VisualStateCallback() {
-                                override fun onComplete(requestId: Long) {
-                                    if (cont.isActive) cont.resume(Unit)
-                                }
-                            },
-                        )
+        // Stronger wait (Duy, 19/12/2026): invalidate, wait for the
+        // visual-state callback, then a SECOND callback after
+        // another invalidate — one callback can fire for the frame
+        // before the repaint lands. Bounded throughout: a page
+        // that never paints must not hang the tool.
+        repeat(2) {
+            withContext(Dispatchers.Main) {
+                val wv = getOrCreate()
+                wv.invalidate()
+                if (wv.isAttachedToWindow) {
+                    withTimeoutOrNull(2_500) {
+                        suspendCancellableCoroutine<Unit> { cont ->
+                            wv.postVisualStateCallback(
+                                System.nanoTime(),
+                                object : WebView.VisualStateCallback() {
+                                    override fun onComplete(requestId: Long) {
+                                        if (cont.isActive) cont.resume(Unit)
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -3135,9 +3217,10 @@ class WebViewDriver(
                     "requestAnimationFrame(function(){requestAnimationFrame(function(){})}); 'scheduled'",
                     1_500,
                 )
-                delay(150)
             }
         }
+        // Settle: let the compositor present the frame just drawn.
+        delay(150)
     }
 
     private fun frameStats(bitmap: Bitmap): ScreenshotFrameStats {
@@ -3432,16 +3515,13 @@ class WebViewDriver(
         // wording that locks later screenshots. Fail closed only
         // when no frame arrives or sensitive fields cannot be
         // checked.
-        var bitmap: Bitmap? = null
-        for (attempt in 1..VIRTUAL_SCREENSHOT_ATTEMPTS) {
-            awaitVisualFrame()
-            bitmap = acquireVirtualFrame(plan.surfaceWidthPx, plan.surfaceHeightPx)
-            if (bitmap != null) break
-            if (attempt < VIRTUAL_SCREENSHOT_ATTEMPTS) delay(SCREENSHOT_RETRY_MS * attempt)
-        }
+        awaitVisualFrame()
+        delay(200)
+        val bitmap = acquireVirtualFrame(plan.surfaceWidthPx, plan.surfaceHeightPx)
         val frame = bitmap ?: throw IllegalStateException(
-            "The virtual screen produced no frame after $VIRTUAL_SCREENSHOT_ATTEMPTS attempts " +
-                "over ${System.currentTimeMillis() - started}ms, so no screenshot was taken.",
+            "The virtual screen produced no frame within ${VIRTUAL_FRAME_WAIT_MS}ms " +
+                "(waited ${System.currentTimeMillis() - started}ms in total), so no screenshot was taken. " +
+                "The page may still be rendering; wait a moment and screenshot again, or read the page snapshot.",
         )
         try {
             val metrics = screenshotMetrics()
@@ -3474,7 +3554,12 @@ class WebViewDriver(
                     masked++
                 }
             }
-            val shotFrame = if (drawGrid) standardiseScreenshot(frame).also { drawCellGrid(it) } else frame
+            if (drawGrid) keepScreenshotOriginal(frame, masked)
+            val shotFrame = if (drawGrid) {
+                val page = standardiseScreenshot(frame)
+                spreadsheetGridImage(page, CellGrid.COLS, CellGrid.ROWS)
+                    .also { if (page !== frame) page.recycle() }
+            } else frame
             val out = ByteArrayOutputStream()
             if (!shotFrame.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                 throw IllegalStateException("The screenshot image could not be encoded.")
@@ -3507,76 +3592,121 @@ class WebViewDriver(
         )
     }
 
-    /** Cell grid (Duy, 19/12/2026): 10x18 labelled cells, crosshair centres. */
-    private fun drawCellGrid(bitmap: Bitmap) = drawCellGridOn(bitmap, null)
-
-    private fun drawCellGridOn(bitmap: Bitmap, parent: String?) {
-        val canvas = Canvas(bitmap)
-        val outline = Paint().apply { color = Color.argb(200,255,255,255); strokeWidth = 3f; style = Paint.Style.STROKE; isAntiAlias = true }
-        val line = Paint().apply { color = Color.argb(230,255,0,0); strokeWidth = 1.5f; style = Paint.Style.STROKE; isAntiAlias = true }
-        for (paint in listOf(outline, line)) {
-            for (i in 0..CellGrid.COLS) { val x = i * bitmap.width / CellGrid.COLS.toFloat(); canvas.drawLine(x, 0f, x, bitmap.height.toFloat(), paint) }
-            for (j in 0..CellGrid.ROWS) { val y = j * bitmap.height / CellGrid.ROWS.toFloat(); canvas.drawLine(0f, y, bitmap.width.toFloat(), y, paint) }
-            // crosshair at each cell centre
-            for (i in 0 until CellGrid.COLS) for (j in 0 until CellGrid.ROWS) {
-                val cx = (i + 0.5f) * bitmap.width / CellGrid.COLS
-                val cy = (j + 0.5f) * bitmap.height / CellGrid.ROWS
-                val r = bitmap.width / CellGrid.COLS * 0.12f
-                canvas.drawLine(cx - r, cy, cx + r, cy, paint)
-                canvas.drawLine(cx, cy - r, cx, cy + r, paint)
-            }
+    /**
+     * Spreadsheet grid image (Duy, 19/12/2026): column letters in a
+     * top gutter, row numbers in a left gutter, medium header font
+     * (~30px at 1011px wide, scaled by width), thin faint inner
+     * lines (alpha ~90, 1px), no per-cell labels, no crosshairs.
+     * The gutters are added AROUND the page image; the page area
+     * keeps its exact size and position offset only by the gutter,
+     * so cell mapping for tap stays page-only — the gutter is
+     * never part of a cell.
+     */
+    private fun spreadsheetGridImage(page: Bitmap, cols: Int, rows: Int): Bitmap {
+        val gutter = CellGrid.gutterPx(page.width)
+        val out = Bitmap.createBitmap(
+            page.width + gutter, page.height + gutter, Bitmap.Config.ARGB_8888,
+        )
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.rgb(240, 240, 240))
+        canvas.drawBitmap(page, gutter.toFloat(), gutter.toFloat(), null)
+        val line = Paint().apply {
+            color = Color.argb(90, 255, 0, 0)
+            strokeWidth = 1f
+            style = Paint.Style.STROKE
+            isAntiAlias = false
         }
-        val textSize = (bitmap.width * 0.028f).coerceIn(11f, 22f)
-        val bg = Paint().apply { color = Color.argb(220,255,255,255); style = Paint.Style.FILL }
-        val label = Paint().apply { color = Color.rgb(255,0,0); this.textSize = textSize; isAntiAlias = true; typeface = android.graphics.Typeface.DEFAULT_BOLD }
-        for (i in 0 until CellGrid.COLS) for (j in 0 until CellGrid.ROWS) {
-            val text = CellGrid.name(i, j)
-            val x = i * bitmap.width / CellGrid.COLS.toFloat() + 2f
-            val y = j * bitmap.height / CellGrid.ROWS.toFloat() + textSize + 1f
-            canvas.drawRect(x - 1f, y - textSize, x + label.measureText(text) + 2f, y + 2f, bg)
-            canvas.drawText(text, x, y, label)
+        val cellW = page.width / cols.toFloat()
+        val cellH = page.height / rows.toFloat()
+        for (i in 0..cols) {
+            val x = gutter + i * cellW
+            canvas.drawLine(x, gutter.toFloat(), x, (gutter + page.height).toFloat(), line)
         }
-        if (parent != null) {
-            val p2 = Paint().apply { color = Color.WHITE; this.textSize = textSize * 1.4f; isAntiAlias = true; typeface = android.graphics.Typeface.DEFAULT_BOLD }
-            canvas.drawRect(0f, 0f, p2.measureText(parent) + 12f, textSize * 1.8f, Paint().apply { color = Color.rgb(200,0,0) })
-            canvas.drawText(parent, 6f, textSize * 1.35f, p2)
+        for (j in 0..rows) {
+            val y = gutter + j * cellH
+            canvas.drawLine(gutter.toFloat(), y, (gutter + page.width).toFloat(), y, line)
         }
+        val header = Paint().apply {
+            color = Color.rgb(51, 51, 51)
+            textSize = CellGrid.headerTextPx(page.width)
+            isAntiAlias = true
+            textAlign = Paint.Align.CENTER
+            typeface = runCatching {
+                android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            }.getOrDefault(android.graphics.Typeface.DEFAULT)
+        }
+        val fm = header.fontMetrics
+        val baselineOffset = -(fm.ascent + fm.descent) / 2f
+        for (i in 0 until cols) {
+            canvas.drawText(
+                "${'A' + i}",
+                gutter + (i + 0.5f) * cellW,
+                gutter / 2f + baselineOffset,
+                header,
+            )
+        }
+        for (j in 0 until rows) {
+            canvas.drawText(
+                "${j + 1}",
+                gutter / 2f,
+                gutter + (j + 0.5f) * cellH + baselineOffset,
+                header,
+            )
+        }
+        return out
     }
 
+    /**
+     * Zoom crops the kept full-resolution original of the latest
+     * agent screenshot (masked, no grid) — no recapture and no
+     * virtual screen, so the zoomed cell is exactly what the model
+     * saw. Nothing kept (no screenshot yet, or navigation / scroll
+     * / tab change / task end discarded it) is a specific-cause
+     * error telling the model to screenshot first. The crop is
+     * drawn as its own sparse 6x9 spreadsheet sub-grid (A4.D2),
+     * matching [CellGrid.parse] sub-cell mapping.
+     */
     override suspend fun screenshotZoom(col: Int, row: Int): DriverScreenshot {
-        val presentation = presentation()
-        val raw = if (presentation == BrowserPresentation.FULL)
-            screenshotChecked(allowRedraw = false, drawGrid = false)
-        else screenshotVirtualDrawn(false)
-        val src = android.graphics.BitmapFactory.decodeByteArray(raw.bytes, 0, raw.bytes.size)
-            ?: throw IllegalStateException("The page image could not be read, so the zoomed cell was not sent.")
+        val src = keptScreenshot ?: throw IllegalStateException(
+            "No screenshot is kept to zoom into: either no screenshot was taken yet, " +
+                "or the page navigated, scrolled, changed tab or the task ended since it. " +
+                "Call web_screenshot first, then zoom a cell from that screenshot.",
+        )
+        if (src.isRecycled) {
+            keptScreenshot = null
+            throw IllegalStateException(
+                "The kept screenshot is no longer available. Call web_screenshot first, then zoom a cell from it.",
+            )
+        }
+        val x0 = col * src.width / CellGrid.COLS
+        val x1 = (col + 1) * src.width / CellGrid.COLS
+        val y0 = row * src.height / CellGrid.ROWS
+        val y1 = (row + 1) * src.height / CellGrid.ROWS
+        val crop = Bitmap.createBitmap(src, x0, y0, (x1 - x0).coerceAtLeast(1), (y1 - y0).coerceAtLeast(1))
         try {
-            // Context border: half a neighbouring cell each side, dimmed.
-            val cw = src.width / CellGrid.COLS; val ch = src.height / CellGrid.ROWS
-            val x0 = (col * cw - cw / 2).coerceAtLeast(0); val y0 = (row * ch - ch / 2).coerceAtLeast(0)
-            val x1 = ((col + 1) * cw + cw / 2).coerceAtMost(src.width); val y1 = ((row + 1) * ch + ch / 2).coerceAtMost(src.height)
-            val crop = Bitmap.createBitmap(src, x0, y0, x1 - x0, y1 - y0)
-            val scale = 588f / (cw.coerceAtLeast(1))
-            val zoomed = Bitmap.createScaledBitmap(crop, (crop.width * scale).toInt().coerceAtLeast(1), (crop.height * scale).toInt().coerceAtLeast(1), true)
-            // Dim context border, keep the cell itself bright.
-            val canvas = Canvas(zoomed)
-            val dim = Paint().apply { color = Color.argb(110, 0, 0, 0) }
-            val bx = (col * cw - x0) * scale; val by = (row * ch - y0) * scale
-            val bw = cw * scale; val bh = ch * scale
-            canvas.drawRect(0f, 0f, zoomed.width.toFloat(), by, dim)
-            canvas.drawRect(0f, by + bh, zoomed.width.toFloat(), zoomed.height.toFloat(), dim)
-            canvas.drawRect(0f, by, bx, by + bh, dim)
-            canvas.drawRect(bx + bw, by, zoomed.width.toFloat(), by + bh, dim)
-            // Sub-grid inside the cell only: draw on a cell-sized bitmap then place.
-            val cellBmp = Bitmap.createBitmap(zoomed, bx.toInt().coerceIn(0, zoomed.width - 1), by.toInt().coerceIn(0, zoomed.height - 1),
-                bw.toInt().coerceIn(1, zoomed.width - bx.toInt()), bh.toInt().coerceIn(1, zoomed.height - by.toInt()))
-            drawCellGridOn(cellBmp, CellGrid.name(col, row))
-            canvas.drawBitmap(cellBmp, bx, by, null)
+            val scale = ScreenshotSize.WIDTH_PX.toFloat() / crop.width.coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(
+                crop,
+                ScreenshotSize.WIDTH_PX,
+                (crop.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+            val zoomed = spreadsheetGridImage(scaled, CellGrid.SUB_COLS, CellGrid.SUB_ROWS)
+            if (scaled !== crop) scaled.recycle()
             val out = ByteArrayOutputStream()
-            if (!zoomed.compress(Bitmap.CompressFormat.PNG, 100, out))
+            if (!zoomed.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                 throw IllegalStateException("The zoomed image could not be encoded.")
-            return raw.copy(bytes = out.toByteArray(), captureMethod = "zoom")
-        } finally { src.recycle() }
+            }
+            return DriverScreenshot(
+                bytes = out.toByteArray(),
+                viewportCssWidth = 0,
+                viewportCssHeight = 0,
+                maskedFieldCount = keptMaskedFieldCount,
+                captureMethod = "zoom",
+            )
+        } finally {
+            crop.recycle()
+        }
     }
 
     override suspend fun dragRelativePoint(fromX: Int, fromY: Int, toX: Int, toY: Int) {
@@ -3604,9 +3734,18 @@ class WebViewDriver(
         } finally { agentTouchActive = false }
     }
 
+    /**
+     * Poll for one real virtual-screen frame up to
+     * [VIRTUAL_FRAME_WAIT_MS] (~6s, Duy 19/12/2026): the old
+     * 10x100ms poll gave up before a slow first frame arrived.
+     * Invalidates periodically to prompt the WebView to draw into
+     * the presentation; returns null only at the cap.
+     */
     private suspend fun acquireVirtualFrame(vw: Int, vh: Int): Bitmap? {
         val reader = virtualReader ?: return null
-        repeat(10) {
+        val deadline = System.currentTimeMillis() + VIRTUAL_FRAME_WAIT_MS
+        var lastNudge = 0L
+        while (true) {
             val image = runCatching { reader.acquireLatestImage() }.getOrNull()
             if (image != null) {
                 try {
@@ -3625,9 +3764,14 @@ class WebViewDriver(
                     image.close()
                 }
             }
-            delay(100)
+            val now = System.currentTimeMillis()
+            if (now >= deadline) return null
+            if (now - lastNudge >= 500) {
+                lastNudge = now
+                withContext(Dispatchers.Main) { webView?.invalidate() }
+            }
+            delay(80)
         }
-        return null
     }
 
     override suspend fun actionProbe(): ActionProbe = try {
@@ -3637,6 +3781,8 @@ class WebViewDriver(
             mediaState = json.optString("mediaState", "").ifBlank { null },
             focusedLabel = json.optString("focus", "").ifBlank { null },
             chosenFileCount = if (json.isNull("files")) null else json.optInt("files"),
+            scrollX = if (json.isNull("scrollX")) null else json.optInt("scrollX"),
+            scrollY = if (json.isNull("scrollY")) null else json.optInt("scrollY"),
         )
     } catch (e: CancellationException) {
         throw e
@@ -3648,6 +3794,7 @@ class WebViewDriver(
         runCatching { getOrCreate() }.getOrNull()
 
     override suspend fun destroy() {
+        discardKeptScreenshot()
         releaseVirtualScreen()
         withContext(Dispatchers.Main) {
             val wv = webView ?: return@withContext
@@ -3841,6 +3988,20 @@ class WebViewDriver(
         """
 
         /** Safe effect probe: no field values, no file names. */
+        const val SCROLL_POSITION_JS = """
+            (function() {
+              var de = document.documentElement;
+              return JSON.stringify({
+                x: Math.round(window.scrollX || 0),
+                y: Math.round(window.scrollY || 0),
+                vw: window.innerWidth || 0,
+                vh: window.innerHeight || 0,
+                dw: Math.max(de ? de.scrollWidth : 0, document.body ? document.body.scrollWidth : 0),
+                dh: Math.max(de ? de.scrollHeight : 0, document.body ? document.body.scrollHeight : 0)
+              });
+            })()
+        """
+
         const val ACTION_PROBE_JS = """
             (function() {
               var media = document.querySelectorAll('video,audio');
@@ -3875,7 +4036,8 @@ class WebViewDriver(
               for (var j = 0; j < inputs.length; j++) {
                 if (inputs[j].files) files += inputs[j].files.length;
               }
-              return JSON.stringify({ playing: playing, mediaState: mediaState, focus: focus, files: files });
+              return JSON.stringify({ playing: playing, mediaState: mediaState, focus: focus, files: files,
+                scrollX: Math.round(window.scrollX || 0), scrollY: Math.round(window.scrollY || 0) });
             })()
         """
 

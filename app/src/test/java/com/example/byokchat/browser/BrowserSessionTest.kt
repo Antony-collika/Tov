@@ -172,19 +172,35 @@ private class FakeDriver : BrowserDriver {
 
     override suspend fun tapTargetAt(x: Int, y: Int): TapTarget = TapTarget("Play", locked = false)
 
-    override suspend fun fillField(selector: String, value: String) {
+    var fillTransform: (String) -> String = { it }
+    override suspend fun fillField(selector: String, value: String): String? {
         if (pageElements.none { it.selector == selector }) {
             throw IllegalStateException("Could not fill the field on the page.")
         }
         fills += selector to value
+        return fillTransform(value)
     }
 
     override suspend fun selectOptions(selector: String, values: List<String>) {
         selects += selector to values
     }
 
-    override suspend fun scroll(direction: String, amount: Int) {
+    var scrollPositionValue = ScrollPosition(0, 600, 360, 640, 360, 2040)
+    override suspend fun scroll(direction: String, amount: Int): ScrollPosition {
         scrolls += direction to amount
+        return scrollPositionValue
+    }
+    var keptScreenshotFake = false
+    var discardKeptCalls = 0
+    override fun discardKeptScreenshot() {
+        discardKeptCalls++
+        keptScreenshotFake = false
+    }
+    override suspend fun screenshotZoom(col: Int, row: Int): DriverScreenshot {
+        if (!keptScreenshotFake) throw IllegalStateException(
+            "No screenshot is kept to zoom into. Call web_screenshot first, then zoom a cell from it.",
+        )
+        return DriverScreenshot(byteArrayOf(7), 0, 0, 0, captureMethod = "zoom")
     }
 
     override suspend fun pressKeys(keys: String) {
@@ -198,6 +214,7 @@ private class FakeDriver : BrowserDriver {
     override suspend fun presentation(): BrowserPresentation = presentationValue
     override suspend fun screenshotChecked(allowRedraw: Boolean, drawGrid: Boolean): DriverScreenshot {
         screenshotCheckedCalls++
+        if (drawGrid) keptScreenshotFake = true
         overlayHiddenProbe?.let { overlayHiddenAtCapture?.add(it()) }
         screenshotError?.let { throw it }
         val bytes = screenshotBytes
@@ -219,6 +236,7 @@ private class FakeDriver : BrowserDriver {
     }
     override suspend fun screenshotVirtual(): DriverScreenshot {
         screenshotVirtualCalls++
+        keptScreenshotFake = true
         overlayHiddenProbe?.let { overlayHiddenAtCapture?.add(it()) }
         screenshotError?.let { throw it }
         return DriverScreenshot(
@@ -1561,10 +1579,11 @@ class BrowserSessionTest {
         assertTrue(session.click(1).changed)
         val second = session.click(1)
         assertTrue(second.ok)
-        assertEquals(BrowserEffect.UNVERIFIED, second.effect)
+        assertEquals(BrowserEffect.NO_EFFECT, second.effect)
         assertFalse(second.changed)
         assertTrue((second.note ?: "").contains("click delivered"))
-        assertTrue((second.note ?: "").contains("no observable change"))
+        assertTrue((second.note ?: "").contains("no observable change in snapshot or probed state"))
+        assertTrue((second.note ?: "").contains("tapped ref 1"))
         // No hard-coded refusal: repeated-failure guidance is in
         // the tool description, not a circuit breaker here.
         val third = session.click(1)
@@ -1584,7 +1603,44 @@ class BrowserSessionTest {
         assertTrue(clicked.ok)
         assertEquals(BrowserEffect.EVENT, clicked.effect)
         assertTrue((clicked.note ?: "").contains("media playing"))
-        assertTrue((clicked.note ?: "").contains("page unchanged"))
+        assertTrue((clicked.note ?: "").contains("snapshot unchanged"))
+    }
+
+    @Test
+    fun `scroll reports position and bottom, fill confirms final value`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        fakeDriver.pageElements = listOf(
+            DistilledElement(
+                selector = "input#q", role = "textbox", label = "Search box", type = "text",
+            ),
+        )
+        session.navigate("https://example.com")
+        fakeDriver.scrollPositionValue = ScrollPosition(0, 1400, 360, 640, 360, 2040)
+        val scrolled = session.scroll("down", 600)
+        assertTrue((scrolled.note ?: "").contains("scroll: now at x=0, y=1400"))
+        assertTrue((scrolled.note ?: "").contains("bottom reached"))
+        fakeDriver.fillTransform = { it.uppercase() }
+        val filled = session.fill(1, "lofi")
+        assertTrue((filled.note ?: "").contains("typed into ref 1"))
+        assertTrue((filled.note ?: "").contains("field now shows \"LOFI\""))
+        assertTrue((filled.note ?: "").contains("page changed what was typed"))
+    }
+
+    @Test
+    fun `zoom uses kept screenshot and scroll discards it`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        // No screenshot yet: specific-cause error, no recapture.
+        val noShot = runCatching { session.zoomForAgent(0, 3) }.exceptionOrNull()
+        assertTrue((noShot?.message ?: "").contains("web_screenshot first"))
+        session.screenshotForAgent()
+        assertEquals("zoom", session.zoomForAgent(0, 3).captureMethod)
+        // Scroll discards the kept original.
+        session.scroll("down", 600)
+        val stale = runCatching { session.zoomForAgent(0, 3) }.exceptionOrNull()
+        assertTrue((stale?.message ?: "").contains("web_screenshot first"))
     }
 
     @Test

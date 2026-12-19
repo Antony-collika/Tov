@@ -237,11 +237,24 @@ class BrowserResultPolicyTest {
         assertEquals(250, single.centreX)
         val cluster = CellGrid.parse("A12+B12") as CellGrid.Parsed.Ok
         assertEquals(100, cluster.centreX)
+        // Zoom sub-grid is sparse 6x9 (A-F, 1-9), same in drawing
+        // and tap parsing: A4.D2 centre is parent A4 + sub D2.
         val sub = CellGrid.parse("A4.D2") as CellGrid.Parsed.Ok
-        assertTrue(sub.centreX in 30..40)
+        assertEquals(58, sub.centreX)
+        assertEquals(175, sub.centreY)
+        assertTrue(CellGrid.parse("A4.G2") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A4.D10") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A4.D2+A4.E2") is CellGrid.Parsed.Ok)
+        assertTrue(CellGrid.parse("A4.D2+B4.D2") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A4.D2+B4") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A1+A1") is CellGrid.Parsed.Error)
         assertTrue(CellGrid.parse("Z99") is CellGrid.Parsed.Error)
         assertTrue(CellGrid.parse("A1+C1") is CellGrid.Parsed.Error)
         assertTrue(CellGrid.parse("A1+B1+A2+B2+C1") is CellGrid.Parsed.Error)
+        // Spreadsheet header: ~30px at 1011px wide, scaled by width.
+        assertEquals(30f, CellGrid.headerTextPx(1011), 0.01f)
+        assertTrue(CellGrid.headerTextPx(588) in 17f..18f)
+        assertTrue(CellGrid.gutterPx(588) > CellGrid.headerTextPx(588))
     }
 
     @Test
@@ -332,5 +345,18 @@ class BrowserResultPolicyTest {
         }.exceptionOrNull()
         assertTrue(cancelled is CancellationException)
         assertEquals(3, releases)
+    }
+
+    @Test
+    fun scrollPositionReportsEdges() {
+        val bottom = ScrollPosition(0, 1400, 360, 640, 360, 2040)
+        assertTrue(bottom.atBottom)
+        assertTrue(bottom.render("down").contains("bottom reached"))
+        assertTrue(bottom.render("down").contains("y=1400"))
+        val middle = ScrollPosition(0, 600, 360, 640, 360, 2040)
+        assertFalse(middle.atBottom)
+        assertFalse(middle.render("down").contains("bottom reached"))
+        val top = ScrollPosition(0, 0, 360, 640, 360, 2040)
+        assertTrue(top.render("up").contains("top reached"))
     }
 }

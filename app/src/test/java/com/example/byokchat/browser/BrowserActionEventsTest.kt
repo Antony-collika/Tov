@@ -14,7 +14,7 @@ class BrowserActionEventsTest {
         )
         assertEquals(listOf(BrowserEventType.CLIPBOARD_CHANGED), events.map { it.type })
         assertEquals(
-            "effect: click delivered; clipboard changed; page unchanged.",
+            "effect: click delivered; clipboard changed; snapshot unchanged.",
             ActionEventDiff.renderEffect("click", events, pageChanged = false, navigated = false),
         )
     }
@@ -29,7 +29,7 @@ class BrowserActionEventsTest {
         )
         assertTrue(events.isEmpty())
         assertEquals(
-            "effect: click delivered; page unchanged; no observable change.",
+            "effect: click delivered; snapshot unchanged; no observable change in snapshot or probed state.",
             ActionEventDiff.renderEffect("click", events, pageChanged = false, navigated = false),
         )
     }
@@ -66,7 +66,7 @@ class BrowserActionEventsTest {
     @Test
     fun `page movement alone is not proof the click hit`() {
         assertEquals(
-            "effect: click delivered; page changed; " +
+            "effect: click delivered; snapshot changed; " +
                 "no destination-state change observed.",
             ActionEventDiff.renderEffect(
                 "click", emptyList(), pageChanged = true, navigated = false,
@@ -92,6 +92,16 @@ class BrowserActionEventsTest {
             ActionEventBaseline(mediaState = "playing"),
         )
         assertEquals(listOf(BrowserEventType.MEDIA_PLAYING), playing.map { it.type })
+    }
+
+    @Test
+    fun `scroll movement is a visual page change event`() {
+        val events = ActionEventDiff.diff(
+            ActionEventBaseline(scrollX = 0, scrollY = 0),
+            ActionEventBaseline(scrollX = 0, scrollY = 600),
+        )
+        assertEquals(listOf(BrowserEventType.PAGE_CHANGED), events.map { it.type })
+        assertTrue(events.single().render().contains("scrolled to x=0, y=600"))
     }
 
     @Test
