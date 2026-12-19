@@ -88,7 +88,8 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                 Text(
                     "Scripts saved for repeatable actions. The agent can run an enabled " +
                         "script without asking again, only on the sites listed for it. " +
-                        "Auto-run is off unless you switch it on for a script: then it " +
+                        "Auto-run is off unless you switch it on in a script's Edit " +
+                        "form: then it " +
                         "runs by itself on every matching page load, without the agent " +
                         "and without asking again.",
                     style = MaterialTheme.typography.bodySmall,
@@ -140,13 +141,6 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                             },
                         )
                     }
-                    AutoRunControls(
-                        script = script,
-                        onChange = { autoRun, timing ->
-                            store.setAutoRun(script.id, autoRun, timing)
-                            tick++
-                        },
-                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { editingId = script.id }) { Text("Edit") }
                         TextButton(onClick = { deleting = script }) { Text("Delete") }
@@ -247,67 +241,6 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
     }
 }
 
-/**
- * Auto-run switch + timing for one script in the list. Only
- * intent scripts can auto-run; a script that cannot (required
- * parameters, a motion step, the safety checkpoint) says why
- * instead of offering a switch that would silently do nothing.
- */
-@Composable
-private fun AutoRunControls(
-    script: UserScript,
-    onChange: (Boolean, AutoRunTiming) -> Unit,
-) {
-    if (script.kind == MotionScripts.KIND_MOTION) return
-    val blocker = autoRunBlocker(script)
-    Row(
-        Modifier.fillMaxWidth()
-            .clickable(enabled = blocker == null || script.autoRun) {
-                onChange(!script.autoRun, script.autoRunTiming)
-            },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text("Auto-run", style = MaterialTheme.typography.bodyMedium)
-            Text(
-                "Runs by itself on every matching page load, " +
-                    "without asking again. Takes effect from the next load.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(
-            checked = script.autoRun,
-            enabled = blocker == null || script.autoRun,
-            onCheckedChange = { onChange(it, script.autoRunTiming) },
-        )
-    }
-    if (script.autoRun) {
-        AutoRunTimingSelector(
-            timing = script.autoRunTiming,
-            onTimingChange = { onChange(true, it) },
-        )
-        Text(
-            "It stays off Cloudflare check pages. On all sites it also stays " +
-                "off sites where ad blocking is off, and off sign-in, captcha " +
-                "and payment sites.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-    if (blocker != null) {
-        Text(
-            if (script.autoRun) {
-                "Auto-run is on but this script will not run: $blocker"
-            } else {
-                "Cannot auto-run: $blocker"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-        )
-    }
-}
-
 /** Early (default) or after load, with what each means. */
 @Composable
 internal fun AutoRunTimingSelector(
@@ -346,7 +279,7 @@ internal fun AutoRunTimingSelector(
  * [onSave] receives the typed draft, the enabled choice and the
  * auto-run choice, and returns the specific cause when it cannot
  * be saved, null on success. Auto-run starts off for a new
- * script; only the user switches it on here or in the list.
+ * script; only the user switches it on here, in the Edit/create form.
  */
 @Composable
 internal fun UserScriptForm(
@@ -371,6 +304,35 @@ internal fun UserScriptForm(
     }
     var kind by remember { mutableStateOf(initial?.kind ?: MotionScripts.KIND_INTENT) }
     var error by remember { mutableStateOf<String?>(null) }
+    // Why this draft cannot auto-run, recomputed as the user edits
+    // (required parameters, a motion() step, the safety
+    // checkpoint), so the warning sits with the switch in the
+    // Edit/create form instead of out in the list.
+    val autoRunBlockerReason = remember(code, paramsText, sitesText, allSites, kind) {
+        if (kind != MotionScripts.KIND_INTENT) {
+            null
+        } else {
+            val (parsedParams, paramsError) = UserScripts.parseParams(paramsText)
+            autoRunBlocker(
+                UserScript(
+                    id = initial?.id ?: "",
+                    name = name,
+                    description = description,
+                    code = code,
+                    params = if (paramsError == null) parsedParams
+                    else initial?.params ?: emptyList(),
+                    sites = if (allSites) emptyList() else UserScripts.normalizeSites(
+                        sitesText.lines().map { it.trim() }.filter { it.isNotEmpty() },
+                    ),
+                    allSites = allSites,
+                    enabled = enabled,
+                    kind = kind,
+                    autoRun = autoRun,
+                    autoRunTiming = autoRunTiming,
+                ),
+            )
+        }
+    }
 
     Text(title, style = MaterialTheme.typography.titleMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -460,24 +422,49 @@ internal fun UserScriptForm(
     }
     if (kind == MotionScripts.KIND_INTENT) {
         Row(
-            Modifier.fillMaxWidth().clickable { autoRun = !autoRun },
+            Modifier.fillMaxWidth()
+                .clickable(enabled = autoRunBlockerReason == null || autoRun) {
+                    autoRun = !autoRun
+                },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
                 Text("Auto-run", style = MaterialTheme.typography.bodyMedium)
                 Text(
                     "Runs by itself on every matching page load, " +
-                        "without asking again",
+                        "without asking again. Takes effect from the next load.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Switch(checked = autoRun, onCheckedChange = { autoRun = it })
+            Switch(
+                checked = autoRun,
+                enabled = autoRunBlockerReason == null || autoRun,
+                onCheckedChange = { autoRun = it },
+            )
+        }
+        if (autoRunBlockerReason != null) {
+            Text(
+                if (autoRun) {
+                    "Auto-run is on but this script will not run: $autoRunBlockerReason"
+                } else {
+                    "Cannot auto-run: $autoRunBlockerReason"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
         }
         if (autoRun) {
             AutoRunTimingSelector(
                 timing = autoRunTiming,
                 onTimingChange = { autoRunTiming = it },
+            )
+            Text(
+                "It stays off Cloudflare check pages. On all sites it also stays " +
+                    "off sites where ad blocking is off, and off sign-in, captcha " +
+                    "and payment sites.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

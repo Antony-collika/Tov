@@ -4151,14 +4151,9 @@ fun BrowserScreen(
                         Text("Open")
                     }
                 }
-                Text("Script scope", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "How far every script may live, saved scripts and " +
-                        "recorded motions included. The app enforces it, " +
-                        "so script code needs no scope of its own. A " +
-                        "script never reaches other tabs.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    "AI written script scope",
+                    style = MaterialTheme.typography.titleSmall,
                 )
                 ScriptScopeLevel.entries.forEach { level ->
                     Row(
