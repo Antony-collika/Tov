@@ -395,7 +395,7 @@ class WebToolsTest {
         val neither = WebTools.executeClick(gateway, ref = null)
         assertTrue(neither.contains("Give ref"))
         val halfPoint = WebTools.executeClick(gateway, ref = null, x = 500)
-        assertTrue(halfPoint.contains("both x and y"))
+        assertTrue(halfPoint.contains("cell name"))
         val outside = WebTools.executeClick(gateway, ref = null, x = 1001, y = 0)
         assertTrue(outside.contains("0-1000"))
         assertTrue(gateway.clickCalls.isEmpty())
@@ -440,14 +440,10 @@ class WebToolsTest {
         assertTrue(
             tool.defaultDescription.contains("Tap a cell or adjacent cluster"),
         )
-        assertTrue(tool.defaultDescription.contains("0-1000"))
-        assertTrue(tool.defaultDescription.contains("Always try ref first."))
+        assertTrue(tool.defaultDescription.contains("A12+B12"))
         assertTrue(tool.defaultDescription.contains("stop repeating clicks"))
         assertTrue(tool.defaultDescription.contains("use web_script to investigate"))
-        assertFalse(tool.defaultDescription.contains("instead of trying workarounds"))
-        // Coordinate guidance: grid system only, never pixel, never guess.
-        assertTrue(tool.defaultDescription.contains("read from the red grid on the latest screenshot"))
-        assertTrue(tool.defaultDescription.contains("Never use pixel-dimension coordinates"))
+        assertTrue(tool.defaultDescription.contains("never guess a cell"))
         assertTrue(tool.defaultDescription.contains("never guess a position"))
     }
 
@@ -591,14 +587,15 @@ class WebToolsTest {
         gateway.screenshotCapture = ScreenshotCapture(
             byteArrayOf(9, 9), viewportCssWidth = 360, viewportCssHeight = 640, maskedFieldCount = 1,
         )
-        var savedBytes: ByteArray? = null
+        val saved = mutableListOf<ByteArray>()
         var attachedPath: String? = null
         val result = WebTools.executeScreenshot(
             gateway,
-            saveImage = { bytes -> savedBytes = bytes; "/tmp/shot.jpg" },
+            saveImage = { bytes -> saved += bytes; "/tmp/shot.jpg" },
             attach = { path -> attachedPath = path; true },
         )
-        assertTrue(savedBytes!!.contentEquals(byteArrayOf(9, 9)))
+        assertTrue(saved.first().contentEquals(byteArrayOf(9, 9)))
+        assertTrue(saved.size >= 2) // screenshot + fewshot example
         assertEquals("/tmp/shot.jpg", attachedPath)
         assertTrue(result.startsWith("Screenshot attached, divided into labelled cells"))
         assertTrue(result.contains("each cell about 40dp"))
