@@ -346,13 +346,14 @@ object CellGrid {
             if ('.' in part) {
                 sawSub = true
                 val (parentText, subText) = part.split('.', limit = 2)
-                val p = parseCell(parentText) ?: return Parsed.Error("Cell \"$parentText\" is outside the grid (columns A-J, rows 1-18).")
-                val sub = parseSubCell(subText) ?: return Parsed.Error("Sub-cell \"$subText\" is outside the zoom grid (columns A-F, rows 1-9). Name a sub-cell like A4.D2.")
-                if (parent == null) parent = p
-                else if (parent != p) return Parsed.Error("Cluster \"$spec\" mixes sub-cells of different cells; a sub-cell cluster stays inside one cell, for example A4.D2+A4.E2.")
+                val region = parseZoom(parentText) ?: return Parsed.Error("Cell \"$parentText\" is outside the grid (columns A-J, rows 1-18).")
+                val sub = parseSubCell(subText) ?: return Parsed.Error("Sub-cell \"$subText\" is outside the zoom grid (columns A-F, rows 1-9). Name a sub-cell like A4.D2 or A1:F5.D2.")
+                if (parent == null) parent = Cell(region.col0 * 100 + region.col1, region.row0 * 100 + region.row1)
+                else if (parent != Cell(region.col0 * 100 + region.col1, region.row0 * 100 + region.row1))
+                    return Parsed.Error("Cluster \"$spec\" mixes sub-cells of different zoom areas; a sub-cell cluster stays inside one zoom, for example A4.D2+A4.E2.")
                 coords += sub
-                centres += ((p.col + (sub.col + 0.5) / SUB_COLS) / COLS * 1000) to
-                    ((p.row + (sub.row + 0.5) / SUB_ROWS) / ROWS * 1000)
+                centres += ((region.col0 + (sub.col + 0.5) / SUB_COLS * region.cols) / COLS * 1000) to
+                    ((region.row0 + (sub.row + 0.5) / SUB_ROWS * region.rows) / ROWS * 1000)
             } else {
                 sawPlain = true
                 val cell = parseCell(part) ?: return Parsed.Error("Cell \"$part\" is outside the grid (columns A-J, rows 1-18). Name a cell like C10.")
@@ -374,6 +375,29 @@ object CellGrid {
     }
     /** One parent cell for zoom; null when invalid. */
     fun parseParent(spec: String): Cell? = parseCell(spec)
+
+    /** Zoom region, spreadsheet area A1:F5: any rows/cols within the grid. */
+    data class Region(val col0: Int, val row0: Int, val col1: Int, val row1: Int) {
+        val cols: Int get() = col1 - col0 + 1
+        val rows: Int get() = row1 - row0 + 1
+        val label: String get() = if (cols == 1 && rows == 1) name(col0, row0)
+            else "${name(col0, row0)}:${name(col1, row1)}"
+    }
+
+    /** Parse a zoom target: one cell A4 or an area A1:F5 (either corner order). */
+    fun parseZoom(spec: String): Region? {
+        val parts = spec.trim().uppercase().split(':').map { it.trim() }
+        return when (parts.size) {
+            1 -> parseCell(parts[0])?.let { Region(it.col, it.row, it.col, it.row) }
+            2 -> {
+                val a = parseCell(parts[0]) ?: return null
+                val b = parseCell(parts[1]) ?: return null
+                Region(minOf(a.col, b.col), minOf(a.row, b.row),
+                    maxOf(a.col, b.col), maxOf(a.row, b.row))
+            }
+            else -> null
+        }
+    }
 }
 
 /**

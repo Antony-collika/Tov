@@ -196,7 +196,7 @@ private class FakeDriver : BrowserDriver {
         discardKeptCalls++
         keptScreenshotFake = false
     }
-    override suspend fun screenshotZoom(col: Int, row: Int): DriverScreenshot {
+    override suspend fun screenshotZoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): DriverScreenshot {
         if (!keptScreenshotFake) throw IllegalStateException(
             "No screenshot is kept to zoom into. Call web_screenshot first, then zoom a cell from it.",
         )

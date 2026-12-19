@@ -26,7 +26,7 @@ class MotionSimulationTest {
             when (scroll.behaviour) {
                 MotionSimulation.ScrollBehaviour.FAST -> {
                     assertTrue(scroll.durationMs in 90..200)
-                    assertTrue(scroll.touchShare in 0.55..0.76)
+                    assertTrue(scroll.touchShare in 0.92..0.96)
                 }
                 else -> {
                     assertTrue(scroll.durationMs in 800..1400)
@@ -53,11 +53,18 @@ class MotionSimulationTest {
         }
     }
 
-    @Test fun correctionOnlyBeyondFivePercent() {
-        assertFalse(MotionSimulation.needsCorrection(600.0, 575.0))
-        assertFalse(MotionSimulation.needsCorrection(600.0, 630.0))
-        assertTrue(MotionSimulation.needsCorrection(600.0, 560.0))
-        assertTrue(MotionSimulation.needsCorrection(600.0, 640.0))
+    @Test fun correctionToleranceFloorAndDirection() {
+        // Floor max(5%, 80px): short scroll not corrected over 40px.
+        assertFalse(MotionSimulation.needsCorrection(600.0, 560.0))
+        assertTrue(MotionSimulation.needsCorrection(600.0, 500.0))
+        assertEquals(MotionSimulation.Correction.FORWARD,
+            MotionSimulation.correction(10000.0, 9000.0))
+        // Small overshoot accepted, no visible scroll-back.
+        assertEquals(MotionSimulation.Correction.NONE,
+            MotionSimulation.correction(10000.0, 10600.0))
+        // Large overshoot only: reverse.
+        assertEquals(MotionSimulation.Correction.REVERSE,
+            MotionSimulation.correction(10000.0, 11500.0))
         assertFalse(MotionSimulation.needsCorrection(0.0, 100.0))
     }
 }

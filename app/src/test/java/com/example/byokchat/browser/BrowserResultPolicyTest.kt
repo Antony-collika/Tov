@@ -252,6 +252,14 @@ class BrowserResultPolicyTest {
         assertTrue(CellGrid.parse("A1+C1") is CellGrid.Parsed.Error)
         assertTrue(CellGrid.parse("A1+B1+A2+B2+C1") is CellGrid.Parsed.Error)
         // Spreadsheet header: ~30px at 1011px wide, scaled by width.
+        val region = CellGrid.parseZoom("A1:F5")!!
+        assertEquals(6, region.cols); assertEquals(5, region.rows)
+        assertEquals("A1:F5", CellGrid.parseZoom("F5:A1")!!.label)
+        assertEquals("A4", CellGrid.parseZoom("A4")!!.label)
+        assertEquals(null, CellGrid.parseZoom("A1:K5"))
+        assertTrue(CellGrid.parse("A1:F5.D2") is CellGrid.Parsed.Ok)
+        assertTrue(CellGrid.parse("A1:F5.D2+A1:F5.E2") is CellGrid.Parsed.Ok)
+        assertTrue(CellGrid.parse("A1:F5.D2+B2:F5.D2") is CellGrid.Parsed.Error)
         assertEquals(30f, CellGrid.headerTextPx(1011), 0.01f)
         assertTrue(CellGrid.headerTextPx(588) in 17f..18f)
         assertTrue(CellGrid.gutterPx(588) > CellGrid.headerTextPx(588))

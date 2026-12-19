@@ -266,9 +266,13 @@ interface BrowserDriver {
      * No kept screenshot = specific-cause error, never a recapture
      * of a page that may have moved since the model saw it.
      */
-    suspend fun screenshotZoom(col: Int, row: Int): DriverScreenshot {
+    suspend fun screenshotZoom(col: Int, row: Int): DriverScreenshot =
+        screenshotZoomRegion(col, row, col, row)
+
+    /** Zoom an area A1:F5 (any rows/cols) from the kept screenshot. */
+    suspend fun screenshotZoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): DriverScreenshot {
         throw IllegalStateException(
-            "No screenshot is kept to zoom into. Call web_screenshot first, then zoom a cell from it.",
+            "No screenshot is kept to zoom into. Call web_screenshot first, then zoom a cell or area from it.",
         )
     }
 
@@ -2820,13 +2824,36 @@ class WebViewDriver(
         if (target <= 0) return position
         val random = kotlin.random.Random
         val touchFractions = listOf(0.5, 0.32, 0.68)
+        fun travelledNow(pos: ScrollPosition) =
+            ((if (vertical) pos.scrollY else pos.scrollX) - start) * sign.toDouble()
         var attempt = 0
         while (true) {
+            // Aim short, check position between strokes, correct
+            // forward (Duy, 19/12/2026): inertia is absorbed by the
+            // feedback loop instead of accumulating open-loop into a
+            // visible reverse correction at the end. Variation each
+            // time: behaviour by recorded frequency, every parameter
+            // randomised in range, cross point jittered per stroke.
             val profile = MotionSimulation.scrollProfile(random)
-            scrollStroke(dir, target * profile.touchShare, profile, touchFractions[attempt % touchFractions.size])
-            delay(400)
-            position = readScrollPosition()
-            var travelled = ((if (vertical) position.scrollY else position.scrollX) - start) * sign.toDouble()
+            var travelled = 0.0
+            var strokes = 0
+            while (target - travelled > MotionSimulation.tolerance(target) && strokes < 80) {
+                val left = target - travelled
+                val finalStroke = left <= viewportCss * 0.7
+                val chunk = if (finalStroke) left * random.nextDouble(0.96, 1.0)
+                    else (viewportCss * 0.7).coerceAtMost(left * profile.touchShare)
+                val strokeProfile = if (finalStroke) MotionSimulation.correctionProfile(random) else profile
+                val cross = (touchFractions[attempt % touchFractions.size] +
+                    random.nextDouble(-0.06, 0.06)).coerceIn(0.15, 0.85)
+                scrollStroke(dir, chunk, strokeProfile, cross)
+                strokes++
+                // Interleaved check: brief pause, real position,
+                // recompute what is left before the next stroke.
+                delay(random.nextLong(50, 121))
+                position = readScrollPosition()
+                travelled = travelledNow(position)
+                if (strokes >= 2 && travelled <= 1.0) break
+            }
             if (travelled <= 1.0) {
                 attempt++
                 if (attempt >= MotionSimulation.MAX_SCROLL_TOUCH_POINTS) {
@@ -2839,8 +2866,14 @@ class WebViewDriver(
                 }
                 continue
             }
+            // Wait for the page to really settle before measuring:
+            // poll until two consecutive reads agree (capped).
+            position = awaitScrollSettle(vertical)
+            travelled = travelledNow(position)
             var corrections = 0
-            while (MotionSimulation.needsCorrection(target, travelled) && corrections < 2) {
+            while (corrections < 2) {
+                val decision = MotionSimulation.correction(target, travelled)
+                if (decision == MotionSimulation.Correction.NONE) break
                 val atEdge = if (sign > 0) {
                     (if (vertical) position.scrollY else position.scrollX) >= maxScroll - 1
                 } else {
@@ -2848,19 +2881,37 @@ class WebViewDriver(
                 }
                 if (atEdge) break
                 val missing = target - travelled
-                val fixDir = if (missing > 0) dir else oppositeDirection(dir)
+                val fixDir = if (decision == MotionSimulation.Correction.FORWARD) dir
+                    else oppositeDirection(dir)
+                // One gentle correction stroke, capped to a viewport;
+                // a large reverse is the only reverse there is.
                 scrollStroke(
-                    fixDir, kotlin.math.abs(missing),
+                    fixDir,
+                    kotlin.math.abs(missing).coerceAtMost(viewportCss.toDouble()),
                     MotionSimulation.correctionProfile(random),
                     touchFractions[(attempt + corrections) % touchFractions.size],
                 )
-                delay(350)
-                position = readScrollPosition()
-                travelled = ((if (vertical) position.scrollY else position.scrollX) - start) * sign.toDouble()
+                position = awaitScrollSettle(vertical)
+                travelled = travelledNow(position)
                 corrections++
             }
             return position
         }
+    }
+
+    /** Poll scroll position until two consecutive reads agree (real settle), capped ~2s. */
+    private suspend fun awaitScrollSettle(vertical: Boolean): ScrollPosition {
+        var pos = readScrollPosition()
+        val deadline = System.currentTimeMillis() + 2_000
+        while (System.currentTimeMillis() < deadline) {
+            delay(150)
+            val next = readScrollPosition()
+            val a = if (vertical) pos.scrollY else pos.scrollX
+            val b = if (vertical) next.scrollY else next.scrollX
+            pos = next
+            if (a == b) break
+        }
+        return pos
     }
 
     private fun oppositeDirection(dir: String): String = when (dir) {
@@ -2882,10 +2933,9 @@ class WebViewDriver(
     }
 
     /**
-     * One scroll stroke travelling [distanceCss] of page distance:
-     * split into strokes of at most 70% of the viewport so the
-     * touch stays on screen, each with the profile's rhythm.
-     * Touch movement is opposite the viewing direction.
+     * One scroll stroke travelling [distanceCss] of page distance
+     * (caller chunks and checks position between strokes). Touch
+     * movement is opposite the viewing direction.
      */
     private suspend fun scrollStroke(
         dir: String,
@@ -2900,26 +2950,21 @@ class WebViewDriver(
             .coerceAtLeast(1).toDouble()
         val viewSize = if (vertical) view.height else view.width
         val cssToView = viewSize / viewportCss
-        var left = distanceCss
-        while (left > 0) {
-            val strokeCss = left.coerceAtMost(viewportCss * 0.7)
-            val travelPx = (strokeCss * cssToView).toFloat()
-            val crossPx = ((if (vertical) view.width else view.height) * crossFraction).toFloat()
-            val centre = viewSize / 2f
-            // Viewing down/right: touch moves up/left, and vice versa.
-            val touchSign = if (dir == "down" || dir == "right") -1f else 1f
-            val startAlong = (centre - touchSign * travelPx / 2f)
-                .coerceIn(viewSize * 0.06f, viewSize * 0.94f)
-            val endAlong = (startAlong + touchSign * travelPx)
-                .coerceIn(viewSize * 0.04f, viewSize * 0.96f)
-            val sx = if (vertical) crossPx else startAlong
-            val sy = if (vertical) startAlong else crossPx
-            val ex = if (vertical) crossPx else endAlong
-            val ey = if (vertical) endAlong else crossPx
-            dispatchMotionPath(view, sx, sy, ex, ey, profile)
-            left -= strokeCss
-            if (left > 0) delay(kotlin.random.Random.nextLong(60, 161))
-        }
+        val strokeCss = distanceCss.coerceAtMost(viewportCss * 0.85)
+        val travelPx = (strokeCss * cssToView).toFloat()
+        val crossPx = ((if (vertical) view.width else view.height) * crossFraction).toFloat()
+        val centre = viewSize / 2f
+        // Viewing down/right: touch moves up/left, and vice versa.
+        val touchSign = if (dir == "down" || dir == "right") -1f else 1f
+        val startAlong = (centre - touchSign * travelPx / 2f)
+            .coerceIn(viewSize * 0.06f, viewSize * 0.94f)
+        val endAlong = (startAlong + touchSign * travelPx)
+            .coerceIn(viewSize * 0.04f, viewSize * 0.96f)
+        val sx = if (vertical) crossPx else startAlong
+        val sy = if (vertical) startAlong else crossPx
+        val ex = if (vertical) crossPx else endAlong
+        val ey = if (vertical) endAlong else crossPx
+        dispatchMotionPath(view, sx, sy, ex, ey, profile)
     }
 
     /**
@@ -2960,6 +3005,13 @@ class WebViewDriver(
                     dispatchFingerTouch(
                         view, MotionEvent.ACTION_MOVE, downTime,
                         SystemClock.uptimeMillis(), x, y, profile.contactPx,
+                    )
+                    // Visible cursor follows the touch point through
+                    // the whole motion (Duy, 19/12/2026), not a faint
+                    // flash at the start.
+                    onAgentTap?.invoke(
+                        (x / view.width.coerceAtLeast(1) * 1000).toInt(),
+                        (y / view.height.coerceAtLeast(1) * 1000).toInt(),
                     )
                 }
                 if (profile.settleHoldMs > 0) delay(profile.settleHoldMs)
@@ -3828,7 +3880,7 @@ class WebViewDriver(
      * drawn as its own sparse 6x9 spreadsheet sub-grid (A4.D2),
      * matching [CellGrid.parse] sub-cell mapping.
      */
-    override suspend fun screenshotZoom(col: Int, row: Int): DriverScreenshot {
+    override suspend fun screenshotZoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): DriverScreenshot {
         val src = keptScreenshot ?: throw IllegalStateException(
             "No screenshot is kept to zoom into: either no screenshot was taken yet, " +
                 "or the page navigated, scrolled, changed tab or the task ended since it. " +
@@ -3840,16 +3892,20 @@ class WebViewDriver(
                 "The kept screenshot is no longer available. Call web_screenshot first, then zoom a cell from it.",
             )
         }
-        val x0 = col * src.width / CellGrid.COLS
-        val x1 = (col + 1) * src.width / CellGrid.COLS
-        val y0 = row * src.height / CellGrid.ROWS
-        val y1 = (row + 1) * src.height / CellGrid.ROWS
+        val x0 = col0 * src.width / CellGrid.COLS
+        val x1 = (col1 + 1) * src.width / CellGrid.COLS
+        val y0 = row0 * src.height / CellGrid.ROWS
+        val y1 = (row1 + 1) * src.height / CellGrid.ROWS
         val crop = Bitmap.createBitmap(src, x0, y0, (x1 - x0).coerceAtLeast(1), (y1 - y0).coerceAtLeast(1))
         try {
-            val scale = ScreenshotSize.WIDTH_PX.toFloat() / crop.width.coerceAtLeast(1)
+            // Fit width 588, cap height so a tall narrow area stays sendable.
+            val scale = minOf(
+                ScreenshotSize.WIDTH_PX.toFloat() / crop.width.coerceAtLeast(1),
+                1400f / crop.height.coerceAtLeast(1),
+            )
             val scaled = Bitmap.createScaledBitmap(
                 crop,
-                ScreenshotSize.WIDTH_PX,
+                (crop.width * scale).toInt().coerceAtLeast(1),
                 (crop.height * scale).toInt().coerceAtLeast(1),
                 true,
             )

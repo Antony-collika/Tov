@@ -1919,16 +1919,16 @@ fun BrowserScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
-                    // Agent touch indicator (Duy): a small circle
-                    // ripple at each agent finger tap on the viewed
-                    // tab, expanding and fading ~0.5s. Drawn only,
+                    // Agent cursor (Duy, 19/12/2026): a solid dot +
+                    // ring at the agent touch point on the viewed
+                    // tab, following motion updates. Drawn only,
                     // no pointer input, so it never blocks touches
                     // or covers the target. Hidden-tab taps are
                     // filtered out by tab id; nothing replays later.
                     agentTap?.takeIf {
                         !overlaysHiddenForScreenshot &&
                             it.tabId == activeTabId &&
-                            System.currentTimeMillis() - it.atMs < 600
+                            System.currentTimeMillis() - it.atMs < 900
                     }?.let { tap ->
                         key(tap.seq) {
                             val progress = remember { Animatable(0f) }
@@ -1947,27 +1947,37 @@ fun BrowserScreen(
                                 )
                             }
                             if (progress.value < 1f) {
+                                // Solid cursor (Duy, 19/12/2026): clear
+                                // filled dot + ring following the touch
+                                // point through motion; fades only at
+                                // the very end after the last update.
                                 val ringColor = MaterialTheme.colorScheme.primary
+                                val fade = if (progress.value < 0.75f) 1f
+                                    else 1f - (progress.value - 0.75f) / 0.25f
                                 Canvas(Modifier.fillMaxSize()) {
                                     val centre = Offset(
                                         size.width * tap.x / 1000f,
                                         size.height * tap.y / 1000f,
                                     )
-                                    val radius = 10.dp.toPx() +
-                                        progress.value * 26.dp.toPx()
                                     drawCircle(
-                                        color = ringColor.copy(
-                                            alpha = 0.55f * (1f - progress.value),
-                                        ),
-                                        radius = radius,
+                                        color = ringColor.copy(alpha = 0.25f * fade),
+                                        radius = 22.dp.toPx(),
                                         center = centre,
-                                        style = Stroke(width = 2.5.dp.toPx()),
                                     )
                                     drawCircle(
-                                        color = ringColor.copy(
-                                            alpha = 0.35f * (1f - progress.value),
-                                        ),
-                                        radius = 4.dp.toPx(),
+                                        color = ringColor.copy(alpha = 0.95f * fade),
+                                        radius = 16.dp.toPx(),
+                                        center = centre,
+                                        style = Stroke(width = 3.dp.toPx()),
+                                    )
+                                    drawCircle(
+                                        color = ringColor.copy(alpha = fade),
+                                        radius = 7.dp.toPx(),
+                                        center = centre,
+                                    )
+                                    drawCircle(
+                                        color = androidx.compose.ui.graphics.Color.White.copy(alpha = fade),
+                                        radius = 2.5.dp.toPx(),
                                         center = centre,
                                     )
                                 }

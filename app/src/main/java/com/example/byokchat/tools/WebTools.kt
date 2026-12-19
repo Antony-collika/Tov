@@ -217,7 +217,8 @@ interface BrowserSessionGateway {
      * silent null the model cannot act on.
      */
     suspend fun screenshot(): ScreenshotCapture
-    suspend fun zoom(col: Int, row: Int): ScreenshotCapture =
+    suspend fun zoom(col: Int, row: Int): ScreenshotCapture = zoomRegion(col, row, col, row)
+    suspend fun zoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): ScreenshotCapture =
         throw IllegalStateException("Zoom is not available in this browser session.")
     suspend fun dragPoint(fromX: Int, fromY: Int, toX: Int, toY: Int, target: String? = null): Snapshot = Snapshot(
         ok = false, url = currentUrl(), title = currentTitle(),
@@ -593,8 +594,8 @@ object WebTools {
             },
             webTool(
                 "web.zoom", Risk.READ,
-                "Zoom into one cell from the latest screenshot when you need to see a very small target clearly. Pass the cell name, for example A4. Screenshot first if you have not seen the page yet.",
-                schema { str("cell", "Cell to zoom into, for example A4", required = true) },
+                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. Pass a cell like A4, or an area like A1:F5 (start and end cells, any size). Screenshot first if you have not seen the page yet.",
+                schema { str("cell", "Cell or area to zoom into, for example A4 or A1:F5", required = true) },
             ) { env, a ->
                 executeZoom(
                     session, a.reqStr("cell"),
@@ -1070,6 +1071,7 @@ object WebTools {
             append("To tap: target near a cell centre -> that 1 cell, for example A1. ")
             append("Near the right edge of A1 -> A1+B1. Near the bottom of A1 -> A1+A2. ")
             append("Near a corner of A1 -> A1+A2+B1+B2.\n")
+            append("Zoom takes one cell or an area like A1:F5. ")
             append("Choose the cell or cluster (at most 2 by 2) whose centre is nearest ")
             append("the target centre, and tap it directly. Zoom only when the target is very small.")
             if (capture.maskedFieldCount > 0) {
@@ -1084,16 +1086,16 @@ object WebTools {
         saveImage: suspend (ByteArray) -> String?,
         attach: suspend (String) -> Boolean,
     ): String {
-        val parent = CellGrid.parseParent(cell.trim())
-            ?: return "Cell \"$cell\" is outside the grid (columns A-J, rows 1-18). Zoom one cell like A4."
-        val capture = try { session.zoom(parent.col, parent.row) }
+        val region = CellGrid.parseZoom(cell.trim())
+            ?: return "Cell \"$cell\" is outside the grid (columns A-J, rows 1-18). Zoom one cell like A4 or an area like A1:F5."
+        val capture = try { session.zoomRegion(region.col0, region.row0, region.col1, region.row1) }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { return "Could not zoom cell ${cell.uppercase()}: ${e.message ?: e.javaClass.simpleName}" }
         if (capture.bytes.isEmpty()) return "Could not zoom cell ${cell.uppercase()}: the page view returned an empty image."
         val path = saveImage(capture.bytes) ?: return "Could not zoom cell ${cell.uppercase()}: the image could not be saved."
         if (!attach(path)) return "Could not zoom cell ${cell.uppercase()}: the image could not be attached to the tool result."
-        return "Zoomed cell ${cell.uppercase()} attached. Sub-columns A-F across the top, " +
-            "sub-rows 1-9 down the left; name a sub-cell as ${cell.uppercase()}.D2, " +
+        return "Zoomed ${region.label} attached. Sub-columns A-F across the top, " +
+            "sub-rows 1-9 down the left; name a sub-cell as ${region.label}.D2, " +
             "clusters joined with + (at most 2 by 2, centre nearest the target centre)."
     }
 

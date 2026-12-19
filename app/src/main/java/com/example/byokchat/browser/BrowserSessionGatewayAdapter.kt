@@ -149,8 +149,8 @@ class BrowserSessionGatewayAdapter(
         )
     }
 
-    override suspend fun zoom(col: Int, row: Int): ScreenshotCapture {
-        val shot = session.zoomForAgent(col, row)
+    override suspend fun zoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): ScreenshotCapture {
+        val shot = session.zoomForAgentRegion(col0, row0, col1, row1)
         return ScreenshotCapture(shot.bytes, shot.viewportCssWidth, shot.viewportCssHeight,
             shot.maskedFieldCount, shot.presentation.label, shot.attempts, shot.waitedMs,
             shot.stateLine, shot.captureMethod, shot.snapshotText)

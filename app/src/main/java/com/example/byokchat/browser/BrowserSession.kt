@@ -4918,7 +4918,9 @@ class BrowserSession(
         )
     }
 
-    suspend fun zoomForAgent(col: Int, row: Int): DriverScreenshot {
+    suspend fun zoomForAgent(col: Int, row: Int): DriverScreenshot = zoomForAgentRegion(col, row, col, row)
+
+    suspend fun zoomForAgentRegion(col0: Int, row0: Int, col1: Int, row1: Int): DriverScreenshot {
         agentBlockedReason()?.let { throw IllegalStateException(it) }
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab() ?: throw IllegalStateException(
@@ -4926,7 +4928,7 @@ class BrowserSession(
         )
         // Crop of the kept screenshot only — no recapture, so no
         // overlay hiding and no virtual screen here.
-        return driverFor(tab).screenshotZoom(col, row)
+        return driverFor(tab).screenshotZoomRegion(col0, row0, col1, row1)
     }
 
     suspend fun dragPoint(
