@@ -122,7 +122,7 @@ data class TabInfo(val id: String, val url: String, val title: String, val isAct
  *   (its error snapshots carry an empty snapshotText).
  * - newTab(url) → the active tab of the returned snapshot's tabs;
  *   listTabs() → the returned snapshot's tabs.
- * - scroll(direction, amount) → amount ?: 600.
+ * - scroll(direction, amount) → amount ?: one screen.
  * - requestScriptApproval(...) matches the session's signature exactly.
  *
  * Extra operation beyond the brief's list: [currentRefs] — web.fill's
@@ -223,6 +223,10 @@ interface BrowserSessionGateway {
         ok = false, url = currentUrl(), title = currentTitle(),
         error = "A real drag is not available in this browser session.",
     )
+    suspend fun swipePoint(x: Int, y: Int, direction: String, target: String? = null): Snapshot = Snapshot(
+        ok = false, url = currentUrl(), title = currentTitle(),
+        error = "A real swipe is not available in this browser session.",
+    )
     suspend fun newTab(url: String?): Snapshot
     suspend fun listTabs(): Snapshot
     suspend fun switchTab(id: String): Snapshot
@@ -311,7 +315,7 @@ object WebTools {
         "web.navigate", "web.back", "web.forward", "web.reload", "web.stop",
         "web.read_page", "web.find", "web.get_text", "web.read_download",
         "web.click", "web.fill", "web.select", "web.scroll", "web.key",
-        "web.wait", "web.screenshot", "web.zoom", "web.drag", "web.new_tab", "web.list_tabs",
+        "web.wait", "web.screenshot", "web.zoom", "web.drag", "web.swipe", "web.new_tab", "web.list_tabs",
         "web.switch_tab", "web.close_tab", "web.script",
         "web.create_script", "web.run_script", "web.done",
     )
@@ -560,7 +564,7 @@ object WebTools {
             },
             webTool(
                 "web.scroll", Risk.READ,
-                "Scroll the page up, down, left or right. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Scroll to see more of the page: down for content below, up for content above, left or right for content to that side. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
                 schema {
                     str("direction", "Which way to scroll", required = true, enum = listOf("up", "down", "left", "right"))
                     int("amount", "How far to scroll, in pixels. Leave empty for one screen.")
@@ -607,6 +611,16 @@ object WebTools {
                     str("to", "End cell or cluster, for example D4.D2", required = true)
                 },
             ) { _, a -> executeDrag(session, a.reqStr("from"), a.reqStr("to")) },
+            webTool(
+                "web.swipe", Risk.READ,
+                "Swipe from one cell in a direction when you need to flick content aside, " +
+                    "for example swipe from C10 left for the next card. Pass a cell or cluster " +
+                    "name like web_click, plus the direction.",
+                schema {
+                    str("from", "Start cell or cluster, for example C10", required = true)
+                    str("direction", "Which way to swipe", required = true, enum = listOf("up", "down", "left", "right"))
+                },
+            ) { _, a -> executeSwipe(session, a.reqStr("from"), a.reqStr("direction")) },
             webTool(
                 "web.new_tab", Risk.READ,
                 "Open a new AI tab, optionally with a URL. Start here (or with web_navigate) when " +
@@ -1101,6 +1115,26 @@ object WebTools {
             if (!session.requestSensitiveApproval(label)) return sensitiveRefusalMessage(label)
         }
         return renderSnapshot(session.dragPoint(start.centreX, start.centreY, end.centreX, end.centreY, "from ${from.uppercase().replace(" ", "")} to ${to.uppercase().replace(" ", "")}"))
+    }
+
+    internal suspend fun executeSwipe(session: BrowserSessionGateway, from: String, direction: String): String {
+        val dir = direction.lowercase()
+        if (dir !in setOf("up", "down", "left", "right")) {
+            return "Swipe direction must be up, down, left or right."
+        }
+        val start = when (val p = CellGrid.parse(from)) {
+            is CellGrid.Parsed.Error -> return "Swipe start: ${p.cause}"
+            is CellGrid.Parsed.Ok -> p
+        }
+        val target = try { session.tapTargetAt(start.centreX, start.centreY) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { return "Could not swipe from $from: ${e.message ?: e.javaClass.simpleName}" }
+        if (target.locked) return "That swipe starts on a locked field (password, one-time code or payment), so it was not performed."
+        if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
+            val label = target.label.ifBlank { "Swipe $dir from $from" }
+            if (!session.requestSensitiveApproval(label)) return sensitiveRefusalMessage(label)
+        }
+        return renderSnapshot(session.swipePoint(start.centreX, start.centreY, dir, from.uppercase().replace(" ", "")))
     }
 
     // ---------- web.done ----------

@@ -280,6 +280,11 @@ interface BrowserDriver {
         throw IllegalStateException("A real drag is not available in this browser session.")
     }
 
+    /** Swipe from a relative viewport point in a direction (up/down/left/right). */
+    suspend fun swipeRelativePoint(x: Int, y: Int, direction: String) {
+        throw IllegalStateException("A real swipe is not available in this browser session.")
+    }
+
     /** Release the virtual screen (after capture / reclaim / destroy). */
     fun releaseVirtualScreen() {}
 
@@ -2785,19 +2790,84 @@ class WebViewDriver(
         }
     }
 
+    /**
+     * Scroll by simulated human motion (Duy, 19/12/2026): same
+     * intent and parameters as before (direction + distance in
+     * pixels, amount <= 0 = one screen; down = see content below,
+     * up = see content above), but the movement is created by a
+     * recorded-rhythm touch instead of mechanical code. Behaviour
+     * is chosen by recorded frequency, parameters randomised in
+     * range; the page travels the requested distance, corrected
+     * when it lands more than 5% off. Edges are hard: travel is
+     * capped at the remaining distance, so scrolling up past the
+     * top stops at the top and never becomes pull-to-refresh.
+     * If an inner frame swallows the movement, other touch points
+     * are tried (bounded) before a specific-cause error.
+     */
     override suspend fun scroll(direction: String, amount: Int): ScrollPosition {
         discardKeptScreenshot()
-        val (dx, dy) = when (direction.lowercase()) {
-            "up" -> 0 to -amount
-            "down" -> 0 to amount
-            "left" -> -amount to 0
-            "right" -> amount to 0
-            else -> 0 to amount
+        val dir = direction.lowercase()
+        val vertical = dir == "up" || dir == "down"
+        val sign = if (dir == "down" || dir == "right") 1 else -1
+        var position = readScrollPosition()
+        val viewportCss = if (vertical) position.viewportHeight else position.viewportWidth
+        val requested = (if (amount > 0) amount else viewportCss).toDouble()
+        if (requested <= 0) return position
+        val start = if (vertical) position.scrollY else position.scrollX
+        val maxScroll = if (vertical) position.maxScrollY else position.maxScrollX
+        val remaining = if (sign > 0) (maxScroll - start).toDouble() else start.toDouble()
+        val target = requested.coerceAtMost(remaining.coerceAtLeast(0.0))
+        if (target <= 0) return position
+        val random = kotlin.random.Random
+        val touchFractions = listOf(0.5, 0.32, 0.68)
+        var attempt = 0
+        while (true) {
+            val profile = MotionSimulation.scrollProfile(random)
+            scrollStroke(dir, target * profile.touchShare, profile, touchFractions[attempt % touchFractions.size])
+            delay(400)
+            position = readScrollPosition()
+            var travelled = ((if (vertical) position.scrollY else position.scrollX) - start) * sign.toDouble()
+            if (travelled <= 1.0) {
+                attempt++
+                if (attempt >= MotionSimulation.MAX_SCROLL_TOUCH_POINTS) {
+                    throw IllegalStateException(
+                        "The page did not scroll: an inner frame at every tried point " +
+                            "absorbed the movement, so the main page stayed at " +
+                            "x=${position.scrollX}, y=${position.scrollY}. " +
+                            "Try web_drag on a visible part of the page, or read the page as it is.",
+                    )
+                }
+                continue
+            }
+            var corrections = 0
+            while (MotionSimulation.needsCorrection(target, travelled) && corrections < 2) {
+                val atEdge = if (sign > 0) {
+                    (if (vertical) position.scrollY else position.scrollX) >= maxScroll - 1
+                } else {
+                    (if (vertical) position.scrollY else position.scrollX) <= 0
+                }
+                if (atEdge) break
+                val missing = target - travelled
+                val fixDir = if (missing > 0) dir else oppositeDirection(dir)
+                scrollStroke(
+                    fixDir, kotlin.math.abs(missing),
+                    MotionSimulation.correctionProfile(random),
+                    touchFractions[(attempt + corrections) % touchFractions.size],
+                )
+                delay(350)
+                position = readScrollPosition()
+                travelled = ((if (vertical) position.scrollY else position.scrollX) - start) * sign.toDouble()
+                corrections++
+            }
+            return position
         }
-        evaluateJs("window.scrollBy($dx, $dy); 'ok'")
-        // Let a smooth-scroll page travel before reading where it
-        // landed; the position reported must be the real one.
-        delay(300)
+    }
+
+    private fun oppositeDirection(dir: String): String = when (dir) {
+        "down" -> "up"; "up" -> "down"; "right" -> "left"; else -> "right"
+    }
+
+    private suspend fun readScrollPosition(): ScrollPosition {
         val json = org.json.JSONObject(
             unquoteJsResult(evaluateJs(SCROLL_POSITION_JS, 2_000)),
         )
@@ -2809,6 +2879,98 @@ class WebViewDriver(
             documentWidth = json.optInt("dw", 0),
             documentHeight = json.optInt("dh", 0),
         )
+    }
+
+    /**
+     * One scroll stroke travelling [distanceCss] of page distance:
+     * split into strokes of at most 70% of the viewport so the
+     * touch stays on screen, each with the profile's rhythm.
+     * Touch movement is opposite the viewing direction.
+     */
+    private suspend fun scrollStroke(
+        dir: String,
+        distanceCss: Double,
+        profile: MotionSimulation.Profile,
+        crossFraction: Double,
+    ) {
+        val view = sizedWebViewOrThrow()
+        val position = readScrollPosition()
+        val vertical = dir == "up" || dir == "down"
+        val viewportCss = (if (vertical) position.viewportHeight else position.viewportWidth)
+            .coerceAtLeast(1).toDouble()
+        val viewSize = if (vertical) view.height else view.width
+        val cssToView = viewSize / viewportCss
+        var left = distanceCss
+        while (left > 0) {
+            val strokeCss = left.coerceAtMost(viewportCss * 0.7)
+            val travelPx = (strokeCss * cssToView).toFloat()
+            val crossPx = ((if (vertical) view.width else view.height) * crossFraction).toFloat()
+            val centre = viewSize / 2f
+            // Viewing down/right: touch moves up/left, and vice versa.
+            val touchSign = if (dir == "down" || dir == "right") -1f else 1f
+            val startAlong = (centre - touchSign * travelPx / 2f)
+                .coerceIn(viewSize * 0.06f, viewSize * 0.94f)
+            val endAlong = (startAlong + touchSign * travelPx)
+                .coerceIn(viewSize * 0.04f, viewSize * 0.96f)
+            val sx = if (vertical) crossPx else startAlong
+            val sy = if (vertical) startAlong else crossPx
+            val ex = if (vertical) crossPx else endAlong
+            val ey = if (vertical) endAlong else crossPx
+            dispatchMotionPath(view, sx, sy, ex, ey, profile)
+            left -= strokeCss
+            if (left > 0) delay(kotlin.random.Random.nextLong(60, 161))
+        }
+    }
+
+    /**
+     * Dispatch one touch path with a simulated profile: hold,
+     * eased movement with a slight thumb arc, optional still hold
+     * before release. Endpoints are exact.
+     */
+    private suspend fun dispatchMotionPath(
+        view: WebView,
+        sx: Float, sy: Float, ex: Float, ey: Float,
+        profile: MotionSimulation.Profile,
+    ) {
+        agentTouchActive = true
+        try {
+            withContext(Dispatchers.Main) {
+                if (view.width <= 0 || view.height <= 0) throw noViewportSizeError()
+                val downTime = SystemClock.uptimeMillis()
+                if (!dispatchFingerTouch(view, MotionEvent.ACTION_DOWN, downTime, downTime, sx, sy, profile.contactPx)) {
+                    throw IllegalStateException(
+                        "The WebView did not accept the touch, so the movement was not performed.",
+                    )
+                }
+                onAgentTap?.invoke(
+                    (sx / view.width.coerceAtLeast(1) * 1000).toInt(),
+                    (sy / view.height.coerceAtLeast(1) * 1000).toInt(),
+                )
+                if (profile.holdBeforeMs > 0) delay(profile.holdBeforeMs)
+                val steps = (profile.durationMs / 16).toInt().coerceIn(4, 120)
+                val dx = ex - sx; val dy = ey - sy
+                val length = kotlin.math.hypot(dx, dy).coerceAtLeast(1f)
+                val perpX = -dy / length; val perpY = dx / length
+                for (i in 1..steps) {
+                    delay(profile.durationMs / steps)
+                    val p = profile.progress(i.toDouble() / steps)
+                    val curve = profile.curveOffset(p).toFloat()
+                    val x = if (i == steps) ex else sx + dx * p.toFloat() + perpX * curve
+                    val y = if (i == steps) ey else sy + dy * p.toFloat() + perpY * curve
+                    dispatchFingerTouch(
+                        view, MotionEvent.ACTION_MOVE, downTime,
+                        SystemClock.uptimeMillis(), x, y, profile.contactPx,
+                    )
+                }
+                if (profile.settleHoldMs > 0) delay(profile.settleHoldMs)
+                dispatchFingerTouch(
+                    view, MotionEvent.ACTION_UP, downTime,
+                    SystemClock.uptimeMillis(), ex, ey, profile.contactPx,
+                )
+            }
+        } finally {
+            agentTouchActive = false
+        }
     }
 
     override suspend fun pressKeys(keys: String) {
@@ -3711,27 +3873,29 @@ class WebViewDriver(
 
     override suspend fun dragRelativePoint(fromX: Int, fromY: Int, toX: Int, toY: Int) {
         val view = sizedWebViewOrThrow()
-        agentTouchActive = true
-        try {
-            withContext(Dispatchers.Main) {
-                val sample = FingerTouchSpec.sample(kotlin.random.Random)
-                val downTime = SystemClock.uptimeMillis()
-                fun px(x: Int, size: Int) = relativePointToViewPx(x, size.toDouble()).coerceIn(0.0, (size - 1).toDouble()).toFloat()
-                val sx = px(fromX, view.width); val sy = px(fromY, view.height)
-                val ex = px(toX, view.width); val ey = px(toY, view.height)
-                if (!dispatchFingerTouch(view, MotionEvent.ACTION_DOWN, downTime, downTime, sx, sy, sample.contactPx))
-                    throw IllegalStateException("The WebView did not accept the drag start, so the drag was not performed.")
-                onAgentTap?.invoke(fromX, fromY)
-                val steps = 24
-                for (i in 1..steps) {
-                    delay(16)
-                    val t = i / steps.toFloat()
-                    dispatchFingerTouch(view, MotionEvent.ACTION_MOVE, downTime, SystemClock.uptimeMillis(),
-                        sx + (ex - sx) * t, sy + (ey - sy) * t, sample.contactPx)
-                }
-                dispatchFingerTouch(view, MotionEvent.ACTION_UP, downTime, SystemClock.uptimeMillis(), ex, ey, sample.contactPx)
-            }
-        } finally { agentTouchActive = false }
+        fun px(x: Int, size: Int) = relativePointToViewPx(x, size.toDouble()).coerceIn(0.0, (size - 1).toDouble()).toFloat()
+        // Exact endpoints; speed on the way varies per attempt
+        // inside the recorded range (Duy, 19/12/2026).
+        dispatchMotionPath(
+            view,
+            px(fromX, view.width), px(fromY, view.height),
+            px(toX, view.width), px(toY, view.height),
+            MotionSimulation.dragProfile(kotlin.random.Random),
+        )
+    }
+
+    override suspend fun swipeRelativePoint(x: Int, y: Int, direction: String) {
+        val view = sizedWebViewOrThrow()
+        fun px(v: Int, size: Int) = relativePointToViewPx(v, size.toDouble()).coerceIn(0.0, (size - 1).toDouble()).toFloat()
+        val sx = px(x, view.width); val sy = px(y, view.height)
+        val random = kotlin.random.Random
+        val vertical = direction == "up" || direction == "down"
+        val size = if (vertical) view.height else view.width
+        val travel = size * random.nextDouble(0.35, 0.51).toFloat()
+        val sign = if (direction == "down" || direction == "right") 1f else -1f
+        val ex = if (vertical) sx else (sx + sign * travel).coerceIn(view.width * 0.03f, view.width * 0.97f)
+        val ey = if (vertical) (sy + sign * travel).coerceIn(view.height * 0.03f, view.height * 0.97f) else sy
+        dispatchMotionPath(view, sx, sy, ex, ey, MotionSimulation.swipeProfile(random))
     }
 
     /**

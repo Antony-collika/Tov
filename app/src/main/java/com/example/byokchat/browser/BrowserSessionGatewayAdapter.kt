@@ -19,7 +19,7 @@ import kotlinx.coroutines.sync.withLock
  *   the snapshot failed — the tools render that as the result);
  * - `newTab` → the new active AI-collab tab as a [ToolsTabInfo];
  * - `listTabs` → the AI-collab tab list ([BrowserSession.agentTabs]);
- * - `scroll` amount null → one screen (600px, the session default);
+ * - `scroll` amount null → one screen (driver viewport);
  * - `currentUrl()`/`currentTitle()` → the session's cached values
  *   ([BrowserSession.currentUrlNow]/[currentTitleNow]) — the gateway
  *   calls them synchronously, so they may be stale until the next
@@ -125,7 +125,7 @@ class BrowserSessionGatewayAdapter(
         toSnapshot(session.select(ref, values))
 
     override suspend fun scroll(direction: String, amount: Int?): Snapshot =
-        toSnapshot(session.scroll(direction, amount ?: 600))
+        toSnapshot(session.scroll(direction, amount ?: 0))
 
     override suspend fun key(keys: String): Snapshot =
         toSnapshot(session.key(keys))
@@ -158,6 +158,9 @@ class BrowserSessionGatewayAdapter(
 
     override suspend fun dragPoint(fromX: Int, fromY: Int, toX: Int, toY: Int, target: String?): Snapshot =
         toSnapshot(session.dragPoint(fromX, fromY, toX, toY, target))
+
+    override suspend fun swipePoint(x: Int, y: Int, direction: String, target: String?): Snapshot =
+        toSnapshot(session.swipePoint(x, y, direction, target))
 
     override suspend fun beginAgentRun(runKey: String?, conversationId: String?): String? =
         session.beginAgentRun(runKey, conversationId)

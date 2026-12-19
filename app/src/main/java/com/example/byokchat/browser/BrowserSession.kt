@@ -4753,7 +4753,7 @@ class BrowserSession(
         }
     }
 
-    suspend fun scroll(direction: String, amount: Int = 600): BrowserSnapshot {
+    suspend fun scroll(direction: String, amount: Int = 0): BrowserSnapshot {
         val dir = direction.lowercase()
         if (dir !in setOf("up", "down", "left", "right")) {
             return errorSnapshot("Scroll direction must be up, down, left or right.")
@@ -4940,6 +4940,19 @@ class BrowserSession(
                 if (target.isNullOrBlank()) "dragged on the page." else "dragged $target."
             },
         ) { tab -> driverFor(tab).dragRelativePoint(fromX, fromY, toX, toY) }
+
+    suspend fun swipePoint(
+        x: Int, y: Int, direction: String, target: String? = null,
+    ): BrowserSnapshot =
+        act(
+            "swipe_point", null,
+            auditDetail = { mapOf("from" to "$x,$y", "direction" to direction) },
+            reportNavigation = true,
+            targetNote = {
+                if (target.isNullOrBlank()) "swiped $direction on the page."
+                else "swiped $direction from $target."
+            },
+        ) { tab -> driverFor(tab).swipeRelativePoint(x, y, direction) }
 
     /** Agent opens a tab: always AI-collab. */
     suspend fun newTab(url: String? = null): BrowserSnapshot {
