@@ -4876,6 +4876,22 @@ class BrowserSession(
         )
     }
 
+    suspend fun zoomForAgent(col: Int, row: Int): DriverScreenshot {
+        agentBlockedReason()?.let { throw IllegalStateException(it) }
+        ensureAgentTask(createTabIfMissing = false)
+        val tab = agentTab() ?: throw IllegalStateException(
+            "No AI tab is open, so there is no page to zoom. Next step: web_navigate or web_new_tab to open an AI tab.",
+        )
+        val presentation = runCatching { driverFor(tab).presentation() }.getOrDefault(BrowserPresentation.DETACHED)
+        return if (presentation == BrowserPresentation.FULL)
+            withPageOverlaysHidden { driverFor(tab).screenshotZoom(col, row) }
+        else driverFor(tab).screenshotZoom(col, row)
+    }
+
+    suspend fun dragPoint(fromX: Int, fromY: Int, toX: Int, toY: Int): BrowserSnapshot =
+        act("drag_point", null, auditDetail = { mapOf("from" to "$fromX,$fromY", "to" to "$toX,$toY") },
+            reportNavigation = true) { tab -> driverFor(tab).dragRelativePoint(fromX, fromY, toX, toY) }
+
     /** Agent opens a tab: always AI-collab. */
     suspend fun newTab(url: String? = null): BrowserSnapshot {
         agentBlockedReason()?.let { return errorSnapshot(it) }

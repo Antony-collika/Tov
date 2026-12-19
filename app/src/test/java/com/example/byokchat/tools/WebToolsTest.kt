@@ -438,9 +438,7 @@ class WebToolsTest {
     fun clickDescriptionExplainsRefDefaultAndPointFallback() {
         val tool = tools().first { it.uid == "web.click" }
         assertTrue(
-            tool.defaultDescription.contains(
-                "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates.",
-            ),
+            tool.defaultDescription.contains("Tap a cell or adjacent cluster"),
         )
         assertTrue(tool.defaultDescription.contains("0-1000"))
         assertTrue(tool.defaultDescription.contains("Always try ref first."))
@@ -602,13 +600,12 @@ class WebToolsTest {
         )
         assertTrue(savedBytes!!.contentEquals(byteArrayOf(9, 9)))
         assertEquals("/tmp/shot.jpg", attachedPath)
-        assertTrue(result.startsWith("Screenshot attached. Use the red-grid coordinate system"))
-        assertTrue(result.contains("never use pixel-dimension coordinates"))
-        assertTrue(result.contains("500,500"))
-        assertTrue(result.contains("250,250 and 750,250 and 250,750 and 750,750"))
+        assertTrue(result.startsWith("Screenshot attached, divided into labelled cells"))
+        assertTrue(result.contains("each cell about 40dp"))
+        assertTrue(result.contains("A12+B12"))
+        assertTrue(result.contains("within about 24dp"))
+        assertTrue(result.contains("Do not zoom"))
         assertFalse(result.contains("360x640"))
-        assertFalse(result.contains("Viewport"))
-        assertTrue(result.contains("0-1000"))
         assertTrue(result.contains("sensitive field(s) were covered"))
     }
 
@@ -631,7 +628,7 @@ class WebToolsTest {
     fun screenshotDescriptionIsOneSentenceAndToolHasNoModeParam() {
         val tool = tools().first { it.uid == "web.screenshot" }
         assertEquals(
-            "See the page layout as an attached image with coordinates on a 0-1000 scale.",
+            "Screenshot the page.",
             tool.defaultDescription,
         )
         assertFalse(tool.schema.toString().contains("\"mode\""))
@@ -642,9 +639,7 @@ class WebToolsTest {
     fun clickDescriptionCarriesRefFailureGuidance() {
         val tool = tools().first { it.uid == "web.click" }
         assertTrue(
-            tool.defaultDescription.contains(
-                "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates.",
-            ),
+            tool.defaultDescription.contains("Tap a cell or adjacent cluster"),
         )
         assertFalse(tool.defaultDescription.contains("mode="))
         assertFalse(tool.defaultDescription.contains("wireframe"))
@@ -661,7 +656,7 @@ class WebToolsTest {
         val result = WebTools.executeScreenshot(
             gateway, saveImage = { "/tmp/v.jpg" }, attach = { true },
         )
-        assertTrue(result.startsWith("Screenshot attached. Use the red-grid coordinate system"))
+        assertTrue(result.startsWith("Screenshot attached, divided into labelled cells"))
         assertTrue(result.endsWith("1 sensitive field(s) were covered before capture."))
         assertFalse(result.contains("[ref="))
         assertFalse(result.contains("wireframe"))

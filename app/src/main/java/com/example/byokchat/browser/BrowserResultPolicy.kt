@@ -287,36 +287,57 @@ object PresentationClassifier {
 }
 
 /**
- * Thin coordinate grid drawn on agent screenshots: lines every 100
- * units on the 0-1000 scale, labels at the edges only, so the model
- * can read coordinates off the image without the grid covering the
- * page centre.
+ * Cell grid on agent screenshots (Duy, 19/12/2026): 10x18 labelled
+ * cells, crosshair at each centre. The model chooses cells/clusters
+ * by name; the app computes the centre. No coordinate parameters.
  */
-object CoordinateGrid {
-    val lineUnits: List<Int> = (100..900 step 100).toList()
-
-    /** Exactly one origin label; axes start at 100 (Duy, 15/12/2026). */
-    const val originLabelUnit: Int = 0
-    val topLabelUnits: List<Int> = (100..1000 step 100).toList()
-    val leftLabelUnits: List<Int> = (100..1000 step 100).toList()
-
-    /** Pixel position of a 0-1000 unit along an axis of [sizePx]. */
-    fun positionPx(unit: Int, sizePx: Int): Float =
-        unit.coerceIn(0, 1000) / 1000f * sizePx.coerceAtLeast(1)
-
-    /**
-     * Five small reference dots (Duy, 18/12/2026): centre plus the
-     * four quadrant centres, no text on the image. They pin the
-     * model to the grid coordinate system — without them it defaults
-     * to pixel-dimension coordinates and ignores the grid.
-     */
-    val referenceDots: List<Pair<Int, Int>> = listOf(
-        500 to 500, 250 to 250, 750 to 250, 250 to 750, 750 to 750,
-    )
-
-    /** Label anchor clamped so edge labels (0 / 1000) stay inside. */
-    fun labelAnchorPx(unit: Int, sizePx: Int, labelHalfPx: Float): Float =
-        positionPx(unit, sizePx).coerceIn(labelHalfPx, (sizePx - labelHalfPx).coerceAtLeast(labelHalfPx))
+object CellGrid {
+    const val COLS = 10
+    const val ROWS = 18
+    data class Cell(val col: Int, val row: Int)
+    sealed interface Parsed {
+        data class Ok(val centreX: Int, val centreY: Int) : Parsed
+        data class Error(val cause: String) : Parsed
+    }
+    fun name(col: Int, row: Int): String = "${'A' + col}${row + 1}"
+    private fun parseCell(text: String): Cell? {
+        val m = Regex("^([A-J])(1[0-8]|[1-9])$").matchEntire(text.trim().uppercase()) ?: return null
+        return Cell(m.groupValues[1][0] - 'A', m.groupValues[2].toInt() - 1)
+    }
+    /** Centre in 0-1000 viewport units for a cell/cluster/sub-cell name. */
+    fun parse(spec: String): Parsed {
+        val parts = spec.split('+').map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return Parsed.Error("No cell was named. Name a cell like C10, a cluster like A12+B12, or a zoomed sub-cell like A4.D2.")
+        if (parts.size > 4) return Parsed.Error("Cluster \"$spec\" has ${parts.size} cells; clusters are at most 2 by 2 (four cells).")
+        val centres = mutableListOf<Pair<Double, Double>>()
+        val cells = mutableListOf<Cell>()
+        for (part in parts) {
+            if ('.' in part) {
+                val (parentText, subText) = part.split('.', limit = 2)
+                val parent = parseCell(parentText) ?: return Parsed.Error("Cell \"$parentText\" is outside the grid (columns A-J, rows 1-18).")
+                val sub = parseCell(subText) ?: return Parsed.Error("Sub-cell \"$subText\" is outside the zoom grid (columns A-J, rows 1-18).")
+                if (parts.size > 1 && cells.isNotEmpty()) { /* adjacency checked on parents below */ }
+                cells += parent
+                centres += ((parent.col + (sub.col + 0.5) / COLS) / COLS * 1000) to
+                    ((parent.row + (sub.row + 0.5) / ROWS) / ROWS * 1000)
+            } else {
+                val cell = parseCell(part) ?: return Parsed.Error("Cell \"$part\" is outside the grid (columns A-J, rows 1-18). Name a cell like C10.")
+                cells += cell
+                centres += ((cell.col + 0.5) / COLS * 1000) to ((cell.row + 0.5) / ROWS * 1000)
+            }
+        }
+        if (cells.distinct().size != cells.size && parts.none { '.' in it })
+            return Parsed.Error("Cluster \"$spec\" names the same cell twice.")
+        val cols = cells.map { it.col }; val rows = cells.map { it.row }
+        if (cols.max() - cols.min() > 1 || rows.max() - rows.min() > 1)
+            return Parsed.Error("Cluster \"$spec\" is not adjacent cells in at most a 2 by 2 block.")
+        return Parsed.Ok(
+            centres.map { it.first }.average().toInt().coerceIn(0, 1000),
+            centres.map { it.second }.average().toInt().coerceIn(0, 1000),
+        )
+    }
+    /** One parent cell for zoom; null + cause via [parse] when invalid. */
+    fun parseParent(spec: String): Cell? = parseCell(spec)
 }
 
 /**

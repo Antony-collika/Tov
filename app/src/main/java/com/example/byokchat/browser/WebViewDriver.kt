@@ -254,6 +254,16 @@ interface BrowserDriver {
         throw IllegalStateException("A virtual screen is not available in this browser session.")
     }
 
+    /** Zoom one cell: crop from the high-resolution capture, sub-grid drawn. */
+    suspend fun screenshotZoom(col: Int, row: Int): DriverScreenshot {
+        throw IllegalStateException("Zoom is not available in this browser session.")
+    }
+
+    /** Finger drag between relative viewport points. */
+    suspend fun dragRelativePoint(fromX: Int, fromY: Int, toX: Int, toY: Int) {
+        throw IllegalStateException("A real drag is not available in this browser session.")
+    }
+
     /** Release the virtual screen (after capture / reclaim / destroy). */
     fun releaseVirtualScreen() {}
 
@@ -2990,7 +3000,7 @@ class WebViewDriver(
                     }
                 }
                 val shotBitmap = if (drawGrid) {
-                    standardiseScreenshot(bitmap).also { drawCoordinateGrid(it) }
+                    standardiseScreenshot(bitmap).also { drawCellGrid(it) }
                 } else bitmap
                 val out = ByteArrayOutputStream()
                 if (!shotBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
@@ -3379,7 +3389,9 @@ class WebViewDriver(
         return plan
     }
 
-    override suspend fun screenshotVirtual(): DriverScreenshot {
+    override suspend fun screenshotVirtual(): DriverScreenshot = screenshotVirtualDrawn(true)
+
+    private suspend fun screenshotVirtualDrawn(drawGrid: Boolean): DriverScreenshot {
         // Short lifecycle (Duy, 15/12/2026): the virtual screen
         // exists only for this capture. Keeping it for the whole
         // task made BrowserScreen fight the Presentation for the
@@ -3390,10 +3402,10 @@ class WebViewDriver(
             release = {
                 withContext(Dispatchers.Main) { releaseVirtualScreen() }
             },
-        ) { screenshotVirtualOnce() }
+        ) { screenshotVirtualOnce(drawGrid) }
     }
 
-    private suspend fun screenshotVirtualOnce(): DriverScreenshot {
+    private suspend fun screenshotVirtualOnce(drawGrid: Boolean = true): DriverScreenshot {
         ensureViewport()
         val started = System.currentTimeMillis()
         val wv = withContext(Dispatchers.Main) { getOrCreate() }
@@ -3462,7 +3474,7 @@ class WebViewDriver(
                     masked++
                 }
             }
-            val shotFrame = standardiseScreenshot(frame).also { drawCoordinateGrid(it) }
+            val shotFrame = if (drawGrid) standardiseScreenshot(frame).also { drawCellGrid(it) } else frame
             val out = ByteArrayOutputStream()
             if (!shotFrame.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                 throw IllegalStateException("The screenshot image could not be encoded.")
@@ -3495,87 +3507,101 @@ class WebViewDriver(
         )
     }
 
-    /**
-     * Two-layer 0-1000 coordinate grid on an agent screenshot
-     * (Duy, 18/12/2026): red line with white outline, numbers
-     * white-outlined, lines every 100 units, labels at the edges
-     * only — one layer always stands out whatever colour the page
-     * is. Five small cyan reference dots with black outline (centre
-     * and quadrant centres, no text) pin the model to this grid
-     * system instead of pixel-dimension coordinates. Drawn after
-     * sensitive masking, at the standard size.
-     */
-    private fun drawCoordinateGrid(bitmap: Bitmap) {
+    /** Cell grid (Duy, 19/12/2026): 10x18 labelled cells, crosshair centres. */
+    private fun drawCellGrid(bitmap: Bitmap) = drawCellGridOn(bitmap, null)
+
+    private fun drawCellGridOn(bitmap: Bitmap, parent: String?) {
         val canvas = Canvas(bitmap)
-        val outlinePaint = Paint().apply {
-            color = Color.argb(200, 255, 255, 255)
-            strokeWidth = (bitmap.width / 118f).coerceIn(3f, 6f)
-            style = Paint.Style.STROKE
-            isAntiAlias = true
-        }
-        val linePaint = Paint().apply {
-            color = Color.argb(230, 255, 0, 0)
-            strokeWidth = (bitmap.width / 294f).coerceIn(1.5f, 3f)
-            style = Paint.Style.STROKE
-            isAntiAlias = true
-        }
-        for (paint in listOf(outlinePaint, linePaint)) {
-            for (unit in CoordinateGrid.lineUnits) {
-                val x = CoordinateGrid.positionPx(unit, bitmap.width)
-                canvas.drawLine(x, 0f, x, bitmap.height.toFloat(), paint)
-                val y = CoordinateGrid.positionPx(unit, bitmap.height)
-                canvas.drawLine(0f, y, bitmap.width.toFloat(), y, paint)
+        val outline = Paint().apply { color = Color.argb(200,255,255,255); strokeWidth = 3f; style = Paint.Style.STROKE; isAntiAlias = true }
+        val line = Paint().apply { color = Color.argb(230,255,0,0); strokeWidth = 1.5f; style = Paint.Style.STROKE; isAntiAlias = true }
+        for (paint in listOf(outline, line)) {
+            for (i in 0..CellGrid.COLS) { val x = i * bitmap.width / CellGrid.COLS.toFloat(); canvas.drawLine(x, 0f, x, bitmap.height.toFloat(), paint) }
+            for (j in 0..CellGrid.ROWS) { val y = j * bitmap.height / CellGrid.ROWS.toFloat(); canvas.drawLine(0f, y, bitmap.width.toFloat(), y, paint) }
+            // crosshair at each cell centre
+            for (i in 0 until CellGrid.COLS) for (j in 0 until CellGrid.ROWS) {
+                val cx = (i + 0.5f) * bitmap.width / CellGrid.COLS
+                val cy = (j + 0.5f) * bitmap.height / CellGrid.ROWS
+                val r = bitmap.width / CellGrid.COLS * 0.12f
+                canvas.drawLine(cx - r, cy, cx + r, cy, paint)
+                canvas.drawLine(cx, cy - r, cx, cy + r, paint)
             }
         }
-        val textSize = (bitmap.width * 0.04f).coerceIn(14f, 30f)
-        val labelOutline = Paint().apply {
-            color = Color.WHITE
-            this.textSize = textSize
-            style = Paint.Style.STROKE
-            strokeWidth = textSize / 5f
-            isAntiAlias = true
+        val textSize = (bitmap.width * 0.028f).coerceIn(11f, 22f)
+        val bg = Paint().apply { color = Color.argb(220,255,255,255); style = Paint.Style.FILL }
+        val label = Paint().apply { color = Color.rgb(255,0,0); this.textSize = textSize; isAntiAlias = true; typeface = android.graphics.Typeface.DEFAULT_BOLD }
+        for (i in 0 until CellGrid.COLS) for (j in 0 until CellGrid.ROWS) {
+            val text = CellGrid.name(i, j)
+            val x = i * bitmap.width / CellGrid.COLS.toFloat() + 2f
+            val y = j * bitmap.height / CellGrid.ROWS.toFloat() + textSize + 1f
+            canvas.drawRect(x - 1f, y - textSize, x + label.measureText(text) + 2f, y + 2f, bg)
+            canvas.drawText(text, x, y, label)
         }
-        val labelPaint = Paint().apply {
-            color = Color.rgb(255, 0, 0)
-            this.textSize = textSize
-            isAntiAlias = true
+        if (parent != null) {
+            val p2 = Paint().apply { color = Color.WHITE; this.textSize = textSize * 1.4f; isAntiAlias = true; typeface = android.graphics.Typeface.DEFAULT_BOLD }
+            canvas.drawRect(0f, 0f, p2.measureText(parent) + 12f, textSize * 1.8f, Paint().apply { color = Color.rgb(200,0,0) })
+            canvas.drawText(parent, 6f, textSize * 1.35f, p2)
         }
-        // Exactly one "0" at the origin corner; both axes then run
-        // 100..1000 (two overlapping zeroes made the model hesitate).
-        for (paint in listOf(labelOutline, labelPaint)) {
-            canvas.drawText(
-                CoordinateGrid.originLabelUnit.toString(), 2f, textSize + 2f, paint,
-            )
-            for (unit in CoordinateGrid.topLabelUnits) {
-                val text = unit.toString()
-                val half = labelPaint.measureText(text) / 2f
-                val x = CoordinateGrid.labelAnchorPx(unit, bitmap.width, half)
-                canvas.drawText(text, x - half, textSize + 2f, paint)
+    }
+
+    override suspend fun screenshotZoom(col: Int, row: Int): DriverScreenshot {
+        val presentation = presentation()
+        val raw = if (presentation == BrowserPresentation.FULL)
+            screenshotChecked(allowRedraw = false, drawGrid = false)
+        else screenshotVirtualDrawn(false)
+        val src = android.graphics.BitmapFactory.decodeByteArray(raw.bytes, 0, raw.bytes.size)
+            ?: throw IllegalStateException("The page image could not be read, so the zoomed cell was not sent.")
+        try {
+            // Context border: half a neighbouring cell each side, dimmed.
+            val cw = src.width / CellGrid.COLS; val ch = src.height / CellGrid.ROWS
+            val x0 = (col * cw - cw / 2).coerceAtLeast(0); val y0 = (row * ch - ch / 2).coerceAtLeast(0)
+            val x1 = ((col + 1) * cw + cw / 2).coerceAtMost(src.width); val y1 = ((row + 1) * ch + ch / 2).coerceAtMost(src.height)
+            val crop = Bitmap.createBitmap(src, x0, y0, x1 - x0, y1 - y0)
+            val scale = 588f / (cw.coerceAtLeast(1))
+            val zoomed = Bitmap.createScaledBitmap(crop, (crop.width * scale).toInt().coerceAtLeast(1), (crop.height * scale).toInt().coerceAtLeast(1), true)
+            // Dim context border, keep the cell itself bright.
+            val canvas = Canvas(zoomed)
+            val dim = Paint().apply { color = Color.argb(110, 0, 0, 0) }
+            val bx = (col * cw - x0) * scale; val by = (row * ch - y0) * scale
+            val bw = cw * scale; val bh = ch * scale
+            canvas.drawRect(0f, 0f, zoomed.width.toFloat(), by, dim)
+            canvas.drawRect(0f, by + bh, zoomed.width.toFloat(), zoomed.height.toFloat(), dim)
+            canvas.drawRect(0f, by, bx, by + bh, dim)
+            canvas.drawRect(bx + bw, by, zoomed.width.toFloat(), by + bh, dim)
+            // Sub-grid inside the cell only: draw on a cell-sized bitmap then place.
+            val cellBmp = Bitmap.createBitmap(zoomed, bx.toInt().coerceIn(0, zoomed.width - 1), by.toInt().coerceIn(0, zoomed.height - 1),
+                bw.toInt().coerceIn(1, zoomed.width - bx.toInt()), bh.toInt().coerceIn(1, zoomed.height - by.toInt()))
+            drawCellGridOn(cellBmp, CellGrid.name(col, row))
+            canvas.drawBitmap(cellBmp, bx, by, null)
+            val out = ByteArrayOutputStream()
+            if (!zoomed.compress(Bitmap.CompressFormat.PNG, 100, out))
+                throw IllegalStateException("The zoomed image could not be encoded.")
+            return raw.copy(bytes = out.toByteArray(), captureMethod = "zoom")
+        } finally { src.recycle() }
+    }
+
+    override suspend fun dragRelativePoint(fromX: Int, fromY: Int, toX: Int, toY: Int) {
+        val view = sizedWebViewOrThrow()
+        agentTouchActive = true
+        try {
+            withContext(Dispatchers.Main) {
+                val sample = FingerTouchSpec.sample(kotlin.random.Random)
+                val downTime = SystemClock.uptimeMillis()
+                fun px(x: Int, size: Int) = relativePointToViewPx(x, size.toDouble()).coerceIn(0.0, (size - 1).toDouble()).toFloat()
+                val sx = px(fromX, view.width); val sy = px(fromY, view.height)
+                val ex = px(toX, view.width); val ey = px(toY, view.height)
+                if (!dispatchFingerTouch(view, MotionEvent.ACTION_DOWN, downTime, downTime, sx, sy, sample.contactPx))
+                    throw IllegalStateException("The WebView did not accept the drag start, so the drag was not performed.")
+                onAgentTap?.invoke(fromX, fromY)
+                val steps = 24
+                for (i in 1..steps) {
+                    delay(16)
+                    val t = i / steps.toFloat()
+                    dispatchFingerTouch(view, MotionEvent.ACTION_MOVE, downTime, SystemClock.uptimeMillis(),
+                        sx + (ex - sx) * t, sy + (ey - sy) * t, sample.contactPx)
+                }
+                dispatchFingerTouch(view, MotionEvent.ACTION_UP, downTime, SystemClock.uptimeMillis(), ex, ey, sample.contactPx)
             }
-            for (unit in CoordinateGrid.leftLabelUnits) {
-                val text = unit.toString()
-                val y = CoordinateGrid.labelAnchorPx(unit, bitmap.height, textSize / 2f)
-                canvas.drawText(text, 2f, y + textSize / 3f, paint)
-            }
-        }
-        val dotRadius = (bitmap.width * 0.019f).coerceIn(6f, 14f)
-        val dotPaint = Paint().apply {
-            color = Color.rgb(0, 255, 255)
-            style = Paint.Style.FILL
-            isAntiAlias = true
-        }
-        val dotOutline = Paint().apply {
-            color = Color.BLACK
-            style = Paint.Style.STROKE
-            strokeWidth = (bitmap.width / 196f).coerceIn(2f, 4f)
-            isAntiAlias = true
-        }
-        for ((unitX, unitY) in CoordinateGrid.referenceDots) {
-            val cx = CoordinateGrid.positionPx(unitX, bitmap.width)
-            val cy = CoordinateGrid.positionPx(unitY, bitmap.height)
-            canvas.drawCircle(cx, cy, dotRadius, dotPaint)
-            canvas.drawCircle(cx, cy, dotRadius, dotOutline)
-        }
+        } finally { agentTouchActive = false }
     }
 
     private suspend fun acquireVirtualFrame(vw: Int, vh: Int): Bitmap? {

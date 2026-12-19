@@ -231,26 +231,17 @@ class BrowserResultPolicyTest {
     }
 
     @Test
-    fun coordinateGridLinesAndLabels() {
-        assertEquals(listOf(100, 200, 300, 400, 500, 600, 700, 800, 900), CoordinateGrid.lineUnits)
-        // Exactly one origin label; axes run 100..1000.
-        assertEquals(0, CoordinateGrid.originLabelUnit)
-        assertEquals((100..1000 step 100).toList(), CoordinateGrid.topLabelUnits)
-        assertEquals((100..1000 step 100).toList(), CoordinateGrid.leftLabelUnits)
-        assertFalse(0 in CoordinateGrid.topLabelUnits)
-        assertFalse(0 in CoordinateGrid.leftLabelUnits)
-        assertEquals(0f, CoordinateGrid.positionPx(0, 540), 0.01f)
-        assertEquals(270f, CoordinateGrid.positionPx(500, 540), 0.01f)
-        assertEquals(540f, CoordinateGrid.positionPx(1000, 540), 0.01f)
-        // Edge labels clamp inside the bitmap.
-        assertEquals(12f, CoordinateGrid.labelAnchorPx(0, 540, 12f), 0.01f)
-        assertEquals(528f, CoordinateGrid.labelAnchorPx(1000, 540, 12f), 0.01f)
-        assertEquals(270f, CoordinateGrid.labelAnchorPx(500, 540, 12f), 0.01f)
-        // Five reference dots: centre + quadrant centres, no text.
-        assertEquals(
-            listOf(500 to 500, 250 to 250, 750 to 250, 250 to 750, 750 to 750),
-            CoordinateGrid.referenceDots,
-        )
+    fun cellGridParse() {
+        assertEquals("C10", CellGrid.name(2, 9))
+        val single = CellGrid.parse("C10") as CellGrid.Parsed.Ok
+        assertEquals(250, single.centreX)
+        val cluster = CellGrid.parse("A12+B12") as CellGrid.Parsed.Ok
+        assertEquals(100, cluster.centreX)
+        val sub = CellGrid.parse("A4.D2") as CellGrid.Parsed.Ok
+        assertTrue(sub.centreX in 30..40)
+        assertTrue(CellGrid.parse("Z99") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A1+C1") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A1+B1+A2+B2+C1") is CellGrid.Parsed.Error)
     }
 
     @Test
