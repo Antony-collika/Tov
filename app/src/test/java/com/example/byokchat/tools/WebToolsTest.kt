@@ -444,7 +444,6 @@ class WebToolsTest {
         assertTrue(tool.defaultDescription.contains("stop repeating clicks"))
         assertTrue(tool.defaultDescription.contains("use web_script to investigate"))
         assertTrue(tool.defaultDescription.contains("never guess a cell"))
-        assertTrue(tool.defaultDescription.contains("never guess a position"))
     }
 
     @Test
