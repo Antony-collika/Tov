@@ -1,28 +1,35 @@
 package com.example.byokchat.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -34,12 +41,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.byokchat.browser.AutoRunScripts
 import com.example.byokchat.browser.AutoRunTiming
+import com.example.byokchat.browser.MotionScripts
 import com.example.byokchat.browser.UserScript
 import com.example.byokchat.browser.UserScriptDraft
 import com.example.byokchat.browser.UserScriptStore
-import com.example.byokchat.browser.MotionScripts
 import com.example.byokchat.browser.UserScripts
 import com.example.byokchat.tools.CheckpointResult
 import com.example.byokchat.tools.ScriptCheckpoint
@@ -51,17 +61,47 @@ private fun autoRunBlocker(script: UserScript): String? =
         (ScriptCheckpoint.check(code, origin) as? CheckpointResult.Blocked)?.reason
     }
 
+/** Top bar shared by the saved-scripts screens: back, title, optional Save. */
+@Composable
+private fun ScriptScreenHeader(
+    title: String,
+    onBack: () -> Unit,
+    saveLabel: String? = null,
+    onSave: (() -> Unit)? = null,
+) {
+    Row(
+        Modifier.fillMaxWidth().height(56.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+        }
+        Text(
+            title,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+        )
+        if (saveLabel != null && onSave != null) {
+            TextButton(onClick = onSave, modifier = Modifier.height(48.dp)) {
+                Text(saveLabel, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
 /**
- * Saved scripts in Browser settings (16/12/2026): the store the user
- * approved into, manageable by hand — create a script yourself,
- * enable/disable, edit the code, description, parameters and site
- * scope, delete. A script created here goes through the same
- * validation and scope rules as one the agent proposes; the only
- * difference is there is no approval dialog, because the user typing
- * and saving it is the approval. Same bottom-sheet pattern and theme
- * tokens as the Browser settings sheet it opens from.
+ * Saved scripts (Duy, 19/12/2026): full screens, not bottom sheets.
+ * The list is plain — name, description, sites, enabled switch,
+ * Edit/Delete; the auto-run switch lives only in the Edit/New form.
+ * A script created here goes through the same validation and scope
+ * rules as one the agent proposes; there is no approval dialog,
+ * because the user typing and saving it is the approval. Scripts
+ * are intent scripts: no intent/motion choice and no parameters
+ * field in the form. Kind and parameters of an existing entry are
+ * preserved untouched underneath, so editing an agent-created
+ * script (or an old recorded motion) never silently drops them.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
     var tick by remember { mutableStateOf(0) }
@@ -73,147 +113,161 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
     var deleting by remember { mutableStateOf<UserScript?>(null) }
     val editing = scripts.firstOrNull { it.id == editingId }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    Dialog(
+        onDismissRequest = {
+            // The form handles its own back (unsaved-changes prompt);
+            // a dismiss from the list closes the whole screen.
+            if (editing == null && createNonce == null) onDismiss()
+        },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                .navigationBarsPadding().imePadding()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (editing == null && createNonce == null) {
-                Text("Saved scripts", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Scripts saved for repeatable actions. The agent can run an enabled " +
-                        "script without asking again, only on the sites listed for it. " +
-                        "Auto-run is off unless you switch it on in a script's Edit " +
-                        "form: then it " +
-                        "runs by itself on every matching page load, without the agent " +
-                        "and without asking again.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Button(
-                    onClick = { createNonce = (createNonce ?: 0) + 1 },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("New script") }
-                if (scripts.isEmpty()) {
-                    Text(
-                        "No saved scripts yet. Create one yourself, or ask the " +
-                            "agent to save a repeatable action and approve it.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                scripts.forEach { script ->
-                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(
+                Modifier.fillMaxSize().statusBarsPadding()
+                    .navigationBarsPadding().imePadding(),
+            ) {
+                if (editing == null && createNonce == null) {
+                    BackHandler { onDismiss() }
+                    ScriptScreenHeader(title = "Saved scripts", onBack = onDismiss)
+                    Column(
+                        Modifier.fillMaxWidth().weight(1f)
+                            .padding(horizontal = 16.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "The agent runs an enabled script without asking " +
+                                "again, only on the sites listed for it.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(
+                            onClick = { createNonce = (createNonce ?: 0) + 1 },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("New script") }
+                        if (scripts.isEmpty()) {
                             Text(
-                                "[${script.kind}] ${script.name}",
+                                "No saved scripts yet. Create one yourself, or " +
+                                    "ask the agent to save a repeatable action " +
+                                    "and approve it.",
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            if (script.description.isNotBlank()) {
-                                Text(
-                                    script.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Text(
-                                "Sites: ${script.scopeSummary()}" +
-                                    if (script.params.isEmpty()) ""
-                                    else " · Parameters: " + script.params.joinToString(", ") {
-                                        "${it.name} (${it.type}" +
-                                            (if (it.required) ", required" else "") + ")"
-                                    },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Switch(
-                            checked = script.enabled,
-                            onCheckedChange = {
-                                store.setEnabled(script.id, it)
-                                tick++
+                        scripts.forEach { script ->
+                            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        script.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    if (script.description.isNotBlank()) {
+                                        Text(
+                                            script.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
+                                        )
+                                    }
+                                    Text(
+                                        "Sites: ${script.scopeSummary()}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = script.enabled,
+                                    onCheckedChange = {
+                                        store.setEnabled(script.id, it)
+                                        tick++
+                                    },
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { editingId = script.id }) {
+                                    Text("Edit")
+                                }
+                                TextButton(onClick = { deleting = script }) {
+                                    Text("Delete")
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                    }
+                } else if (editing != null) {
+                    key("edit-${editing.id}") {
+                        UserScriptForm(
+                            title = "Edit script",
+                            saveLabel = "Save",
+                            initial = editing,
+                            onCancel = { editingId = null },
+                            onSave = { draft, enabled, autoRun, autoRunTiming ->
+                                val cause = UserScripts.validateDraft(
+                                    draft,
+                                    scripts.filter { it.id != editing.id }
+                                        .map { it.name },
+                                    forUser = true,
+                                )
+                                if (cause != null) {
+                                    cause
+                                } else {
+                                    store.upsert(
+                                        editing.copy(
+                                            kind = draft.kind,
+                                            name = draft.name.trim(),
+                                            description = draft.description.trim(),
+                                            code = draft.code,
+                                            params = draft.params,
+                                            sites = if (draft.allSites) emptyList()
+                                            else UserScripts.normalizeSites(draft.sites),
+                                            allSites = draft.allSites,
+                                            enabled = enabled,
+                                            autoRun = autoRun,
+                                            autoRunTiming = autoRunTiming,
+                                        ),
+                                    )
+                                    editingId = null
+                                    tick++
+                                    null
+                                }
                             },
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { editingId = script.id }) { Text("Edit") }
-                        TextButton(onClick = { deleting = script }) { Text("Delete") }
+                } else {
+                    key("new-$createNonce") {
+                        UserScriptForm(
+                            title = "New script",
+                            saveLabel = "Save",
+                            initial = null,
+                            onCancel = { createNonce = null },
+                            onSave = { draft, enabled, autoRun, autoRunTiming ->
+                                val (script, cause) = UserScripts.buildManualScript(
+                                    draft = draft,
+                                    existingNames = scripts.map { it.name },
+                                    enabled = enabled,
+                                    id = UUID.randomUUID().toString(),
+                                    createdAt = System.currentTimeMillis(),
+                                    autoRun = autoRun,
+                                    autoRunTiming = autoRunTiming,
+                                )
+                                if (script == null) {
+                                    cause
+                                } else {
+                                    store.upsert(script)
+                                    createNonce = null
+                                    tick++
+                                    null
+                                }
+                            },
+                        )
                     }
                 }
-            } else if (editing != null) {
-                key("edit-${editing.id}") {
-                    UserScriptForm(
-                        title = "Edit script",
-                        saveLabel = "Save",
-                        initial = editing,
-                        onCancel = { editingId = null },
-                        onSave = { draft, enabled, autoRun, autoRunTiming ->
-                            val cause = UserScripts.validateDraft(
-                                draft,
-                                scripts.filter { it.id != editing.id }.map { it.name },
-                                forUser = true,
-                            )
-                            if (cause != null) {
-                                cause
-                            } else {
-                                store.upsert(
-                                    editing.copy(
-                                        kind = draft.kind,
-                                        name = draft.name.trim(),
-                                        description = draft.description.trim(),
-                                        code = draft.code,
-                                        params = draft.params,
-                                        sites = if (draft.allSites) emptyList()
-                                        else UserScripts.normalizeSites(draft.sites),
-                                        allSites = draft.allSites,
-                                        enabled = enabled,
-                                        autoRun = autoRun,
-                                        autoRunTiming = autoRunTiming,
-                                    ),
-                                )
-                                editingId = null
-                                tick++
-                                null
-                            }
-                        },
-                    )
-                }
-            } else {
-                key("new-$createNonce") {
-                    UserScriptForm(
-                        title = "New script",
-                        saveLabel = "Create script",
-                        initial = null,
-                        onCancel = { createNonce = null },
-                        onSave = { draft, enabled, autoRun, autoRunTiming ->
-                            val (script, cause) = UserScripts.buildManualScript(
-                                draft = draft,
-                                existingNames = scripts.map { it.name },
-                                enabled = enabled,
-                                id = UUID.randomUUID().toString(),
-                                createdAt = System.currentTimeMillis(),
-                                autoRun = autoRun,
-                                autoRunTiming = autoRunTiming,
-                            )
-                            if (script == null) {
-                                cause
-                            } else {
-                                store.upsert(script)
-                                createNonce = null
-                                tick++
-                                null
-                            }
-                        },
-                    )
-                }
             }
-            Spacer(Modifier.height(16.dp))
         }
     }
 
@@ -241,7 +295,7 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
     }
 }
 
-/** Early (default) or after load, with what each means. */
+/** Early (default) or after load — labels only, no notes. */
 @Composable
 internal fun AutoRunTimingSelector(
     timing: AutoRunTiming,
@@ -250,36 +304,30 @@ internal fun AutoRunTimingSelector(
     Column {
         AutoRunTiming.entries.forEach { option ->
             Row(
-                Modifier.fillMaxWidth().clickable { onTimingChange(option) },
+                Modifier.fillMaxWidth().clickable { onTimingChange(option) }
+                    .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    if (timing == option) "●" else "○",
-                    style = MaterialTheme.typography.bodyMedium,
+                RadioButton(
+                    selected = timing == option,
+                    onClick = { onTimingChange(option) },
                 )
-                Spacer(Modifier.padding(horizontal = 4.dp))
-                Column {
-                    Text(option.label, style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        option.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(option.label, style = MaterialTheme.typography.bodyMedium)
             }
         }
     }
 }
 
 /**
- * Create or edit one saved script: name, description, parameters,
- * scope, enabled and code. [initial] null = a new script, blank with
- * no sites allowed until the user lists some (or allows all sites)
- * and enabled by default, like an approved agent-created script.
- * [onSave] receives the typed draft, the enabled choice and the
- * auto-run choice, and returns the specific cause when it cannot
- * be saved, null on success. Auto-run starts off for a new
- * script; only the user switches it on here, in the Edit/create form.
+ * Create or edit one saved script, full screen with Save at the
+ * top right: name, description, site scope, code, enabled and
+ * auto-run. No intent/motion choice and no parameters field —
+ * scripts are intent scripts; an existing entry's kind and
+ * parameters ride along unchanged. [initial] null = a new script.
+ * [onSave] returns the specific cause when it cannot be saved,
+ * null on success. Auto-run starts off for a new script; only the
+ * user switches it on here. Leaving with unsaved changes asks
+ * Save / Discard / Cancel, never silently discards.
  */
 @Composable
 internal fun UserScriptForm(
@@ -288,12 +336,12 @@ internal fun UserScriptForm(
     initial: UserScript?,
     onCancel: () -> Unit,
     onSave: (UserScriptDraft, Boolean, Boolean, AutoRunTiming) -> String?,
+    // False only inside the recorded-motion sheet, whose own column
+    // already scrolls; the Saved scripts screens are full screen.
+    fullScreen: Boolean = true,
 ) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var description by remember { mutableStateOf(initial?.description ?: "") }
-    var paramsText by remember {
-        mutableStateOf(UserScripts.formatParams(initial?.params ?: emptyList()))
-    }
     var allSites by remember { mutableStateOf(initial?.allSites ?: false) }
     var sitesText by remember { mutableStateOf(initial?.sites?.joinToString("\n") ?: "") }
     var code by remember { mutableStateOf(initial?.code ?: "") }
@@ -302,25 +350,56 @@ internal fun UserScriptForm(
     var autoRunTiming by remember {
         mutableStateOf(initial?.autoRunTiming ?: AutoRunTiming.EARLY)
     }
-    var kind by remember { mutableStateOf(initial?.kind ?: MotionScripts.KIND_INTENT) }
     var error by remember { mutableStateOf<String?>(null) }
-    // Why this draft cannot auto-run, recomputed as the user edits
-    // (required parameters, a motion() step, the safety
-    // checkpoint), so the warning sits with the switch in the
-    // Edit/create form instead of out in the list.
-    val autoRunBlockerReason = remember(code, paramsText, sitesText, allSites, kind) {
+    var showDiscardPrompt by remember { mutableStateOf(false) }
+    // Preserved underneath, never edited here (see file header).
+    val kind = initial?.kind ?: MotionScripts.KIND_INTENT
+    val params = initial?.params ?: emptyList()
+
+    val dirty = name != (initial?.name ?: "") ||
+        description != (initial?.description ?: "") ||
+        allSites != (initial?.allSites ?: false) ||
+        sitesText != (initial?.sites?.joinToString("\n") ?: "") ||
+        code != (initial?.code ?: "") ||
+        enabled != (initial?.enabled ?: true) ||
+        autoRun != (initial?.autoRun ?: false) ||
+        autoRunTiming != (initial?.autoRunTiming ?: AutoRunTiming.EARLY)
+
+    fun attemptSave(): Boolean {
+        val draft = UserScriptDraft(
+            name = name.trim(),
+            description = description.trim(),
+            code = code,
+            params = params,
+            sites = sitesText.lines().map { it.trim() }.filter { it.isNotEmpty() },
+            allSites = allSites,
+            kind = kind,
+        )
+        error = onSave(
+            draft, enabled,
+            autoRun && kind == MotionScripts.KIND_INTENT, autoRunTiming,
+        )
+        return error == null
+    }
+
+    fun attemptBack() {
+        if (dirty) showDiscardPrompt = true else onCancel()
+    }
+    BackHandler { attemptBack() }
+
+    // Why this draft cannot auto-run, recomputed as the user edits,
+    // so the warning sits with the switch in this form.
+    val autoRunBlockerReason = remember(code, sitesText, allSites) {
         if (kind != MotionScripts.KIND_INTENT) {
             null
         } else {
-            val (parsedParams, paramsError) = UserScripts.parseParams(paramsText)
             autoRunBlocker(
                 UserScript(
                     id = initial?.id ?: "",
                     name = name,
                     description = description,
                     code = code,
-                    params = if (paramsError == null) parsedParams
-                    else initial?.params ?: emptyList(),
+                    params = params,
                     sites = if (allSites) emptyList() else UserScripts.normalizeSites(
                         sitesText.lines().map { it.trim() }.filter { it.isNotEmpty() },
                     ),
@@ -334,165 +413,144 @@ internal fun UserScriptForm(
         }
     }
 
-    Text(title, style = MaterialTheme.typography.titleMedium)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(MotionScripts.KIND_INTENT, MotionScripts.KIND_MOTION).forEach { option ->
-            TextButton(onClick = { kind = option }) {
-                Text(
-                    if (kind == option) "● $option" else "○ $option",
-                    fontWeight = if (kind == option) FontWeight.Bold else FontWeight.Normal,
-                )
-            }
-        }
-    }
-    Text(
-        if (kind == MotionScripts.KIND_MOTION) {
-            "Motion: a recorded hand movement. The profile below is its fixed shape; " +
-                "from/to points are chosen each run."
-        } else {
-            "Intent: a sequenced program in JavaScript. It can call a motion as a step: " +
-                "await motion(\"Swipe up\", {from_x: 500, from_y: 800, to_x: 500, to_y: 300})"
-        },
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    OutlinedTextField(
-        value = name,
-        onValueChange = { name = it },
-        singleLine = true,
-        label = { Text("Name") },
-        modifier = Modifier.fillMaxWidth(),
-    )
-    OutlinedTextField(
-        value = description,
-        onValueChange = { description = it },
-        label = { Text("Description") },
-        supportingText = { Text("What the script does, in one short line.") },
-        modifier = Modifier.fillMaxWidth(),
-    )
-    OutlinedTextField(
-        value = paramsText,
-        onValueChange = { paramsText = it },
-        label = { Text("Parameters") },
-        placeholder = { Text("seconds | number | required | Second to seek to") },
-        supportingText = {
-            Text("One per line: name | type | required or optional | what it means. Types: string, number, boolean. Leave empty for none.")
-        },
-        minLines = 2,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    UserScriptScopeEditor(
-        allSites = allSites,
-        onAllSitesChange = { allSites = it },
-        sitesText = sitesText,
-        onSitesTextChange = { sitesText = it },
-    )
-    OutlinedTextField(
-        value = code,
-        onValueChange = { code = it },
-        label = {
-            Text(if (kind == MotionScripts.KIND_MOTION) "Motion profile" else "Code")
-        },
-        supportingText = {
-            Text(
-                if (kind == MotionScripts.KIND_MOTION) {
-                    "Recorded movement profile (JSON). Edit with care; record again to replace it."
-                } else {
-                    "JavaScript. Read inputs from args, for example args.seconds. You can use await; the script waits for it. Return a value to report it."
-                },
-            )
-        },
-        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-        minLines = 6,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    Row(
-        Modifier.fillMaxWidth().clickable { enabled = !enabled },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text("Enabled", style = MaterialTheme.typography.bodyMedium)
-            Text(
-                "Off: saved, but the agent cannot run it",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(checked = enabled, onCheckedChange = { enabled = it })
-    }
-    if (kind == MotionScripts.KIND_INTENT) {
-        Row(
-            Modifier.fillMaxWidth()
-                .clickable(enabled = autoRunBlockerReason == null || autoRun) {
-                    autoRun = !autoRun
-                },
-            verticalAlignment = Alignment.CenterVertically,
+    Column(if (fullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
+        ScriptScreenHeader(
+            title = title,
+            onBack = { attemptBack() },
+            saveLabel = saveLabel,
+            onSave = { attemptSave() },
+        )
+        Column(
+            (if (fullScreen) {
+                Modifier.weight(1f).verticalScroll(rememberScrollState())
+            } else {
+                Modifier
+            }).fillMaxWidth().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(Modifier.weight(1f)) {
-                Text("Auto-run", style = MaterialTheme.typography.bodyMedium)
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                label = { Text("Name") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = { Text("Description") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            UserScriptScopeEditor(
+                allSites = allSites,
+                onAllSitesChange = { allSites = it },
+                sitesText = sitesText,
+                onSitesTextChange = { sitesText = it },
+            )
+            OutlinedTextField(
+                value = code,
+                onValueChange = { code = it },
+                label = {
+                    Text(
+                        if (kind == MotionScripts.KIND_MOTION) "Motion profile"
+                        else "Code",
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodySmall
+                    .copy(fontFamily = FontFamily.Monospace),
+                minLines = 6,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                Modifier.fillMaxWidth().clickable { enabled = !enabled },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Enabled", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Off: saved, but the agent cannot run it",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = enabled, onCheckedChange = { enabled = it })
+            }
+            if (kind == MotionScripts.KIND_INTENT) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable(enabled = autoRunBlockerReason == null || autoRun) {
+                            autoRun = !autoRun
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Auto-run", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Runs by itself on every matching page load, " +
+                                "without asking again",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = autoRun,
+                        enabled = autoRunBlockerReason == null || autoRun,
+                        onCheckedChange = { autoRun = it },
+                    )
+                }
+                if (autoRunBlockerReason != null) {
+                    Text(
+                        if (autoRun) {
+                            "Auto-run is on but this script will not run: " +
+                                autoRunBlockerReason
+                        } else {
+                            "Cannot auto-run: $autoRunBlockerReason"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (autoRun) {
+                    AutoRunTimingSelector(
+                        timing = autoRunTiming,
+                        onTimingChange = { autoRunTiming = it },
+                    )
+                }
+            }
+            error?.let {
                 Text(
-                    "Runs by itself on every matching page load, " +
-                        "without asking again. Takes effect from the next load.",
+                    it,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.error,
                 )
             }
-            Switch(
-                checked = autoRun,
-                enabled = autoRunBlockerReason == null || autoRun,
-                onCheckedChange = { autoRun = it },
-            )
-        }
-        if (autoRunBlockerReason != null) {
-            Text(
-                if (autoRun) {
-                    "Auto-run is on but this script will not run: $autoRunBlockerReason"
-                } else {
-                    "Cannot auto-run: $autoRunBlockerReason"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        if (autoRun) {
-            AutoRunTimingSelector(
-                timing = autoRunTiming,
-                onTimingChange = { autoRunTiming = it },
-            )
-            Text(
-                "It stays off Cloudflare check pages. On all sites it also stays " +
-                    "off sites where ad blocking is off, and off sign-in, captcha " +
-                    "and payment sites.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Spacer(Modifier.height(16.dp))
         }
     }
-    error?.let {
-        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = {
-            val (params, paramsError) = UserScripts.parseParams(paramsText)
-            if (paramsError != null) {
-                error = paramsError
-                return@Button
-            }
-            val draft = UserScriptDraft(
-                name = name.trim(),
-                description = description.trim(),
-                code = code,
-                params = params,
-                sites = sitesText.lines().map { it.trim() }.filter { it.isNotEmpty() },
-                allSites = allSites,
-                kind = kind,
-            )
-            error = onSave(
-                draft, enabled,
-                autoRun && kind == MotionScripts.KIND_INTENT, autoRunTiming,
-            )
-        }) { Text(saveLabel) }
-        TextButton(onClick = onCancel) { Text("Cancel") }
+
+    if (showDiscardPrompt) {
+        AlertDialog(
+            onDismissRequest = { showDiscardPrompt = false },
+            title = { Text("Unsaved changes") },
+            text = { Text("Save your changes before leaving?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDiscardPrompt = false
+                    attemptSave()
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        showDiscardPrompt = false
+                        onCancel()
+                    }) { Text("Discard") }
+                    TextButton(onClick = { showDiscardPrompt = false }) {
+                        Text("Cancel")
+                    }
+                }
+            },
+        )
     }
 }
 
