@@ -2573,11 +2573,12 @@ class WebViewDriver(
             withContext(Dispatchers.Main) {
                 if (view.width <= 0 || view.height <= 0) throw noViewportSizeError()
                 var downTime = SystemClock.uptimeMillis()
-                var lastAt = 0L
-                plan.frames.forEachIndexed { index, frame ->
-                    val wait = frame.atMs - lastAt
+                val replayStart = SystemClock.uptimeMillis()
+                plan.frames.forEach { frame ->
+                    // Absolute schedule: dispatch overhead does not
+                    // accumulate into timing drift.
+                    val wait = replayStart + frame.atMs - SystemClock.uptimeMillis()
                     if (wait > 0) delay(wait)
-                    lastAt = frame.atMs
                     // Fixed replay: recorded actions and gaps exactly,
                     // segment by segment (double-tap, pauses, pinch).
                     if (frame.action == "down") downTime = SystemClock.uptimeMillis()

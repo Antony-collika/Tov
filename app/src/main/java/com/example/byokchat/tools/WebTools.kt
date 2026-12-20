@@ -1580,11 +1580,17 @@ object WebTools {
                 auditSessionId(), "motion.run",
                 mapOf("name" to script.name, "url" to url),
             )
+            // Fixed replay runs its recorded duration; timeout
+            // scales with it instead of cutting long recordings.
+            val motionTimeoutMs = (
+                com.example.byokchat.browser.MotionScripts.decode(script.code)
+                    .first?.durationMs ?: 0L
+                ) + SCRIPT_TIMEOUT_MS
             val result = try {
-                withTimeout(SCRIPT_TIMEOUT_MS) { session.runMotion(script, values) }
+                withTimeout(motionTimeoutMs) { session.runMotion(script, values) }
             } catch (e: TimeoutCancellationException) {
                 return "Motion \"${script.name}\" timed out after " +
-                    "${SCRIPT_TIMEOUT_MS / 1000} seconds."
+                    "${motionTimeoutMs / 1000} seconds."
             }
             return "$result\n" + renderSnapshot(session.readPage())
         }

@@ -3158,10 +3158,10 @@ fun BrowserScreen(
                         Text(
                             if (motionRecording != null) {
                                 motionRecording?.profile?.let {
-                                    "${it.gesture} captured — tap to stop"
-                                } ?: "Do the gesture, then tap to stop"
+                                    "${it.effectiveSegments().size} segment(s) captured — tap to stop"
+                                } ?: "Do the whole manipulation, then tap to stop"
                             } else {
-                                "Record a hand movement (swipe, drag, pinch) as a motion"
+                                "Record the whole manipulation; it replays exactly"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -4512,9 +4512,9 @@ fun BrowserScreen(
                     val profile = recording.profile
                     if (profile == null) {
                         Text(
-                            "No gesture was captured. Cancel and record " +
-                                "again: swipe, drag, tap, hold or pinch " +
-                                "on the page, then tap Stop.",
+                            "Nothing was captured. Cancel and record " +
+                                "again: do the whole manipulation on " +
+                                "the page, then tap Stop.",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         TextButton(onClick = { pendingRecording = null }) {
@@ -4522,10 +4522,10 @@ fun BrowserScreen(
                         }
                     } else {
                         Text(
-                            "Captured a ${profile.gesture} (${profile.durationMs} ms, " +
-                                "${profile.points.size} samples). It is saved as a " +
-                                "motion: the agent runs it with from/to points " +
-                                "to place the movement where needed.",
+                            "Captured ${profile.effectiveSegments().size} touch " +
+                                "segment(s), ${profile.durationMs} ms. It replays " +
+                                "exactly as recorded; the agent only chooses " +
+                                "the start coordinate.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

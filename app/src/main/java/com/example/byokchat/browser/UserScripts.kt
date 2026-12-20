@@ -213,6 +213,11 @@ object UserScripts {
         }
         if (draft.kind == MotionScripts.KIND_MOTION) {
             MotionScripts.decode(draft.code).second?.let { return it }
+            val extra = draft.params.map { it.name } - setOf("from_x", "from_y")
+            if (extra.isNotEmpty()) {
+                return "Recorded scripts take only the start coordinate " +
+                    "(from_x/from_y); remove ${extra.joinToString(", ")}."
+            }
         }
         val seen = mutableSetOf<String>()
         for (param in draft.params) {
