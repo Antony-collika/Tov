@@ -156,9 +156,14 @@ class PermissionAsk(
     val resources: List<String>,
     val grant: (List<String>) -> Unit,
     val deny: () -> Unit,
-)
+) {
+    /** Tab that asked; set by the session before publishing. */
+    var tabId: String? = null
+}
 
-class GeolocationAsk(val origin: String, val answer: (Boolean) -> Unit)
+class GeolocationAsk(val origin: String, val answer: (Boolean) -> Unit) {
+    var tabId: String? = null
+}
 
 class FileChooserAsk(
     val acceptTypes: List<String>,

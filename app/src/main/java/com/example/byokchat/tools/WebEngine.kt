@@ -50,6 +50,8 @@ data class DistilledElement(
     val mediaTimeSec: Int? = null,
     /** C3: media duration, coarsely rounded; null when unknown, NaN or Infinity (live streams). */
     val mediaDurationSec: Int? = null,
+    val mediaMuted: Boolean = false,
+    val mediaVolumePercent: Int? = null,
     /** False for compact below-the-viewport items (settle/snapshot wave, 12/12/2026). */
     val inView: Boolean = true,
     /**
@@ -682,8 +684,10 @@ object WebDomDistiller {
               state: el.error ? 'error'
                 : (el.networkState === 3 || (!el.currentSrc && !el.src && el.readyState === 0)
                   ? 'not initialized'
-                  : (el.ended ? 'ended' : (el.paused ? 'paused' : 'playing')))
-                + (el.muted ? ', muted' : ''),
+                  : (el.ended ? 'ended' : (el.paused ? 'paused' : 'playing'))),
+              muted: !!el.muted,
+              volume: (typeof el.volume === 'number' && isFinite(el.volume))
+                ? Math.round(el.volume * 100) : null,
               time: bucket(el.currentTime),
               duration: bucket(el.duration)
             };
@@ -772,6 +776,8 @@ object WebDomDistiller {
               depth: depthOf(el),
               bounds: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
               mediaState: media ? media.state : null,
+              mediaMuted: media ? media.muted : false,
+              mediaVolumePercent: media ? media.volume : null,
               mediaTimeSec: media ? media.time : null,
               mediaDurationSec: media ? media.duration : null,
               value: fst.value, checked: fst.checked, selected: fst.selected,
@@ -1107,7 +1113,12 @@ object SnapshotBuilder {
                 time != null -> " ${formatMediaTime(time)}"
                 else -> ""
             }
-            return "$name [$state$times]"
+            val sound = when {
+                el.mediaMuted -> ", muted"
+                el.mediaVolumePercent != null -> ", volume ${el.mediaVolumePercent}%"
+                else -> ""
+            }
+            return "$name [$state$sound$times]"
         }
         val label = el.label.replace("\"", "'")
         val base = if (label.isEmpty()) {

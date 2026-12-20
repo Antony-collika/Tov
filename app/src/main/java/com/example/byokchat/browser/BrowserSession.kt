@@ -706,6 +706,7 @@ class BrowserSession(
     /** User chose "I'll type it myself": gate stays shut until they tap Done. */
     val loginManualTyping: StateFlow<Boolean> = _loginManualTyping.asStateFlow()
     private val _fullscreenView = MutableStateFlow<android.view.View?>(null)
+    private var fullscreenTabId: String? = null
     val fullscreenView: StateFlow<android.view.View?> = _fullscreenView.asStateFlow()
     private var fullscreenExit: (() -> Unit)? = null
     private val _findResult = MutableStateFlow<Pair<Int, Int>?>(null)
@@ -1472,6 +1473,7 @@ class BrowserSession(
         if (tab.mode == TabMode.INCOGNITO) "incognito" else "normal"
 
     private fun onPermissionAsk(tab: TabState, ask: PermissionAsk) {
+        ask.tabId = tab.id
         val host = AddressInput.hostOf(ask.origin)
         val remembered = ask.resources.associateWith { resource ->
             resourceKind(resource)?.let {
@@ -1533,6 +1535,7 @@ class BrowserSession(
     }
 
     private fun onGeolocationAsk(tab: TabState, ask: GeolocationAsk) {
+        ask.tabId = tab.id
         val host = AddressInput.hostOf(ask.origin)
         when (store?.sitePermission(host, SitePermissionKind.LOCATION, profileKey(tab))) {
             true -> ask.answer(true)
@@ -1639,6 +1642,7 @@ class BrowserSession(
         fullscreenExit?.invoke()
         fullscreenExit = null
         _fullscreenView.value = null
+        fullscreenTabId = null
     }
 
     fun clearNotice() { _notice.value = null }
@@ -1819,10 +1823,12 @@ class BrowserSession(
             is DriverEvent.FindResult -> _findResult.value = event.activeMatch to event.totalMatches
             is DriverEvent.Fullscreen -> {
                 _fullscreenView.value = event.view
+                fullscreenTabId = tabId
                 fullscreenExit = event.exit
             }
             DriverEvent.ExitFullscreen -> {
                 _fullscreenView.value = null
+                fullscreenTabId = null
                 fullscreenExit = null
             }
         }
@@ -2269,7 +2275,7 @@ class BrowserSession(
             _notice.value = BrowserNotice(
                 "Downloaded ${done.fileName} to ${folder.label}.",
             )
-            synchronized(downloadLines) {
+            if (done.owner == DownloadOwner.AGENT) synchronized(downloadLines) {
                 downloadLines.addLast(
                     "download: done id=${done.id} file=\"${done.fileName}\" " +
                         "bytes=$written folder=\"${folder.label}\" " +
@@ -2294,7 +2300,7 @@ class BrowserSession(
                 ),
             )
             _notice.value = BrowserNotice("Download cancelled: ${latest.fileName}")
-            synchronized(downloadLines) {
+            if (entry.owner == DownloadOwner.AGENT) synchronized(downloadLines) {
                 downloadLines.addLast(
                     "download: cancelled id=${entry.id} " +
                         "file=\"${latest.fileName}\" cause=\"The user cancelled " +
@@ -2319,7 +2325,7 @@ class BrowserSession(
                 ),
             )
             _notice.value = BrowserNotice("Download failed: $cause")
-            synchronized(downloadLines) {
+            if (entry.owner == DownloadOwner.AGENT) synchronized(downloadLines) {
                 downloadLines.addLast(
                     "download: failed id=${entry.id} file=\"${entry.fileName}\" cause=\"$cause\"",
                 )
@@ -2662,7 +2668,12 @@ class BrowserSession(
      */
     suspend fun readDownload(id: String): String {
         val entry = store?.downloads()?.firstOrNull { it.id == id }
-            ?: return "No download with id $id. Downloads report their id when they finish."
+            ?: return "ok=false effect=refused error=\"No download with id $id. " +
+                "Downloads report their id when they finish.\""
+        if (entry.owner != DownloadOwner.AGENT) {
+            return "ok=false effect=refused error=\"Download $id is the user's own " +
+                "download, not an agent download, so its content is not readable here.\""
+        }
         return when (entry.status) {
             DownloadStatus.RUNNING ->
                 "Download ${entry.id} (\"${entry.fileName}\") is still running: " +
@@ -3177,10 +3188,12 @@ class BrowserSession(
             overlayVideo = page.overlayVideo,
             mediaLine = MediaStatusLine.line(page),
             extraStateLines = buildList {
-                if (page.fullscreen || _fullscreenView.value != null) {
+                if (page.fullscreen ||
+                    (_fullscreenView.value != null && fullscreenTabId == tab.id)
+                ) {
                     add("fullscreen: the page is in fullscreen")
                 }
-                _permissionAsk.value?.let { ask ->
+                _permissionAsk.value?.takeIf { it.tabId == tab.id }?.let { ask ->
                     val kinds = ask.resources.mapNotNull { resourceKind(it) }
                         .map { it.name.lowercase().replace('_', ' ') }
                         .distinct()
@@ -3190,7 +3203,7 @@ class BrowserSession(
                             "for the user; do not retry until they answer",
                     )
                 }
-                _geolocationAsk.value?.let { ask ->
+                _geolocationAsk.value?.takeIf { it.tabId == tab.id }?.let { ask ->
                     add(
                         "permission: location request from " +
                             "${AddressInput.hostOf(ask.origin)} is waiting for the user; " +
@@ -4200,9 +4213,10 @@ class BrowserSession(
             mediaPlaying = probe.mediaPlaying,
             mediaState = probe.mediaState,
             mediaMuted = probe.mediaMuted,
-            fullscreen = probe.fullscreen ?: (_fullscreenView.value != null),
-            permissionPending = _permissionAsk.value != null ||
-                _geolocationAsk.value != null,
+            fullscreen = probe.fullscreen ?:
+                (_fullscreenView.value != null && fullscreenTabId == tab.id),
+            permissionPending = _permissionAsk.value?.tabId == tab.id ||
+                _geolocationAsk.value?.tabId == tab.id,
             downloads = store?.downloads()?.associate { it.id to it.status.name } ?: emptyMap(),
             tabIds = tabsMap.keys.toSet(),
             dialogOpen = _jsDialogAsk.value != null,
