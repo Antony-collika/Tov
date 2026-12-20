@@ -19,6 +19,11 @@ enum class BrowserEventType(val label: String) {
     MEDIA_NOT_INITIALIZED("media not initialized"),
     MEDIA_ENDED("media ended"),
     MEDIA_ERROR("media error"),
+    MEDIA_MUTED("media muted"),
+    MEDIA_UNMUTED("media unmuted"),
+    FULLSCREEN_ENTERED("fullscreen entered"),
+    FULLSCREEN_EXITED("fullscreen exited"),
+    PERMISSION_PENDING("permission request waiting for the user"),
     DOWNLOAD_STARTED("download started"),
     DOWNLOAD_FINISHED("download finished"),
     DOWNLOAD_FAILED("download failed"),
@@ -48,6 +53,9 @@ data class ActionEventBaseline(
     val clipboardToken: String? = null,
     val mediaPlaying: Boolean? = null,
     val mediaState: String? = null,
+    val mediaMuted: Boolean? = null,
+    val fullscreen: Boolean? = null,
+    val permissionPending: Boolean = false,
     val downloads: Map<String, String> = emptyMap(),
     val tabIds: Set<String> = emptySet(),
     val dialogOpen: Boolean = false,
@@ -92,6 +100,25 @@ object ActionEventDiff {
                 if (after.mediaPlaying) BrowserEventType.MEDIA_PLAYING
                 else BrowserEventType.MEDIA_PAUSED,
             )
+        }
+        if (before.mediaMuted != null && after.mediaMuted != null &&
+            before.mediaMuted != after.mediaMuted
+        ) {
+            events += BrowserActionEvent(
+                if (after.mediaMuted) BrowserEventType.MEDIA_MUTED
+                else BrowserEventType.MEDIA_UNMUTED,
+            )
+        }
+        if (before.fullscreen != null && after.fullscreen != null &&
+            before.fullscreen != after.fullscreen
+        ) {
+            events += BrowserActionEvent(
+                if (after.fullscreen) BrowserEventType.FULLSCREEN_ENTERED
+                else BrowserEventType.FULLSCREEN_EXITED,
+            )
+        }
+        if (!before.permissionPending && after.permissionPending) {
+            events += BrowserActionEvent(BrowserEventType.PERMISSION_PENDING)
         }
         for ((id, status) in after.downloads) {
             val previous = before.downloads[id]

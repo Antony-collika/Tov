@@ -339,7 +339,9 @@ object WebTools {
             "unavailable or error with the cause. Not initialized means a lazy player has " +
             "no source connected yet and usually needs its play control triggered; it is " +
             "not proof the stream is broken. A media task is done only when that line says " +
-            "playing."
+            "playing, and the line also says muted or the volume. A \"fullscreen:\" line means " +
+            "the page is in fullscreen; a \"permission:\" line means a site permission request " +
+            "is waiting for the user — do not retry until they answer."
 
     const val POPUP_LINE: String =
         "If the page opens a popup, the result includes a \"popup:\" line with the new " +

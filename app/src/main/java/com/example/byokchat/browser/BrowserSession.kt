@@ -3074,6 +3074,8 @@ class BrowserSession(
         val overlayCoverage: Double = 0.0,
         val overlayVideo: Boolean = false,
         val mediaLine: String? = null,
+        /** Fullscreen / permission-pending lines, when they apply. */
+        val extraStateLines: List<String> = emptyList(),
         val presentation: BrowserPresentation = BrowserPresentation.OFFSCREEN_LAYOUT,
     ) {
         val allEntries: List<RefEntry> get() = entries + belowEntries
@@ -3146,6 +3148,28 @@ class BrowserSession(
             overlayCoverage = page.overlayCoverage,
             overlayVideo = page.overlayVideo,
             mediaLine = MediaStatusLine.line(page),
+            extraStateLines = buildList {
+                if (page.fullscreen || _fullscreenView.value != null) {
+                    add("fullscreen: the page is in fullscreen")
+                }
+                _permissionAsk.value?.let { ask ->
+                    val kinds = ask.resources.mapNotNull { resourceKind(it) }
+                        .map { it.name.lowercase().replace('_', ' ') }
+                        .distinct()
+                    add(
+                        "permission: ${kinds.joinToString(", ").ifBlank { "site" }} " +
+                            "request from ${AddressInput.hostOf(ask.origin)} is waiting " +
+                            "for the user; do not retry until they answer",
+                    )
+                }
+                _geolocationAsk.value?.let { ask ->
+                    add(
+                        "permission: location request from " +
+                            "${AddressInput.hostOf(ask.origin)} is waiting for the user; " +
+                            "do not retry until they answer",
+                    )
+                }
+            },
             presentation = presentation,
         )
     }
@@ -3373,6 +3397,7 @@ class BrowserSession(
                             "${scanned.belowTotal} more below",
                     )
                     scanned.mediaLine?.let { append("\n").append(it) }
+                    scanned.extraStateLines.forEach { append("\n").append(it) }
                     popupEvents.drainLines().forEach { append("\n").append(it) }
                 },
                 note = if (actionKey != null) {
@@ -3414,6 +3439,7 @@ class BrowserSession(
                 )
             }
             scanned.mediaLine?.let { append("\n").append(it) }
+            scanned.extraStateLines.forEach { append("\n").append(it) }
             StateLine.emptyReason(loaded, presentation.label, scanned.entries.size, scanned.belowTotal)
                 ?.let { append("\n").append(it) }
             OverlayDetector.line(scanned.overlayCoverage, scanned.overlayVideo)
@@ -4143,6 +4169,10 @@ class BrowserSession(
             clipboardToken = clipboardToken(),
             mediaPlaying = probe.mediaPlaying,
             mediaState = probe.mediaState,
+            mediaMuted = probe.mediaMuted,
+            fullscreen = probe.fullscreen ?: (_fullscreenView.value != null),
+            permissionPending = _permissionAsk.value != null ||
+                _geolocationAsk.value != null,
             downloads = store?.downloads()?.associate { it.id to it.status.name } ?: emptyMap(),
             tabIds = tabsMap.keys.toSet(),
             dialogOpen = _jsDialogAsk.value != null,
@@ -4620,6 +4650,7 @@ class BrowserSession(
             )
             if (settle != null) append(" · readiness: ${settle.reason}")
             scanned.mediaLine?.let { append("\n").append(it) }
+            scanned.extraStateLines.forEach { append("\n").append(it) }
             OverlayDetector.line(scanned.overlayCoverage, scanned.overlayVideo)
                 ?.let { append("\n").append(it) }
             popupEvents.drainLines().forEach { append("\n").append(it) }

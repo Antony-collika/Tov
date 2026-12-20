@@ -537,6 +537,8 @@ class WebEngineTest {
         duration: Int? = 210,
         unavailableText: Boolean = false,
         present: Boolean = true,
+        muted: Boolean = false,
+        volume: Int? = null,
     ) = DistilledPage(
         mediaPresent = present,
         mediaPaused = paused,
@@ -548,6 +550,8 @@ class WebEngineTest {
         mediaTimeSec = time,
         mediaDurationSec = duration,
         mediaUnavailableText = unavailableText,
+        mediaMuted = muted,
+        mediaVolumePercent = volume,
     )
 
     @Test
@@ -559,6 +563,18 @@ class WebEngineTest {
         assertEquals(
             "media: paused 0:00 / 3:30",
             MediaStatusLine.line(mediaPage(paused = true, time = 0)),
+        )
+    }
+
+    @Test
+    fun mediaLineReportsMutedAndVolume() {
+        assertEquals(
+            "media: playing 0:40 / 3:30, muted",
+            MediaStatusLine.line(mediaPage(paused = false, muted = true, volume = 80)),
+        )
+        assertEquals(
+            "media: playing 0:40 / 3:30, volume 40%",
+            MediaStatusLine.line(mediaPage(paused = false, volume = 40)),
         )
     }
 

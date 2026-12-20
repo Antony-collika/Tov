@@ -74,6 +74,9 @@ private const val SCROLL_SETTLE_MS = 500L
 data class ActionProbe(
     val mediaPlaying: Boolean? = null,
     val mediaState: String? = null,
+    val mediaMuted: Boolean? = null,
+    val mediaVolumePercent: Int? = null,
+    val fullscreen: Boolean? = null,
     val focusedLabel: String? = null,
     val chosenFileCount: Int? = null,
     /** Page scroll (CSS px) — visual state the snapshot cannot see. */
@@ -4085,6 +4088,9 @@ class WebViewDriver(
         ActionProbe(
             mediaPlaying = if (json.isNull("playing")) null else json.optBoolean("playing"),
             mediaState = json.optString("mediaState", "").ifBlank { null },
+            mediaMuted = if (json.isNull("muted")) null else json.optBoolean("muted"),
+            mediaVolumePercent = if (json.isNull("volume")) null else json.optInt("volume"),
+            fullscreen = if (json.isNull("fullscreen")) null else json.optBoolean("fullscreen"),
             focusedLabel = json.optString("focus", "").ifBlank { null },
             chosenFileCount = if (json.isNull("files")) null else json.optInt("files"),
             scrollX = if (json.isNull("scrollX")) null else json.optInt("scrollX"),
@@ -4313,6 +4319,8 @@ class WebViewDriver(
               var media = document.querySelectorAll('video,audio');
               var playing = null;
               var mediaState = null;
+              var muted = null;
+              var volume = null;
               if (media.length) {
                 playing = false;
                 var primary = media[0], primaryArea = -1;
@@ -4330,6 +4338,9 @@ class WebViewDriver(
                       : (!primary.paused && primary.readyState >= 2 ? 'playing'
                         : (!primary.paused || primary.readyState < 2 ? 'loading' : 'paused'))));
                 playing = mediaState === 'playing';
+                muted = !!primary.muted;
+                volume = (typeof primary.volume === 'number' && isFinite(primary.volume))
+                  ? Math.round(primary.volume * 100) : null;
               }
               var a = document.activeElement;
               var focus = '';
@@ -4342,7 +4353,9 @@ class WebViewDriver(
               for (var j = 0; j < inputs.length; j++) {
                 if (inputs[j].files) files += inputs[j].files.length;
               }
-              return JSON.stringify({ playing: playing, mediaState: mediaState, focus: focus, files: files,
+              return JSON.stringify({ playing: playing, mediaState: mediaState,
+                muted: muted, volume: volume, fullscreen: !!document.fullscreenElement,
+                focus: focus, files: files,
                 scrollX: Math.round(window.scrollX || 0), scrollY: Math.round(window.scrollY || 0) });
             })()
         """

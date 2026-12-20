@@ -128,6 +128,11 @@ data class DistilledPage(
     val mediaTimeSec: Int? = null,
     val mediaDurationSec: Int? = null,
     val mediaUnavailableText: Boolean = false,
+    /** Sound state of the primary player (Duy, 20/12/2026). */
+    val mediaMuted: Boolean = false,
+    val mediaVolumePercent: Int? = null,
+    /** Page is in DOM fullscreen right now. */
+    val fullscreen: Boolean = false,
 )
 
 /**
@@ -161,12 +166,17 @@ object MediaStatusLine {
                 "This idle state is not proof the stream is broken"
         }
         val times = times(page)
+        val sound = when {
+            page.mediaMuted -> ", muted"
+            page.mediaVolumePercent != null -> ", volume ${page.mediaVolumePercent}%"
+            else -> ""
+        }
         return when {
-            page.mediaEnded -> "media: ended$times"
-            !page.mediaPaused && page.mediaReadyState >= 2 -> "media: playing$times"
-            !page.mediaPaused -> "media: loading, not ready yet"
-            page.mediaReadyState < 2 -> "media: loading, not ready yet"
-            else -> "media: paused$times"
+            page.mediaEnded -> "media: ended$times$sound"
+            !page.mediaPaused && page.mediaReadyState >= 2 -> "media: playing$times$sound"
+            !page.mediaPaused -> "media: loading, not ready yet$sound"
+            page.mediaReadyState < 2 -> "media: loading, not ready yet$sound"
+            else -> "media: paused$times$sound"
         }
     }
 
@@ -867,7 +877,10 @@ object WebDomDistiller {
                 mediaHasSource: !!(primary.currentSrc || primary.src),
                 mediaTimeSec: mbucket(primary.currentTime),
                 mediaDurationSec: mbucket(primary.duration),
-                mediaUnavailableText: unavailableText
+                mediaUnavailableText: unavailableText,
+                mediaMuted: !!primary.muted,
+                mediaVolumePercent: (typeof primary.volume === 'number' && isFinite(primary.volume))
+                  ? Math.round(primary.volume * 100) : null
               };
             } else if (unavailableText) {
               mediaInfo = { mediaPresent: false, mediaUnavailableText: true };
@@ -877,7 +890,8 @@ object WebDomDistiller {
             elements: out, below: below, belowTotal: belowTotal,
             viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
             readyState: document.readyState,
-            overlayCoverage: overlayHits / 9, overlayVideo: overlayVideo
+            overlayCoverage: overlayHits / 9, overlayVideo: overlayVideo,
+            fullscreen: !!document.fullscreenElement
           };
           for (var mk in mediaInfo) result[mk] = mediaInfo[mk];
           return JSON.stringify(result);

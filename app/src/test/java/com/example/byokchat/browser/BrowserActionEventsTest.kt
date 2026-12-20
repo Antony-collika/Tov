@@ -35,6 +35,20 @@ class BrowserActionEventsTest {
     }
 
     @Test
+    fun `muted fullscreen and permission pending events diff`() {
+        val events = ActionEventDiff.diff(
+            ActionEventBaseline(mediaMuted = true, fullscreen = false),
+            ActionEventBaseline(
+                mediaMuted = false, fullscreen = true, permissionPending = true,
+            ),
+        )
+        val types = events.map { it.type }
+        assertTrue(BrowserEventType.MEDIA_UNMUTED in types)
+        assertTrue(BrowserEventType.FULLSCREEN_ENTERED in types)
+        assertTrue(BrowserEventType.PERMISSION_PENDING in types)
+    }
+
+    @Test
     fun `media download tab dialog focus and file events diff`() {
         val events = ActionEventDiff.diff(
             ActionEventBaseline(
