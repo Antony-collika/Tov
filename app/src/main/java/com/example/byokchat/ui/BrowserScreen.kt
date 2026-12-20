@@ -13,12 +13,6 @@ import android.view.ViewGroup
 import android.webkit.PermissionRequest
 import android.webkit.WebView
 import android.widget.Toast
-import android.widget.EditText
-import android.text.Editable
-import android.text.InputType
-import android.text.TextWatcher
-import android.os.SystemClock
-import android.view.Gravity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -187,8 +181,7 @@ import com.example.byokchat.browser.SiteApproval
 import com.example.byokchat.browser.SitePermissionKind
 import com.example.byokchat.browser.TabMode
 import com.example.byokchat.browser.TouchLockPolicy
-import com.example.byokchat.browser.TypingRhythmRecorder
-import com.example.byokchat.browser.typedCharKind
+import com.example.byokchat.chat.TypingLog
 import com.example.byokchat.browser.restoreWebViewFullFrame
 import com.example.byokchat.browser.UserAgentChoice
 import androidx.core.content.FileProvider
@@ -799,6 +792,7 @@ fun BrowserScreen(
     var showDownloadsSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showBrowserLogSheet by remember { mutableStateOf(false) }
+    var showTypingLogSheet by remember { mutableStateOf(false) }
     var showUserScriptsSheet by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showFindBar by remember { mutableStateOf(false) }
@@ -4098,6 +4092,33 @@ fun BrowserScreen(
             }
         }
     }
+
+    if (showTypingLogSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showTypingLogSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+            ) {
+                Text("Typing log", style = MaterialTheme.typography.titleMedium)
+                val logText = TypingLog.text(context)
+                Text(
+                    if (logText.isBlank()) {
+                        "No typing log yet. Turn Typing log on, then " +
+                            "write messages in chat as usual."
+                    } else {
+                        logText
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 8.dp),
+                )
+            }
+        }
+    }
     // ---------- Browser settings sheet ----------
     // Layout follows the main chat settings detail screens
     // (Duy, 20/12/2026): section titles, opaque cards, title +
@@ -4146,12 +4167,9 @@ fun BrowserScreen(
                 val fillGrants = remember(libraryTick) { session.fillGrants() }
                 val fillGrantHosts = fillGrants.first
                     .map { it.removePrefix("www.") }.toSortedSet()
-                var typingTick by remember { mutableStateOf(0) }
-                val typingProfile = remember(libraryTick, typingTick) {
-                    session.typingRhythm()
+                var typingLogEnabled by remember {
+                    mutableStateOf(TypingLog.isEnabled(context))
                 }
-                val typingRecorder = remember { TypingRhythmRecorder() }
-                var typingEvents by remember { mutableStateOf(0) }
 
                 SectionTitle("Browsing")
                 BrowserSettingsCard {
@@ -4293,134 +4311,42 @@ fun BrowserScreen(
                 }
 
 
-                SectionTitle("Typing rhythm")
+                SectionTitle("Typing log")
                 BrowserSettingsCard {
-                    Column(
-                        Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    BrowserToggleRow(
+                        "Typing log",
+                        "Record your typing rhythm in the chat input, " +
+                            "to analyse together. Timings and counts " +
+                            "only, never the text. Stays on this device.",
+                        typingLogEnabled,
                     ) {
-                        Text(
-                            if (typingProfile == null) {
-                                "The agent types character by character. " +
-                                    "Record your own rhythm so it types at your pace: " +
-                                    "type the sample below naturally, as you would " +
-                                    "in a message. Only timings are kept, never the text."
-                            } else {
-                                "Your typing rhythm is recorded " +
-                                    "(${typingProfile.sampleCount} keystrokes, " +
-                                    "typical gap ${typingProfile.medianIntervalMs() ?: 0} ms). " +
-                                    "Record again to replace it, or clear it to " +
-                                    "return to the built-in rhythm."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            "Sample: The quick brown fox jumps over the lazy dog. " +
-                                "Pack my box with five dozen liquor jugs, then " +
-                                "write a short message of your own here.",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        val typingTextColor = MaterialTheme.colorScheme.onSurface
-                        val typingHintColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        AndroidView(
-                            factory = { ctx ->
-                                EditText(ctx).apply {
-                                    setTextColor(
-                                        android.graphics.Color.argb(
-                                            (typingTextColor.alpha * 255).toInt(),
-                                            (typingTextColor.red * 255).toInt(),
-                                            (typingTextColor.green * 255).toInt(),
-                                            (typingTextColor.blue * 255).toInt(),
-                                        ),
-                                    )
-                                    setHintTextColor(
-                                        android.graphics.Color.argb(
-                                            (typingHintColor.alpha * 255).toInt(),
-                                            (typingHintColor.red * 255).toInt(),
-                                            (typingHintColor.green * 255).toInt(),
-                                            (typingHintColor.blue * 255).toInt(),
-                                        ),
-                                    )
-                                    background = null
-                                    hint = "Type here to record your rhythm"
-                                    minLines = 3
-                                    gravity = Gravity.TOP or Gravity.START
-                                    inputType = InputType.TYPE_CLASS_TEXT or
-                                        InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                                        InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-                                    addTextChangedListener(object : TextWatcher {
-                                        override fun beforeTextChanged(
-                                            s: CharSequence?, start: Int,
-                                            count: Int, after: Int,
-                                        ) = Unit
-
-                                        override fun onTextChanged(
-                                            s: CharSequence?, start: Int,
-                                            before: Int, count: Int,
-                                        ) {
-                                            val inserted = if (count > 0 && s != null) {
-                                                s.subSequence(
-                                                    start,
-                                                    (start + count).coerceAtMost(s.length),
-                                                ).toString()
-                                            } else {
-                                                ""
-                                            }
-                                            typingRecorder.onTextChange(
-                                                atMs = SystemClock.uptimeMillis(),
-                                                insertedChars = count,
-                                                deletedChars = before,
-                                                insertedKind = typedCharKind(inserted),
-                                            )
-                                            typingEvents = typingRecorder.intervalCount
-                                        }
-
-                                        override fun afterTextChanged(s: Editable?) = Unit
-                                    })
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            when {
-                                typingEvents == 0 ->
-                                    "Nothing recorded yet in this box."
-                                typingEvents < 20 ->
-                                    "$typingEvents keystroke gaps recorded — keep typing a little more."
-                                else ->
-                                    "$typingEvents keystroke gaps recorded — enough to save."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    val profile = typingRecorder.profile(
-                                        System.currentTimeMillis(),
-                                    )
-                                    if (profile != null) {
-                                        session.saveTypingRhythm(profile)
-                                        typingTick++
-                                        toast(context, "Typing rhythm saved")
-                                    } else {
-                                        toast(
-                                            context,
-                                            "Type a little more first",
-                                        )
-                                    }
-                                },
-                                enabled = typingEvents >= 20,
-                            ) { Text("Save rhythm") }
-                            if (typingProfile != null) {
-                                OutlinedButton(onClick = {
-                                    session.clearTypingRhythm()
-                                    typingTick++
-                                    toast(context, "Typing rhythm cleared")
-                                }) { Text("Clear saved rhythm") }
-                            }
+                        typingLogEnabled = it
+                        TypingLog.setEnabled(context, it)
+                    }
+                    SettingsRowDivider()
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                        TextButton(onClick = { showTypingLogSheet = true }) {
+                            Text("View log")
                         }
+                        TextButton(onClick = {
+                            val log = TypingLog.text(context)
+                            if (log.isBlank()) toast(context, "No typing log yet")
+                            else {
+                                clipboard.setText(AnnotatedString(log))
+                                toast(context, "Typing log copied")
+                            }
+                        }) { Text("Copy") }
+                        TextButton(onClick = {
+                            val log = TypingLog.text(context)
+                            if (log.isBlank()) toast(context, "No typing log yet")
+                            else exportPageLog(
+                                context, log, "typing-log", "Export typing log",
+                            )
+                        }) { Text("Export") }
+                        TextButton(onClick = {
+                            TypingLog.clear(context)
+                            toast(context, "Typing log cleared")
+                        }) { Text("Clear") }
                     }
                 }
 

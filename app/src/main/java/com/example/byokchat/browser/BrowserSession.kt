@@ -1414,7 +1414,6 @@ class BrowserSession(
                     browserLog.add(header + "\n" + block)
                 }
                 driver.adBlockAllowlistProvider = { adBlockAllowlist() }
-                driver.typingRhythmProvider = { store?.typingRhythm() }
                 driver.onCreatePopupTab = { userGesture ->
                     createPopupTab(tab, userGesture)
                 }
@@ -2094,17 +2093,6 @@ class BrowserSession(
     fun revokeFillGrant(host: String) {
         store?.setFillGrantHost(host, false)
         store?.setFillGrantSubdomains(host, false)
-    }
-
-    /** Recorded typing rhythm (timings only), or null when unrecorded. */
-    fun typingRhythm(): TypingRhythmProfile? = store?.typingRhythm()
-
-    fun saveTypingRhythm(profile: TypingRhythmProfile) {
-        store?.saveTypingRhythm(profile)
-    }
-
-    fun clearTypingRhythm() {
-        store?.clearTypingRhythm()
     }
 
     private fun beginDownload(tab: TabState, event: DriverEvent.Download, fileName: String) {

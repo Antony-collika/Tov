@@ -50,6 +50,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import androidx.compose.ui.platform.LocalContext
+import com.example.byokchat.chat.TypingLog
 import com.example.byokchat.chat.PendingTextFile
 import com.example.byokchat.chat.formatFileSize
 import com.example.byokchat.ui.theme.tovExtraColors
@@ -82,6 +84,7 @@ internal fun InputBar(
     // behind the chat, so the bar must be transparent for both.
     hasArtBackground: Boolean = false,
 ) {
+    val context = LocalContext.current
     var attachMenu by remember { mutableStateOf(false) }
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
     // Ocean (spec §4, D16): the outer bar is transparent, so the waves
@@ -169,7 +172,12 @@ internal fun InputBar(
                 Column {
                     TextField(
                         value = draft,
-                        onValueChange = onDraft,
+                        // Typing log hook (temporary diagnostic):
+                        // timings/metadata only, never the text.
+                        onValueChange = { new ->
+                            TypingLog.onDraftChange(context, draft, new)
+                            onDraft(new)
+                        },
                         modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
                         placeholder = { Text("Ask anything") },
                         maxLines = 6,
@@ -230,7 +238,7 @@ internal fun InputBar(
                             // of these two states; an empty tap is a no-op.
                             val hasContent = draft.isNotBlank() || images.isNotEmpty() || textFiles.isNotEmpty()
                             FilledIconButton(
-                                onClick = { if (hasContent) onSend() },
+                                onClick = { if (hasContent) { TypingLog.onSend(context, draft.length); onSend() } },
                                 colors = IconButtonDefaults.filledIconButtonColors(
                                     containerColor = if (hasContent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
                                     contentColor = if (hasContent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,

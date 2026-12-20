@@ -300,46 +300,6 @@ class BrowserStore(context: Context) : UserScriptStore {
         }
     }
 
-    // -------------------------------------------------- typing rhythm
-
-    /** The recorded typing rhythm (timings only), or null when unrecorded. */
-    fun typingRhythm(): TypingRhythmProfile? = synchronized(lock) {
-        val raw = prefs.getString(KEY_TYPING_RHYTHM, null) ?: return null
-        val o = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-        fun longs(key: String): List<Long> {
-            val a = o.optJSONArray(key) ?: return emptyList()
-            return (0 until a.length()).mapNotNull { i ->
-                a.optLong(i, -1L).takeIf { it in 20..2_500 }
-            }.take(TypingRhythmRecorder.MAX_SAMPLES)
-        }
-        TypingRhythmProfile(
-            intervalsMs = longs("intervals"),
-            pausesMs = longs("pauses"),
-            deleteIntervalsMs = longs("deletes"),
-            sampleCount = o.optInt("samples", 0),
-            recordedAtMs = o.optLong("recordedAt", 0L),
-        ).takeIf { it.isUsable }
-    }
-
-    fun saveTypingRhythm(profile: TypingRhythmProfile) {
-        synchronized(lock) {
-            fun array(values: List<Long>) = JSONArray().apply {
-                values.take(TypingRhythmRecorder.MAX_SAMPLES).forEach { put(it) }
-            }
-            val o = JSONObject()
-                .put("intervals", array(profile.intervalsMs))
-                .put("pauses", array(profile.pausesMs))
-                .put("deletes", array(profile.deleteIntervalsMs))
-                .put("samples", profile.sampleCount)
-                .put("recordedAt", profile.recordedAtMs)
-            prefs.edit().putString(KEY_TYPING_RHYTHM, o.toString()).apply()
-        }
-    }
-
-    fun clearTypingRhythm() {
-        synchronized(lock) { prefs.edit().remove(KEY_TYPING_RHYTHM).apply() }
-    }
-
     // --------------------------------------------------- ad-block allowlist
 
     /** Sites where the user turned ad blocking off (bare hosts). */
@@ -770,7 +730,6 @@ class BrowserStore(context: Context) : UserScriptStore {
         private const val KEY_USER_SCRIPTS = "v1_user_scripts"
         private const val KEY_FILL_GRANT_HOSTS = "v1_fill_grant_hosts"
         private const val KEY_FILL_GRANT_SUBDOMAINS = "v1_fill_grant_subdomains"
-        private const val KEY_TYPING_RHYTHM = "v1_typing_rhythm"
 
         const val HISTORY_CAP = 2000
         const val PROFILE_NORMAL = "normal"

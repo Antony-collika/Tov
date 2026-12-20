@@ -796,9 +796,6 @@ class WebViewDriver(
     /** Keyboard origin gate: agent focus never raises the IME. */
     private val keyboardGate = AgentKeyboardGate()
 
-    /** Recorded typing rhythm, read live at each fill. */
-    var typingRhythmProvider: () -> TypingRhythmProfile? = { null }
-
     private fun beginAgentInput() = keyboardGate.beginAgentAction()
 
     /**
@@ -2871,7 +2868,7 @@ class WebViewDriver(
                     "Could not fill the field on the page (${prepared.removePrefix("error:")}).",
                 )
         }
-        val steps = TypingPlanner.plan(value, typingRhythmProvider())
+        val steps = TypingPlanner.plan(value)
         for (step in steps) {
             beginAgentInput()
             if (step.delayBeforeMs > 0) delay(step.delayBeforeMs)

@@ -58,116 +58,18 @@ fun typedCharKind(text: String): TypedCharKind {
     }
 }
 
-/**
- * A recorded typing rhythm: only timings, never the typed text.
- * [intervalsMs] are gaps between ordinary keystrokes,
- * [pausesMs] gaps after a space/punctuation/newline, and
- * [deleteIntervalsMs] gaps around deletions. Simulated typing
- * samples real recorded values with small jitter, so the rhythm
- * varies every run inside the recorded ranges instead of
- * repeating one fixed speed.
- */
-data class TypingRhythmProfile(
-    val intervalsMs: List<Long> = emptyList(),
-    val pausesMs: List<Long> = emptyList(),
-    val deleteIntervalsMs: List<Long> = emptyList(),
-    val sampleCount: Int = 0,
-    val recordedAtMs: Long = 0L,
-) {
-    val isUsable: Boolean get() = intervalsMs.size >= MIN_INTERVALS
-
-    /** Median ordinary gap, for the settings summary. */
-    fun medianIntervalMs(): Long? =
-        intervalsMs.sorted().takeIf { it.isNotEmpty() }?.let { it[it.size / 2] }
-
-    companion object {
-        const val MIN_INTERVALS = 20
-    }
-}
-
-/**
- * Accumulates one recording session from text-change events.
- * Multi-character insertions (paste, suggestion, autocorrect
- * replacement) are not keystrokes and contribute no interval —
- * only their timing anchor moves. The text itself is never kept:
- * the caller passes only counts and the last character's kind.
- */
-class TypingRhythmRecorder {
-    private var lastAtMs: Long? = null
-    private var lastKind: TypedCharKind = TypedCharKind.ORDINARY
-    private var lastWasDelete: Boolean = false
-    private val intervals = mutableListOf<Long>()
-    private val pauses = mutableListOf<Long>()
-    private val deletes = mutableListOf<Long>()
-    var eventCount: Int = 0
-        private set
-
-    val intervalCount: Int get() = intervals.size + pauses.size
-
-    fun onTextChange(
-        atMs: Long,
-        insertedChars: Int,
-        deletedChars: Int,
-        insertedKind: TypedCharKind = TypedCharKind.ORDINARY,
-    ) {
-        if (insertedChars <= 0 && deletedChars <= 0) return
-        eventCount++
-        val prev = lastAtMs
-        val singleKeystroke = insertedChars == 1 && deletedChars == 0
-        val singleDelete = deletedChars == 1 && insertedChars == 0
-        if (prev != null && (singleKeystroke || singleDelete)) {
-            val gap = atMs - prev
-            if (gap in MIN_GAP_MS..MAX_GAP_MS) {
-                when {
-                    singleDelete || lastWasDelete -> deletes += gap
-                    lastKind != TypedCharKind.ORDINARY -> pauses += gap
-                    else -> intervals += gap
-                }
-            }
-        }
-        lastAtMs = atMs
-        lastWasDelete = singleDelete
-        if (insertedChars > 0) lastKind = insertedKind
-    }
-
-    /** The profile, or null when too few keystrokes were recorded. */
-    fun profile(recordedAtMs: Long): TypingRhythmProfile? {
-        if (intervals.size + pauses.size < TypingRhythmProfile.MIN_INTERVALS) return null
-        return TypingRhythmProfile(
-            intervalsMs = trimmed(intervals),
-            pausesMs = trimmed(pauses),
-            deleteIntervalsMs = trimmed(deletes),
-            sampleCount = eventCount,
-            recordedAtMs = recordedAtMs,
-        )
-    }
-
-    /** Drop the fastest/slowest 5% so one stray gap never defines the range. */
-    private fun trimmed(values: List<Long>): List<Long> {
-        if (values.size < 10) return values.take(MAX_SAMPLES)
-        val sorted = values.sorted()
-        val cut = (sorted.size * 0.05).toInt()
-        return sorted.subList(cut, sorted.size - cut).take(MAX_SAMPLES)
-    }
-
-    companion object {
-        const val MIN_GAP_MS = 25L
-        const val MAX_GAP_MS = 2_500L
-        const val MAX_SAMPLES = 600
-    }
-}
-
 /** One character to release, after [delayBeforeMs] of human-paced waiting. */
 data class TypingStep(val text: String, val delayBeforeMs: Long)
 
 /**
  * Plans simulated typing (Duy, 20/12/2026): characters are
  * released one by one at a human rhythm instead of pasting the
- * whole text. With a recorded profile every delay samples a
- * real recorded gap with jitter; without one, plausible human
- * ranges are used until the user records their own. Speed
- * drifts in bursts like a real typist, pauses land after
- * spaces and punctuation, and no two runs are identical.
+ * whole text. The ranges are the built-in default for now; they
+ * will be tuned from the Typing log analysis (his real chat
+ * rhythm, exported and examined together) rather than from a
+ * retyped sample. Speed drifts in bursts like a real typist,
+ * pauses land after spaces and punctuation, and no two runs
+ * are identical.
  */
 object TypingPlanner {
 
@@ -176,12 +78,10 @@ object TypingPlanner {
 
     fun plan(
         text: String,
-        profile: TypingRhythmProfile?,
         random: Random = Random.Default,
     ): List<TypingStep> {
         val units = graphemes(text)
         if (units.isEmpty()) return emptyList()
-        val usable = profile?.takeIf { it.isUsable }
         var speedFactor = random.nextDouble(0.85, 1.18)
         var burstLeft = random.nextInt(4, 11)
         var prevKind: TypedCharKind? = null
@@ -194,11 +94,11 @@ object TypingPlanner {
             val delay = when {
                 index == 0 -> random.nextLong(120, 380)
                 prevKind != null && prevKind != TypedCharKind.ORDINARY ->
-                    samplePause(usable, random)
+                    samplePause(random)
                 else -> {
-                    var d = sampleInterval(usable, random)
+                    var d = sampleInterval(random)
                     // Occasional thinking pause mid-word, like a person.
-                    if (random.nextDouble() < 0.03) d += samplePause(usable, random)
+                    if (random.nextDouble() < 0.03) d += samplePause(random)
                     d
                 }
             }
@@ -213,24 +113,13 @@ object TypingPlanner {
         }
     }
 
-    private fun sampleInterval(profile: TypingRhythmProfile?, random: Random): Long {
-        val values = profile?.intervalsMs?.takeIf { it.isNotEmpty() }
-            ?: return defaultInterval(random)
-        return jitter(values[random.nextInt(values.size)], random)
-    }
+    private fun sampleInterval(random: Random): Long = defaultInterval(random)
 
-    private fun samplePause(profile: TypingRhythmProfile?, random: Random): Long {
-        val values = profile?.pausesMs?.takeIf { it.isNotEmpty() }
-        if (values != null) return jitter(values[random.nextInt(values.size)], random)
-        // No recorded pauses: derive from the ordinary rhythm.
-        return (sampleInterval(profile, random) * random.nextDouble(1.8, 3.4))
+    private fun samplePause(random: Random): Long =
+        (sampleInterval(random) * random.nextDouble(1.8, 3.4))
             .roundToLong().coerceIn(140, 1_800)
-    }
 
-    private fun jitter(value: Long, random: Random): Long =
-        (value * random.nextDouble(0.85, 1.18)).roundToLong().coerceIn(20, 2_500)
-
-    /** Plausible unrecorded rhythm: mostly 60–180ms, never metronomic. */
+    /** Built-in default rhythm: mostly 60–180ms, never metronomic. */
     private fun defaultInterval(random: Random): Long {
         val base = random.nextDouble(55.0, 185.0)
         val tail = if (random.nextDouble() < 0.08) random.nextDouble(60.0, 220.0) else 0.0
