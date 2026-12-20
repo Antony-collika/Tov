@@ -38,8 +38,6 @@ class ToolRegistry(
     private val confirmations: ConfirmationBroker,
     /** The loaded sub-agent team (Phase 3): the delegate tool's agent enum is built from it. */
     private val teamProvider: () -> List<com.example.byokchat.chat.SubAgentConfig> = { emptyList() },
-    /** Diagnostic log (16/11/2026): the handoff steps, for the Diagnostics screen. Null = no logging. */
-    private val diagnosticsLog: com.example.byokchat.chat.DiagnosticsLog? = null,
     /** The agent store (recruit_teammate writes agents.json). Null = no recruiting. */
     private val agentStore: () -> com.example.byokchat.chat.SubAgentStore? = { null },
     /** Ask-the-user broker (08/12/2026): the ask_user tool suspends on it. Null = no ask_user tool (tests). */
@@ -61,7 +59,7 @@ class ToolRegistry(
     /** Wake Main with a message (peer mode, 19/11/2026): set by AppContainer to the engine's text-wake entry. Null = Main cannot be woken. Read lazily by the wake tool, like [subRunner]. */
     var onMainWakeText: ((String, String) -> Unit)? = null
 
-    val all: List<Tool> = FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, diagnosticsLog, agentStore = agentStore, allTools = { all }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList()) + (browserDeps?.let { WebTools.build(
+    val all: List<Tool> = FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, agentStore = agentStore, allTools = { all }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList()) + (browserDeps?.let { WebTools.build(
                 it.session, it.interpreter, it.vault, it.audit,
                 userScripts = it.userScripts
                     ?: com.example.byokchat.browser.InMemoryUserScriptStore(),
@@ -429,16 +427,6 @@ class ToolRegistry(
                 tool.uid.startsWith("web.") && resultText.startsWith("ok=false"),
                 imagePaths = imageScope.imagePaths,
             )
-            // Handoff step (16/11/2026): the delegate tool returned — the
-            // next step is the engine recording the result in the chat
-            // history. Only the delegate is traced: it is the one whose
-            // result the next request depends on.
-            if (tool.uid == "sub.delegate") {
-                diagnosticsLog?.handoff(
-                    "delegate.execute.return", conversationId ?: "", turnId,
-                    "tool=${call.name} error=${outcome.isError}",
-                )
-            }
             outcome
         } catch (e: CancellationException) {
             throw e

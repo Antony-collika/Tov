@@ -13,7 +13,6 @@ import com.example.byokchat.chat.AppVisibility
 import com.example.byokchat.ai.RequestLog
 import com.example.byokchat.chat.ChatEngine
 import com.example.byokchat.chat.ChatNotifier
-import com.example.byokchat.chat.DiagnosticsLog
 import com.example.byokchat.chat.HistorySync
 import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.chat.SubAgentStore
@@ -40,9 +39,7 @@ import com.example.byokchat.tools.ToolRegistry
 import com.example.byokchat.tools.WorkspaceFs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.debug.DebugProbes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,7 +53,6 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        installCoroutineDebugProbes()
         container = AppContainer(this)
         // Warm the ad/tracker filtering at app start, in the
         // background, so the first page load does not wait on list
@@ -78,26 +74,6 @@ class App : Application() {
             container.fs.refresh()
         }
         keepServiceWhileAnswering()
-    }
-
-    /**
-     * Coroutine debug probes (16/11/2026, diagnostic-only): installed once
-     * at startup, before any coroutine is created, so a later coroutine
-     * dump can show where a parked coroutine is suspended — a thread dump
-     * cannot show that (a suspended coroutine has no thread and no stack).
-     * Creation stacktraces are recorded too, so the dump also shows where
-     * each coroutine was created. It slows coroutine creation down; that
-     * overhead is accepted while the sub-agent handoff stall is being
-     * diagnosed. Best-effort: if install ever fails (e.g. the hooks were
-     * stripped), the app still starts and DiagnosticsLog.coroutineDump()
-     * degrades to a note line instead of a dump.
-     */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private fun installCoroutineDebugProbes() {
-        runCatching {
-            DebugProbes.enableCreationStackTraces = true
-            DebugProbes.install()
-        }
     }
 
     /** Có cuộc trò chuyện đang được AI trả lời -> bật dịch vụ nền; hết -> tắt. */
@@ -142,8 +118,6 @@ class AppContainer(val context: Context) {
     private val env = ToolEnv(context, fs, db, settings, permissions, toolProgress)
     /** Sub-agent team (Phase 3): loaded from agents.json in the app's private files dir; the team starts empty and the user adds agents in the Agent settings screen, which edits that file. Declared before the registry because the delegate tool is built from the loaded team. */
     val agentStore = SubAgentStore(java.io.File(context.filesDir, SubAgentStore.FILE_NAME))
-    /** Diagnostic log (16/11/2026): the delegate handoff steps, shown on the Diagnostics screen. Declared before the registry because the delegate tool logs through it. */
-    val diagnosticsLog = DiagnosticsLog(java.io.File(context.filesDir, "diagnostics-log"))
     /** Web-session vault (brief §5 layer 1): encrypted logins, exact-host match only. */
     val browserVault = BrowserVault.create(context)
     /** Web-session audit log (brief §5 layer 8): append-only per-session file. */
@@ -161,7 +135,7 @@ class AppContainer(val context: Context) {
     val browserSession = BrowserSession(context, settings, browserVault, browserAuditLog)
     /** Nhật ký request/response (Đợt B): ghi ra file trong bộ nhớ riêng của app. Moved above the registry (11/12/2026): the script interpreter deps need it at registry construction time. */
     val requestLog = RequestLog(java.io.File(context.filesDir, "request-log"), enabled = { settings.requestLogEnabled.value })
-    val registry = ToolRegistry(env, toolPrefs, confirmations, { agentStore.team.value.agents }, diagnosticsLog, agentStore = { agentStore }, askUserBroker = askUser, browserDeps = BrowserDeps(
+    val registry = ToolRegistry(env, toolPrefs, confirmations, { agentStore.team.value.agents }, agentStore = { agentStore }, askUserBroker = askUser, browserDeps = BrowserDeps(
             BrowserSessionGatewayAdapter(browserSession),
             WebTools.interpreterDeps(settings, requestLog),
             browserVault,
@@ -180,8 +154,8 @@ class AppContainer(val context: Context) {
     /** Đồng bộ hai chiều history.md (Đợt E): hash + parse khi mở chat + ghi ra ngay khi sửa trong app. */
     val historySync = HistorySync(context, db, fs)
     /** Sub-agent runner (Phase 2): runs a sub synchronously inside Main's turn; the delegate tool calls it through the registry. Declared after historySync because it takes historySync as a constructor argument (Phase 4 fix, 18/11/2026). */
-    val subRunner = SubAgentRunner(settings, db, registry, fs, requestLog, diagnosticsLog, historySync, browserNarration = browserNarration)
-    val engine = ChatEngine(db, settings, registry, notifier, requestLog, layoutStore, fs, historySync, diagnosticsLog, browserNarration = browserNarration)
+    val subRunner = SubAgentRunner(settings, db, registry, fs, requestLog, historySync, browserNarration = browserNarration)
+    val engine = ChatEngine(db, settings, registry, notifier, requestLog, layoutStore, fs, historySync, browserNarration = browserNarration)
 
     /** Mở cuộc trò chuyện được yêu cầu từ thông báo (MainActivity ghi vào, AppNav đọc rồi xóa). */
     val pendingConversation = MutableStateFlow<String?>(null)

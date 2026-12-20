@@ -84,8 +84,6 @@ class ChatEngine(
     private val fs: WorkspaceFs? = null,
     /** Đồng bộ hai chiều history.md (Đợt E); null = chỉ xuất một chiều như Đợt D. */
     private val historySync: HistorySync? = null,
-    /** Diagnostic log (16/11/2026): the handoff steps, for the Diagnostics screen. Null = no logging. */
-    private val diagnosticsLog: DiagnosticsLog? = null,
     /**
      * Browser narration pop timing (17/12/2026): round text is held
      * pending, hidden before each tool, shown after the action.
@@ -640,7 +638,6 @@ class ChatEngine(
                 }
             } catch (e: Exception) {
                 val detail = e.message ?: e.javaClass.simpleName
-                diagnosticsLog?.handoff("engine.persist.failed", conversationId, turnId, detail)
                 _live.update { it - assistantId }
                 if (cancelled == null && jobs[conversationId] === myJob) {
                     // The turn's own error (provider error / no content),
@@ -815,18 +812,11 @@ class ChatEngine(
         outcome: ToolOutcome,
         reasoningEpoch: Int,
     ) {
-        val startedAt = System.currentTimeMillis()
-        diagnosticsLog?.handoff("engine.tool-result.upsert.start", conversationId, turnId, "tool=${call.name}")
-        val recorded = try {
+        try {
             withTimeout(TOOL_RESULT_UPSERT_TIMEOUT_MS) {
                 msgDao.upsert(toolResultEntity(msgDao, conversationId, turnId, turnNo, call, outcome, reasoningEpoch))
             }
-            true
         } catch (e: TimeoutCancellationException) {
-            diagnosticsLog?.handoff(
-                "engine.tool-result.upsert.timeout", conversationId, turnId,
-                "tool=${call.name} after=${System.currentTimeMillis() - startedAt}ms",
-            )
             recordErrorToolResult(msgDao, conversationId, turnId, turnNo, call, outcome, reasoningEpoch)
         } catch (e: CancellationException) {
             // A genuine user Stop: never swallowed here — it propagates so
@@ -836,23 +826,10 @@ class ChatEngine(
             // A genuine DB error (not a timeout): the turn used to end
             // silently here. Record an error result instead, so the turn
             // continues and Main answers from history.
-            diagnosticsLog?.handoff(
-                "engine.tool-result.upsert.failed", conversationId, turnId,
-                "tool=${call.name} after=${System.currentTimeMillis() - startedAt}ms ${e.message ?: e.javaClass.simpleName}",
-            )
             recordErrorToolResult(msgDao, conversationId, turnId, turnNo, call, outcome, reasoningEpoch)
         }
-        if (recorded) {
-            diagnosticsLog?.handoff(
-                "engine.tool-result.upsert.end", conversationId, turnId,
-                "tool=${call.name} took=${System.currentTimeMillis() - startedAt}ms",
-            )
-        } else {
-            diagnosticsLog?.handoff(
-                "engine.tool-result.upsert.gave-up", conversationId, turnId,
-                "tool=${call.name} — continuing without the result; the orphan call will be dropped from the next request",
-            )
-        }
+        // If even the error record failed, continue without the
+        // result; the orphan call is dropped from the next request.
     }
 
     /**
@@ -880,11 +857,6 @@ class ChatEngine(
                 ),
             )
         }
-    }.onFailure {
-        diagnosticsLog?.handoff(
-            "engine.tool-result.error-upsert.failed", conversationId, turnId,
-            "tool=${call.name} ${it.message ?: it.javaClass.simpleName}",
-        )
     }.isSuccess
 
     /** One tool-result message row. Built inside the timeout so the seq read is capped too. */

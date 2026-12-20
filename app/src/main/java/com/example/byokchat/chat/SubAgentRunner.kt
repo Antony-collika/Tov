@@ -120,8 +120,6 @@ class SubAgentRunner(
     private val tools: ToolRuntime,
     private val fs: WorkspaceFs,
     private val requestLog: RequestLog? = null,
-    /** Diagnostic log (16/11/2026): the handoff steps, for the Diagnostics screen. Null = no logging. */
-    private val diagnosticsLog: DiagnosticsLog? = null,
     /** History sync (Phase 4 fix, 18/11/2026): the single shared instance —
      *  the same one ChatEngine uses — so a sub's messages also reach
      *  history.md. Null = no file export. */
@@ -820,12 +818,6 @@ class SubAgentRunner(
         // run of this agent.
         stopRequested.remove(key)
         _sessionSubTokens.update { it + (conversationId to (it[conversationId] ?: 0) + result.tokensUsed) }
-        // Handoff step (16/11/2026): the run returned — the next step is
-        // the brief delivery (or the stop tool awaiting this result).
-        diagnosticsLog?.handoff(
-            "sub.run.return", conversationId, turnId,
-            "agent=${agent.id} status=${result.status} rounds=${result.rounds} took=${System.currentTimeMillis() - startedAt}ms",
-        )
         return result
     }
 
