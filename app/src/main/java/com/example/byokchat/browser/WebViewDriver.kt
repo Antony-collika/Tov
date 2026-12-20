@@ -24,6 +24,10 @@ import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.text.InputType
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
@@ -453,6 +457,27 @@ class TovWebView(context: Context) : WebView(context) {
     var onSendSelectedText: ((String) -> Unit)? = null
 
     /**
+     * True while an agent-origin action is focusing the page
+     * (Duy, 20/12/2026): the soft keyboard must not rise for the
+     * agent's click/fill — it reflows the page and then screenshot
+     * stops to ask the user. A real user touch clears the gate in
+     * the driver's touch listener before this view handles it, so
+     * the user's own tap still opens the keyboard.
+     */
+    var keyboardSuppressedForAgent: () -> Boolean = { false }
+
+    override fun onCheckIsTextEditor(): Boolean =
+        if (keyboardSuppressedForAgent()) false else super.onCheckIsTextEditor()
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo?): InputConnection? {
+        if (keyboardSuppressedForAgent()) {
+            outAttrs?.inputType = InputType.TYPE_NULL
+            return null
+        }
+        return super.onCreateInputConnection(outAttrs)
+    }
+
+    /**
      * Background playback is active for this tab (media playing +
      * setting on). While true, window-visibility GONE and detach
      * (leaving the browser screen for chat removes the AndroidView)
@@ -768,6 +793,14 @@ class WebViewDriver(
     @Volatile
     private var agentTouchActive: Boolean = false
 
+    /** Keyboard origin gate: agent focus never raises the IME. */
+    private val keyboardGate = AgentKeyboardGate()
+
+    /** Recorded typing rhythm, read live at each fill. */
+    var typingRhythmProvider: () -> TypingRhythmProfile? = { null }
+
+    private fun beginAgentInput() = keyboardGate.beginAgentAction()
+
     /**
      * Page where the user explicitly paused/muted the player
      * themselves (Duy, 16/12/2026): auto-play at page open must
@@ -815,6 +848,54 @@ class WebViewDriver(
         }
         if (Looper.myLooper() == Looper.getMainLooper()) run() else wv.post(run)
     }
+
+    /**
+     * The user tapped while the agent gate was up and the field may
+     * already be focused with no input connection: after the tap
+     * lands, if it hit an editable element, restart input and show
+     * the keyboard as their own tap normally would.
+     */
+    private fun restoreKeyboardForUserTap(wv: WebView, event: MotionEvent) {
+        if (wv.width <= 0 || wv.height <= 0) return
+        val fx = event.x / wv.width
+        val fy = event.y / wv.height
+        browserLogHandler.postDelayed({
+            runCatching {
+                wv.evaluateJavascript(editableHitJs(fx, fy)) { raw ->
+                    if (unquoteJsResult(raw ?: "") == "editable") {
+                        runCatching {
+                            val imm = wv.context.getSystemService(Context.INPUT_METHOD_SERVICE)
+                                as? InputMethodManager
+                            imm?.restartInput(wv)
+                            imm?.showSoftInput(wv, InputMethodManager.SHOW_IMPLICIT)
+                        }
+                    }
+                }
+            }
+        }, 90)
+    }
+
+    private fun editableHitJs(fx: Float, fy: Float): String = """
+        (function(){
+          var vv = window.visualViewport;
+          var px = (vv ? vv.offsetLeft : 0) + $fx * (vv ? vv.width : window.innerWidth);
+          var py = (vv ? vv.offsetTop : 0) + $fy * (vv ? vv.height : window.innerHeight);
+          var el = document.elementFromPoint(px, py);
+          while (el) {
+            var tag = el.tagName || '';
+            if (el.isContentEditable) return 'editable';
+            if (tag === 'TEXTAREA') return 'editable';
+            if (tag === 'INPUT') {
+              var t = (el.type || 'text').toLowerCase();
+              if (['text','search','url','email','tel','number','password'].indexOf(t) >= 0)
+                return 'editable';
+              return 'other';
+            }
+            el = el.parentElement;
+          }
+          return 'other';
+        })()
+    """.trimIndent()
 
     private fun recordAndroidTouch(event: MotionEvent) {
         if (!browserLogEnabled) return
@@ -1516,6 +1597,7 @@ class WebViewDriver(
             override fun onViewDetachedFromWindow(view: View) = Unit
         })
         wv.onSendSelectedText = { text -> onSendSelectedText?.invoke(text) }
+        wv.keyboardSuppressedForAgent = { keyboardGate.isSuppressed() }
         wv.keepWindowVisible = backgroundKeepVisible
         with(wv.settings) {
             javaScriptEnabled = true
@@ -1548,6 +1630,13 @@ class WebViewDriver(
         applyAutoRunScripts(wv)
         // Browser log: observation only, never consumes the touch.
         wv.setOnTouchListener { _, event ->
+            // Origin distinction (Duy, 20/12/2026): a real user
+            // touch clears the agent keyboard gate before the
+            // WebView handles it, so their tap opens the keyboard
+            // normally. Agent touches never clear it.
+            if (!agentTouchActive && event.actionMasked == MotionEvent.ACTION_DOWN) {
+                if (keyboardGate.onUserTouch()) restoreKeyboardForUserTap(wv, event)
+            }
             recordAndroidTouch(event)
             trackUserMediaTouch(event)
             captureMotionTouch(event)
@@ -2168,6 +2257,7 @@ class WebViewDriver(
      * All inside this one tool call, no extra round.
      */
     override suspend fun clickElement(selector: String) {
+        beginAgentInput()
         val probe = probeElement(selector)
         when (probe.state) {
             "disabled" -> throw IllegalStateException(
@@ -2297,6 +2387,7 @@ class WebViewDriver(
 
     /** Old code click: the silent fallback, specific cause on failure. */
     private suspend fun codeClick(selector: String) {
+        beginAgentInput()
         val result = unquoteJsResult(evaluateJs(
             "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
                 "if(!el) return 'not-found';" +
@@ -2501,6 +2592,7 @@ class WebViewDriver(
      * gate taps measure the player and land here too.
      */
     override suspend fun tapRelativePoint(x: Int, y: Int) {
+        beginAgentInput()
         if (!isValidRelativePoint(x, y)) {
             throw IllegalStateException(
                 "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height.",
@@ -2575,6 +2667,7 @@ class WebViewDriver(
      * like the coordinate tap; the touch indicator follows.
      */
     override suspend fun replayMotion(plan: PlannedMotion) {
+        beginAgentInput()
         val view = sizedWebViewOrThrow()
         agentTouchActive = true
         try {
@@ -2739,43 +2832,176 @@ class WebViewDriver(
         }
     }
 
+    /**
+     * Simulated typing (Duy, 20/12/2026): the text is released
+     * character by character at the recorded human rhythm —
+     * never pasted whole. Each character goes through the page
+     * event order a real keystroke produces: keydown,
+     * beforeinput, the insertion, input, keyup. The keyboard
+     * gate is held throughout, so focusing the field never
+     * raises the soft keyboard for the agent.
+     */
     override suspend fun fillField(selector: String, value: String): String? {
-        val result = evaluateJs(
-            "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-                "if(!el) return 'not-found';" +
-                "if(el.disabled) return 'disabled';" +
-                "try {" +
-                "el.scrollIntoView({block:'center'}); if(el.focus) el.focus();" +
-                "if(el.isContentEditable){" +
-                "var sel=window.getSelection(); var range=document.createRange();" +
-                "range.selectNodeContents(el); sel.removeAllRanges(); sel.addRange(range);" +
-                "var done=false;" +
-                "try{done=document.execCommand('insertText',false,${jsString(value)});}catch(e){}" +
-                "if(!done){el.textContent=${jsString(value)};}" +
-                "el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:${jsString(value)}}));" +
-                "el.dispatchEvent(new Event('change',{bubbles:true}));" +
-                "return JSON.stringify({s:'ok',v:el.textContent||''});}" +
-                "var win=el.ownerDocument.defaultView;" +
-                "var setter=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set;" +
-                "if (el.tagName==='TEXTAREA') setter=Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,'value').set;" +
-                "setter.call(el, ${jsString(value)});" +
-                "el.dispatchEvent(new Event('input',{bubbles:true}));" +
-                "el.dispatchEvent(new Event('change',{bubbles:true}));" +
-                "return JSON.stringify({s:'ok',v:el.value==null?'':String(el.value)});" +
-                "} catch(e) { return 'error:'+(e.message||e); }})()",
-        )
-        val r = unquoteJsResult(result)
+        beginAgentInput()
+        val prepared = unquoteJsResult(evaluateJs(fillPrepareJs(selector)))
+        if (prepared == "direct") {
+            // Non-text controls (select, checkbox, date, range...):
+            // no typing rhythm applies; set the value directly.
+            val direct = unquoteJsResult(evaluateJs(fillDirectJs(selector, value)))
+            return when {
+                direct.startsWith("{") -> runCatching {
+                    org.json.JSONObject(direct).optString("v")
+                }.getOrNull()
+                direct == "disabled" ->
+                    throw IllegalStateException("That field is disabled, so it cannot be filled.")
+                direct == "not-found" ->
+                    throw IllegalStateException("Field not found on the page.")
+                else -> throw IllegalStateException(
+                    "Could not fill the field on the page (${direct.removePrefix("error:")}).",
+                )
+            }
+        }
+        when {
+            prepared == "disabled" ->
+                throw IllegalStateException("That field is disabled, so it cannot be filled.")
+            prepared == "not-found" ->
+                throw IllegalStateException("Field not found on the page.")
+            prepared.startsWith("error:") ->
+                throw IllegalStateException(
+                    "Could not fill the field on the page (${prepared.removePrefix("error:")}).",
+                )
+        }
+        val steps = TypingPlanner.plan(value, typingRhythmProvider())
+        for (step in steps) {
+            beginAgentInput()
+            if (step.delayBeforeMs > 0) delay(step.delayBeforeMs)
+            val r = unquoteJsResult(evaluateJs(fillCharJs(selector, step.text)))
+            if (r == "not-found") {
+                throw IllegalStateException(
+                    "The field left the page while typing, so the text was not finished. " +
+                        "Re-read the page to get fresh references.",
+                )
+            }
+            if (r.startsWith("error:")) {
+                throw IllegalStateException(
+                    "Could not type into the field on the page (${r.removePrefix("error:")}).",
+                )
+            }
+            // "prevented": the page cancelled the keystroke, as it
+            // would for a person; typing continues with the rest.
+        }
+        beginAgentInput()
+        val done = unquoteJsResult(evaluateJs(fillFinishJs(selector)))
         return when {
-            r.startsWith("{") -> runCatching {
-                org.json.JSONObject(r).optString("v")
+            done.startsWith("{") -> runCatching {
+                org.json.JSONObject(done).optString("v")
             }.getOrNull()
-            r == "disabled" -> throw IllegalStateException("That field is disabled, so it cannot be filled.")
-            r == "not-found" -> throw IllegalStateException("Field not found on the page.")
-            else -> throw IllegalStateException("Could not fill the field on the page ($r).")
+            done == "not-found" -> throw IllegalStateException("Field not found on the page.")
+            else -> null
         }
     }
 
+    /** Focus the field and clear any old value with real edit events. */
+    private fun fillPrepareJs(selector: String): String =
+        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
+            "if(!el) return 'not-found';" +
+            "if(el.disabled) return 'disabled';" +
+            "try {" +
+            "el.scrollIntoView({block:'center'}); if(el.focus) el.focus();" +
+            "var inputType = el.tagName==='INPUT' ? (el.type||'text').toLowerCase() : '';" +
+            "var textLike = el.isContentEditable || el.tagName==='TEXTAREA' ||" +
+            "['text','search','url','email','tel','password','number',''].indexOf(inputType)>=0;" +
+            "if(!textLike) return 'direct';" +
+            "var old = el.isContentEditable ? (el.textContent||'') : (el.value||'');" +
+            "if(old){" +
+            "el.dispatchEvent(new KeyboardEvent('keydown',{key:'Backspace',bubbles:true,cancelable:true}));" +
+            "var bi=new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'deleteContentBackward',data:null});" +
+            "if(el.dispatchEvent(bi)){" +
+            "if(el.isContentEditable){el.textContent='';}" +
+            "else{var win=el.ownerDocument.defaultView;" +
+            "var setter=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set;" +
+            "if(el.tagName==='TEXTAREA') setter=Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,'value').set;" +
+            "setter.call(el,'');}" +
+            "el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'deleteContentBackward',data:null}));" +
+            "}" +
+            "el.dispatchEvent(new KeyboardEvent('keyup',{key:'Backspace',bubbles:true,cancelable:true}));" +
+            "}" +
+            "return 'ok';" +
+            "} catch(e) { return 'error:'+(e.message||e); }})()"
+
+    /** Direct value set for non-text controls, with input/change events. */
+    private fun fillDirectJs(selector: String, value: String): String =
+        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
+            "if(!el) return 'not-found';" +
+            "if(el.disabled) return 'disabled';" +
+            "try {" +
+            "el.scrollIntoView({block:'center'}); if(el.focus) el.focus();" +
+            "if(el.isContentEditable){el.textContent=${jsString(value)};}" +
+            "else{var win=el.ownerDocument.defaultView;" +
+            "var proto = el.tagName==='TEXTAREA' ? win.HTMLTextAreaElement.prototype" +
+            " : (el.tagName==='SELECT' ? win.HTMLSelectElement.prototype" +
+            " : win.HTMLInputElement.prototype);" +
+            "var setter=Object.getOwnPropertyDescriptor(proto,'value').set;" +
+            "setter.call(el, ${jsString(value)});}" +
+            "el.dispatchEvent(new Event('input',{bubbles:true}));" +
+            "el.dispatchEvent(new Event('change',{bubbles:true}));" +
+            "var v = el.isContentEditable ? (el.textContent||'')" +
+            " : (el.value==null?'':String(el.value));" +
+            "return JSON.stringify({s:'ok',v:v});" +
+            "} catch(e) { return 'error:'+(e.message||e); }})()"
+
+    /** One character, in keystroke event order. */
+    private fun fillCharJs(selector: String, ch: String): String =
+        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
+            "if(!el) return 'not-found';" +
+            "try {" +
+            "if(document.activeElement!==el && el.focus) el.focus();" +
+            "var data=${jsString(ch)};" +
+            "var key = data==='\\n' ? 'Enter' : (data==='\\t' ? 'Tab' : data);" +
+            "var kd=new KeyboardEvent('keydown',{key:key,bubbles:true,cancelable:true});" +
+            "if(!el.dispatchEvent(kd)) return 'prevented';" +
+            "el.dispatchEvent(new KeyboardEvent('keypress',{key:key,bubbles:true,cancelable:true}));" +
+            "var singleLine = el.tagName==='INPUT';" +
+            "if((data==='\\n' && singleLine) || data==='\\t'){" +
+            "el.dispatchEvent(new KeyboardEvent('keyup',{key:key,bubbles:true,cancelable:true}));" +
+            "return 'ok';}" +
+            "var bi=new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'insertText',data:data});" +
+            "if(!el.dispatchEvent(bi)){" +
+            "el.dispatchEvent(new KeyboardEvent('keyup',{key:key,bubbles:true,cancelable:true}));" +
+            "return 'prevented';}" +
+            "if(el.isContentEditable){" +
+            "var done=false;" +
+            "try{done=document.execCommand('insertText',false,data);}catch(e){}" +
+            "if(!done){var sel=window.getSelection();" +
+            "if(sel && sel.rangeCount){var range=sel.getRangeAt(0);range.deleteContents();" +
+            "var node=document.createTextNode(data);range.insertNode(node);" +
+            "range.setStartAfter(node);range.collapse(true);sel.removeAllRanges();sel.addRange(range);}" +
+            "else{el.textContent=(el.textContent||'')+data;}}" +
+            "}else{" +
+            "var win=el.ownerDocument.defaultView;" +
+            "var setter=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set;" +
+            "if(el.tagName==='TEXTAREA') setter=Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,'value').set;" +
+            "var cur=el.value||'';" +
+            "var start=(typeof el.selectionStart==='number')?el.selectionStart:cur.length;" +
+            "var end=(typeof el.selectionEnd==='number')?el.selectionEnd:cur.length;" +
+            "setter.call(el,cur.slice(0,start)+data+cur.slice(end));" +
+            "try{el.setSelectionRange(start+data.length,start+data.length);}catch(e){}" +
+            "}" +
+            "el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:data}));" +
+            "el.dispatchEvent(new KeyboardEvent('keyup',{key:key,bubbles:true,cancelable:true}));" +
+            "return 'ok';" +
+            "} catch(e) { return 'error:'+(e.message||e); }})()"
+
+    /** Final change event + read back the field's real value. */
+    private fun fillFinishJs(selector: String): String =
+        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
+            "if(!el) return 'not-found';" +
+            "try { el.dispatchEvent(new Event('change',{bubbles:true})); } catch(e) {}" +
+            "var v = el.isContentEditable ? (el.textContent||'') : (el.value==null?'':String(el.value));" +
+            "return JSON.stringify({s:'ok',v:v});})()"
+
     override suspend fun selectOptions(selector: String, values: List<String>) {
+        beginAgentInput()
         val valuesJson = values.joinToString(",", "[", "]") { jsString(it) }
         val result = evaluateJs(
             "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
@@ -2825,6 +3051,7 @@ class WebViewDriver(
      * are tried (bounded) before a specific-cause error.
      */
     override suspend fun scroll(direction: String, amount: Int): ScrollPosition {
+        beginAgentInput()
         val dir = direction.lowercase()
         val vertical = dir == "up" || dir == "down"
         val sign = if (dir == "down" || dir == "right") 1 else -1
@@ -3026,6 +3253,7 @@ class WebViewDriver(
         sx: Float, sy: Float, ex: Float, ey: Float,
         profile: MotionSimulation.Profile,
     ) {
+        beginAgentInput()
         agentTouchActive = true
         try {
             withContext(Dispatchers.Main) {
@@ -3098,6 +3326,7 @@ class WebViewDriver(
     }
 
     override suspend fun pressKeys(keys: String) {
+        beginAgentInput()
         // Enter inside a form field submits the form (implicit
         // submission): a synthetic key event alone does not, and the
         // focused element is the one fill/click last focused.

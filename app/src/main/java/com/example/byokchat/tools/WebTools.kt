@@ -177,6 +177,18 @@ interface BrowserSessionGateway {
     suspend fun requestSensitiveApproval(actionLabel: String): Boolean = false
 
     /**
+     * Fill permission for one field on [host]. Ordinary fields may
+     * be always-allowed per site ([allowAlways]); personal and
+     * unrecognised fields ask every time. Default refuses
+     * (fail-closed) so test fakes keep compiling.
+     */
+    suspend fun requestFillApproval(
+        host: String,
+        actionLabel: String,
+        allowAlways: Boolean,
+    ): Boolean = false
+
+    /**
      * Ends the current browser task (web.done). The session starts a
      * task implicitly on the agent's first action, so there is no
      * matching start call here. Default no-op for test fakes.
@@ -323,7 +335,7 @@ object WebTools {
         "web.click", "web.fill", "web.upload", "web.select", "web.scroll", "web.key",
         "web.wait", "web.screenshot", "web.zoom", "web.drag", "web.swipe", "web.new_tab", "web.list_tabs",
         "web.switch_tab", "web.close_tab", "web.script",
-        "web.create_script", "web.run_script", "web.done",
+        "web.create_script", "web.run_script", "web.batch", "web.done",
     )
 
     /**
@@ -542,8 +554,10 @@ object WebTools {
             webTool(
                 // READ/AUTO on purpose (12/12/2026): typing into an
                 // ordinary field (search included) is not submitting.
-                // Locked fields hard-block in executeFill; the submit
-                // action carries the sensitive checkpoint.
+                // Locked fields hard-block in executeFill; ordinary
+                // fields ask once per site with Always allow
+                // (20/12/2026); the submit action keeps its own
+                // sensitive checkpoint.
                 "web.fill", Risk.READ,
                 "Type text into a field by its reference number. Never use it on a password, one-time-code or payment field — those are locked. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
                 schema {
@@ -750,6 +764,27 @@ object WebTools {
                 )
             },
             webTool(
+                // READ/AUTO like the steps it sequences: every step
+                // keeps its own checkpoint (fill permission,
+                // sensitive click/Enter), so batching never widens
+                // what one call may do — it only saves tool rounds.
+                "web.batch", Risk.READ,
+                "Run several page actions in order in one call, for example " +
+                    "click three buttons, or fill a field then press Enter. " +
+                    "Give 1 to 12 actions; the app runs them one by one in " +
+                    "the order given, never at the same time, and stops at " +
+                    "the first step that fails, naming its cause. Each action " +
+                    "uses the same parameters as its own tool: navigate(url), " +
+                    "back, forward, reload, stop, read_page, find(query), " +
+                    "get_text(ref), click(ref or cell), fill(ref, text), " +
+                    "select(ref, values), scroll(direction, amount), key(keys), " +
+                    "wait(seconds), drag(from, to), swipe(from, direction). " +
+                    "The result reports every step, then the final page. " +
+                    "Use separate calls for screenshot, zoom, upload, tabs, " +
+                    "scripts and finishing.",
+                batchSchema(),
+            ) { _, a -> executeBatch(session, a) },
+            webTool(
                 "web.done", Risk.READ,
                 "Finish the task and report the result. Give the result text and whether the task succeeded.",
                 schema {
@@ -917,24 +952,36 @@ object WebTools {
     ): String {
         val entry = session.currentRefs().firstOrNull { it.ref == ref }
             ?: return staleRefMessage(ref)
-        when (FillFieldClassifier.classify(
+        val kind = FillFieldClassifier.classify(
             entry.element.type, entry.element.label,
             entry.element.isLocked, entry.element.sensitiveKind,
-        )) {
-            FillFieldKind.LOCKED -> return webError(
+        )
+        if (kind == FillFieldKind.LOCKED) {
+            return webError(
                 "That field is locked " +
                     "(${lockedLabel(entry.element.sensitiveKind ?: "password")}). " +
                     "Password, one-time-code and payment fields cannot be filled.",
             )
-            FillFieldKind.UNKNOWN -> {
-                // Unrecognised field type: ask, never guess.
-                val actionLabel = "Fill field \"${entry.element.label}\" " +
-                    "(type ${entry.element.type})"
-                if (!session.requestSensitiveApproval(actionLabel)) {
-                    return sensitiveRefusalMessage(actionLabel)
-                }
-            }
-            FillFieldKind.ORDINARY, FillFieldKind.PERSONAL -> Unit
+        }
+        // Fill permission (Duy, 20/12/2026): ordinary fields ask
+        // once per site with Always allow; personal and
+        // unrecognised fields ask every time. Submitting stays a
+        // separate checkpoint — a fill grant never covers it.
+        val host = runCatching { URI(session.currentUrl()).host?.lowercase() }
+            .getOrNull().orEmpty()
+        val label = entry.element.label.ifBlank { describeElement(entry.element) }
+        val actionLabel = when (kind) {
+            FillFieldKind.ORDINARY ->
+                "Fill field \"$label\" on ${host.ifBlank { "this site" }}"
+            FillFieldKind.PERSONAL ->
+                "Fill personal field \"$label\" on ${host.ifBlank { "this site" }}"
+            else -> "Fill field \"$label\" (type ${entry.element.type})"
+        }
+        if (!session.requestFillApproval(
+                host, actionLabel, allowAlways = kind == FillFieldKind.ORDINARY,
+            )
+        ) {
+            return sensitiveRefusalMessage(actionLabel)
         }
         return renderSnapshot(session.fill(ref, text))
     }
@@ -1177,6 +1224,282 @@ object WebTools {
             if (!session.requestSensitiveApproval(label)) return sensitiveRefusalMessage(label)
         }
         return renderSnapshot(session.swipePoint(start.centreX, start.centreY, dir, from.uppercase().replace(" ", "")))
+    }
+
+
+    // ---------- web.batch: sequential actions, one tool round ----------
+
+    /** Actions web.batch may sequence; everything else keeps its own call. */
+    internal val BATCH_ACTIONS = listOf(
+        "navigate", "back", "forward", "reload", "stop", "read_page",
+        "find", "get_text", "click", "fill", "select", "scroll",
+        "key", "wait", "drag", "swipe",
+    )
+
+    internal const val BATCH_MAX_ACTIONS = 12
+
+    /** JSON Schema for web.batch (hand-built: array of action objects). */
+    internal fun batchSchema(): JsonObject = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("actions", buildJsonObject {
+                put("type", "array")
+                put(
+                    "description",
+                    "1 to 12 actions, run in order. Each has an 'action' plus " +
+                        "that action's own parameters.",
+                )
+                put("minItems", 1)
+                put("maxItems", BATCH_MAX_ACTIONS)
+                put("items", buildJsonObject {
+                    put("type", "object")
+                    put("properties", buildJsonObject {
+                        fun prop(name: String, type: String, desc: String) {
+                            put(name, buildJsonObject {
+                                put("type", type)
+                                put("description", desc)
+                            })
+                        }
+                        put("action", buildJsonObject {
+                            put("type", "string")
+                            put("enum", JsonArray(BATCH_ACTIONS.map { JsonPrimitive(it) }))
+                            put("description", "Which action to run at this step")
+                        })
+                        prop("url", "string", "navigate: page to open")
+                        prop("query", "string", "find: word or phrase to look for")
+                        prop("ref", "integer", "click/fill/select/get_text: reference number")
+                        prop("cell", "string", "click: cell or cluster, for example C10 or A12+B12")
+                        prop("text", "string", "fill: text to type")
+                        put("values", buildJsonObject {
+                            put("type", "array")
+                            put("description", "select: option values to choose")
+                            put("items", buildJsonObject { put("type", "string") })
+                        })
+                        prop("direction", "string", "scroll/swipe: up, down, left or right")
+                        prop("amount", "integer", "scroll: pixels; leave empty for one screen")
+                        prop("keys", "string", "key: keys to press, for example Enter")
+                        prop("seconds", "integer", "wait: seconds to wait")
+                        prop("from", "string", "drag/swipe: start cell or cluster")
+                        prop("to", "string", "drag: end cell or cluster")
+                    })
+                    put("required", JsonArray(listOf(JsonPrimitive("action"))))
+                })
+            })
+        })
+        put("required", JsonArray(listOf(JsonPrimitive("actions"))))
+    }
+
+    /**
+     * Sequential batch (Duy, 20/12/2026): many actions in one tool
+     * round, run strictly in order — three clicks, or fill then
+     * Enter, without a round each. Every step keeps its own
+     * checkpoint, results are reported per step, and the first
+     * failure stops the batch with its specific cause; later
+     * steps are not run. Shape errors are caught before anything
+     * runs, so a typo in step 5 never leaves steps 1-4 half-done
+     * by surprise.
+     */
+    internal suspend fun executeBatch(
+        session: BrowserSessionGateway,
+        args: JsonObject,
+    ): String {
+        val raw = args["actions"] as? JsonArray
+            ?: return webError("Give 'actions': a list of 1 to $BATCH_MAX_ACTIONS actions to run in order.")
+        if (raw.isEmpty()) {
+            return webError("Give at least one action in 'actions'.")
+        }
+        if (raw.size > BATCH_MAX_ACTIONS) {
+            return webError(
+                "A batch holds at most $BATCH_MAX_ACTIONS actions; " +
+                    "you gave ${raw.size}. Split it into two batches.",
+            )
+        }
+        val steps = mutableListOf<JsonObject>()
+        for ((index, element) in raw.withIndex()) {
+            val step = element as? JsonObject
+                ?: return webError("Batch step ${index + 1} is not an action object.")
+            validateBatchStep(step)?.let { cause ->
+                return webError("Batch step ${index + 1}: $cause Nothing was run.")
+            }
+            steps += step
+        }
+        val lines = mutableListOf<String>()
+        var lastResult = ""
+        for ((index, step) in steps.withIndex()) {
+            val action = step.str("action").orEmpty()
+            val result = try {
+                runBatchStep(session, step)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                webError(e.message ?: e.javaClass.simpleName)
+            }
+            lastResult = result
+            lines += "Step ${index + 1} $action: ${compactStepResult(result)}"
+            if (result.startsWith("ok=false")) {
+                val cause = batchErrorCause(result)
+                return buildString {
+                    append("ok=false effect=refused error=\"Batch stopped at step ")
+                    append("${index + 1} of ${steps.size} ($action): ")
+                    append(cause.replace("\"", "'"))
+                    append(" Later steps were not run.\"\n")
+                    append(lines.joinToString("\n"))
+                    append("\nFinal page:\n").append(lastResult)
+                }
+            }
+        }
+        return buildString {
+            append("ok=true effect=batch steps=${steps.size} ")
+            append("url=${session.currentUrl()} title=\"${session.currentTitle()}\"\n")
+            append(lines.joinToString("\n"))
+            append("\nFinal page:\n").append(lastResult)
+        }
+    }
+
+    /** Shape check for one step; returns the specific cause, or null when runnable. */
+    internal fun validateBatchStep(step: JsonObject): String? {
+        val action = step.str("action")?.trim()?.lowercase()
+            ?: return "give an 'action' for this step."
+        if (action !in BATCH_ACTIONS) {
+            return "\"$action\" cannot run in a batch. Batch actions are: " +
+                BATCH_ACTIONS.joinToString(", ") +
+                ". Use its own tool for screenshot, zoom, upload, tabs, scripts and finishing."
+        }
+        fun missing(name: String) = "$action needs '$name'."
+        return when (action) {
+            "navigate" -> {
+                val url = step.str("url")
+                if (url.isNullOrBlank()) missing("url")
+                else if (normalizeNavigateUrl(url) == null) {
+                    "give a valid https:// URL to open."
+                } else null
+            }
+            "find" -> if (step.str("query").isNullOrBlank()) missing("query") else null
+            "get_text" -> {
+                val ref = step.int("ref")
+                if (ref != null && ref <= 0) "ref must be a positive reference number." else null
+            }
+            "click" -> {
+                val ref = step.int("ref")
+                val cell = step.str("cell")
+                when {
+                    ref != null && cell != null -> "give either ref or a cell, not both."
+                    ref == null && cell.isNullOrBlank() ->
+                        "give ref, or a cell name like C10 or A12+B12."
+                    ref != null && ref <= 0 -> "ref must be a positive reference number."
+                    cell != null -> when (val parsed = CellGrid.parse(cell)) {
+                        is CellGrid.Parsed.Error -> parsed.cause
+                        is CellGrid.Parsed.Ok -> null
+                    }
+                    else -> null
+                }
+            }
+            "fill" -> when {
+                step.int("ref") == null -> missing("ref")
+                (step.int("ref") ?: 0) <= 0 -> "ref must be a positive reference number."
+                step.str("text") == null -> missing("text")
+                else -> null
+            }
+            "select" -> when {
+                step.int("ref") == null -> missing("ref")
+                step.strList("values").isNullOrEmpty() -> missing("values")
+                else -> null
+            }
+            "scroll" -> {
+                val dir = step.str("direction")?.lowercase()
+                val amount = step.int("amount")
+                when {
+                    dir !in setOf("up", "down", "left", "right") ->
+                        "scroll direction must be up, down, left or right."
+                    amount != null && amount < 0 -> "scroll amount cannot be negative."
+                    else -> null
+                }
+            }
+            "key" -> if (step.str("keys").isNullOrBlank()) missing("keys") else null
+            "wait" -> {
+                val seconds = step.int("seconds")
+                when {
+                    seconds == null -> missing("seconds")
+                    seconds !in 0..30 -> "wait seconds must be between 0 and 30."
+                    else -> null
+                }
+            }
+            "drag" -> {
+                val from = step.str("from")
+                val to = step.str("to")
+                when {
+                    from.isNullOrBlank() -> missing("from")
+                    to.isNullOrBlank() -> missing("to")
+                    else -> when (val p = CellGrid.parse(from)) {
+                        is CellGrid.Parsed.Error -> "drag start: ${p.cause}"
+                        is CellGrid.Parsed.Ok -> when (val q = CellGrid.parse(to)) {
+                            is CellGrid.Parsed.Error -> "drag end: ${q.cause}"
+                            is CellGrid.Parsed.Ok -> null
+                        }
+                    }
+                }
+            }
+            "swipe" -> {
+                val from = step.str("from")
+                val dir = step.str("direction")?.lowercase()
+                when {
+                    from.isNullOrBlank() -> missing("from")
+                    dir !in setOf("up", "down", "left", "right") ->
+                        "swipe direction must be up, down, left or right."
+                    else -> when (val p = CellGrid.parse(from)) {
+                        is CellGrid.Parsed.Error -> "swipe start: ${p.cause}"
+                        is CellGrid.Parsed.Ok -> null
+                    }
+                }
+            }
+            else -> null
+        }
+    }
+
+    private suspend fun runBatchStep(
+        session: BrowserSessionGateway,
+        step: JsonObject,
+    ): String = when (step.str("action")?.trim()?.lowercase()) {
+        "navigate" -> executeNavigate(session, step.str("url"))
+        "back" -> renderSnapshot(session.back())
+        "forward" -> renderSnapshot(session.forward())
+        "reload" -> renderSnapshot(session.reload())
+        "stop" -> renderSnapshot(session.stopLoading())
+        "read_page" -> renderSnapshot(session.readPage())
+        "find" -> renderSnapshot(session.find(step.reqStr("query")))
+        "get_text" -> executeGetText(session, step.int("ref"))
+        "click" -> executeClick(session, step.int("ref"), cell = step.str("cell"))
+        "fill" -> executeFill(session, step.int("ref")!!, step.reqStr("text"))
+        "select" -> executeSelect(session, step.int("ref")!!, step.strList("values")!!)
+        "scroll" -> renderSnapshot(
+            session.scroll(step.reqStr("direction"), step.int("amount")),
+        )
+        "key" -> executeKey(session, step.reqStr("keys"))
+        "wait" -> renderSnapshot(session.wait(step.int("seconds")!!))
+        "drag" -> executeDrag(session, step.reqStr("from"), step.reqStr("to"))
+        "swipe" -> executeSwipe(session, step.reqStr("from"), step.reqStr("direction"))
+        else -> webError("That action cannot run in a batch.")
+    }
+
+    /** One step's result in short: header plus its note/state lines. */
+    internal fun compactStepResult(result: String): String {
+        val lines = result.lines()
+        val head = lines.firstOrNull().orEmpty()
+        if (head.startsWith("ok=false")) return head
+        if (!head.startsWith("ok=true")) {
+            // Plain-text result (get_text): keep a bounded excerpt.
+            return result.replace("\n", " ").take(300)
+        }
+        val extra = lines.drop(1).take(2)
+            .filter { it.isNotBlank() && !it.startsWith("- ") }
+            .joinToString(" ") { it.take(240) }
+        return if (extra.isBlank()) head else "$head $extra"
+    }
+
+    internal fun batchErrorCause(result: String): String {
+        val match = Regex("""error="([^"]*)"""").find(result)
+        return match?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+            ?: result.lines().firstOrNull().orEmpty().take(300)
     }
 
     // ---------- web.done ----------

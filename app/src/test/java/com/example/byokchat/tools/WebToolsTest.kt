@@ -54,6 +54,9 @@ class WebToolsTest {
         var tapTargetError: Exception? = null
         val keyCalls = mutableListOf<String>()
         val sensitiveCalls = mutableListOf<String>()
+        val fillApprovalCalls = mutableListOf<Triple<String, String, Boolean>>()
+        var fillApprovalAnswer: Boolean = true
+        var clickErrorRef: Int? = null
         var endTaskCalls = 0
         val fillCalls = mutableListOf<Pair<Int, String>>()
         val scriptCalls = mutableListOf<String>()
@@ -80,7 +83,11 @@ class WebToolsTest {
         override suspend fun getText(ref: Int?): String = "page text"
         override suspend fun click(ref: Int): Snapshot {
             clickCalls += ref
-            return snap()
+            return if (ref == clickErrorRef) {
+                snap(ok = false, error = "That element is disabled, so it cannot be clicked.")
+            } else {
+                snap()
+            }
         }
 
         val clickPointTargets = mutableListOf<String?>()
@@ -98,6 +105,15 @@ class WebToolsTest {
         override suspend fun requestSensitiveApproval(actionLabel: String): Boolean {
             sensitiveCalls += actionLabel
             return sensitiveAnswer
+        }
+
+        override suspend fun requestFillApproval(
+            host: String,
+            actionLabel: String,
+            allowAlways: Boolean,
+        ): Boolean {
+            fillApprovalCalls += Triple(host, actionLabel, allowAlways)
+            return fillApprovalAnswer
         }
 
         override suspend fun endTask(): String {
@@ -183,10 +199,11 @@ class WebToolsTest {
         label: String = "Search",
         isLocked: Boolean = false,
         sensitiveKind: String? = null,
+        type: String = "text",
     ) = RefEntry(
         ref,
         DistilledElement(
-            selector = "input", role = role, label = label, type = "text",
+            selector = "input", role = role, label = label, type = type,
             isLocked = isLocked, sensitiveKind = sensitiveKind,
         ),
     )
@@ -330,12 +347,128 @@ class WebToolsTest {
     }
 
     @Test
-    fun fillSearchFieldDoesNotAsk() = runBlocking {
+    fun fillOrdinaryFieldAsksWithAlwaysAllow() = runBlocking {
         val gateway = FakeGateway(refs = listOf(refEntry(1, label = "Search")))
         val result = WebTools.executeFill(gateway, 1, "lofi")
-        assertTrue(gateway.sensitiveCalls.isEmpty())
+        assertEquals(1, gateway.fillApprovalCalls.size)
+        assertEquals("example.com", gateway.fillApprovalCalls[0].first)
+        assertTrue(gateway.fillApprovalCalls[0].third)
         assertEquals(listOf(1 to "lofi"), gateway.fillCalls)
         assertTrue(result.startsWith("ok=true"))
+    }
+
+    @Test
+    fun fillPersonalFieldAsksWithoutAlwaysAllow() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(refEntry(1, label = "Email", type = "email")),
+        )
+        WebTools.executeFill(gateway, 1, "a@example.com")
+        assertEquals(1, gateway.fillApprovalCalls.size)
+        assertFalse(gateway.fillApprovalCalls[0].third)
+    }
+
+    @Test
+    fun fillDeniedDoesNotFill() = runBlocking {
+        val gateway = FakeGateway(refs = listOf(refEntry(1)))
+        gateway.fillApprovalAnswer = false
+        val result = WebTools.executeFill(gateway, 1, "hello")
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(gateway.fillCalls.isEmpty())
+    }
+
+    // ---------- web.batch ----------
+
+    private fun batchArgs(json: String) =
+        kotlinx.serialization.json.Json.parseToJsonElement(json)
+            as kotlinx.serialization.json.JsonObject
+
+    @Test
+    fun batchRunsStepsInOrder() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(
+                refEntry(1, role = "button", label = "One"),
+                refEntry(2, role = "button", label = "Two"),
+                refEntry(3, role = "button", label = "Three"),
+            ),
+        )
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs(
+                """{"actions":[{"action":"click","ref":1},""" +
+                    """{"action":"click","ref":2},{"action":"click","ref":3}]}""",
+            ),
+        )
+        assertEquals(listOf(1, 2, 3), gateway.clickCalls)
+        assertTrue(result.startsWith("ok=true effect=batch steps=3"))
+        assertTrue(result.contains("Step 1 click:"))
+        assertTrue(result.contains("Step 3 click:"))
+        assertTrue(result.contains("Final page:"))
+    }
+
+    @Test
+    fun batchFillThenEnterIsOneRound() = runBlocking {
+        val gateway = FakeGateway(refs = listOf(refEntry(1, label = "Search")))
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs(
+                """{"actions":[{"action":"fill","ref":1,"text":"lofi"},""" +
+                    """{"action":"key","keys":"Enter"}]}""",
+            ),
+        )
+        assertEquals(listOf(1 to "lofi"), gateway.fillCalls)
+        assertEquals(listOf("Enter"), gateway.keyCalls)
+        assertTrue(result.startsWith("ok=true effect=batch steps=2"))
+    }
+
+    @Test
+    fun batchStopsAtFirstFailureWithCause() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(
+                refEntry(1, role = "button", label = "One"),
+                refEntry(2, role = "button", label = "Two"),
+                refEntry(3, role = "button", label = "Three"),
+            ),
+        )
+        gateway.clickErrorRef = 2
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs(
+                """{"actions":[{"action":"click","ref":1},""" +
+                    """{"action":"click","ref":2},{"action":"click","ref":3}]}""",
+            ),
+        )
+        assertEquals(listOf(1, 2), gateway.clickCalls)
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("stopped at step 2 of 3 (click)"))
+        assertTrue(result.contains("disabled"))
+        assertTrue(result.contains("Later steps were not run"))
+    }
+
+    @Test
+    fun batchShapeErrorRunsNothing() = runBlocking {
+        val gateway = FakeGateway(refs = listOf(refEntry(1, role = "button", label = "One")))
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs(
+                """{"actions":[{"action":"click","ref":1},""" +
+                    """{"action":"fill","ref":1}]}""",
+            ),
+        )
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("step 2"))
+        assertTrue(result.contains("Nothing was run"))
+        assertTrue(gateway.clickCalls.isEmpty())
+    }
+
+    @Test
+    fun batchRejectsScreenshotStep() = runBlocking {
+        val gateway = FakeGateway()
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs("""{"actions":[{"action":"screenshot"}]}"""),
+        )
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("cannot run in a batch"))
     }
 
     @Test

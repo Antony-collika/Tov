@@ -13,6 +13,12 @@ import android.view.ViewGroup
 import android.webkit.PermissionRequest
 import android.webkit.WebView
 import android.widget.Toast
+import android.widget.EditText
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.os.SystemClock
+import android.view.Gravity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -181,6 +187,8 @@ import com.example.byokchat.browser.SiteApproval
 import com.example.byokchat.browser.SitePermissionKind
 import com.example.byokchat.browser.TabMode
 import com.example.byokchat.browser.TouchLockPolicy
+import com.example.byokchat.browser.TypingRhythmRecorder
+import com.example.byokchat.browser.typedCharKind
 import com.example.byokchat.browser.restoreWebViewFullFrame
 import com.example.byokchat.browser.UserAgentChoice
 import androidx.core.content.FileProvider
@@ -4135,6 +4143,15 @@ fun BrowserScreen(
                 val sitePermissions = remember(libraryTick) {
                     session.store?.sitePermissions().orEmpty()
                 }
+                val fillGrants = remember(libraryTick) { session.fillGrants() }
+                val fillGrantHosts = fillGrants.first
+                    .map { it.removePrefix("www.") }.toSortedSet()
+                var typingTick by remember { mutableStateOf(0) }
+                val typingProfile = remember(libraryTick, typingTick) {
+                    session.typingRhythm()
+                }
+                val typingRecorder = remember { TypingRhythmRecorder() }
+                var typingEvents by remember { mutableStateOf(0) }
 
                 SectionTitle("Browsing")
                 BrowserSettingsCard {
@@ -4272,6 +4289,177 @@ fun BrowserScreen(
                     SettingsRowDivider()
                     SettingsRow("AI written script scope", draft.scriptScope.label) {
                         settingsChoice = "scope"
+                    }
+                }
+
+
+                SectionTitle("Typing rhythm")
+                BrowserSettingsCard {
+                    Column(
+                        Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            if (typingProfile == null) {
+                                "The agent types character by character. " +
+                                    "Record your own rhythm so it types at your pace: " +
+                                    "type the sample below naturally, as you would " +
+                                    "in a message. Only timings are kept, never the text."
+                            } else {
+                                "Your typing rhythm is recorded " +
+                                    "(${typingProfile.sampleCount} keystrokes, " +
+                                    "typical gap ${typingProfile.medianIntervalMs() ?: 0} ms). " +
+                                    "Record again to replace it, or clear it to " +
+                                    "return to the built-in rhythm."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "Sample: The quick brown fox jumps over the lazy dog. " +
+                                "Pack my box with five dozen liquor jugs, then " +
+                                "write a short message of your own here.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        val typingTextColor = MaterialTheme.colorScheme.onSurface
+                        val typingHintColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        AndroidView(
+                            factory = { ctx ->
+                                EditText(ctx).apply {
+                                    setTextColor(
+                                        android.graphics.Color.argb(
+                                            (typingTextColor.alpha * 255).toInt(),
+                                            (typingTextColor.red * 255).toInt(),
+                                            (typingTextColor.green * 255).toInt(),
+                                            (typingTextColor.blue * 255).toInt(),
+                                        ),
+                                    )
+                                    setHintTextColor(
+                                        android.graphics.Color.argb(
+                                            (typingHintColor.alpha * 255).toInt(),
+                                            (typingHintColor.red * 255).toInt(),
+                                            (typingHintColor.green * 255).toInt(),
+                                            (typingHintColor.blue * 255).toInt(),
+                                        ),
+                                    )
+                                    background = null
+                                    hint = "Type here to record your rhythm"
+                                    minLines = 3
+                                    gravity = Gravity.TOP or Gravity.START
+                                    inputType = InputType.TYPE_CLASS_TEXT or
+                                        InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                                        InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                                    addTextChangedListener(object : TextWatcher {
+                                        override fun beforeTextChanged(
+                                            s: CharSequence?, start: Int,
+                                            count: Int, after: Int,
+                                        ) = Unit
+
+                                        override fun onTextChanged(
+                                            s: CharSequence?, start: Int,
+                                            before: Int, count: Int,
+                                        ) {
+                                            val inserted = if (count > 0 && s != null) {
+                                                s.subSequence(
+                                                    start,
+                                                    (start + count).coerceAtMost(s.length),
+                                                ).toString()
+                                            } else {
+                                                ""
+                                            }
+                                            typingRecorder.onTextChange(
+                                                atMs = SystemClock.uptimeMillis(),
+                                                insertedChars = count,
+                                                deletedChars = before,
+                                                insertedKind = typedCharKind(inserted),
+                                            )
+                                            typingEvents = typingRecorder.intervalCount
+                                        }
+
+                                        override fun afterTextChanged(s: Editable?) = Unit
+                                    })
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            when {
+                                typingEvents == 0 ->
+                                    "Nothing recorded yet in this box."
+                                typingEvents < 20 ->
+                                    "$typingEvents keystroke gaps recorded — keep typing a little more."
+                                else ->
+                                    "$typingEvents keystroke gaps recorded — enough to save."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    val profile = typingRecorder.profile(
+                                        System.currentTimeMillis(),
+                                    )
+                                    if (profile != null) {
+                                        session.saveTypingRhythm(profile)
+                                        typingTick++
+                                        toast(context, "Typing rhythm saved")
+                                    } else {
+                                        toast(
+                                            context,
+                                            "Type a little more first",
+                                        )
+                                    }
+                                },
+                                enabled = typingEvents >= 20,
+                            ) { Text("Save rhythm") }
+                            if (typingProfile != null) {
+                                OutlinedButton(onClick = {
+                                    session.clearTypingRhythm()
+                                    typingTick++
+                                    toast(context, "Typing rhythm cleared")
+                                }) { Text("Clear saved rhythm") }
+                            }
+                        }
+                    }
+                }
+
+                SectionTitle("Sites the web agent may fill")
+                BrowserSettingsCard {
+                    BrowserSettingsFootnote(
+                        "Ordinary fields on these sites fill without asking. " +
+                            "Personal fields still ask every time; password, " +
+                            "one-time-code and payment fields stay locked; " +
+                            "submitting still asks separately.",
+                    )
+                    if (fillGrantHosts.isEmpty()) {
+                        BrowserSettingsFootnote(
+                            "No fill sites approved yet. The agent asks before " +
+                                "filling, with an Always allow choice.",
+                        )
+                    }
+                    fillGrantHosts.forEachIndexed { index, host ->
+                        if (index > 0) SettingsRowDivider()
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(host, style = MaterialTheme.typography.bodyMedium)
+                                if (host in fillGrants.second) {
+                                    Text(
+                                        "Including subdomains",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            TextButton(onClick = {
+                                session.revokeFillGrant(host)
+                                libraryTick++
+                            }) { Text("Remove") }
+                        }
                     }
                 }
 

@@ -84,6 +84,12 @@ class BrowserSessionGatewayAdapter(
     override suspend fun requestSensitiveApproval(actionLabel: String): Boolean =
         session.requestSensitiveApproval(actionLabel)
 
+    override suspend fun requestFillApproval(
+        host: String,
+        actionLabel: String,
+        allowAlways: Boolean,
+    ): Boolean = session.requestFillApproval(host, actionLabel, allowAlways)
+
     override suspend fun endTask(): String {
         val note = session.doneLoadingNote() ?: ""
         session.endTask()

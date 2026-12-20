@@ -241,18 +241,74 @@ fun BrowserApprovalHost() {
     }
 
     pendingSensitive?.let { req ->
+        var includeSubdomains by remember(req) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { session.resolveSensitiveApproval(false) },
             title = { Text("Allow this step?") },
-            text = { Text(req.actionLabel) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(req.actionLabel)
+                    if (req.fillHost != null) {
+                        Text(
+                            "Always allow covers ordinary fields on ${req.fillHost} only. " +
+                                "Password, one-time-code and payment fields stay locked, " +
+                                "personal fields still ask, and submitting still asks " +
+                                "separately. You can undo it in Browser settings.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { includeSubdomains = !includeSubdomains },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = includeSubdomains,
+                                onCheckedChange = { includeSubdomains = it },
+                            )
+                            Text(
+                                "Also allow subdomains of this site",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                        Column(
+                            Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Button(
+                                onClick = { session.resolveSensitiveApproval(true) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Allow once") }
+                            Button(
+                                onClick = {
+                                    session.resolveSensitiveApproval(
+                                        approved = true,
+                                        approvedAlways = true,
+                                        includeSubdomains = includeSubdomains,
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Always allow on this site") }
+                            TextButton(
+                                onClick = { session.resolveSensitiveApproval(false) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Don't allow") }
+                        }
+                    }
+                }
+            },
             confirmButton = {
-                Button(onClick = { session.resolveSensitiveApproval(true) }) {
-                    Text("Allow")
+                if (req.fillHost == null) {
+                    Button(onClick = { session.resolveSensitiveApproval(true) }) {
+                        Text("Allow")
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { session.resolveSensitiveApproval(false) }) {
-                    Text("Don't allow")
+                if (req.fillHost == null) {
+                    TextButton(onClick = { session.resolveSensitiveApproval(false) }) {
+                        Text("Don't allow")
+                    }
                 }
             },
         )

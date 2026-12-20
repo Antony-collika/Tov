@@ -232,6 +232,10 @@ data class TabInfo(
 data class SensitiveApprovalRequest(
     val actionLabel: String,
     val result: CompletableDeferred<Boolean> = CompletableDeferred(),
+    /** Ordinary-field fill on this host: the dialog may offer Always allow. */
+    val fillHost: String? = null,
+    @Volatile var approvedAlways: Boolean = false,
+    @Volatile var includeSubdomains: Boolean = false,
 )
 
 /** The agent is paused waiting for the user (login / approval / page dialog). Shown in chat too, not only in Browser. */
@@ -1410,6 +1414,7 @@ class BrowserSession(
                     browserLog.add(header + "\n" + block)
                 }
                 driver.adBlockAllowlistProvider = { adBlockAllowlist() }
+                driver.typingRhythmProvider = { store?.typingRhythm() }
                 driver.onCreatePopupTab = { userGesture ->
                     createPopupTab(tab, userGesture)
                 }
@@ -2079,6 +2084,27 @@ class BrowserSession(
     fun revokeDownloadGrant(host: String) {
         store?.setDownloadGrantHost(host, false)
         store?.setDownloadGrantSubdomains(host, false)
+    }
+
+    /** Sites where ordinary-field fill is always allowed (hosts to subdomain roots). */
+    fun fillGrants(): Pair<Set<String>, Set<String>> =
+        (store?.fillGrantHosts() ?: emptySet()) to
+            (store?.fillGrantSubdomainRoots() ?: emptySet())
+
+    fun revokeFillGrant(host: String) {
+        store?.setFillGrantHost(host, false)
+        store?.setFillGrantSubdomains(host, false)
+    }
+
+    /** Recorded typing rhythm (timings only), or null when unrecorded. */
+    fun typingRhythm(): TypingRhythmProfile? = store?.typingRhythm()
+
+    fun saveTypingRhythm(profile: TypingRhythmProfile) {
+        store?.saveTypingRhythm(profile)
+    }
+
+    fun clearTypingRhythm() {
+        store?.clearTypingRhythm()
     }
 
     private fun beginDownload(tab: TabState, event: DriverEvent.Download, fileName: String) {
@@ -3885,31 +3911,83 @@ class BrowserSession(
     }
 
     /** Sensitive-action checkpoint: always asks the user, even in Tool Auto. */
-    suspend fun requestSensitiveApproval(actionLabel: String): Boolean {
+    suspend fun requestSensitiveApproval(actionLabel: String): Boolean =
+        requestApproval(actionLabel, fillHost = null)
+
+    /**
+     * Fill permission (Duy, 20/12/2026): an ordinary field asks
+     * once per site with an Always allow choice, like first site
+     * entry; the grant is revocable in Browser settings. Personal
+     * and unrecognised fields ([allowAlways] false) ask every
+     * time, and locked password/OTP/payment fields never reach
+     * here. A fill grant never covers submitting — the submit
+     * checkpoint stays separate.
+     */
+    suspend fun requestFillApproval(
+        host: String,
+        actionLabel: String,
+        allowAlways: Boolean,
+    ): Boolean {
+        val norm = normalizeBrowserHost(host)
+        if (allowAlways && norm.isNotBlank() && HostFamily.matches(
+                norm,
+                store?.fillGrantHosts() ?: emptySet(),
+                store?.fillGrantSubdomainRoots() ?: emptySet(),
+            )
+        ) {
+            return true
+        }
+        return requestApproval(
+            actionLabel,
+            fillHost = if (allowAlways && norm.isNotBlank()) norm else null,
+        )
+    }
+
+    private suspend fun requestApproval(actionLabel: String, fillHost: String?): Boolean {
         // A08: queued with its own label; approving one action never
         // approves a different action waiting behind it.
         val generation = taskGeneration
         val deadline = System.currentTimeMillis() + approvalTimeoutMs
+        var approvedAlways = false
+        var includeSubdomains = false
         val approved = withTimeoutOrNull(approvalTimeoutMs) {
             approvalMutex.withLock {
                 if (generation != taskGeneration) return@withLock false
-                val req = SensitiveApprovalRequest(actionLabel)
+                val req = SensitiveApprovalRequest(actionLabel, fillHost = fillHost)
                 _pendingSensitiveApproval.value = req
                 auditLog.log(sessionId, "sensitive_approval_requested", mapOf("label" to actionLabel))
                 try {
                     val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1)
                     awaitingUser { withTimeoutOrNull(remaining) { req.result.await() } }
                 } finally {
+                    approvedAlways = req.approvedAlways
+                    includeSubdomains = req.includeSubdomains
                     if (_pendingSensitiveApproval.value == req) _pendingSensitiveApproval.value = null
                 }
             }
+        }
+        if (approved == true && approvedAlways && fillHost != null) {
+            store?.setFillGrantHost(fillHost, true)
+            if (includeSubdomains) store?.setFillGrantSubdomains(fillHost, true)
+            auditLog.log(
+                sessionId, "fill_grant_saved",
+                mapOf("host" to fillHost, "subdomains" to includeSubdomains.toString()),
+            )
         }
         auditLog.log(sessionId, "sensitive_approval_answered", mapOf("approved" to (approved == true).toString()))
         return approved == true
     }
 
-    fun resolveSensitiveApproval(approved: Boolean) {
-        _pendingSensitiveApproval.value?.result?.complete(approved)
+    fun resolveSensitiveApproval(
+        approved: Boolean,
+        approvedAlways: Boolean = false,
+        includeSubdomains: Boolean = false,
+    ) {
+        _pendingSensitiveApproval.value?.let { req ->
+            req.approvedAlways = approved && approvedAlways
+            req.includeSubdomains = includeSubdomains
+            req.result.complete(approved)
+        }
     }
 
     /**
