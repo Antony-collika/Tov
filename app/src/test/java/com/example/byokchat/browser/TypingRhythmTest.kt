@@ -41,22 +41,103 @@ class TypingRhythmTest {
             first.map { it.delayBeforeMs },
             second.map { it.delayBeforeMs },
         )
-        // The pause after the space is longer than a typical gap.
-        val spaceIndex = text.indexOf(' ')
-        assertTrue(first[spaceIndex + 1].delayBeforeMs > 120)
     }
 
     @Test
-    fun plannerUsesDefaultRhythmAndCapsLongText() {
-        val steps = TypingPlanner.plan("x".repeat(4_000), Random(3))
-        assertEquals(4_000, steps.size)
-        assertTrue(steps.sumOf { it.delayBeforeMs } <= TypingPlanner.MAX_TOTAL_MS + 4_000)
-        assertTrue(steps.all { it.delayBeforeMs >= 8 })
+    fun plannerGapsMatchLogShape() {
+        // Many fills of plain in-word text: median near the log's
+        // 198ms, right-skewed tail from the hesitation mixture.
+        val gaps = mutableListOf<Long>()
+        for (seed in 1..60) {
+            val steps = TypingPlanner.plan("abcdefghij".repeat(20), Random(seed))
+            gaps += steps.drop(1).map { it.delayBeforeMs }
+        }
+        val sorted = gaps.sorted()
+        val median = sorted[sorted.size / 2]
+        assertTrue("median $median", median in 140..280)
+        val over400 = gaps.count { it > 400 }.toDouble() / gaps.size
+        val over800 = gaps.count { it > 800 }.toDouble() / gaps.size
+        assertTrue("over400 $over400", over400 in 0.05..0.30)
+        assertTrue("over800 $over800", over800 in 0.01..0.15)
+        // Ordinary gaps never collapse to a paste-like stream.
+        assertTrue(sorted[sorted.size / 10] >= 55)
+    }
+
+    @Test
+    fun plannerWordStartsRunSlower() {
+        var wordStart = 0L
+        var wordCount = 0
+        var inWord = 0L
+        var inCount = 0
+        val text = "one two three four five six seven eight nine ten ".repeat(4)
+        for (seed in 1..40) {
+            val steps = TypingPlanner.plan(text, Random(seed))
+            for (i in 1 until steps.size) {
+                if (text[i - 1] == ' ') {
+                    wordStart += steps[i].delayBeforeMs; wordCount++
+                } else if (text[i] != ' ') {
+                    inWord += steps[i].delayBeforeMs; inCount++
+                }
+            }
+        }
+        assertTrue(
+            "word start ${wordStart / wordCount} vs in-word ${inWord / inCount}",
+            wordStart.toDouble() / wordCount > 1.15 * (inWord.toDouble() / inCount),
+        )
+    }
+
+    @Test
+    fun plannerPastesPastCap() {
+        val atCap = TypingPlanner.plan("x".repeat(TypingPlanner.PASTE_CAP_CHARS), Random(3))
+        assertTrue(atCap.size > 1)
+        assertTrue(atCap.none { it.action == TypingAction.PASTE })
+        val long = "y".repeat(TypingPlanner.PASTE_CAP_CHARS + 1)
+        val pasted = TypingPlanner.plan(long, Random(3))
+        assertEquals(1, pasted.size)
+        assertEquals(TypingAction.PASTE, pasted[0].action)
+        assertEquals(long, pasted[0].text)
+    }
+
+    @Test
+    fun plannerFormsDiacriticsInPlace() {
+        assertEquals("e", TypingPlanner.diacriticBase("ế"))
+        assertEquals("d", TypingPlanner.diacriticBase("đ"))
+        assertEquals("O", TypingPlanner.diacriticBase("Ồ"))
+        assertEquals(null, TypingPlanner.diacriticBase("a"))
+        val text = "tiếng việt đầy đủ dấu"
+        var formed = 0
+        for (seed in 1..30) {
+            val steps = TypingPlanner.plan(text, Random(seed))
+            // Replaying the steps rebuilds the exact target text.
+            val out = StringBuilder()
+            for (step in steps) {
+                when (step.action) {
+                    TypingAction.INSERT, TypingAction.PASTE -> out.append(step.text)
+                    TypingAction.REPLACE_LAST -> {
+                        assertTrue(out.endsWith(step.replaces))
+                        out.setLength(out.length - step.replaces.length)
+                        out.append(step.text)
+                        assertTrue(step.delayBeforeMs in 100..300)
+                        formed++
+                    }
+                }
+            }
+            assertEquals(text, out.toString())
+        }
+        // Most diacritics form in place, not appearing whole.
+        assertTrue("formed $formed", formed > 100)
     }
 
     @Test
     fun plannerKeepsCombiningMarksTogether() {
         val steps = TypingPlanner.plan("e\u0301a", Random(1))
-        assertEquals(listOf("e\u0301", "a"), steps.map { it.text })
+        val out = StringBuilder()
+        for (step in steps) {
+            if (step.action == TypingAction.REPLACE_LAST) {
+                out.setLength(out.length - step.replaces.length)
+            }
+            out.append(step.text)
+        }
+        assertEquals("e\u0301a", out.toString())
     }
 }

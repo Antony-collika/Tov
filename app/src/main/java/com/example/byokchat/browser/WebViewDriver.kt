@@ -2831,12 +2831,15 @@ class WebViewDriver(
 
     /**
      * Simulated typing (Duy, 20/12/2026): the text is released
-     * character by character at the recorded human rhythm —
-     * never pasted whole. Each character goes through the page
-     * event order a real keystroke produces: keydown,
-     * beforeinput, the insertion, input, keyup. The keyboard
-     * gate is held throughout, so focusing the field never
-     * raises the soft keyboard for the agent.
+     * character by character at the rhythm from his real chat
+     * Typing log — log-normal gaps, hesitation by probability,
+     * Vietnamese diacritics forming in place. Past 300
+     * characters a person pastes, so the text goes in as one
+     * paste. Each character goes through the page event order
+     * a real keystroke produces: keydown, beforeinput, the
+     * insertion, input, keyup. The keyboard gate is held
+     * throughout, so focusing the field never raises the soft
+     * keyboard for the agent.
      */
     override suspend fun fillField(selector: String, value: String): String? {
         beginAgentInput()
@@ -2872,7 +2875,13 @@ class WebViewDriver(
         for (step in steps) {
             beginAgentInput()
             if (step.delayBeforeMs > 0) delay(step.delayBeforeMs)
-            val r = unquoteJsResult(evaluateJs(fillCharJs(selector, step.text)))
+            val js = when (step.action) {
+                TypingAction.INSERT -> fillCharJs(selector, step.text)
+                TypingAction.REPLACE_LAST ->
+                    fillReplaceJs(selector, step.replaces, step.text)
+                TypingAction.PASTE -> fillPasteJs(selector, step.text)
+            }
+            val r = unquoteJsResult(evaluateJs(js))
             if (r == "not-found") {
                 throw IllegalStateException(
                     "The field left the page while typing, so the text was not finished. " +
@@ -2986,6 +2995,76 @@ class WebViewDriver(
             "}" +
             "el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:data}));" +
             "el.dispatchEvent(new KeyboardEvent('keyup',{key:key,bubbles:true,cancelable:true}));" +
+            "return 'ok';" +
+            "} catch(e) { return 'error:'+(e.message||e); }})()"
+
+    /**
+     * A diacritic forming in place: the base character already
+     * sits before the caret; replace it with the final
+     * character, in keystroke event order. If the base is not
+     * where it should be (the page rewrote the value), insert
+     * the final character instead of corrupting the text.
+     */
+    private fun fillReplaceJs(selector: String, base: String, final: String): String =
+        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
+            "if(!el) return 'not-found';" +
+            "try {" +
+            "if(document.activeElement!==el && el.focus) el.focus();" +
+            "var base=${jsString(base)}; var data=${jsString(final)};" +
+            "var kd=new KeyboardEvent('keydown',{key:data,bubbles:true,cancelable:true});" +
+            "if(!el.dispatchEvent(kd)) return 'prevented';" +
+            "var bi=new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'insertText',data:data});" +
+            "if(!el.dispatchEvent(bi)){" +
+            "el.dispatchEvent(new KeyboardEvent('keyup',{key:data,bubbles:true,cancelable:true}));" +
+            "return 'prevented';}" +
+            "if(el.isContentEditable){" +
+            "var t=el.textContent||'';" +
+            "if(t.slice(t.length-base.length)===base){el.textContent=t.slice(0,t.length-base.length)+data;}" +
+            "else{el.textContent=t+data;}" +
+            "var sel=window.getSelection();" +
+            "if(sel){var range=document.createRange();range.selectNodeContents(el);range.collapse(false);sel.removeAllRanges();sel.addRange(range);}" +
+            "}else{" +
+            "var win=el.ownerDocument.defaultView;" +
+            "var setter=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set;" +
+            "if(el.tagName==='TEXTAREA') setter=Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,'value').set;" +
+            "var cur=el.value||'';" +
+            "var start=(typeof el.selectionStart==='number')?el.selectionStart:cur.length;" +
+            "if(start>=base.length && cur.slice(start-base.length,start)===base){" +
+            "setter.call(el,cur.slice(0,start-base.length)+data+cur.slice(start));" +
+            "try{el.setSelectionRange(start-base.length+data.length,start-base.length+data.length);}catch(e){}" +
+            "}else{" +
+            "setter.call(el,cur.slice(0,start)+data+cur.slice(start));" +
+            "try{el.setSelectionRange(start+data.length,start+data.length);}catch(e){}" +
+            "}}" +
+            "el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:data}));" +
+            "el.dispatchEvent(new KeyboardEvent('keyup',{key:data,bubbles:true,cancelable:true}));" +
+            "return 'ok';" +
+            "} catch(e) { return 'error:'+(e.message||e); }})()"
+
+    /** One paste of the whole text, with paste event order. */
+    private fun fillPasteJs(selector: String, text: String): String =
+        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
+            "if(!el) return 'not-found';" +
+            "try {" +
+            "if(document.activeElement!==el && el.focus) el.focus();" +
+            "var data=${jsString(text)};" +
+            "var pe;" +
+            "try{pe=new ClipboardEvent('paste',{bubbles:true,cancelable:true});}catch(e){pe=new Event('paste',{bubbles:true,cancelable:true});}" +
+            "if(!el.dispatchEvent(pe)) return 'prevented';" +
+            "var bi=new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'insertFromPaste',data:data});" +
+            "if(!el.dispatchEvent(bi)) return 'prevented';" +
+            "if(el.isContentEditable){el.textContent=(el.textContent||'')+data;}" +
+            "else{" +
+            "var win=el.ownerDocument.defaultView;" +
+            "var setter=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set;" +
+            "if(el.tagName==='TEXTAREA') setter=Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,'value').set;" +
+            "var cur=el.value||'';" +
+            "var start=(typeof el.selectionStart==='number')?el.selectionStart:cur.length;" +
+            "var end=(typeof el.selectionEnd==='number')?el.selectionEnd:cur.length;" +
+            "setter.call(el,cur.slice(0,start)+data+cur.slice(end));" +
+            "try{el.setSelectionRange(start+data.length,start+data.length);}catch(e){}" +
+            "}" +
+            "el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste',data:data}));" +
             "return 'ok';" +
             "} catch(e) { return 'error:'+(e.message||e); }})()"
 
