@@ -206,6 +206,11 @@ interface BrowserSessionGateway {
     /** C4: what a relative-point tap would hit (label + locked), for the sensitive checkpoint. */
     suspend fun tapTargetAt(x: Int, y: Int): TapTarget = TapTarget("", false)
     suspend fun fill(ref: Int, text: String): Snapshot
+    /** Upload a playground file to the page's file input. */
+    suspend fun upload(path: String): Snapshot = Snapshot(
+        ok = false, url = currentUrl(), title = currentTitle(),
+        error = "Uploads are not available in this browser session.",
+    )
     suspend fun select(ref: Int, values: List<String>): Snapshot
     suspend fun scroll(direction: String, amount: Int?): Snapshot
     suspend fun key(keys: String): Snapshot
@@ -315,7 +320,7 @@ object WebTools {
     val WEB_TOOL_UIDS: List<String> = listOf(
         "web.navigate", "web.back", "web.forward", "web.reload", "web.stop",
         "web.read_page", "web.find", "web.get_text", "web.read_download",
-        "web.click", "web.fill", "web.select", "web.scroll", "web.key",
+        "web.click", "web.fill", "web.upload", "web.select", "web.scroll", "web.key",
         "web.wait", "web.screenshot", "web.zoom", "web.drag", "web.swipe", "web.new_tab", "web.list_tabs",
         "web.switch_tab", "web.close_tab", "web.script",
         "web.create_script", "web.run_script", "web.done",
@@ -552,6 +557,17 @@ object WebTools {
                     a.reqStr("text"),
                 )
             },
+            webTool(
+                "web.upload", Risk.WRITE,
+                "Upload a file from your playground to the page's file input. " +
+                    "Give a path inside a granted playground folder, for example " +
+                    "\"folder_01/report.pdf\". Only playground files can be uploaded; " +
+                    "files elsewhere on the device cannot. Open the page's upload " +
+                    "control first if the file input is not on the page yet.",
+                schema {
+                    str("path", "Playground path of the file to upload", required = true)
+                },
+            ) { _, a -> renderSnapshot(session.upload(a.reqStr("path"))) },
             webTool(
                 "web.select", Risk.READ,
                 "Choose one or more options in a dropdown by its reference number. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",

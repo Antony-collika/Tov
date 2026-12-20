@@ -137,27 +137,33 @@ class BrowserStore(context: Context) : UserScriptStore {
     }
 
     /**
-     * The one shared download folder (user + agent), or null when
-     * the user has never chosen — the first download asks, whoever
-     * starts it; cancelling that ask stores nothing.
+     * One owner's download folder, or null when never chosen —
+     * that owner's first download asks; cancelling stores
+     * nothing. The user's keys are the original shared-folder
+     * keys, so the old shared choice becomes the user's folder.
      */
-    fun downloadFolder(): DownloadFolder? = synchronized(lock) {
-        val kind = prefs.getString(KEY_DOWNLOAD_FOLDER_KIND, null) ?: return null
-        val parsed = runCatching { DownloadFolderKind.valueOf(kind) }.getOrNull()
-            ?: return null
-        DownloadFolder(
-            kind = parsed,
-            treeUri = prefs.getString(KEY_DOWNLOAD_FOLDER_URI, "") ?: "",
-            label = prefs.getString(KEY_DOWNLOAD_FOLDER_LABEL, "Downloads") ?: "Downloads",
-        )
-    }
-
-    fun setDownloadFolder(folder: DownloadFolder) {
+    fun downloadFolder(owner: DownloadOwner = DownloadOwner.USER): DownloadFolder? =
         synchronized(lock) {
+            val prefix = if (owner == DownloadOwner.AGENT) "agent_" else ""
+            val kind = prefs.getString(prefix + KEY_DOWNLOAD_FOLDER_KIND, null)
+                ?: return null
+            val parsed = runCatching { DownloadFolderKind.valueOf(kind) }.getOrNull()
+                ?: return null
+            DownloadFolder(
+                kind = parsed,
+                treeUri = prefs.getString(prefix + KEY_DOWNLOAD_FOLDER_URI, "") ?: "",
+                label = prefs.getString(prefix + KEY_DOWNLOAD_FOLDER_LABEL, "Downloads")
+                    ?: "Downloads",
+            )
+        }
+
+    fun setDownloadFolder(folder: DownloadFolder, owner: DownloadOwner = DownloadOwner.USER) {
+        synchronized(lock) {
+            val prefix = if (owner == DownloadOwner.AGENT) "agent_" else ""
             prefs.edit()
-                .putString(KEY_DOWNLOAD_FOLDER_KIND, folder.kind.name)
-                .putString(KEY_DOWNLOAD_FOLDER_URI, folder.treeUri)
-                .putString(KEY_DOWNLOAD_FOLDER_LABEL, folder.label)
+                .putString(prefix + KEY_DOWNLOAD_FOLDER_KIND, folder.kind.name)
+                .putString(prefix + KEY_DOWNLOAD_FOLDER_URI, folder.treeUri)
+                .putString(prefix + KEY_DOWNLOAD_FOLDER_LABEL, folder.label)
                 .apply()
         }
     }
@@ -553,6 +559,9 @@ class BrowserStore(context: Context) : UserScriptStore {
                     downloadedBytes = o.optLong("downloadedBytes", 0L),
                     mimeType = o.optString("mimeType"),
                     error = o.optString("error"),
+                    owner = runCatching {
+                        DownloadOwner.valueOf(o.optString("owner"))
+                    }.getOrDefault(DownloadOwner.USER),
                 )
             }.getOrNull() ?: continue
             result.add(entry)
@@ -575,6 +584,7 @@ class BrowserStore(context: Context) : UserScriptStore {
                     .put("downloadedBytes", entry.downloadedBytes)
                     .put("mimeType", entry.mimeType)
                     .put("error", entry.error)
+                    .put("owner", entry.owner.name)
             )
         }
         writeArray(KEY_DOWNLOADS, array)

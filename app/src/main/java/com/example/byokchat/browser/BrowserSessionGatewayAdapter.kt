@@ -121,6 +121,9 @@ class BrowserSessionGatewayAdapter(
     override suspend fun fill(ref: Int, text: String): Snapshot =
         toSnapshot(session.fill(ref, text))
 
+    override suspend fun upload(path: String): Snapshot =
+        toSnapshot(session.uploadFromPlayground(path))
+
     override suspend fun select(ref: Int, values: List<String>): Snapshot =
         toSnapshot(session.select(ref, values))
 

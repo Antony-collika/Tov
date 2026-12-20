@@ -168,6 +168,7 @@ import com.example.byokchat.browser.BrowserSettings
 import com.example.byokchat.ui.theme.TovShapes
 import com.example.byokchat.browser.DownloadFolder
 import com.example.byokchat.browser.DownloadFolderKind
+import com.example.byokchat.browser.DownloadOwner
 import com.example.byokchat.browser.HandbackState
 import com.example.byokchat.browser.LoginResolution
 import com.example.byokchat.browser.MotionRecording
@@ -514,6 +515,39 @@ private fun BrowserToggleRow(
             }
         }
         Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+/** One owner's download-folder row in Browser settings. */
+@Composable
+private fun DownloadFolderSettingsRow(
+    title: String,
+    folderLabel: String?,
+    onUseDeviceDownloads: () -> Unit,
+    onChooseFolder: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable { onChooseFolder() }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                (folderLabel ?: "Not chosen yet — the first download will ask") +
+                    ". Files already downloaded stay where they are.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        TextButton(onClick = onUseDeviceDownloads) { Text("Downloads") }
+        TextButton(onClick = onChooseFolder) { Text("Change…") }
     }
 }
 
@@ -865,9 +899,10 @@ fun BrowserScreen(
     }
 
     // Download folder picker: used by the first-download ask and by
-    // the Browser settings / Downloads change entry. One shared
-    // folder for the user and the agent (Duy, 13/12/2026).
+    // the Browser settings / Downloads change entry. The user's
+    // and the agent's folders are separate (Duy, 20/12/2026).
     var folderPickForAsk by remember { mutableStateOf(false) }
+    var folderPickOwner by remember { mutableStateOf(DownloadOwner.USER) }
     var downloadFolderTick by remember { mutableStateOf(0) }
     val downloadFolderLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
@@ -896,27 +931,44 @@ fun BrowserScreen(
             if (forAsk) {
                 session.resolveDownloadFolderAsk(folder)
             } else {
-                session.setDownloadFolder(folder)
-                toast(context, "Downloads will save to $label.")
+                session.setDownloadFolder(folder, folderPickOwner)
+                toast(
+                    context,
+                    if (folderPickOwner == DownloadOwner.AGENT) {
+                        "Agent downloads will save to $label."
+                    } else "Your downloads will save to $label.",
+                )
             }
             downloadFolderTick++
             libraryTick++
         }
     }
-    fun chooseDownloadFolder(forAsk: Boolean) {
+    fun chooseDownloadFolder(
+        forAsk: Boolean,
+        owner: DownloadOwner = DownloadOwner.USER,
+    ) {
         folderPickForAsk = forAsk
+        folderPickOwner = owner
         runCatching { downloadFolderLauncher.launch(null) }
             .onFailure {
                 folderPickForAsk = false
                 toast(context, "Could not open the folder picker.")
             }
     }
-    fun useDeviceDownloads(forAsk: Boolean) {
+    fun useDeviceDownloads(
+        forAsk: Boolean,
+        owner: DownloadOwner = DownloadOwner.USER,
+    ) {
         val folder = DownloadFolder(DownloadFolderKind.DEVICE_DOWNLOADS)
         if (forAsk) session.resolveDownloadFolderAsk(folder)
         else {
-            session.setDownloadFolder(folder)
-            toast(context, "Downloads will save to Downloads.")
+            session.setDownloadFolder(folder, owner)
+            toast(
+                context,
+                if (owner == DownloadOwner.AGENT) {
+                    "Agent downloads will save to Downloads."
+                } else "Your downloads will save to Downloads.",
+            )
         }
         downloadFolderTick++
         libraryTick++
@@ -3938,22 +3990,34 @@ fun BrowserScreen(
     downloadFolderAsk?.let { ask ->
         AlertDialog(
             onDismissRequest = { session.resolveDownloadFolderAsk(null) },
-            title = { Text("Where should downloads be saved?") },
+            title = {
+                Text(
+                    if (ask.owner == DownloadOwner.AGENT) {
+                        "Where should agent downloads be saved?"
+                    } else "Where should your downloads be saved?",
+                )
+            },
             text = {
                 Text(
                     "\"${ask.fileName}\" is ready to download. Choose a folder once; " +
-                        "every later download — yours and the agent's — uses the same " +
-                        "folder. You can change it in Browser settings.",
+                        if (ask.owner == DownloadOwner.AGENT) {
+                            "every later agent download uses it. Your own downloads " +
+                                "keep their separate folder. "
+                        } else {
+                            "every later download of yours uses it. The agent's " +
+                                "downloads keep their separate folder. "
+                        } +
+                        "You can change it in Browser settings.",
                 )
             },
             confirmButton = {
-                Button(onClick = { useDeviceDownloads(forAsk = true) }) {
+                Button(onClick = { useDeviceDownloads(forAsk = true, owner = ask.owner) }) {
                     Text("Downloads folder")
                 }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { chooseDownloadFolder(forAsk = true) }) {
+                    TextButton(onClick = { chooseDownloadFolder(forAsk = true, owner = ask.owner) }) {
                         Text("Choose folder…")
                     }
                     TextButton(onClick = { session.resolveDownloadFolderAsk(null) }) {
@@ -4056,7 +4120,10 @@ fun BrowserScreen(
                     session.store?.list()?.size ?: 0
                 }
                 val settingsFolder = remember(libraryTick, downloadFolderTick) {
-                    session.downloadFolder()
+                    session.downloadFolder(DownloadOwner.USER)
+                }
+                val agentSettingsFolder = remember(libraryTick, downloadFolderTick) {
+                    session.downloadFolder(DownloadOwner.AGENT)
                 }
                 val downloadGrants = remember(libraryTick) { session.downloadGrants() }
                 val grantHosts = downloadGrants.first
@@ -4210,35 +4277,27 @@ fun BrowserScreen(
 
                 SectionTitle("Downloads")
                 BrowserSettingsCard {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .clickable { chooseDownloadFolder(forAsk = false) }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "Save downloads to",
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                (settingsFolder?.label
-                                    ?: "Not chosen yet — the first download will ask") +
-                                    ". Applies to your downloads and the agent's; " +
-                                    "files already downloaded stay where they are.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        TextButton(onClick = { useDeviceDownloads(forAsk = false) }) {
-                            Text("Downloads")
-                        }
-                        TextButton(onClick = { chooseDownloadFolder(forAsk = false) }) {
-                            Text("Change…")
-                        }
-                    }
+                    DownloadFolderSettingsRow(
+                        title = "Save your downloads to",
+                        folderLabel = settingsFolder?.label,
+                        onUseDeviceDownloads = {
+                            useDeviceDownloads(forAsk = false, owner = DownloadOwner.USER)
+                        },
+                        onChooseFolder = {
+                            chooseDownloadFolder(forAsk = false, owner = DownloadOwner.USER)
+                        },
+                    )
+                    SettingsRowDivider()
+                    DownloadFolderSettingsRow(
+                        title = "Save agent downloads to",
+                        folderLabel = agentSettingsFolder?.label,
+                        onUseDeviceDownloads = {
+                            useDeviceDownloads(forAsk = false, owner = DownloadOwner.AGENT)
+                        },
+                        onChooseFolder = {
+                            chooseDownloadFolder(forAsk = false, owner = DownloadOwner.AGENT)
+                        },
+                    )
                     SettingsRowDivider()
                     Text(
                         "Sites the web agent may download from",

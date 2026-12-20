@@ -379,6 +379,8 @@ data class DownloadEntry(
     val mimeType: String = "",
     /** Real failure cause when status is FAILED; empty otherwise. */
     val error: String = "",
+    /** Whose download this is; decides the save folder. */
+    val owner: DownloadOwner = DownloadOwner.USER,
 )
 
 enum class SitePermissionKind { CAMERA, MICROPHONE, LOCATION, NOTIFICATIONS, PROTECTED_MEDIA }

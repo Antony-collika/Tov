@@ -28,6 +28,7 @@ import com.example.byokchat.tools.RefEntry
 import com.example.byokchat.tools.RefMap
 import com.example.byokchat.tools.ScriptCheckpoint
 import com.example.byokchat.tools.SnapshotBuilder
+import com.example.byokchat.tools.WorkspaceFs
 import com.example.byokchat.util.awaitingUser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -139,6 +140,9 @@ const val APPROVAL_TIMEOUT_MS = 10 * 60 * 1000L
 /** Per-action timeout for page actions and script runs (brief §2/§6: script 30s, load 30s). */
 const val ACTION_TIMEOUT_MS = 30_000L
 
+/** Largest playground file the agent may upload in one web_upload. */
+const val MAX_UPLOAD_BYTES = 25L * 1024 * 1024
+
 /** Page-load continuations one saved script run may take (loop guard). */
 const val MAX_SCRIPT_CONTINUATIONS = 10
 
@@ -240,6 +244,8 @@ data class BrowserWaiting(
  *  bannered in chat; the download waits for the user's choice. */
 data class DownloadFolderAsk(
     val fileName: String,
+    /** Whose folder is being chosen (user's and agent's are separate). */
+    val owner: DownloadOwner = DownloadOwner.USER,
     val result: CompletableDeferred<DownloadFolder?> = CompletableDeferred(),
 )
 
@@ -409,6 +415,8 @@ class BrowserSession(
     /** Creates a driver bound to an incognito profile name (null = normal profile). */
     private val profileDriverFactory: ((String?) -> BrowserDriver)? = null,
     private val appContext: Context? = null,
+    /** AI playground access for agent uploads; null in unit tests. */
+    private val playgroundFs: WorkspaceFs? = null,
     /** Scope for the takeover countdown. Tests pass their own scope and set [autoTickTimer] false. */
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     /** When false the countdown only moves via [tickTimerOnce] (tests). True on the device. */
@@ -441,6 +449,7 @@ class BrowserSession(
         store = BrowserStore(context.applicationContext),
         profileDriverFactory = { profile -> WebViewDriver(context.applicationContext, profile) },
         appContext = context.applicationContext,
+        playgroundFs = WorkspaceFs(context.applicationContext, settings),
     )
 
     private var sessionId: String = auditLog.startSession()
@@ -1409,7 +1418,20 @@ class BrowserSession(
                 driver.onEvent = { event -> onDriverEvent(tab.id, event) }
                 driver.onPermissionAsk = { ask -> onPermissionAsk(tab, ask) }
                 driver.onGeolocationAsk = { ask -> onGeolocationAsk(tab, ask) }
-                driver.onFileChooserAsk = { ask -> enqueueFileChooserAsk(ask) }
+                driver.onFileChooserAsk = { ask ->
+                    if (tab.mode == TabMode.AI_COLLAB) {
+                        // Agent uploads come only from its playground
+                        // (Duy, 20/12/2026): never the system picker.
+                        ask.result(null)
+                        appendNotice(
+                            "The page asked for a file. Upload with web_upload " +
+                                "using a path inside your playground; files outside " +
+                                "the playground cannot be uploaded.",
+                        )
+                    } else {
+                        enqueueFileChooserAsk(ask)
+                    }
+                }
                 driver.onJsDialogAsk = { ask -> enqueueJsDialogAsk(ask) }
                 driver.onConsoleMessage = { level, message, source, line ->
                     onPageConsole(tab, level, message, source, line)
@@ -1824,12 +1846,13 @@ class BrowserSession(
         }
     }
 
-    /** The shared download folder, or null before the first choice. */
-    fun downloadFolder(): DownloadFolder? = store?.downloadFolder()
+    /** One owner's download folder, or null before the first choice. */
+    fun downloadFolder(owner: DownloadOwner = DownloadOwner.USER): DownloadFolder? =
+        store?.downloadFolder(owner)
 
     /** Save a folder choice from settings / Downloads / the first ask. */
-    fun setDownloadFolder(folder: DownloadFolder) {
-        store?.setDownloadFolder(folder)
+    fun setDownloadFolder(folder: DownloadFolder, owner: DownloadOwner = DownloadOwner.USER) {
+        store?.setDownloadFolder(folder, owner)
     }
 
     /** Persist a download record and publish it to the Downloads list. */
@@ -1921,17 +1944,20 @@ class BrowserSession(
     /** UI answer to the first-download ask; null = cancelled (nothing remembered). */
     fun resolveDownloadFolderAsk(folder: DownloadFolder?) {
         val ask = _downloadFolderAsk.value ?: return
-        if (folder != null) store?.setDownloadFolder(folder)
+        if (folder != null) store?.setDownloadFolder(folder, ask.owner)
         _downloadFolderAsk.value = null
         ask.result.complete(folder)
     }
 
-    private suspend fun ensureDownloadFolder(fileName: String): DownloadFolder? {
-        store?.downloadFolder()?.let { return it }
+    private suspend fun ensureDownloadFolder(
+        fileName: String,
+        owner: DownloadOwner,
+    ): DownloadFolder? {
+        store?.downloadFolder(owner)?.let { return it }
         return downloadAskMutex.withLock {
             // Another download may have asked and been answered first.
-            store?.downloadFolder()?.let { return@withLock it }
-            val ask = DownloadFolderAsk(fileName)
+            store?.downloadFolder(owner)?.let { return@withLock it }
+            val ask = DownloadFolderAsk(fileName, owner)
             _downloadFolderAsk.value = ask
             try {
                 ask.result.await()
@@ -2059,6 +2085,8 @@ class BrowserSession(
             createdAt = System.currentTimeMillis(),
             totalBytes = event.contentLength,
             mimeType = event.mimeType,
+            owner = if (tab.mode == TabMode.AI_COLLAB) DownloadOwner.AGENT
+                else DownloadOwner.USER,
         )
         upsertDownloadRecord(entry)
         _notice.value = BrowserNotice(
@@ -2105,9 +2133,9 @@ class BrowserSession(
         try {
             val ctx = appContext
                 ?: throw IllegalStateException("Downloads are not available in this session.")
-            // First download ever asks where to save — user-started
-            // or agent-started alike; the agent waits, never chooses.
-            val folder = ensureDownloadFolder(entry.fileName)
+            // First download for this owner asks where to save;
+            // the agent waits, never chooses its own folder.
+            val folder = ensureDownloadFolder(entry.fileName, entry.owner)
                 ?: throw IllegalStateException(
                     "Download cancelled: no save folder was chosen. " +
                         "The next download will ask again.",
@@ -4862,6 +4890,79 @@ class BrowserSession(
             if (entry.element.isLocked) throw lockedRefError()
             label = entry.element.label
             driverFor(tab).selectOptions(entry.element.selector, values)
+        }
+    }
+
+    /**
+     * Agent upload (Duy, 20/12/2026): only a file inside the
+     * agent's playground, set on the page's file input. Paths
+     * outside the granted playground folders are refused by
+     * [WorkspaceFs.requireFile]; the system file picker is never
+     * opened for an AI tab.
+     */
+    suspend fun uploadFromPlayground(path: String): BrowserSnapshot {
+        var fileName = ""
+        return act(
+            "upload", null,
+            auditDetail = { mapOf("path" to path, "file" to fileName) },
+            actionParams = "path=$path",
+            targetNote = { "uploaded \"$fileName\" from the playground." },
+        ) { tab ->
+            val fs = playgroundFs ?: throw IllegalStateException(
+                "Uploads are not available in this browser session.",
+            )
+            val ctx = appContext ?: throw IllegalStateException(
+                "Uploads are not available in this browser session.",
+            )
+            val doc = try {
+                fs.requireFile(path)
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "Could not upload '$path': ${e.message ?: "not found in the playground"} " +
+                        "Give a path inside a granted playground folder.",
+                )
+            }
+            fileName = doc.name?.takeIf { it.isNotBlank() }
+                ?: path.substringAfterLast('/')
+            val size = doc.length()
+            if (size > MAX_UPLOAD_BYTES) {
+                throw IllegalStateException(
+                    "Could not upload \"$fileName\": it is ${size / (1024 * 1024)} MB, " +
+                        "over the ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB upload limit.",
+                )
+            }
+            val bytes = ctx.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException(
+                    "Could not upload \"$fileName\": the playground file could not be opened.",
+                )
+            if (bytes.size > MAX_UPLOAD_BYTES) {
+                throw IllegalStateException(
+                    "Could not upload \"$fileName\": it is over the " +
+                        "${MAX_UPLOAD_BYTES / (1024 * 1024)} MB upload limit.",
+                )
+            }
+            val mime = doc.type ?: "application/octet-stream"
+            val base64 = java.util.Base64.getEncoder().encodeToString(bytes)
+            val script = "(function(){var input=document.querySelector('input[type=file]');" +
+                "if(!input) return 'no-input';" +
+                "var bin=atob(${jsString(base64)});var arr=new Uint8Array(bin.length);" +
+                "for(var i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);" +
+                "var file=new File([arr],${jsString(fileName)},{type:${jsString(mime)}});" +
+                "var dt=new DataTransfer();dt.items.add(file);input.files=dt.files;" +
+                "input.dispatchEvent(new Event('input',{bubbles:true}));" +
+                "input.dispatchEvent(new Event('change',{bubbles:true}));" +
+                "return 'ok:'+input.files.length;})()"
+            val result = unquoteJsResult(driverFor(tab).evaluateJs(script, 30_000))
+            when {
+                result == "no-input" -> throw IllegalStateException(
+                    "Could not upload \"$fileName\": this page has no file input. " +
+                        "Open the page's upload control first, then upload.",
+                )
+                result.startsWith("ok:") -> Unit
+                else -> throw IllegalStateException(
+                    "Could not upload \"$fileName\": the page did not accept the file.",
+                )
+            }
         }
     }
 
