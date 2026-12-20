@@ -165,12 +165,15 @@ object ActionEventDiff {
                 BrowserEventType.PAGE_CHANGED.label
             }
         }
-        // Truthful wording: the snapshot text is what was compared.
-        // A visual-only change (canvas, video frame) may not show
-        // in it; screenshot when the visual result matters.
-        if (!pageChanged && !navigated) parts += "snapshot unchanged"
-        if (events.isEmpty() && !pageChanged && !navigated) {
-            parts += "no observable change in snapshot or probed state"
+        // Neutral wording (Duy, 20/12/2026): the action was
+        // delivered and the page did not change — a normal
+        // outcome (drag on canvas, click that copies), not a
+        // failure. Never "no effect": that read as an error and
+        // the agent retried in circles.
+        if (!pageChanged && !navigated && events.isEmpty()) {
+            parts += "the page did not change"
+        } else if (!pageChanged && !navigated) {
+            parts += "snapshot unchanged"
         }
         return "effect: " + parts.joinToString("; ") + "."
     }

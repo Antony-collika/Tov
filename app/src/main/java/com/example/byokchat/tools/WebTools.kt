@@ -452,10 +452,10 @@ object WebTools {
                             currentRunKey() ?: currentTurnId()?.let { "main:$it" },
                             currentConversationId(),
                         )
-                        if (blocked != null) blocked else run(env, args)
+                        if (blocked != null) webError(blocked) else run(env, args)
                     }
                 } catch (e: IllegalStateException) {
-                    e.message ?: "The browser is busy with another agent task."
+                    webError(e.message ?: "The browser is busy with another agent task.")
                 }
             },
         )
@@ -524,7 +524,8 @@ object WebTools {
                     "Pass the cell name, cluster names joined with +, or a zoomed sub-cell, " +
                     "for example C10, A12+B12, or A4.D2. The tap lands on the centre of the cell or cluster. " +
                     "If you have not seen the target, call web_screenshot first; never guess a cell. " +
-                    "If clicking fails about twice, stop repeating clicks and use web_script to investigate; script approval still applies. " +
+                    "A delivered click whose page did not change is a normal result, not a failure. " +
+                    "If clicking truly fails about twice, stop repeating clicks and use web_script to investigate; script approval still applies. " +
                     POPUP_LINE,
                 schema {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
@@ -800,9 +801,20 @@ object WebTools {
             tabs.firstOrNull { it.isActive }?.id,
         )
 
+    /**
+     * Structured web error (Duy, 20/12/2026): every web-tool
+     * failure starts ok=false so the repeated-error blocker and
+     * the work display see it as an error. Plain-prose errors
+     * used to read as successes and the agent looped.
+     */
+    internal fun webError(message: String): String =
+        "ok=false effect=refused error=\"" +
+            message.replace("\\", "\\\\").replace("\"", "'").replace("\n", " ") + "\""
+
     /** Brief §2: stale ref → readable error, never a crash. */
-    internal fun staleRefMessage(ref: Int): String =
-        "ref $ref is stale or not found on the current page. Re-read the page to get fresh references."
+    internal fun staleRefMessage(ref: Int): String = webError(
+        "ref $ref is stale or not found on the current page. Re-read the page to get fresh references.",
+    )
 
     internal fun lockedLabel(kind: String): String = when (kind) {
         "otp" -> "One-time code"
@@ -833,12 +845,12 @@ object WebTools {
         rawUrl: String?,
     ): String {
         val url = normalizeNavigateUrl(rawUrl)
-            ?: return "Give a valid https:// URL to open."
+            ?: return webError("Give a valid https:// URL to open.")
         try {
             URI(url).host?.lowercase()
         } catch (e: Exception) {
             null
-        } ?: return "Could not read a host from '$url'."
+        } ?: return webError("Could not read a host from '$url'.")
         return renderSnapshot(session.navigate(url))
     }
 
@@ -891,9 +903,11 @@ object WebTools {
             entry.element.type, entry.element.label,
             entry.element.isLocked, entry.element.sensitiveKind,
         )) {
-            FillFieldKind.LOCKED -> return "That field is locked " +
-                "(${lockedLabel(entry.element.sensitiveKind ?: "password")}). " +
-                "Password, one-time-code and payment fields cannot be filled."
+            FillFieldKind.LOCKED -> return webError(
+                "That field is locked " +
+                    "(${lockedLabel(entry.element.sensitiveKind ?: "password")}). " +
+                    "Password, one-time-code and payment fields cannot be filled.",
+            )
             FillFieldKind.UNKNOWN -> {
                 // Unrecognised field type: ask, never guess.
                 val actionLabel = "Fill field \"${entry.element.label}\" " +
@@ -914,9 +928,10 @@ object WebTools {
      * action. Plain text, not a snapshot: nothing happened on the page,
      * and the model must not retry the same action on its own.
      */
-    internal fun sensitiveRefusalMessage(actionLabel: String): String =
+    internal fun sensitiveRefusalMessage(actionLabel: String): String = webError(
         "The user did not approve this action (\"$actionLabel\"), so it was not done. " +
-            "Do not retry it; ask the user or choose a different approach."
+            "Do not retry it; ask the user or choose a different approach.",
+    )
 
     /**
      * Checkpoint shared by web.click and web.select: resolve the ref
@@ -958,9 +973,9 @@ object WebTools {
         cellEcho: String? = null,
     ): String {
         if (cell != null) {
-            if (ref != null) return "Give either ref or a cell, not both. Use ref when the element is in the snapshot; use a cell for something you can see."
+            if (ref != null) return webError("Give either ref or a cell, not both. Use ref when the element is in the snapshot; use a cell for something you can see.")
             return when (val parsed = CellGrid.parse(cell)) {
-                is CellGrid.Parsed.Error -> parsed.cause
+                is CellGrid.Parsed.Error -> webError(parsed.cause)
                 is CellGrid.Parsed.Ok -> {
                     // Bounded random deviation around the centre, human-like.
                     val dx = kotlin.random.Random.nextInt(-10, 11)
@@ -973,30 +988,36 @@ object WebTools {
             }
         }
         if (ref != null && (x != null || y != null)) {
-            return "Give either ref or a point (x and y), not both. " +
-                "Use ref when the element is in the snapshot; use a point only as a visual fallback."
+            return webError(
+                "Give either ref or a point (x and y), not both. " +
+                    "Use ref when the element is in the snapshot; use a point only as a visual fallback.",
+            )
         }
         if (ref != null) {
             sensitiveCheckpoint(session, ref)?.let { return it }
             return renderSnapshot(session.click(ref))
         }
         if (x == null || y == null) {
-            return "Give ref (the element's reference number from the snapshot), " +
-                "or a cell name like C10 or A12+B12 from the latest screenshot."
+            return webError(
+                "Give ref (the element's reference number from the snapshot), " +
+                    "or a cell name like C10 or A12+B12 from the latest screenshot.",
+            )
         }
         if (!isValidRelativePoint(x, y)) {
-            return "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height."
+            return webError("Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height.")
         }
         val target = try {
             session.tapTargetAt(x, y)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            return "Could not tap that point: ${e.message ?: e.javaClass.simpleName}"
+            return webError("Could not tap that point: ${e.message ?: e.javaClass.simpleName}")
         }
         if (target.locked) {
-            return "That point is on a locked field (password, one-time code or payment). " +
-                "Locked fields cannot be tapped — ask the user to type it."
+            return webError(
+                "That point is on a locked field (password, one-time code or payment). " +
+                    "Locked fields cannot be tapped — ask the user to type it.",
+            )
         }
         if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
             val actionLabel = target.label.ifBlank { cellEcho ?: "Tap on the page" }
@@ -1056,15 +1077,15 @@ object WebTools {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            return "Could not take a screenshot: ${e.message ?: e.javaClass.simpleName}"
+            return webError("Could not take a screenshot: ${e.message ?: e.javaClass.simpleName}")
         }
         if (capture.bytes.isEmpty()) {
-            return "Could not take a screenshot: the page view returned an empty image."
+            return webError("Could not take a screenshot: the page view returned an empty image.")
         }
         val path = saveImage(capture.bytes)
-            ?: return "Could not take a screenshot: the captured image could not be saved."
+            ?: return webError("Could not take a screenshot: the captured image could not be saved.")
         if (!attach(path)) {
-            return "Could not take a screenshot: the image could not be attached to the tool result."
+            return webError("Could not take a screenshot: the image could not be attached to the tool result.")
         }
         return buildString {
             append("Screenshot attached. Columns A-J across the top, rows 1-18 down the left; ")
@@ -1088,13 +1109,13 @@ object WebTools {
         attach: suspend (String) -> Boolean,
     ): String {
         val region = CellGrid.parseZoom(cell.trim())
-            ?: return "Cell \"$cell\" is outside the grid (columns A-J, rows 1-18). Zoom one cell like A4 or an area like A1:F5."
+            ?: return webError("Cell \"$cell\" is outside the grid (columns A-J, rows 1-18). Zoom one cell like A4 or an area like A1:F5.")
         val capture = try { session.zoomRegion(region.col0, region.row0, region.col1, region.row1) }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (e: Exception) { return "Could not zoom cell ${cell.uppercase()}: ${e.message ?: e.javaClass.simpleName}" }
-        if (capture.bytes.isEmpty()) return "Could not zoom cell ${cell.uppercase()}: the page view returned an empty image."
-        val path = saveImage(capture.bytes) ?: return "Could not zoom cell ${cell.uppercase()}: the image could not be saved."
-        if (!attach(path)) return "Could not zoom cell ${cell.uppercase()}: the image could not be attached to the tool result."
+        catch (e: Exception) { return webError("Could not zoom cell ${cell.uppercase()}: ${e.message ?: e.javaClass.simpleName}") }
+        if (capture.bytes.isEmpty()) return webError("Could not zoom cell ${cell.uppercase()}: the page view returned an empty image.")
+        val path = saveImage(capture.bytes) ?: return webError("Could not zoom cell ${cell.uppercase()}: the image could not be saved.")
+        if (!attach(path)) return webError("Could not zoom cell ${cell.uppercase()}: the image could not be attached to the tool result.")
         return "Zoomed ${region.label} attached. Sub-columns A-F across the top, " +
             "sub-rows 1-9 down the left; name a sub-cell as ${region.label}.D2, " +
             "clusters joined with + (at most 2 by 2, centre nearest the target object's centre, not just any part of the object)."
@@ -1102,17 +1123,17 @@ object WebTools {
 
     internal suspend fun executeDrag(session: BrowserSessionGateway, from: String, to: String): String {
         val start = when (val p = CellGrid.parse(from)) {
-            is CellGrid.Parsed.Error -> return "Drag start: ${p.cause}"
+            is CellGrid.Parsed.Error -> return webError("Drag start: ${p.cause}")
             is CellGrid.Parsed.Ok -> p
         }
         val end = when (val p = CellGrid.parse(to)) {
-            is CellGrid.Parsed.Error -> return "Drag end: ${p.cause}"
+            is CellGrid.Parsed.Error -> return webError("Drag end: ${p.cause}")
             is CellGrid.Parsed.Ok -> p
         }
         val target = try { session.tapTargetAt(start.centreX, start.centreY) }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (e: Exception) { return "Could not drag from $from: ${e.message ?: e.javaClass.simpleName}" }
-        if (target.locked) return "That drag starts on a locked field (password, one-time code or payment), so it was not performed."
+        catch (e: Exception) { return webError("Could not drag from $from: ${e.message ?: e.javaClass.simpleName}") }
+        if (target.locked) return webError("That drag starts on a locked field (password, one-time code or payment), so it was not performed.")
         if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
             val label = target.label.ifBlank { "Drag from $from to $to" }
             if (!session.requestSensitiveApproval(label)) return sensitiveRefusalMessage(label)
@@ -1123,16 +1144,16 @@ object WebTools {
     internal suspend fun executeSwipe(session: BrowserSessionGateway, from: String, direction: String): String {
         val dir = direction.lowercase()
         if (dir !in setOf("up", "down", "left", "right")) {
-            return "Swipe direction must be up, down, left or right."
+            return webError("Swipe direction must be up, down, left or right.")
         }
         val start = when (val p = CellGrid.parse(from)) {
-            is CellGrid.Parsed.Error -> return "Swipe start: ${p.cause}"
+            is CellGrid.Parsed.Error -> return webError("Swipe start: ${p.cause}")
             is CellGrid.Parsed.Ok -> p
         }
         val target = try { session.tapTargetAt(start.centreX, start.centreY) }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (e: Exception) { return "Could not swipe from $from: ${e.message ?: e.javaClass.simpleName}" }
-        if (target.locked) return "That swipe starts on a locked field (password, one-time code or payment), so it was not performed."
+        catch (e: Exception) { return webError("Could not swipe from $from: ${e.message ?: e.javaClass.simpleName}") }
+        if (target.locked) return webError("That swipe starts on a locked field (password, one-time code or payment), so it was not performed.")
         if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
             val label = target.label.ifBlank { "Swipe $dir from $from" }
             if (!session.requestSensitiveApproval(label)) return sensitiveRefusalMessage(label)
@@ -1204,7 +1225,7 @@ object WebTools {
         val checkpointBlocked = when (val check = ScriptCheckpoint.check(code, origin)) {
             is CheckpointResult.Blocked -> {
                 audit.log(auditSessionId(), "script.blocked", mapOf("url" to url, "reason" to check.reason))
-                return "This script cannot run: ${check.reason}"
+                return webError("This script cannot run: ${check.reason}")
             }
             CheckpointResult.Allowed -> false
         }
@@ -1244,7 +1265,7 @@ object WebTools {
         // ((a) already returned), kept so a future reorder cannot skip it.
         if (!verdict.clean && checkpointBlocked) {
             audit.log(auditSessionId(), "script.blocked", mapOf("url" to url, "reason" to (verdict.reason ?: "")))
-            return "This script cannot run: ${verdict.reason ?: "It was not verified as safe."}"
+            return webError("This script cannot run: ${verdict.reason ?: "It was not verified as safe."}")
         }
         val approved = session.requestScriptApproval(verdict.explanation, verdict.clean, verdict.reason, code)
         if (!approved) {
@@ -1252,7 +1273,7 @@ object WebTools {
                 auditSessionId(), "script.skipped",
                 mapOf("url" to url, "clean" to verdict.clean.toString(), "reason" to (verdict.reason ?: "")),
             )
-            return "Script skipped by the user."
+            return webError("Script skipped by the user.")
         }
         audit.log(
             auditSessionId(), "script.approved",
@@ -1262,7 +1283,7 @@ object WebTools {
         val result = try {
             withTimeout(SCRIPT_TIMEOUT_MS) { session.runScriptApproved(code) }
         } catch (e: TimeoutCancellationException) {
-            return "The script timed out after ${SCRIPT_TIMEOUT_MS / 1000} seconds."
+            return webError("The script timed out after ${SCRIPT_TIMEOUT_MS / 1000} seconds.")
         }
         return "Script result: ${result.cap()}\n" + renderSnapshot(session.readPage())
     }
@@ -1474,23 +1495,27 @@ object WebTools {
         args: JsonObject,
     ): String {
         val (draft, parseError) = parseScriptDraft(args)
-        if (parseError != null) return parseError
+        if (parseError != null) return webError(parseError)
         draft!!
-        UserScripts.validateDraft(draft, store.list().map { it.name })?.let { return it }
+        UserScripts.validateDraft(draft, store.list().map { it.name })?.let { return webError(it) }
         val decision = session.requestUserScriptApproval(draft)
         if (decision == null) {
             audit.log(
                 auditSessionId(), "user_script.rejected",
                 mapOf("name" to draft.name),
             )
-            return "The user did not approve saving the script \"${draft.name}\", so it was " +
-                "not saved. Do not retry saving it without asking the user."
+            return webError(
+                "The user did not approve saving the script \"${draft.name}\", so it was " +
+                    "not saved. Do not retry saving it without asking the user.",
+            )
         }
         val sites = if (decision.allSites) emptyList()
         else UserScripts.normalizeSites(decision.sites)
         if (!decision.allSites && sites.isEmpty()) {
-            return "The approved scope for \"${draft.name}\" has no valid site, so the " +
-                "script was not saved."
+            return webError(
+                "The approved scope for \"${draft.name}\" has no valid site, so the " +
+                    "script was not saved.",
+            )
         }
         val script = UserScript(
             id = java.util.UUID.randomUUID().toString(),
@@ -1534,35 +1559,41 @@ object WebTools {
         args: JsonObject,
     ): String {
         val name = args.str("script")?.trim()
-            ?: return "Missing parameter 'script': give the saved script's name."
+            ?: return webError("Missing parameter 'script': give the saved script's name.")
         val script = store.find(name) ?: run {
             val available = store.list().map { it.name }
-            return if (available.isEmpty()) {
-                "There is no saved script named \"$name\"; no scripts are saved yet. " +
-                    "Use the normal web tools, or create the script first if the user " +
-                    "wants it saved."
-            } else {
-                "There is no saved script named \"$name\". Saved scripts: " +
-                    available.joinToString(", ") { "\"$it\"" } + "."
-            }
+            return webError(
+                if (available.isEmpty()) {
+                    "There is no saved script named \"$name\"; no scripts are saved yet. " +
+                        "Use the normal web tools, or create the script first if the user " +
+                        "wants it saved."
+                } else {
+                    "There is no saved script named \"$name\". Saved scripts: " +
+                        available.joinToString(", ") { "\"$it\"" } + "."
+                },
+            )
         }
         if (!script.enabled) {
-            return "Saved ${script.kind} \"${script.name}\" is disabled, so it was not run. " +
-                "The user can enable it in Browser settings, under Saved scripts. " +
-                "Use the normal web tools meanwhile."
+            return webError(
+                "Saved ${script.kind} \"${script.name}\" is disabled, so it was not run. " +
+                    "The user can enable it in Browser settings, under Saved scripts. " +
+                    "Use the normal web tools meanwhile.",
+            )
         }
         val rawParams = args["params"]
         if (rawParams != null && rawParams !is JsonObject) {
-            return "Parameter 'params' must be an object of parameter values by name."
+            return webError("Parameter 'params' must be an object of parameter values by name.")
         }
         val values = when (val check = UserScripts.validateParams(script, rawParams as? JsonObject)) {
-            is UserScripts.ParamCheck.Error -> return check.cause
+            is UserScripts.ParamCheck.Error -> return webError(check.cause)
             is UserScripts.ParamCheck.Ok -> check.values
         }
         val url = session.currentUrl()
         if (url.isBlank() || url == "about:blank") {
-            return "Saved script \"${script.name}\" was not run: no page is open in the " +
-                "AI tab. Open the page first, then run it."
+            return webError(
+                "Saved script \"${script.name}\" was not run: no page is open in the " +
+                    "AI tab. Open the page first, then run it.",
+            )
         }
         if (!UserScripts.matchesScope(script, url)) {
             val host = com.example.byokchat.browser.AddressInput.hostOf(url)
@@ -1570,10 +1601,12 @@ object WebTools {
                 auditSessionId(), "user_script.out_of_scope",
                 mapOf("name" to script.name, "host" to host),
             )
-            return "Saved script \"${script.name}\" was not run: this page is on $host, " +
-                "outside its approved scope (${script.scopeSummary()}). Use the normal " +
-                "web tools here, or ask the user to widen the scope in Browser settings, " +
-                "under Saved scripts."
+            return webError(
+                "Saved script \"${script.name}\" was not run: this page is on $host, " +
+                    "outside its approved scope (${script.scopeSummary()}). Use the normal " +
+                    "web tools here, or ask the user to widen the scope in Browser settings, " +
+                    "under Saved scripts.",
+            )
         }
         if (script.kind == com.example.byokchat.browser.MotionScripts.KIND_MOTION) {
             audit.log(
@@ -1589,8 +1622,10 @@ object WebTools {
             val result = try {
                 withTimeout(motionTimeoutMs) { session.runMotion(script, values) }
             } catch (e: TimeoutCancellationException) {
-                return "Motion \"${script.name}\" timed out after " +
-                    "${motionTimeoutMs / 1000} seconds."
+                return webError(
+                    "Motion \"${script.name}\" timed out after " +
+                        "${motionTimeoutMs / 1000} seconds.",
+                )
             }
             return "$result\n" + renderSnapshot(session.readPage())
         }
@@ -1602,7 +1637,7 @@ object WebTools {
                     auditSessionId(), "user_script.blocked",
                     mapOf("name" to script.name, "url" to url, "reason" to check.reason),
                 )
-                return "Saved script \"${script.name}\" cannot run: ${check.reason}"
+                return webError("Saved script \"${script.name}\" cannot run: ${check.reason}")
             }
             CheckpointResult.Allowed -> Unit
         }
@@ -1611,9 +1646,11 @@ object WebTools {
         val touched = extractRefNumbers(script.code)
         val lockedTouched = touched.firstOrNull { byRef[it]?.element?.isLocked == true }
         if (lockedTouched != null) {
-            return "Saved script \"${script.name}\" was not run: it touches ref " +
-                "$lockedTouched, a locked password, one-time-code or payment field. " +
-                "Locked fields cannot be read or changed by code."
+            return webError(
+                "Saved script \"${script.name}\" was not run: it touches ref " +
+                    "$lockedTouched, a locked password, one-time-code or payment field. " +
+                    "Locked fields cannot be read or changed by code.",
+            )
         }
         val stale = touched.firstOrNull { it !in byRef }
         if (stale != null) return staleRefMessage(stale)
@@ -1630,8 +1667,10 @@ object WebTools {
                 session.runScriptApproved(wrapped, script.sites, script.allSites)
             }
         } catch (e: TimeoutCancellationException) {
-            return "Saved script \"${script.name}\" timed out after " +
-                "${SCRIPT_TIMEOUT_MS / 1000} seconds."
+            return webError(
+                "Saved script \"${script.name}\" timed out after " +
+                    "${SCRIPT_TIMEOUT_MS / 1000} seconds.",
+            )
         }
         return "Saved script \"${script.name}\" result: ${result.cap()}\n" +
             renderSnapshot(session.readPage())

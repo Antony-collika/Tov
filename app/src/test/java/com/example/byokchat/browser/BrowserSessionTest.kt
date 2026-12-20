@@ -1579,16 +1579,32 @@ class BrowserSessionTest {
         assertTrue(session.click(1).changed)
         val second = session.click(1)
         assertTrue(second.ok)
-        assertEquals(BrowserEffect.NO_EFFECT, second.effect)
+        assertEquals(BrowserEffect.DELIVERED, second.effect)
         assertFalse(second.changed)
         assertTrue((second.note ?: "").contains("click delivered"))
-        assertTrue((second.note ?: "").contains("no observable change in snapshot or probed state"))
+        assertTrue((second.note ?: "").contains("the page did not change"))
         assertTrue((second.note ?: "").contains("tapped ref 1"))
         // No hard-coded refusal: repeated-failure guidance is in
         // the tool description, not a circuit breaker here.
         val third = session.click(1)
         assertTrue(third.ok)
         assertNull(third.error)
+    }
+
+    @Test
+    fun `back and forward with no history are unchanged, not errors`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        val back = session.back()
+        assertTrue(back.ok)
+        assertNull(back.error)
+        assertFalse(back.changed)
+        assertTrue((back.note ?: "").contains("No earlier page in history"))
+        val forward = session.forward()
+        assertTrue(forward.ok)
+        assertNull(forward.error)
+        assertTrue((forward.note ?: "").contains("No later page in history"))
     }
 
     @Test

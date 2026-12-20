@@ -44,8 +44,8 @@ class BrowserResultPolicyTest {
         assertFalse(BrowserCircuitBreaker.shouldRefuse(1))
         assertTrue(BrowserCircuitBreaker.shouldRefuse(2))
         assertTrue(
-            BrowserCircuitBreaker.refusal("click ref=79", "no effect")
-                .contains("Do not retry it unchanged"),
+            BrowserCircuitBreaker.refusal("drag_point", "the start point was outside the page")
+                .contains("same cause: the start point was outside the page"),
         )
     }
 

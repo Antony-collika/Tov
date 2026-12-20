@@ -24,7 +24,6 @@ enum class BrowserEffect(val label: String) {
     NAVIGATED("navigated"),
     PAGE_CHANGED("page changed"),
     EVENT("event"),
-    NO_EFFECT("no effect"),
     DELIVERED("delivered"),
     REFUSED("refused"),
 }
@@ -71,9 +70,10 @@ object SnapshotDelta {
 }
 
 /**
- * Circuit breaker for repeated identical failures / no-effect actions.
- * The first repeat gets a warning in the result; the next identical
- * attempt is refused before touching the page again.
+ * Circuit breaker for repeated identical real failures (timeout or
+ * exception while dispatching). A delivered action whose page did
+ * not change is a normal result, never a failure, and never feeds
+ * this breaker (Duy, 20/12/2026).
  */
 object BrowserCircuitBreaker {
     const val MAX_IDENTICAL_ATTEMPTS = 2
@@ -82,8 +82,8 @@ object BrowserCircuitBreaker {
         previousIdenticalFailures >= MAX_IDENTICAL_ATTEMPTS
 
     fun refusal(action: String, cause: String): String =
-        "Circuit breaker: stopped repeating $action: it already failed or had no effect " +
-            "$MAX_IDENTICAL_ATTEMPTS times with the same result ($cause). " +
+        "Circuit breaker: stopped repeating $action: it already failed " +
+            "$MAX_IDENTICAL_ATTEMPTS times with the same cause: $cause " +
             "Do not retry it unchanged. Choose a different element/action, read the page once " +
             "if its state may have changed, or report this blocker to the user."
 }

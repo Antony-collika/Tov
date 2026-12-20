@@ -374,6 +374,8 @@ private class TabState(val id: String, var mode: TabMode = TabMode.USER) {
     var noChangeCount: Int = 0
     var failureKey: String? = null
     var failureCount: Int = 0
+    /** Real cause of the counted failures, for the breaker refusal. */
+    var failureCause: String? = null
     /** When a popup opened this tab by itself; null for user/agent-opened tabs. */
     var popupOpenedAtMs: Long? = null
     /** Tab that opened this popup (window.opener); closing returns there. */
@@ -3296,7 +3298,26 @@ class BrowserSession(
         val scanned = try {
             scanEntries()
         } catch (e: BrowserActionError) {
-            return errorSnapshot(e.message ?: "Could not read the page.")
+            val cause = e.message ?: "Could not read the page."
+            // Delivered action, unreadable aftermath (Duy,
+            // 20/12/2026): the action already happened, so this
+            // is not a refused action. Report delivery plus the
+            // read cause; repeating the action could double it.
+            if (actionKey != null) {
+                return BrowserSnapshot(
+                    tabBefore.url, tabBefore.title, "", changed = false,
+                    error = null, tabs = tabs.value,
+                    note = listOfNotNull(
+                        note,
+                        "${actionKey.first.replace('_', ' ')} delivered; " +
+                            "the page state could not be read afterwards: $cause " +
+                            "Do not repeat the action; read the page to check its state.",
+                    ).joinToString("\n"),
+                    tabId = tabBefore.id,
+                    effect = BrowserEffect.DELIVERED,
+                )
+            }
+            return errorSnapshot(cause)
         } ?: return noAiTabSnapshot()
         val tab = agentTab() ?: return noAiTabSnapshot()
         val fullText = SnapshotBuilder.build(
@@ -3312,16 +3333,15 @@ class BrowserSession(
         val presentation = scanned.presentation
         val navigated = scanned.url.isNotBlank() && previousUrl.isNotBlank() &&
             scanned.url != previousUrl
-        // No "effect unverified" (Duy, 19/12/2026): say what was
-        // actually observed — navigated, an event, snapshot/probed
-        // state changed, or no observable change. The note line
-        // carries the detail; the header never hedges.
+        // Say what was actually observed — navigated, an event,
+        // page changed, or delivered with the page unchanged
+        // (neutral, never an error; Duy, 20/12/2026).
         val effect = effectHint ?: when {
             actionKey == null -> BrowserEffect.READ
             navigated -> BrowserEffect.NAVIGATED
             actionEvents.isNotEmpty() -> BrowserEffect.EVENT
             changed -> BrowserEffect.PAGE_CHANGED
-            actionKey != null -> BrowserEffect.NO_EFFECT
+            actionKey != null -> BrowserEffect.DELIVERED
             else -> BrowserEffect.READ
         }
         val effectiveNote = listOfNotNull(
@@ -3342,7 +3362,10 @@ class BrowserSession(
         ) {
             return BrowserSnapshot(
                 scanned.url, scanned.title, delivery.text, changed,
-                SnapshotReadiness.NOT_READY_ERROR, tabs.value,
+                // After a delivered action, an unreadable viewport
+                // is not the action failing (Duy, 20/12/2026).
+                if (actionKey != null) null else SnapshotReadiness.NOT_READY_ERROR,
+                tabs.value,
                 stateLine = buildString {
                     append(
                         "state: not ready · presentation: ${presentation.label} " +
@@ -3352,8 +3375,18 @@ class BrowserSession(
                     scanned.mediaLine?.let { append("\n").append(it) }
                     popupEvents.drainLines().forEach { append("\n").append(it) }
                 },
-                note = effectiveNote, tabId = tab.id,
-                effect = BrowserEffect.REFUSED, presentation = presentation,
+                note = if (actionKey != null) {
+                    listOfNotNull(
+                        effectiveNote,
+                        "The page state could not be read afterwards: " +
+                            "${SnapshotReadiness.NOT_READY_ERROR} " +
+                            "Do not repeat the action; read the page to check its state.",
+                    ).joinToString("\n")
+                } else effectiveNote,
+                tabId = tab.id,
+                effect = if (actionKey != null) BrowserEffect.DELIVERED
+                    else BrowserEffect.REFUSED,
+                presentation = presentation,
             )
         }
         val stateLine = buildString {
@@ -3421,17 +3454,19 @@ class BrowserSession(
         return !sameText
     }
 
-    private fun recordFailure(tab: TabState, key: String) {
+    private fun recordFailure(tab: TabState, key: String, cause: String) {
         if (tab.failureKey == key) tab.failureCount++ else {
             tab.failureKey = key
             tab.failureCount = 1
         }
+        tab.failureCause = cause
     }
 
     private fun clearFailure(tab: TabState, key: String) {
         if (tab.failureKey == key) {
             tab.failureKey = null
             tab.failureCount = 0
+            tab.failureCause = null
         }
     }
 
@@ -3988,6 +4023,8 @@ class BrowserSession(
         auditDetail: () -> Map<String, String> = { emptyMap() },
         /** Report whether the action navigated (click: URL before/after, or no navigation). */
         reportNavigation: Boolean = false,
+        /** Full meaningful parameters, for the circuit-breaker key. */
+        actionParams: String = "",
         /** Echo of what was acted on, read after the block (target label / final value / scroll position). */
         targetNote: () -> String? = { null },
         block: suspend (TabState) -> Unit,
@@ -4000,14 +4037,14 @@ class BrowserSession(
         agentBlockedReason()?.let { return errorSnapshot(it) }
         val tab = agentTab()
             ?: return noAiTabSnapshot()
-        val failureKey = "$action:${ref ?: ""}:${tab.url}"
+        val failureKey = "$action:${ref ?: ""}:$actionParams:${tab.url}"
         if (tab.failureKey == failureKey &&
             BrowserCircuitBreaker.shouldRefuse(tab.failureCount)
         ) {
             return errorSnapshot(
                 BrowserCircuitBreaker.refusal(
                     if (ref != null) "$action ref=$ref" else action,
-                    "the page state did not change",
+                    tab.failureCause ?: "the action could not be delivered",
                 ),
             )
         }
@@ -4027,14 +4064,17 @@ class BrowserSession(
             withTimeout(ACTION_TIMEOUT_MS) { block(tab) }
         } catch (e: TimeoutCancellationException) {
             clipboardWatch.stop()
-            recordFailure(tab, failureKey)
+            recordFailure(tab, failureKey, "it timed out after 30 seconds")
             return errorSnapshot("Timed out after 30 seconds while trying to $action.")
         } catch (e: CancellationException) {
             clipboardWatch.stop()
             throw e
         } catch (e: Exception) {
             clipboardWatch.stop()
-            recordFailure(tab, failureKey)
+            recordFailure(
+                tab, failureKey,
+                e.message ?: "it failed with ${e.javaClass.simpleName}",
+            )
             return errorSnapshot(e.message ?: "Could not $action.")
         }
         stepCounter++
@@ -4054,7 +4094,10 @@ class BrowserSession(
             when (requestSiteApproval(hostAfter)) {
                 SiteApproval.Denied -> {
                     runCatching { driverFor(tab).goBack() }
-                    return errorSnapshot(siteDeniedMessage(hostAfter))
+                    return errorSnapshot(
+                        "The $action was delivered and led to $hostAfter. " +
+                            siteDeniedMessage(hostAfter),
+                    )
                 }
                 else -> Unit
             }
@@ -4300,7 +4343,19 @@ class BrowserSession(
         val tab = (if (agentDriven) agentTab() else viewedTab())
             ?: return if (agentDriven) noAiTabSnapshot() else errorSnapshot("No tab is open.")
         val driver = driverFor(tab)
-        if (!driverCanGoBack(driver)) return errorSnapshot("Nothing to go back to.")
+        if (!driverCanGoBack(driver)) {
+            // No history is a normal state, not an error
+            // (Duy, 20/12/2026): page unchanged.
+            return if (agentDriven) {
+                scanCurrentTab(
+                    null,
+                    note = "No earlier page in history; the page is unchanged.",
+                    effectHint = BrowserEffect.DELIVERED,
+                )
+            } else {
+                BrowserSnapshot(tab.url, tab.title, "", false, null, tabs.value, tabId = tab.id)
+            }
+        }
         return afterHistoryMove(tab, driver, "back", agentDriven)
     }
 
@@ -4312,7 +4367,17 @@ class BrowserSession(
         val tab = (if (agentDriven) agentTab() else viewedTab())
             ?: return if (agentDriven) noAiTabSnapshot() else errorSnapshot("No tab is open.")
         val driver = driverFor(tab)
-        if (!driverCanGoForward(driver)) return errorSnapshot("Nothing to go forward to.")
+        if (!driverCanGoForward(driver)) {
+            return if (agentDriven) {
+                scanCurrentTab(
+                    null,
+                    note = "No later page in history; the page is unchanged.",
+                    effectHint = BrowserEffect.DELIVERED,
+                )
+            } else {
+                BrowserSnapshot(tab.url, tab.title, "", false, null, tabs.value, tabId = tab.id)
+            }
+        }
         return afterHistoryMove(tab, driver, "forward", agentDriven)
     }
 
@@ -4407,9 +4472,9 @@ class BrowserSession(
                     "Loading was stopped; the page may be incomplete. " +
                         "Next step: web_reload to load it fully, or work with what is shown."
                 } else {
-                    "The AI tab was not loading, so stopping had no effect."
+                    "The AI tab was not loading; the page is unchanged."
                 },
-                effectHint = if (wasLoading) BrowserEffect.PAGE_CHANGED else BrowserEffect.NO_EFFECT,
+                effectHint = if (wasLoading) BrowserEffect.PAGE_CHANGED else BrowserEffect.DELIVERED,
             )
         }
         val tab = viewedTab() ?: return errorSnapshot("No tab is open.")
@@ -4529,8 +4594,8 @@ class BrowserSession(
         val matches = FindMatcher.matches(scanned.allEntries, query)
         val matchInView = matches.filter { !it.element.compact }
         val matchBelow = matches.filter { it.element.compact }
-        val failureKey = "find:${query.lowercase()}:${scanned.url}"
-        if (matches.isEmpty()) recordFailure(tab, failureKey) else clearFailure(tab, failureKey)
+        // No matches is a normal read result, never a failure
+        // for the circuit breaker (Duy, 20/12/2026).
         val text = if (matches.isEmpty()) {
             "No matches for \"$query\" in element labels, nearby text, field values or links on this page. " +
                 "Do not repeat the same find unchanged; read the page text or try different words."
@@ -4659,6 +4724,7 @@ class BrowserSession(
         return act(
             "click", ref,
             auditDetail = { mapOf("ref" to ref.toString(), "label" to label) },
+            actionParams = "ref=$ref",
             reportNavigation = true,
             targetNote = {
                 if (label.isBlank()) "tapped ref $ref."
@@ -4690,6 +4756,7 @@ class BrowserSession(
         return act(
             "click_point", null,
             auditDetail = { mapOf("x" to x.toString(), "y" to y.toString()) },
+            actionParams = "x=$x,y=$y",
             reportNavigation = true,
             targetNote = {
                 if (target.isNullOrBlank()) "tapped the page point."
@@ -4724,6 +4791,9 @@ class BrowserSession(
         return act(
             "fill", ref,
             auditDetail = { mapOf("ref" to ref.toString(), "label" to label) },
+            actionParams = "ref=$ref,textHash=" + MessageDigest.getInstance("SHA-256")
+                .digest(text.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }.take(16),
             targetNote = {
                 val field = if (label.isBlank()) "ref $ref" else "ref $ref \"${label.take(120)}\""
                 when {
@@ -4755,6 +4825,7 @@ class BrowserSession(
         return act(
             "select", ref,
             auditDetail = { mapOf("ref" to ref.toString(), "label" to label) },
+            actionParams = "ref=$ref,values=${values.joinToString(",")}",
         ) { tab ->
             val entry = resolveRef(tab, ref)
             if (entry.element.isLocked) throw lockedRefError()
@@ -4772,6 +4843,7 @@ class BrowserSession(
         return act(
             "scroll", null,
             auditDetail = { mapOf("direction" to dir, "amount" to amount.toString()) },
+            actionParams = "direction=$dir,amount=$amount",
             targetNote = { position?.render(dir) },
         ) { tab ->
             position = driverFor(tab).scroll(dir, amount)
@@ -4781,6 +4853,7 @@ class BrowserSession(
     suspend fun key(keys: String): BrowserSnapshot =
         act(
             "key", null, auditDetail = { mapOf("keys" to keys) },
+            actionParams = "keys=$keys",
         ) { tab ->
             driverFor(tab).pressKeys(keys)
         }
@@ -4952,6 +5025,7 @@ class BrowserSession(
         act(
             "drag_point", null,
             auditDetail = { mapOf("from" to "$fromX,$fromY", "to" to "$toX,$toY") },
+            actionParams = "from=$fromX,$fromY,to=$toX,$toY",
             reportNavigation = true,
             targetNote = {
                 if (target.isNullOrBlank()) "dragged on the page." else "dragged $target."
@@ -4964,6 +5038,7 @@ class BrowserSession(
         act(
             "swipe_point", null,
             auditDetail = { mapOf("from" to "$x,$y", "direction" to direction) },
+            actionParams = "from=$x,$y,direction=$direction",
             reportNavigation = true,
             targetNote = {
                 if (target.isNullOrBlank()) "swiped $direction on the page."

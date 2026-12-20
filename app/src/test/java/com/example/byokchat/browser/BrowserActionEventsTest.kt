@@ -29,7 +29,7 @@ class BrowserActionEventsTest {
         )
         assertTrue(events.isEmpty())
         assertEquals(
-            "effect: click delivered; snapshot unchanged; no observable change in snapshot or probed state.",
+            "effect: click delivered; the page did not change.",
             ActionEventDiff.renderEffect("click", events, pageChanged = false, navigated = false),
         )
     }
