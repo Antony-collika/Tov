@@ -7,32 +7,40 @@ import org.junit.Test
 import kotlin.random.Random
 
 class MotionSimulationTest {
-    @Test fun scrollBehaviourChosenByRecordedFrequency() {
+    @Test fun scrollTypesEquallyLikely() {
         val random = Random(42)
-        var fast = 0
-        repeat(4000) {
-            if (MotionSimulation.chooseScrollBehaviour(random) ==
-                MotionSimulation.ScrollBehaviour.FAST
-            ) fast++
+        val counts = mutableMapOf<MotionSimulation.ScrollType, Int>()
+        repeat(6000) {
+            val type = MotionSimulation.chooseScrollType(random)
+            counts[type] = (counts[type] ?: 0) + 1
         }
-        val share = fast / 4000.0
-        assertTrue("fast share $share", share in 0.70..0.88)
+        // Equal probability, no fast weighting (Duy, 20/12/2026).
+        for (type in MotionSimulation.ScrollType.entries) {
+            val share = (counts[type] ?: 0) / 6000.0
+            assertTrue("$type share $share", share in 0.29..0.38)
+        }
     }
 
-    @Test fun profilesStayInRecordedRanges() {
+    @Test fun profilesStayInRecordedRangesAndVaryPerStroke() {
         val random = Random(7)
-        repeat(500) {
+        val rests = mutableSetOf<Long>()
+        val shares = mutableSetOf<Double>()
+        val durations = mutableSetOf<Long>()
+        repeat(900) {
             val scroll = MotionSimulation.scrollProfile(random)
-            when (scroll.behaviour) {
-                MotionSimulation.ScrollBehaviour.FAST -> {
-                    assertTrue(scroll.durationMs in 90..200)
-                    assertTrue(scroll.touchShare in 0.92..0.96)
-                }
-                else -> {
-                    assertTrue(scroll.durationMs in 800..1400)
-                    assertTrue(scroll.touchShare in 0.97..1.0)
-                }
+            when (scroll.scrollType) {
+                MotionSimulation.ScrollType.TYPE_1 ->
+                    assertTrue(scroll.durationMs in 120..230)
+                MotionSimulation.ScrollType.TYPE_2 ->
+                    assertTrue(scroll.durationMs in 70..140)
+                MotionSimulation.ScrollType.TYPE_3 ->
+                    assertTrue(scroll.durationMs in 650..1200)
+                null -> throw AssertionError("scroll profile must carry its type")
             }
+            assertTrue(scroll.strokeViewportShare in 0.28..0.85)
+            assertTrue(scroll.restMs in 50..1400)
+            rests += scroll.restMs; shares += scroll.strokeViewportShare
+            durations += scroll.durationMs
             val drag = MotionSimulation.dragProfile(random)
             assertTrue(drag.durationMs in 900..1900)
             assertTrue(drag.holdBeforeMs in 90..150)
@@ -40,6 +48,10 @@ class MotionSimulationTest {
             val swipe = MotionSimulation.swipeProfile(random)
             assertTrue(swipe.durationMs in 100..160)
         }
+        // Redrawn per stroke: rests, distances and durations all vary.
+        assertTrue(rests.size > 100)
+        assertTrue(shares.size > 100)
+        assertTrue(durations.size > 100)
     }
 
     @Test fun endpointsExactAndCurveZeroAtEnds() {

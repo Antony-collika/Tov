@@ -389,7 +389,7 @@ object UserScripts {
     fun wrapCode(script: UserScript, values: JsonObject): String =
         "(async function (args) {\n" +
             // Intent scripts may call a recorded motion as one step:
-            //   await motion("Swipe up", {from_x:500, from_y:800, to_x:500, to_y:300});
+            //   await motion("Swipe up", {from_x:500, from_y:800});
             // The app picks the request up while the script runs.
             "var motion = function (name, params) { return new Promise(function (resolve, reject) {" +
             "window.__tovMotionQueue = window.__tovMotionQueue || [];" +
@@ -500,19 +500,24 @@ object UserScripts {
             )
             val allSites = (o["allSites"] as? JsonPrimitive)?.booleanOrNull ?: false
             if (!allSites && sites.isEmpty()) return@mapNotNull null
+            val kind = o.str("kind")?.takeIf { it in MotionScripts.KINDS }
+                ?: MotionScripts.KIND_INTENT
             UserScript(
                 id = id,
                 name = name,
                 description = o.str("description") ?: "",
                 code = code,
-                params = params,
+                // Fixed recordings take only the start coordinate;
+                // older motion entries declared end/speed/hold too.
+                params = if (kind == MotionScripts.KIND_MOTION) {
+                    MotionScripts.defaultParams("")
+                } else params,
                 sites = sites,
                 allSites = allSites,
                 enabled = (o["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true,
                 createdAt = (o["createdAt"] as? JsonPrimitive)?.contentOrNull
                     ?.toLongOrNull() ?: 0L,
-                kind = o.str("kind")?.takeIf { it in MotionScripts.KINDS }
-                    ?: MotionScripts.KIND_INTENT,
+                kind = kind,
                 // Scripts saved before auto-run existed have no
                 // field: they decode with auto-run OFF, never on.
                 autoRun = (o["autoRun"] as? JsonPrimitive)?.booleanOrNull ?: false,

@@ -2885,13 +2885,25 @@ class BrowserSession(
     }
 
     private fun onMotionGesture(tabId: String, samples: List<RawTouchSample>) {
-        val profile = MotionScripts.fromSamples(samples) ?: return
+        // Whole manipulation (Duy, 20/12/2026): segments accumulate
+        // with their gaps until Stop, instead of each gesture
+        // replacing the last. Replay is fixed; only start is a parameter.
         _motionRecording.update { current ->
-            if (current == null || current.tabId != tabId) current
-            else current.copy(
+            if (current == null || current.tabId != tabId) return@update current
+            val firstMs = current.firstSampleMs ?: samples.firstOrNull()?.timeMs
+                ?: return@update current
+            val offset = (samples.first().timeMs - firstMs).coerceAtLeast(0)
+            val profile = if (current.profile == null) {
+                MotionScripts.fromSamples(samples)
+            } else {
+                MotionScripts.appendSegment(current.profile, samples, offset)
+            } ?: return@update current
+            val segments = profile.effectiveSegments().size
+            current.copy(
                 profile = profile,
-                notice = "Recorded a ${profile.gesture} (${profile.durationMs} ms). " +
-                    "Tap Stop to save it, or do it again to replace it.",
+                firstSampleMs = firstMs,
+                notice = "Recorded $segments touch segment(s), " +
+                    "${profile.durationMs} ms so far. Keep going, or tap Stop to save.",
                 noticeSeq = current.noticeSeq + 1,
             )
         }
@@ -2940,7 +2952,6 @@ class BrowserSession(
         if (profile == null) return "Motion \"${script.name}\" cannot run: $decodeError"
         val (plan, planError) = MotionScripts.plan(profile, values)
         if (plan == null) return "Motion \"${script.name}\" was not run: $planError"
-        runCatching { driverFor(tab).discardKeptScreenshot() }
         signalActionExecuted()
         val scopeLevel = lifetimeLevel ?: browserSettings().scriptScope
         val startUrl = lifetimeStartUrl ?: tab.url
@@ -4007,9 +4018,8 @@ class BrowserSession(
         val hostBefore = hostOf(tab.url)
         val urlBefore = runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url)
         val actionStartMs = System.currentTimeMillis()
-        // Any mutating action can move/change the page: the kept
-        // screenshot no longer matches what the model would zoom.
-        runCatching { driverFor(tab).discardKeptScreenshot() }
+        // Kept screenshot survives actions/turns until a new
+        // screenshot replaces it (Duy, 20/12/2026): one per session.
         // The action is about to be dispatched; narration shows now,
         // not after the settle + snapshot below.
         signalActionExecuted()
@@ -5169,8 +5179,6 @@ class BrowserSession(
     }
 
     private suspend fun activateTab(tab: TabState, agentDriven: Boolean): BrowserSnapshot {
-        // Tab change: no kept screenshot survives it.
-        drivers.values.forEach { runCatching { it.discardKeptScreenshot() } }
         // Chosen by the user/agent now: the popup auto-close rule
         // no longer applies to this tab, ever.
         tab.popupOpenedAtMs = null
@@ -5521,7 +5529,6 @@ class BrowserSession(
         }
         // Script about to run in the page: narration shows now, not
         // after the settle below.
-        runCatching { driverFor(tab).discardKeptScreenshot() }
         signalActionExecuted()
         val driver = driverFor(tab)
         val deadlineMs = System.currentTimeMillis() + ACTION_TIMEOUT_MS
@@ -5913,8 +5920,10 @@ class BrowserSession(
         // A tab closes only when the user closes it (or switches it
         // back to a user tab by hand). Refs are dropped so the next
         // turn re-reads the page instead of trusting stale refs.
+        // Kept screenshot is NOT dropped at task end (Duy,
+        // 20/12/2026): exactly one last image per session, replaced
+        // only by a new screenshot, so zoom works next turn.
         drivers.values.forEach {
-            runCatching { it.discardKeptScreenshot() }
             runCatching { it.releaseVirtualScreen() }
         }
         val aiTabs = tabsMap.values.filter { it.mode == TabMode.AI_COLLAB }

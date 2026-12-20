@@ -706,9 +706,10 @@ object WebTools {
                 "Run a saved entry the user already approved. The catalog is split by tag: " +
                     "intent entries are sequenced multi-step work — use them when the job has " +
                     "steps in an order. Motion entries are recorded human movements (swipe, " +
-                    "drag, tap, hold, pinch) — use them when the job needs a real hand movement " +
-                    "that clicking and scrolling cannot do, and pass from_x/from_y/to_x/to_y " +
-                    "(0-1000) to place the movement. If no saved entry fits, use the normal web " +
+                    "drag, tap, hold, pinch, sequences) — use them when the job needs a real " +
+                    "hand movement that clicking and scrolling cannot do. A recording is " +
+                    "fixed and replays exactly; pass only from_x/from_y (0-1000), the start " +
+                    "coordinate. If no saved entry fits, use the normal web " +
                     "tools; new ad-hoc code still goes through web_script and its approval. " +
                     "The app enforces the user's script scope setting (current page or " +
                     "current tab) for every entry and stops it when it leaves that scope.",
@@ -1383,7 +1384,7 @@ object WebTools {
             append("Intent (sequenced multi-step work):")
             if (intent.isEmpty()) append("\n(none)")
             else intent.forEach { append("\n").append(line(it)) }
-            append("\nMotion (recorded hand movements; pass from_x/from_y/to_x/to_y 0-1000):")
+            append("\nMotion (fixed recordings, replayed exactly; pass only from_x/from_y 0-1000):")
             if (motion.isEmpty()) append("\n(none)")
             else motion.forEach { append("\n").append(line(it)) }
         }

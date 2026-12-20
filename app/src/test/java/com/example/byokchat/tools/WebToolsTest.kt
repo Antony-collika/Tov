@@ -970,7 +970,7 @@ class WebToolsTest {
         )
         val catalog = WebTools.userScriptCatalog(store)
         assertTrue(catalog.contains("Intent (sequenced"))
-        assertTrue(catalog.contains("Motion (recorded hand movements"))
+        assertTrue(catalog.contains("Motion (fixed recordings"))
         assertTrue(catalog.indexOf("YouTube seek") < catalog.indexOf("Motion ("))
         assertTrue(catalog.indexOf("Swipe up") > catalog.indexOf("Motion ("))
         val gateway = FakeGateway(url = "https://www.youtube.com/shorts")
@@ -979,7 +979,7 @@ class WebToolsTest {
             gateway, store, audit, { audit.startSession() },
             runArgs(
                 "{\"script\":\"Swipe up\",\"params\":" +
-                    "{\"from_x\":500,\"from_y\":800,\"to_x\":500,\"to_y\":300}}",
+                    "{\"from_x\":500,\"from_y\":800}}",
             ),
         )
         assertTrue(result.contains("Motion \"Swipe up\" (swipe) done."))

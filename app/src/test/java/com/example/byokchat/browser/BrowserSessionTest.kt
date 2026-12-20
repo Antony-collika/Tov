@@ -1628,7 +1628,7 @@ class BrowserSessionTest {
     }
 
     @Test
-    fun `zoom uses kept screenshot and scroll discards it`() = runBlocking {
+    fun `zoom uses kept screenshot across scroll and turns`() = runBlocking {
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com")
@@ -1637,10 +1637,13 @@ class BrowserSessionTest {
         assertTrue((noShot?.message ?: "").contains("web_screenshot first"))
         session.screenshotForAgent()
         assertEquals("zoom", session.zoomForAgent(0, 3).captureMethod)
-        // Scroll discards the kept original.
+        // Exactly one last image per session (Duy, 20/12/2026):
+        // scroll and turn end do not discard it; only a new
+        // screenshot replaces it.
         session.scroll("down", 600)
-        val stale = runCatching { session.zoomForAgent(0, 3) }.exceptionOrNull()
-        assertTrue((stale?.message ?: "").contains("web_screenshot first"))
+        assertEquals("zoom", session.zoomForAgent(0, 3).captureMethod)
+        session.endAgentRun("main:1", AgentRunEnd.NORMAL)
+        assertEquals("zoom", session.zoomForAgent(0, 3).captureMethod)
     }
 
     @Test

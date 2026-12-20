@@ -641,15 +641,11 @@ fun BrowserScreen(
     val subWorking = resolvedCid != null &&
         activeSubs.keys.any { it.conversationId == resolvedCid }
     var lastSentAt by remember { mutableStateOf(0L) }
-    // Agent narration on the Browser screen (Duy, 16/12/2026;
-    // timing reordered 17/12/2026): the gate decides what floats
-    // over the page — previous round's text while the next round
-    // streams, hidden immediately before a tool runs, current
-    // round's text only once the action is executed (navigate: at
-    // load issue, not after the page settles) or the tool finishes.
-    // A screenshot therefore never contains the pop; the
-    // overlay-hide during PixelCopy below stays as a safety net.
-    // Chat narration is unchanged — this only times the pop.
+    // Agent speech heads-up (Duy, 20/12/2026): speak before acting.
+    // It temporarily covers the URL topbar + status row inside that
+    // safezone only — never below the status row's bottom edge, so
+    // it cannot enter the page viewport or a screenshot crop. The
+    // overlay-hide during PixelCopy stays as a safety net.
     val narrationPops by container.browserNarration.visible.collectAsState()
     var dismissedNarrationId by remember { mutableStateOf<String?>(null) }
     val narrationPop = resolvedCid?.let { narrationPops[it] }
@@ -659,6 +655,22 @@ fun BrowserScreen(
         narrationKey != dismissedNarrationId &&
         (taskActive || agentDriving || mainGenerating || subWorking ||
             (lastSentAt > 0L && (narrationPop?.at ?: 0L) >= lastSentAt))
+    // Heads-up auto-dismiss ~5s from first shown (streaming updates
+    // preserve `at`, so the clock never restarts mid-round).
+    LaunchedEffect(narrationKey, narrationPop?.at) {
+        val pop = narrationPop ?: return@LaunchedEffect
+        val remaining = 5_000L - (System.currentTimeMillis() - pop.at)
+        if (remaining > 0) delay(remaining)
+        dismissedNarrationId = pop.key
+    }
+    // Notices are small toasts now: auto-dismiss, never a row that
+    // pushes the status strip and shrinks the viewport.
+    LaunchedEffect(notice?.at) {
+        val current = notice ?: return@LaunchedEffect
+        val remaining = 5_000L - (System.currentTimeMillis() - current.at)
+        if (remaining > 0) delay(remaining)
+        if (session.notice.value?.at == current.at) session.clearNotice()
+    }
 
     var messageText by rememberSaveable { mutableStateOf("") }
     var showFabSheet by remember { mutableStateOf(false) }
@@ -1097,6 +1109,7 @@ fun BrowserScreen(
             } else {
                 Modifier.background(topRowContainer)
             }
+            Box {
             Column(topBlockModifier) {
                 Surface(color = Color.Transparent, contentColor = topRowContent) {
                     Row(
@@ -1514,32 +1527,6 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Plain notice from the browser (download started, ...).
-                notice?.let { browserNotice ->
-                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                browserNotice.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f),
-                            )
-                            IconButton(
-                                onClick = { session.clearNotice() },
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = "Dismiss",
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-                }
                 // Status strip (Duy, 14/12/2026): FIXED 40dp in
                 // every tab and state, so the page viewport height
                 // never jumps when a task starts or stops. Layout
@@ -1804,6 +1791,76 @@ fun BrowserScreen(
                         }
                     }
                 }
+            }
+            // Heads-up safezone: status inset + 48dp URL row + 40dp
+            // status row. Height is capped to that zone (content
+            // ellipsises to fit, no fixed line count), so the card
+            // can never reach the viewport below.
+            if (showNarration && narrationText != null && narrationPop != null) {
+                val member = if (narrationPop.owner == "main") {
+                    defaultMembers().first { it.id == "main" }
+                } else {
+                    subAgentMember(narrationPop.owner)
+                }.copy(status = MemberStatus.WORKING)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = MaterialTheme.shapes.medium,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .fillMaxWidth()
+                        .heightIn(max = 80.dp)
+                        .clickable {
+                            dismissedNarrationId = narrationKey
+                            onOpenChat()
+                        },
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MemberAvatar(member, size = 44.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                member.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                narrationText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            } else if (!overlaysHiddenForScreenshot) {
+                notice?.let { currentNotice ->
+                // Concise notice toast in the same safezone; tap dismisses.
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = MaterialTheme.shapes.medium,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .fillMaxWidth()
+                        .heightIn(max = 80.dp)
+                        .clickable { session.clearNotice() },
+                ) {
+                    Text(
+                        currentNotice.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                }
+                }
+            }
             }
         },
     ) { padding ->
@@ -2542,8 +2599,8 @@ fun BrowserScreen(
                                     )
                                     Text(
                                         recording.profile?.let {
-                                            "Recording · ${it.gesture} captured"
-                                        } ?: "Recording · do the gesture",
+                                            "Recording · ${it.effectiveSegments().size} segment(s) captured"
+                                        } ?: "Recording · do the whole manipulation",
                                         style = MaterialTheme.typography.bodyMedium,
                                     )
                                     Button(onClick = {
@@ -2561,49 +2618,6 @@ fun BrowserScreen(
                                 }
                             }
                         }
-                    if (showNarration && narrationText != null) {
-                        Surface(
-                            color = MaterialTheme.colorScheme
-                                .surfaceContainerLow,
-                            shape = MaterialTheme.shapes.medium,
-                            shadowElevation = 4.dp,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.padding(12.dp)) {
-                                Text(
-                                    narrationText,
-                                    style = MaterialTheme.typography
-                                        .bodyMedium,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Row(
-                                    horizontalArrangement =
-                                        Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(top = 8.dp),
-                                ) {
-                                    if (mainGenerating) {
-                                        Text(
-                                            "Main is writing…",
-                                            style = MaterialTheme.typography
-                                                .bodySmall,
-                                            color = MaterialTheme.colorScheme
-                                                .onSurfaceVariant,
-                                        )
-                                    }
-                                    Spacer(Modifier.weight(1f))
-                                    TextButton(
-                                        onClick = {
-                                            dismissedNarrationId = narrationKey
-                                        },
-                                    ) { Text("Stay on page") }
-                                    TextButton(onClick = onOpenChat) {
-                                        Text("Open chat")
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
@@ -3115,7 +3129,7 @@ fun BrowserScreen(
                                 toast(context, cause)
                             } ?: toast(
                                 context,
-                                "Recording movement. Swipe, drag, tap, hold or pinch, then tap Stop.",
+                                "Recording. Do the whole manipulation, then tap Stop.",
                             )
                         }
                     },

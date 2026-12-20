@@ -40,6 +40,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
@@ -276,7 +278,7 @@ interface BrowserDriver {
         )
     }
 
-    /** Drop the kept screenshot (navigation/scroll/tab/task end). */
+    /** Drop the kept screenshot (driver destroy only; a new screenshot replaces it). */
     fun discardKeptScreenshot() {}
 
     /** Finger drag between relative viewport points. */
@@ -1228,6 +1230,13 @@ class WebViewDriver(
             pointers = pointers,
             pressure = event.pressure.toDouble(),
             contactPx = maxOf(event.touchMajor, event.touchMinor).toDouble(),
+            action = when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> "down"
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> "up"
+                MotionEvent.ACTION_POINTER_DOWN -> "pointer_down"
+                MotionEvent.ACTION_POINTER_UP -> "pointer_up"
+                else -> "move"
+            },
         )
     }
 
@@ -1390,9 +1399,9 @@ class WebViewDriver(
     /**
      * Kept full-resolution original of the latest AGENT screenshot
      * (sensitive fields already masked, no grid drawn), for zoom
-     * crops. One only: a new agent screenshot replaces it;
-     * navigation, scroll, tab change and task end discard it, so a
-     * zoom can never crop a page the model no longer sees.
+     * crops. Exactly one per session (Duy, 20/12/2026): kept until
+     * a new agent screenshot replaces it — across turns, navigation
+     * and scroll. None before the first screenshot.
      */
     @Volatile
     private var keptScreenshot: Bitmap? = null
@@ -2055,7 +2064,6 @@ class WebViewDriver(
             }
 
     override suspend fun loadUrl(url: String): LoadResult {
-        discardKeptScreenshot()
         val deferred = CompletableDeferred<LoadResult>()
         withContext(Dispatchers.Main) {
             pendingLoad.set(deferred)
@@ -2072,7 +2080,6 @@ class WebViewDriver(
     }
 
     override suspend fun reloadPage(): Boolean {
-        discardKeptScreenshot()
         val deferred = CompletableDeferred<LoadResult>()
         val url = currentUrl()
         withContext(Dispatchers.Main) {
@@ -2554,10 +2561,9 @@ class WebViewDriver(
     }
 
     /**
-     * Replay a planned motion: real finger touches with the
-     * recorded path/velocity shape, pressure and contact, mapped
-     * onto the requested points. Two-finger pinch dispatches
-     * pointer down/up for the second finger. Visible or hidden,
+     * Replay a fixed recorded manipulation exactly: recorded
+     * segments, gaps, actions, path, timing, pressure and contact,
+     * translated only by the start coordinate. Visible or hidden,
      * like the coordinate tap; the touch indicator follows.
      */
     override suspend fun replayMotion(plan: PlannedMotion) {
@@ -2566,25 +2572,26 @@ class WebViewDriver(
         try {
             withContext(Dispatchers.Main) {
                 if (view.width <= 0 || view.height <= 0) throw noViewportSizeError()
-                val downTime = SystemClock.uptimeMillis()
-                var secondDown = false
+                var downTime = SystemClock.uptimeMillis()
                 var lastAt = 0L
                 plan.frames.forEachIndexed { index, frame ->
                     val wait = frame.atMs - lastAt
-                    if (index == 1 && plan.holdMs > 0) delay(plan.holdMs)
-                    else if (wait > 0) delay(wait)
+                    if (wait > 0) delay(wait)
                     lastAt = frame.atMs
-                    val action = when {
-                        index == 0 -> MotionEvent.ACTION_DOWN
-                        index == plan.frames.lastIndex -> MotionEvent.ACTION_UP
-                        frame.x2 != null && !secondDown ->
-                            MotionEvent.ACTION_POINTER_DOWN or
-                                (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                    // Fixed replay: recorded actions and gaps exactly,
+                    // segment by segment (double-tap, pauses, pinch).
+                    if (frame.action == "down") downTime = SystemClock.uptimeMillis()
+                    val action = when (frame.action) {
+                        "down" -> MotionEvent.ACTION_DOWN
+                        "up" -> MotionEvent.ACTION_UP
+                        "pointer_down" -> MotionEvent.ACTION_POINTER_DOWN or
+                            (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+                        "pointer_up" -> MotionEvent.ACTION_POINTER_UP or
+                            (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
                         else -> MotionEvent.ACTION_MOVE
                     }
-                    if (frame.x2 != null) secondDown = true
                     val accepted = dispatchMotionFrame(view, action, downTime, frame)
-                    if (index == 0) {
+                    if (frame.action == "down") {
                         onAgentTap?.invoke(frame.x.toInt(), frame.y.toInt())
                         if (!accepted) {
                             throw IllegalStateException(
@@ -2809,7 +2816,6 @@ class WebViewDriver(
      * are tried (bounded) before a specific-cause error.
      */
     override suspend fun scroll(direction: String, amount: Int): ScrollPosition {
-        discardKeptScreenshot()
         val dir = direction.lowercase()
         val vertical = dir == "up" || dir == "down"
         val sign = if (dir == "down" || dir == "right") 1 else -1
@@ -2829,28 +2835,33 @@ class WebViewDriver(
         var attempt = 0
         while (true) {
             // Aim short, check position between strokes, correct
-            // forward (Duy, 19/12/2026): inertia is absorbed by the
-            // feedback loop instead of accumulating open-loop into a
-            // visible reverse correction at the end. Variation each
-            // time: behaviour by recorded frequency, every parameter
-            // randomised in range, cross point jittered per stroke.
-            val profile = MotionSimulation.scrollProfile(random)
+            // forward (Duy, 19/12/2026). Every stroke redraws its
+            // whole profile — type 1/2/3 equally likely, duration,
+            // distance share and rest all vary (20/12/2026): drawing
+            // once per scroll copied one beat down the whole scroll.
             var travelled = 0.0
             var strokes = 0
-            while (target - travelled > MotionSimulation.tolerance(target) && strokes < 80) {
+            while (target - travelled > MotionSimulation.tolerance(target) && strokes < 120) {
                 val left = target - travelled
-                val finalStroke = left <= viewportCss * 0.7
-                val chunk = if (finalStroke) left * random.nextDouble(0.96, 1.0)
-                    else (viewportCss * 0.7).coerceAtMost(left * profile.touchShare)
-                val strokeProfile = if (finalStroke) MotionSimulation.correctionProfile(random) else profile
+                val profile = MotionSimulation.scrollProfile(random)
+                val finalStroke = left <= viewportCss * profile.strokeViewportShare
+                val chunk = if (finalStroke) left * random.nextDouble(0.94, 1.0)
+                    else (viewportCss * profile.strokeViewportShare)
+                        .coerceAtMost(left * profile.touchShare)
+                val strokeProfile = if (finalStroke) {
+                    // Final stroke decelerates onto the target, still
+                    // redrawn so its timing is not a fixed signature.
+                    MotionSimulation.correctionProfile(random)
+                } else profile
                 val cross = (touchFractions[attempt % touchFractions.size] +
-                    random.nextDouble(-0.06, 0.06)).coerceIn(0.15, 0.85)
+                    random.nextDouble(-0.10, 0.10)).coerceIn(0.15, 0.85)
                 scrollStroke(dir, chunk, strokeProfile, cross)
                 strokes++
-                // Interleaved check: brief pause, real position,
-                // recompute what is left before the next stroke.
-                delay(random.nextLong(50, 121))
-                position = readScrollPosition()
+                // Let inertia decay naturally before touching again:
+                // a scheduled touch-down used to cut the glide dead
+                // in one frame. Rest is the stroke's own redrawn
+                // rest, then poll until movement has mostly decayed.
+                position = awaitInertiaDecay(vertical, strokeProfile.restMs, random)
                 travelled = travelledNow(position)
                 if (strokes >= 2 && travelled <= 1.0) break
             }
@@ -2897,6 +2908,35 @@ class WebViewDriver(
             }
             return position
         }
+    }
+
+    /**
+     * Wait out a stroke's redrawn rest, then until page movement
+     * between polls has decayed to near-still, so the next
+     * touch-down does not cut inertia dead on a fixed schedule.
+     * Poll spacing itself is jittered; capped so a page that keeps
+     * moving (animation) cannot stall the scroll forever.
+     */
+    private suspend fun awaitInertiaDecay(
+        vertical: Boolean,
+        restMs: Long,
+        random: kotlin.random.Random,
+    ): ScrollPosition {
+        if (restMs > 0) delay(restMs)
+        var pos = readScrollPosition()
+        var prev = if (vertical) pos.scrollY else pos.scrollX
+        val deadline = System.currentTimeMillis() + 2_500
+        var quietPolls = 0
+        while (System.currentTimeMillis() < deadline) {
+            delay(random.nextLong(35, 96))
+            pos = readScrollPosition()
+            val now = if (vertical) pos.scrollY else pos.scrollX
+            if (kotlin.math.abs(now - prev) <= 2) {
+                if (++quietPolls >= 2) break
+            } else quietPolls = 0
+            prev = now
+        }
+        return pos
     }
 
     /** Poll scroll position until two consecutive reads agree (real settle), capped ~2s. */
@@ -2996,15 +3036,38 @@ class WebViewDriver(
                 val dx = ex - sx; val dy = ey - sy
                 val length = kotlin.math.hypot(dx, dy).coerceAtLeast(1f)
                 val perpX = -dy / length; val perpY = dx / length
+                val jitterRandom = kotlin.random.Random
+                var lastP = 0.0
                 for (i in 1..steps) {
-                    delay(profile.durationMs / steps)
-                    val p = profile.progress(i.toDouble() / steps)
-                    val curve = profile.curveOffset(p).toFloat()
-                    val x = if (i == steps) ex else sx + dx * p.toFloat() + perpX * curve
-                    val y = if (i == steps) ey else sy + dy * p.toFloat() + perpY * curve
+                    // Per-step timing and path jitter (Duy, 20/12/2026):
+                    // even sampling of a fixed easing repeated the same
+                    // velocity series every stroke. Endpoints stay exact.
+                    val stepDelay = (profile.durationMs.toDouble() / steps *
+                        jitterRandom.nextDouble(0.65, 1.35)).toLong().coerceAtLeast(1)
+                    delay(stepDelay)
+                    val rawP = profile.progress(i.toDouble() / steps)
+                    val p = if (i == steps) 1.0 else
+                        (rawP + jitterRandom.nextDouble(-0.012, 0.012))
+                            .coerceIn(lastP + 0.001, 0.999)
+                    lastP = p
+                    val curve = profile.curveOffset(p).toFloat() +
+                        if (i == steps) 0f else
+                            jitterRandom.nextDouble(
+                                -profile.jitterPx.toDouble(), profile.jitterPx.toDouble(),
+                            ).toFloat()
+                    val alongJitter = if (i == steps) 0f else
+                        jitterRandom.nextDouble(
+                            -profile.jitterPx.toDouble(), profile.jitterPx.toDouble(),
+                        ).toFloat()
+                    val x = if (i == steps) ex else
+                        sx + dx * p.toFloat() + perpX * curve + (dx / length) * alongJitter
+                    val y = if (i == steps) ey else
+                        sy + dy * p.toFloat() + perpY * curve + (dy / length) * alongJitter
                     dispatchFingerTouch(
                         view, MotionEvent.ACTION_MOVE, downTime,
-                        SystemClock.uptimeMillis(), x, y, profile.contactPx,
+                        SystemClock.uptimeMillis(), x, y,
+                        (profile.contactPx + jitterRandom.nextDouble(-1.5, 1.5).toFloat())
+                            .coerceAtLeast(1f),
                     )
                     // Visible cursor follows the touch point through
                     // the whole motion (Duy, 19/12/2026), not a faint
@@ -3065,7 +3128,6 @@ class WebViewDriver(
     }
 
     override suspend fun goBack(): Boolean {
-        discardKeptScreenshot()
         val can = withContext(Dispatchers.Main) { getOrCreate().canGoBack() }
         if (!can) return false
         val deferred = CompletableDeferred<LoadResult>()
@@ -3078,7 +3140,6 @@ class WebViewDriver(
     }
 
     override suspend fun goForward(): Boolean {
-        discardKeptScreenshot()
         val can = withContext(Dispatchers.Main) { getOrCreate().canGoForward() }
         if (!can) return false
         val deferred = CompletableDeferred<LoadResult>()
@@ -3178,6 +3239,31 @@ class WebViewDriver(
         }
 
     /**
+     * Keyboard-compressed viewport (Duy, 20/12/2026): never capture
+     * the squashed page as if it were the real screen, and never
+     * auto-restore it under a typing user. Stop and ask instead.
+     */
+    private suspend fun refuseCompressedViewport() {
+        val imeBottom = withContext(Dispatchers.Main) {
+            val wv = getOrCreate()
+            val insets = ViewCompat.getRootWindowInsets(wv)
+            val ime = insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+            val visible = insets?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            if (visible) ime else 0
+        }
+        val displayHeight = context.resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        if (imeBottom > displayHeight * 0.15) {
+            throw IllegalStateException(
+                "Screenshot stopped: the keyboard is open and compresses the page " +
+                    "viewport, so a capture would not show the real screen. Stop and " +
+                    "ask the user: if they are typing, they should wait until the " +
+                    "screenshot is done, then continue typing. Retry only after the " +
+                    "user confirms the keyboard is closed.",
+            )
+        }
+    }
+
+    /**
      * C2: capture the viewport, then mask every visible sensitive
      * field that holds a value (password — including a shown
      * password — one-time code, payment) with an opaque box before
@@ -3188,6 +3274,7 @@ class WebViewDriver(
      */
     override suspend fun screenshotChecked(allowRedraw: Boolean, drawGrid: Boolean): DriverScreenshot {
         ensureViewport()
+        if (drawGrid) refuseCompressedViewport()
         val started = System.currentTimeMillis()
         var lastCause = "the page had not rendered a complete frame"
         var imageRetakes = 0
@@ -3874,17 +3961,15 @@ class WebViewDriver(
      * Zoom crops the kept full-resolution original of the latest
      * agent screenshot (masked, no grid) — no recapture and no
      * virtual screen, so the zoomed cell is exactly what the model
-     * saw. Nothing kept (no screenshot yet, or navigation / scroll
-     * / tab change / task end discarded it) is a specific-cause
+     * saw. Nothing kept (no screenshot yet this session) is a specific-cause
      * error telling the model to screenshot first. The crop is
      * drawn as its own sparse 6x9 spreadsheet sub-grid (A4.D2),
      * matching [CellGrid.parse] sub-cell mapping.
      */
     override suspend fun screenshotZoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): DriverScreenshot {
         val src = keptScreenshot ?: throw IllegalStateException(
-            "No screenshot is kept to zoom into: either no screenshot was taken yet, " +
-                "or the page navigated, scrolled, changed tab or the task ended since it. " +
-                "Call web_screenshot first, then zoom a cell from that screenshot.",
+            "No screenshot is kept to zoom into: no screenshot has been taken yet " +
+                "in this session. Call web_screenshot first, then zoom a cell from it.",
         )
         if (src.isRecycled) {
             keptScreenshot = null
