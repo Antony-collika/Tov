@@ -3343,6 +3343,8 @@ class BrowserSession(
         forceFull: Boolean = false,
         effectHint: BrowserEffect? = null,
         actionEvents: List<BrowserActionEvent> = emptyList(),
+        /** True only from act(): the action was already delivered. */
+        deliveredAction: Boolean = false,
     ): BrowserSnapshot {
         val tabBefore = agentTab() ?: return noAiTabSnapshot()
         val previousUrl = tabBefore.url
@@ -3355,7 +3357,7 @@ class BrowserSession(
             // 20/12/2026): the action already happened, so this
             // is not a refused action. Report delivery plus the
             // read cause; repeating the action could double it.
-            if (actionKey != null) {
+            if (deliveredAction && actionKey != null) {
                 return BrowserSnapshot(
                     tabBefore.url, tabBefore.title, "", changed = false,
                     error = null, tabs = tabs.value,
@@ -3416,7 +3418,7 @@ class BrowserSession(
                 scanned.url, scanned.title, delivery.text, changed,
                 // After a delivered action, an unreadable viewport
                 // is not the action failing (Duy, 20/12/2026).
-                if (actionKey != null) null else SnapshotReadiness.NOT_READY_ERROR,
+                if (deliveredAction) null else SnapshotReadiness.NOT_READY_ERROR,
                 tabs.value,
                 stateLine = buildString {
                     append(
@@ -3428,7 +3430,7 @@ class BrowserSession(
                     scanned.extraStateLines.forEach { append("\n").append(it) }
                     popupEvents.drainLines().forEach { append("\n").append(it) }
                 },
-                note = if (actionKey != null) {
+                note = if (deliveredAction) {
                     listOfNotNull(
                         effectiveNote,
                         "The page state could not be read afterwards: " +
@@ -3437,7 +3439,7 @@ class BrowserSession(
                     ).joinToString("\n")
                 } else effectiveNote,
                 tabId = tab.id,
-                effect = if (actionKey != null) BrowserEffect.DELIVERED
+                effect = if (deliveredAction) BrowserEffect.DELIVERED
                     else BrowserEffect.REFUSED,
                 presentation = presentation,
             )
@@ -4174,7 +4176,7 @@ class BrowserSession(
         clipboardWatch.stop()
         val snapshot = scanCurrentTab(
             action to ref, settle = settleOutcome, note = note,
-            actionEvents = actionEvents,
+            actionEvents = actionEvents, deliveredAction = true,
         )
         // Delivered-but-unobservable is not a failure (Copy writes
         // the clipboard without changing the page). Only real

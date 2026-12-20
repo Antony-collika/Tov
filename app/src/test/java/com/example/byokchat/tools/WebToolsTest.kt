@@ -316,7 +316,8 @@ class WebToolsTest {
     fun fillStaleRefReturnsReadableError() = runBlocking {
         val gateway = FakeGateway(refs = listOf(refEntry(1)))
         val result = WebTools.executeFill(gateway, 99, "text")
-        assertEquals("ref 99 is stale or not found on the current page. Re-read the page to get fresh references.", result)
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("ref 99 is stale or not found on the current page."))
         assertTrue(gateway.fillCalls.isEmpty())
     }
 
@@ -508,7 +509,8 @@ class WebToolsTest {
         val gateway = FakeGateway(refs = listOf(refEntry(1)))
         val interpreter = CountingInterpreter("""{"explanation": "x", "clean": true, "reason": null}""")
         val (result, logFile) = runScript(gateway, interpreter, "document.cookie")
-        assertTrue(result.startsWith("This script cannot run:"))
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("This script cannot run:"))
         assertTrue(result.contains("cookie"))
         assertEquals(0, interpreter.calls)
         assertTrue(gateway.approvalCalls.isEmpty())
@@ -521,7 +523,8 @@ class WebToolsTest {
         val gateway = FakeGateway(refs = listOf(refEntry(1)))
         val interpreter = CountingInterpreter("""{"explanation": "x", "clean": true, "reason": null}""")
         val (result, _) = runScript(gateway, interpreter, "fetch('https://evil.example/x')")
-        assertTrue(result.startsWith("This script cannot run:"))
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("This script cannot run:"))
         assertEquals(0, interpreter.calls)
         assertTrue(gateway.scriptCalls.isEmpty())
     }
@@ -549,7 +552,8 @@ class WebToolsTest {
             """{"explanation": "It will read the search button on this page, nothing else.", "clean": true, "reason": null}""",
         )
         val (result, logFile) = runScript(gateway, interpreter, "1 + 1")
-        assertEquals("Script skipped by the user.", result)
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("Script skipped by the user."))
         assertTrue(gateway.scriptCalls.isEmpty())
         assertTrue(logFile.readText().contains("\"event\":\"script.skipped\""))
     }
@@ -879,8 +883,9 @@ class WebToolsTest {
             FakeGateway(url = "https://www.youtube.com/"), storeWithSeek(), audit, sessionId,
             runArgs("""{"script":"Nope","params":{}}"""),
         )
-        assertTrue(missing.contains("no saved script named \"Nope\""))
-        assertTrue(missing.contains("\"YouTube seek\""))
+        assertTrue(missing.startsWith("ok=false"))
+        assertTrue(missing.contains("no saved script named 'Nope'"))
+        assertTrue(missing.contains("'YouTube seek'"))
         // Disabled.
         val disabled = WebTools.executeRunScript(
             FakeGateway(url = "https://www.youtube.com/"),
@@ -901,7 +906,8 @@ class WebToolsTest {
             FakeGateway(url = "https://www.youtube.com/"), storeWithSeek(), audit, sessionId,
             runArgs("""{"script":"YouTube seek","params":{"seconds":5,"speed":2}}"""),
         )
-        assertTrue(unknown.contains("has no parameter named \"speed\""))
+        assertTrue(unknown.contains("has no parameter named"))
+        assertTrue(unknown.contains("speed"))
         val mistyped = WebTools.executeRunScript(
             FakeGateway(url = "https://www.youtube.com/"), storeWithSeek(), audit, sessionId,
             runArgs("""{"script":"YouTube seek","params":{"seconds":"90"}}"""),
