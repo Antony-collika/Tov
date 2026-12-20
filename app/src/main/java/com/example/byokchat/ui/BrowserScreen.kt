@@ -4490,6 +4490,7 @@ fun BrowserScreen(
                 title = "Home page",
                 initialText = draft.homePage,
                 label = "Home page",
+                password = false,
                 onSave = { text ->
                     saveSettings(draft.copy(homePage = text.trim()))
                     settingsChoice = null
