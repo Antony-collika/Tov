@@ -4902,6 +4902,11 @@ class BrowserSession(
         } else {
             driverFor(tab).screenshotVirtual()
         }
+        // Exactly one kept image per session: the new screenshot
+        // replaces any kept original on other tabs too.
+        drivers.forEach { (id, driver) ->
+            if (id != tab.id) runCatching { driver.discardKeptScreenshot() }
+        }
         return shot.copy(
             stateLine = buildString {
                 append("capture: ${shot.captureMethod}")
