@@ -522,17 +522,17 @@ class WebToolsTest {
     fun clickCellEchoesCellName() = runBlocking {
         val gateway = FakeGateway()
         gateway.tapTarget = com.example.byokchat.browser.TapTarget("Play", locked = false)
-        WebTools.executeClick(gateway, ref = null, cell = "E11", zone = 2)
+        WebTools.executeClick(gateway, ref = null, cell = "E11", quadrant = 2)
         assertEquals(1, gateway.clickPointCalls.size)
-        assertEquals("cell E11 zone 2 \"Play\"", gateway.clickPointTargets.single())
-        // A zoomed sub-cell takes a zone the same way.
-        WebTools.executeClick(gateway, ref = null, cell = "A4.D2", zone = 1)
-        assertEquals("cell A4.D2 zone 1 \"Play\"", gateway.clickPointTargets.last())
-        // Missing zone and old cluster syntax fail with the cause.
+        assertEquals("cell E11 quadrant2 \"Play\"", gateway.clickPointTargets.single())
+        // A zoomed sub-cell takes a quadrant the same way.
+        WebTools.executeClick(gateway, ref = null, cell = "A4.D2", quadrant = 1)
+        assertEquals("cell A4.D2 quadrant1 \"Play\"", gateway.clickPointTargets.last())
+        // Missing quadrant and old cluster syntax fail with the cause.
         val missing = WebTools.executeClick(gateway, ref = null, cell = "E11")
-        assertTrue(missing.contains("without a zone"))
+        assertTrue(missing.contains("without a quadrant"))
         val cluster = WebTools.executeClick(
-            gateway, ref = null, cell = "A12+B12", zone = 0,
+            gateway, ref = null, cell = "A12+B12", quadrant = 0,
         )
         assertTrue(cluster.contains("Cluster syntax"))
         assertTrue(cluster.contains("no longer used"))
@@ -546,7 +546,7 @@ class WebToolsTest {
         val neither = WebTools.executeClick(gateway, ref = null)
         assertTrue(neither.contains("Give ref"))
         val halfPoint = WebTools.executeClick(gateway, ref = null, x = 500)
-        assertTrue(halfPoint.contains("required zone"))
+        assertTrue(halfPoint.contains("required quadrant"))
         val outside = WebTools.executeClick(gateway, ref = null, x = 1001, y = 0)
         assertTrue(outside.contains("0-1000"))
         assertTrue(gateway.clickCalls.isEmpty())
@@ -592,17 +592,17 @@ class WebToolsTest {
             tool.defaultDescription.contains("cell containing that point"),
         )
         assertTrue(tool.defaultDescription.contains("Cartesian quadrants"))
-        assertTrue(tool.defaultDescription.contains("Zone is required with every cell"))
-        assertTrue(tool.schema.toString().contains("\"zone\""))
-        // Zone is a string enum ("0".."4"): Gemini rejects numeric enum
+        assertTrue(tool.defaultDescription.contains("Quadrant is required with every cell"))
+        assertTrue(tool.schema.toString().contains("\"quadrant\""))
+        // Quadrant is a string enum (center/quadrant1..4): Gemini rejects numeric enum
         // values, and the argument parser accepts both forms.
-        assertTrue(tool.schema.toString().contains("\"enum\":[\"0\",\"1\",\"2\",\"3\",\"4\"]"))
+        assertTrue(tool.schema.toString().contains("\"enum\":[\"center\",\"quadrant1\",\"quadrant2\",\"quadrant3\",\"quadrant4\"]"))
         assertEquals(2, kotlinx.serialization.json.buildJsonObject {
-            put("zone", kotlinx.serialization.json.JsonPrimitive("2"))
-        }.int("zone"))
+            put("quadrant", kotlinx.serialization.json.JsonPrimitive("quadrant2"))
+        }.quadrant("quadrant"))
         assertEquals(2, kotlinx.serialization.json.buildJsonObject {
-            put("zone", kotlinx.serialization.json.JsonPrimitive(2))
-        }.int("zone"))
+            put("quadrant", kotlinx.serialization.json.JsonPrimitive(2))
+        }.quadrant("quadrant"))
         assertTrue(tool.defaultDescription.contains("stop repeating clicks"))
         assertTrue(tool.defaultDescription.contains("use web_script to investigate"))
         assertTrue(tool.defaultDescription.contains("never guess a cell"))
@@ -764,10 +764,10 @@ class WebToolsTest {
         assertTrue(result.startsWith("Screenshot attached. Columns A-J across the top, rows 1-18 down the left"))
         assertTrue(result.contains("First locate the target object's centre point."))
         assertTrue(result.contains("Select the grid cell containing that point."))
-        assertTrue(result.contains("Cartesian quadrants 1 = upper-right"))
-        assertTrue(result.contains("2 | 1\n--+--\n3 | 4"))
-        assertTrue(result.contains("(E11, 2)"))
-        assertTrue(result.contains("Zone is required with every cell."))
+        assertTrue(result.contains("Cartesian quadrants quadrant1 = upper-right"))
+        assertTrue(result.contains("quadrant2 | quadrant1\n--+--\nquadrant3 | quadrant4"))
+        assertTrue(result.contains("(E11, quadrant2)"))
+        assertTrue(result.contains("Quadrant is required with every cell."))
         assertTrue(result.contains("Zoom only when the target is very small"))
         assertFalse(result.contains("360x640"))
         assertTrue(result.contains("sensitive field(s) were covered"))
@@ -823,11 +823,11 @@ class WebToolsTest {
         assertTrue(result.startsWith("Screenshot attached. Columns A-J"))
         assertTrue(result.contains("First locate the target object's centre point."))
         assertTrue(result.contains("Select the grid cell containing that point."))
-        assertTrue(result.contains("Cartesian quadrants 1 = upper-right"))
-        assertTrue(result.contains("2 | 1\n--+--\n3 | 4"))
-        assertTrue(result.contains("0 is at the centre"))
-        assertTrue(result.contains("(E11, 2)"))
-        assertTrue(result.contains("Zone is required with every cell."))
+        assertTrue(result.contains("Cartesian quadrants quadrant1 = upper-right"))
+        assertTrue(result.contains("quadrant2 | quadrant1\n--+--\nquadrant3 | quadrant4"))
+        assertTrue(result.contains("center is at the centre"))
+        assertTrue(result.contains("(E11, quadrant2)"))
+        assertTrue(result.contains("Quadrant is required with every cell."))
         assertTrue(result.endsWith("1 sensitive field(s) were covered before capture."))
         assertFalse(result.contains("[ref="))
         assertFalse(result.contains("wireframe"))

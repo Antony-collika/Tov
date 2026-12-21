@@ -218,3 +218,16 @@ fun previewText(s: String, maxLines: Int = 12, maxChars: Int = 800): String {
     if (lines.size > maxLines) out += "\n… (${lines.size - maxLines} more lines)"
     return if (out.length > maxChars) out.take(maxChars) + "…" else out
 }
+
+/** Quadrant parameter: center/quadrant1..4, legacy 0..4 also accepted. */
+fun JsonObject.quadrant(k: String): Int? {
+    val raw = (this[k] as? JsonPrimitive) ?: return null
+    return when (raw.contentOrNull?.trim()?.lowercase()) {
+        "center", "centre" -> 0
+        "quadrant1" -> 1
+        "quadrant2" -> 2
+        "quadrant3" -> 3
+        "quadrant4" -> 4
+        else -> int(k)
+    }
+}

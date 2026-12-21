@@ -353,14 +353,15 @@ object WebTools {
             "is waiting for the user — do not retry until they answer."
 
     /**
-     * Cell + required zone pointing (Duy, 21/12/2026): the zone
-     * parameter forces the centre decision the old cluster syntax
-     * let the model skip.
+     * Cell + required quadrant pointing (Duy, 21/12/2026): the
+     * quadrant parameter forces the centre decision the old cluster
+     * syntax let the model skip.
      */
-    const val ZONE_GUIDE: String =
-        "Zone is required with every cell: 0 = center; Cartesian " +
-            "quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, " +
-            "4 = lower-right."
+    val QUADRANT_VALUES = listOf("center", "quadrant1", "quadrant2", "quadrant3", "quadrant4")
+    const val QUADRANT_GUIDE: String =
+        "Quadrant is required with every cell: center, or the Cartesian " +
+            "quadrants quadrant1 = upper-right, quadrant2 = upper-left, " +
+            "quadrant3 = lower-left, quadrant4 = lower-right."
 
     const val POPUP_LINE: String =
         "If the page opens a popup, the result includes a \"popup:\" line with the new " +
@@ -542,19 +543,19 @@ object WebTools {
                 "web.click", Risk.READ,
                 "Click by ref when the element is in the snapshot. " +
                     "To touch something you can see, first locate the target object's centre point, " +
-                    "select the grid cell containing that point, then give that cell and the zone " +
-                    "within it containing the point or nearest to it, for example cell E11, zone 2, " +
-                    "or a zoomed sub-cell A4.D2 with its zone. " + ZONE_GUIDE + " " +
+                    "select the grid cell containing that point, then give that cell and the quadrant " +
+                    "within it containing the point or nearest to it, for example cell E11, quadrant quadrant2, " +
+                    "or a zoomed sub-cell A4.D2 with its quadrant. " + QUADRANT_GUIDE + " " +
                     "If you have not seen the target, call web_screenshot first; never guess a cell. " +
                     "A delivered click whose page did not change is a normal result, not a failure. " +
                     "If clicking truly fails about twice, stop repeating clicks and use web_script to investigate; script approval still applies. " +
                     POPUP_LINE,
                 schema {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
-                    str("cell", "Cell containing the target object's centre, for example E11 or zoomed sub-cell A4.D2. Give instead of ref, always with zone.")
-                    str("zone", "Required with cell: zone within the cell containing the target object's centre or nearest to it. 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right.", enum = listOf("0", "1", "2", "3", "4"))
+                    str("cell", "Cell containing the target object's centre, for example E11 or zoomed sub-cell A4.D2. Give instead of ref, always with quadrant.")
+                    str("quadrant", "Required with cell: center or Cartesian quadrant within the cell containing the target object's centre or nearest to it: center, quadrant1 = upper-right, quadrant2 = upper-left, quadrant3 = lower-left, quadrant4 = lower-right.", enum = QUADRANT_VALUES)
                 },
-            ) { _, a -> executeClick(session, a.int("ref"), cell = a.str("cell"), zone = a.int("zone")) },
+            ) { _, a -> executeClick(session, a.int("ref"), cell = a.str("cell"), quadrant = a.quadrant("quadrant")) },
             webTool(
                 // READ/AUTO on purpose (12/12/2026): typing into an
                 // ordinary field (search included) is not submitting.
@@ -631,7 +632,7 @@ object WebTools {
             },
             webTool(
                 "web.zoom", Risk.READ,
-                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. Pass a cell like A4, or an area like A1:F5 (start and end cells, any size). Screenshot first if you have not seen the page yet. After zooming, point with the sub-cell containing the target object's centre plus its required zone, like a normal cell. " + ZONE_GUIDE,
+                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. Pass a cell like A4, or an area like A1:F5 (start and end cells, any size). Screenshot first if you have not seen the page yet. After zooming, point with the sub-cell containing the target object's centre plus its required quadrant, like a normal cell. " + QUADRANT_GUIDE,
                 schema { str("cell", "Cell or area to zoom into, for example A4 or A1:F5", required = true) },
             ) { env, a ->
                 executeZoom(
@@ -644,28 +645,28 @@ object WebTools {
                 "web.drag", Risk.READ,
                 "Drag from one point to another when you need to move something you can see. " +
                     "For from, locate the centre of the object or handle, select the cell containing " +
-                    "that point, and give its zone. For to, select the cell containing the intended " +
-                    "drop point and give its zone. For example from A4.D2 zone 1 to D4.D2 zone 3. " +
-                    ZONE_GUIDE,
+                    "that point, and give its quadrant. For to, select the cell containing the intended " +
+                    "drop point and give its quadrant. For example from A4.D2 quadrant1 to D4.D2 quadrant3. " +
+                    QUADRANT_GUIDE,
                 schema {
                     str("from", "Cell containing the centre of the object or handle to drag, for example A4.D2", required = true)
-                    str("from_zone", "Required zone within from containing that centre or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right.", required = true, enum = listOf("0", "1", "2", "3", "4"))
+                    str("from_quadrant", "Required quadrant within from containing that centre or nearest to it: center, or Cartesian quadrant1 = upper-right, quadrant2 = upper-left, quadrant3 = lower-left, quadrant4 = lower-right.", required = true, enum = QUADRANT_VALUES)
                     str("to", "Cell containing the intended drop point, for example D4.D2", required = true)
-                    str("to_zone", "Required zone within to containing the drop point or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right.", required = true, enum = listOf("0", "1", "2", "3", "4"))
+                    str("to_quadrant", "Required quadrant within to containing the drop point or nearest to it: center, or Cartesian quadrant1 = upper-right, quadrant2 = upper-left, quadrant3 = lower-left, quadrant4 = lower-right.", required = true, enum = QUADRANT_VALUES)
                 },
-            ) { _, a -> executeDrag(session, a.reqStr("from"), a.int("from_zone"), a.reqStr("to"), a.int("to_zone")) },
+            ) { _, a -> executeDrag(session, a.reqStr("from"), a.quadrant("from_quadrant"), a.reqStr("to"), a.quadrant("to_quadrant")) },
             webTool(
                 "web.swipe", Risk.READ,
                 "Swipe from a point in a direction when you need to flick content aside, " +
-                    "for example swipe from C10 zone 0 left for the next card. Select the cell " +
-                    "containing the intended swipe start point, give its required zone, plus the direction. " +
-                    ZONE_GUIDE,
+                    "for example swipe from C10 center left for the next card. Select the cell " +
+                    "containing the intended swipe start point, give its required quadrant, plus the direction. " +
+                    QUADRANT_GUIDE,
                 schema {
                     str("from", "Cell containing the intended swipe start point, for example C10", required = true)
-                    str("from_zone", "Required zone within from containing the swipe start point or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right.", required = true, enum = listOf("0", "1", "2", "3", "4"))
+                    str("from_quadrant", "Required quadrant within from containing the swipe start point or nearest to it: center, or Cartesian quadrant1 = upper-right, quadrant2 = upper-left, quadrant3 = lower-left, quadrant4 = lower-right.", required = true, enum = QUADRANT_VALUES)
                     str("direction", "Which way to swipe", required = true, enum = listOf("up", "down", "left", "right"))
                 },
-            ) { _, a -> executeSwipe(session, a.reqStr("from"), a.int("from_zone"), a.reqStr("direction")) },
+            ) { _, a -> executeSwipe(session, a.reqStr("from"), a.quadrant("from_quadrant"), a.reqStr("direction")) },
             webTool(
                 "web.new_tab", Risk.READ,
                 "Open a new AI tab, optionally with a URL. Start here (or with web_navigate) when " +
@@ -787,10 +788,10 @@ object WebTools {
                     "the first step that fails, naming its cause. Each action " +
                     "uses the same parameters as its own tool: navigate(url), " +
                     "back, forward, reload, stop, read_page, find(query), " +
-                    "get_text(ref), click(ref, or cell + zone), fill(ref, text), " +
+                    "get_text(ref), click(ref, or cell + quadrant), fill(ref, text), " +
                     "select(ref, values), scroll(direction, amount), key(keys), " +
-                    "wait(seconds), drag(from + from_zone, to + to_zone), " +
-                    "swipe(from + from_zone, direction). " + ZONE_GUIDE + " " +
+                    "wait(seconds), drag(from + from_quadrant, to + to_quadrant), " +
+                    "swipe(from + from_quadrant, direction). " + QUADRANT_GUIDE + " " +
                     "The result reports every step, then the final page. " +
                     "Use separate calls for screenshot, zoom, upload, tabs, " +
                     "scripts.",
@@ -1039,12 +1040,12 @@ object WebTools {
         x: Int? = null,
         y: Int? = null,
         cell: String? = null,
-        zone: Int? = null,
+        quadrant: Int? = null,
         cellEcho: String? = null,
     ): String {
         if (cell != null) {
-            if (ref != null) return webError("Give either ref or a cell with its required zone, not both. Use ref when the element is in the snapshot; use a cell and zone for something you can see.")
-            return when (val parsed = CellGrid.parse(cell, zone)) {
+            if (ref != null) return webError("Give either ref or a cell with its required quadrant, not both. Use ref when the element is in the snapshot; use a cell and quadrant for something you can see.")
+            return when (val parsed = CellGrid.parse(cell, quadrant)) {
                 is CellGrid.Parsed.Error -> webError(parsed.cause)
                 is CellGrid.Parsed.Ok -> {
                     // Bounded random deviation around the centre, human-like.
@@ -1053,7 +1054,7 @@ object WebTools {
                     executeClick(session, null,
                         (parsed.centreX + dx).coerceIn(0, 1000),
                         (parsed.centreY + dy).coerceIn(0, 1000),
-                        cellEcho = "cell ${cell.uppercase().replace(" ", "")} zone $zone")
+                        cellEcho = "cell ${cell.uppercase().replace(" ", "")} ${CellGrid.quadrantName(quadrant)}")
                 }
             }
         }
@@ -1070,8 +1071,8 @@ object WebTools {
         if (x == null || y == null) {
             return webError(
                 "Give ref (the element's reference number from the snapshot), " +
-                    "or a cell containing the target object's centre plus its required zone " +
-                    "(0 center, Cartesian quadrants 1-4), for example cell E11, zone 2, " +
+                    "or a cell containing the target object's centre plus its required quadrant " +
+                    "(center, or Cartesian quadrant1-quadrant4), for example cell E11, quadrant quadrant2, " +
                     "from the latest screenshot.",
             )
         }
@@ -1167,14 +1168,15 @@ object WebTools {
             append("When a target location is required:\n")
             append("First locate the target object's centre point. ")
             append("Select the grid cell containing that point. ")
-            append("Then identify which of the five zones within that cell contains the point ")
-            append("or is nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, ")
-            append("2 = upper-left, 3 = lower-left, 4 = lower-right.\n")
-            append("Layout:\n2 | 1\n--+--\n3 | 4\n")
-            append("0 is at the centre, where the lines cross. ")
-            append("Return the result as (cell, zone), for example (E11, 2), meaning: ")
-            append("The system will take the coordinate of quadrant 2 (top-left) of the cell E11. ")
-            append("Zone is required with every cell. ")
+            append("Then identify which of the five quadrant positions within that cell ")
+            append("contains the point or is nearest to it: center; Cartesian quadrants ")
+            append("quadrant1 = upper-right, quadrant2 = upper-left, quadrant3 = lower-left, ")
+            append("quadrant4 = lower-right.\n")
+            append("Layout:\nquadrant2 | quadrant1\n--+--\nquadrant3 | quadrant4\n")
+            append("center is at the centre, where the lines cross. ")
+            append("Return the result as (cell, quadrant), for example (E11, quadrant2), meaning: ")
+            append("The system will take the coordinate of quadrant2 (top-left) of the cell E11. ")
+            append("Quadrant is required with every cell. ")
             append("Zoom takes one cell or an area like A1:F5. Zoom only when the target is very small.")
             if (capture.maskedFieldCount > 0) {
                 append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
@@ -1199,27 +1201,28 @@ object WebTools {
         return "Zoomed ${region.label} attached. Sub-columns A-F across the top, " +
             "sub-rows 1-9 down the left; name a sub-cell as ${region.label}.D2. " +
             "First locate the target object's centre point, select the sub-cell " +
-            "containing that point, then identify which of the five zones within " +
-            "that sub-cell contains the point or is nearest to it: 0 = center; " +
-            "Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, " +
-            "4 = lower-right. Layout:\n2 | 1\n--+--\n3 | 4\n" +
-            "0 is at the centre, where the lines cross. Return the result as " +
-            "(sub-cell, zone), for example (${region.label}.D2, 2). " +
-            "Zone is required with every sub-cell."
+            "containing that point, then identify which of the five quadrant positions within " +
+            "that sub-cell contains the point or is nearest to it: center; " +
+            "Cartesian quadrants quadrant1 = upper-right, quadrant2 = upper-left, " +
+            "quadrant3 = lower-left, quadrant4 = lower-right. " +
+            "Layout:\nquadrant2 | quadrant1\n--+--\nquadrant3 | quadrant4\n" +
+            "center is at the centre, where the lines cross. Return the result as " +
+            "(sub-cell, quadrant), for example (${region.label}.D2, quadrant2). " +
+            "Quadrant is required with every sub-cell."
     }
 
     internal suspend fun executeDrag(
         session: BrowserSessionGateway,
         from: String,
-        fromZone: Int?,
+        fromQuadrant: Int?,
         to: String,
-        toZone: Int?,
+        toQuadrant: Int?,
     ): String {
-        val start = when (val p = CellGrid.parse(from, fromZone)) {
+        val start = when (val p = CellGrid.parse(from, fromQuadrant)) {
             is CellGrid.Parsed.Error -> return webError("Drag start: ${p.cause}")
             is CellGrid.Parsed.Ok -> p
         }
-        val end = when (val p = CellGrid.parse(to, toZone)) {
+        val end = when (val p = CellGrid.parse(to, toQuadrant)) {
             is CellGrid.Parsed.Error -> return webError("Drag end: ${p.cause}")
             is CellGrid.Parsed.Ok -> p
         }
@@ -1228,23 +1231,23 @@ object WebTools {
         catch (e: Exception) { return webError("Could not drag from $from: ${e.message ?: e.javaClass.simpleName}") }
         if (target.locked) return webError("That drag starts on a locked field (password, one-time code or payment), so it was not performed.")
         if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
-            val label = target.label.ifBlank { "Drag from $from zone $fromZone to $to zone $toZone" }
+            val label = target.label.ifBlank { "Drag from $from ${CellGrid.quadrantName(fromQuadrant)} to $to ${CellGrid.quadrantName(toQuadrant)}" }
             if (!session.requestSensitiveApproval(label)) return sensitiveRefusalMessage(label)
         }
-        return renderSnapshot(session.dragPoint(start.centreX, start.centreY, end.centreX, end.centreY, "from ${from.uppercase().replace(" ", "")} zone $fromZone to ${to.uppercase().replace(" ", "")} zone $toZone"))
+        return renderSnapshot(session.dragPoint(start.centreX, start.centreY, end.centreX, end.centreY, "from ${from.uppercase().replace(" ", "")} ${CellGrid.quadrantName(fromQuadrant)} to ${to.uppercase().replace(" ", "")} ${CellGrid.quadrantName(toQuadrant)}"))
     }
 
     internal suspend fun executeSwipe(
         session: BrowserSessionGateway,
         from: String,
-        fromZone: Int?,
+        fromQuadrant: Int?,
         direction: String,
     ): String {
         val dir = direction.lowercase()
         if (dir !in setOf("up", "down", "left", "right")) {
             return webError("Swipe direction must be up, down, left or right.")
         }
-        val start = when (val p = CellGrid.parse(from, fromZone)) {
+        val start = when (val p = CellGrid.parse(from, fromQuadrant)) {
             is CellGrid.Parsed.Error -> return webError("Swipe start: ${p.cause}")
             is CellGrid.Parsed.Ok -> p
         }
@@ -1253,10 +1256,10 @@ object WebTools {
         catch (e: Exception) { return webError("Could not swipe from $from: ${e.message ?: e.javaClass.simpleName}") }
         if (target.locked) return webError("That swipe starts on a locked field (password, one-time code or payment), so it was not performed.")
         if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
-            val label = target.label.ifBlank { "Swipe $dir from $from zone $fromZone" }
+            val label = target.label.ifBlank { "Swipe $dir from $from ${CellGrid.quadrantName(fromQuadrant)}" }
             if (!session.requestSensitiveApproval(label)) return sensitiveRefusalMessage(label)
         }
-        return renderSnapshot(session.swipePoint(start.centreX, start.centreY, dir, "${from.uppercase().replace(" ", "")} zone $fromZone"))
+        return renderSnapshot(session.swipePoint(start.centreX, start.centreY, dir, "${from.uppercase().replace(" ", "")} ${CellGrid.quadrantName(fromQuadrant)}"))
     }
 
 
@@ -1309,8 +1312,8 @@ object WebTools {
                         prop("url", "string", "navigate: page to open")
                         prop("query", "string", "find: word or phrase to look for")
                         prop("ref", "integer", "click/fill/select/get_text: reference number")
-                        prop("cell", "string", "click: cell containing the target object's centre, for example E11; always with zone")
-                        prop("zone", "string", "click: required with cell; zone within the cell containing the target object's centre or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right", enum = listOf("0", "1", "2", "3", "4"))
+                        prop("cell", "string", "click: cell containing the target object's centre, for example E11; always with quadrant")
+                        prop("quadrant", "string", "click: required with cell; center or Cartesian quadrant within the cell containing the target object's centre or nearest to it: center, quadrant1 = upper-right, quadrant2 = upper-left, quadrant3 = lower-left, quadrant4 = lower-right", enum = QUADRANT_VALUES)
                         prop("text", "string", "fill: text to type")
                         put("values", buildJsonObject {
                             put("type", "array")
@@ -1322,9 +1325,9 @@ object WebTools {
                         prop("keys", "string", "key: keys to press, for example Enter")
                         prop("seconds", "integer", "wait: seconds to wait")
                         prop("from", "string", "drag: cell containing the centre of the object or handle; swipe: cell containing the swipe start point")
-                        prop("from_zone", "string", "drag/swipe: required zone within from containing that point or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right", enum = listOf("0", "1", "2", "3", "4"))
+                        prop("from_quadrant", "string", "drag/swipe: required quadrant within from containing that point or nearest to it: center, or Cartesian quadrant1 = upper-right, quadrant2 = upper-left, quadrant3 = lower-left, quadrant4 = lower-right", enum = QUADRANT_VALUES)
                         prop("to", "string", "drag: cell containing the intended drop point")
-                        prop("to_zone", "string", "drag: required zone within to containing the drop point or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right", enum = listOf("0", "1", "2", "3", "4"))
+                        prop("to_quadrant", "string", "drag: required quadrant within to containing the drop point or nearest to it: center, or Cartesian quadrant1 = upper-right, quadrant2 = upper-left, quadrant3 = lower-left, quadrant4 = lower-right", enum = QUADRANT_VALUES)
                     })
                     put("required", JsonArray(listOf(JsonPrimitive("action"))))
                 })
@@ -1428,13 +1431,13 @@ object WebTools {
                 val cell = step.str("cell")
                 when {
                     ref != null && cell != null ->
-                        "give either ref or a cell with its required zone, not both."
+                        "give either ref or a cell with its required quadrant, not both."
                     ref == null && cell.isNullOrBlank() ->
                         "give ref, or a cell containing the target object's centre " +
-                            "plus its required zone (0 center, Cartesian quadrants 1-4), " +
-                            "for example cell E11, zone 2."
+                            "plus its required quadrant (center, or Cartesian quadrant1-quadrant4), " +
+                            "for example cell E11, quadrant quadrant2."
                     ref != null && ref <= 0 -> "ref must be a positive reference number."
-                    cell != null -> when (val parsed = CellGrid.parse(cell, step.int("zone"))) {
+                    cell != null -> when (val parsed = CellGrid.parse(cell, step.quadrant("quadrant"))) {
                         is CellGrid.Parsed.Error -> parsed.cause
                         is CellGrid.Parsed.Ok -> null
                     }
@@ -1477,9 +1480,9 @@ object WebTools {
                 when {
                     from.isNullOrBlank() -> missing("from")
                     to.isNullOrBlank() -> missing("to")
-                    else -> when (val p = CellGrid.parse(from, step.int("from_zone"))) {
+                    else -> when (val p = CellGrid.parse(from, step.quadrant("from_quadrant"))) {
                         is CellGrid.Parsed.Error -> "drag start: ${p.cause}"
-                        is CellGrid.Parsed.Ok -> when (val q = CellGrid.parse(to, step.int("to_zone"))) {
+                        is CellGrid.Parsed.Ok -> when (val q = CellGrid.parse(to, step.quadrant("to_quadrant"))) {
                             is CellGrid.Parsed.Error -> "drag end: ${q.cause}"
                             is CellGrid.Parsed.Ok -> null
                         }
@@ -1493,7 +1496,7 @@ object WebTools {
                     from.isNullOrBlank() -> missing("from")
                     dir !in setOf("up", "down", "left", "right") ->
                         "swipe direction must be up, down, left or right."
-                    else -> when (val p = CellGrid.parse(from, step.int("from_zone"))) {
+                    else -> when (val p = CellGrid.parse(from, step.quadrant("from_quadrant"))) {
                         is CellGrid.Parsed.Error -> "swipe start: ${p.cause}"
                         is CellGrid.Parsed.Ok -> null
                     }
@@ -1516,7 +1519,7 @@ object WebTools {
         "find" -> renderSnapshot(session.find(step.reqStr("query")))
         "get_text" -> executeGetText(session, step.int("ref"))
         "click" -> executeClick(
-            session, step.int("ref"), cell = step.str("cell"), zone = step.int("zone"),
+            session, step.int("ref"), cell = step.str("cell"), quadrant = step.quadrant("quadrant"),
         )
         "fill" -> executeFill(session, step.int("ref")!!, step.reqStr("text"))
         "select" -> executeSelect(session, step.int("ref")!!, step.strList("values")!!)
@@ -1526,11 +1529,11 @@ object WebTools {
         "key" -> executeKey(session, step.reqStr("keys"))
         "wait" -> renderSnapshot(session.wait(step.int("seconds")!!))
         "drag" -> executeDrag(
-            session, step.reqStr("from"), step.int("from_zone"),
-            step.reqStr("to"), step.int("to_zone"),
+            session, step.reqStr("from"), step.quadrant("from_quadrant"),
+            step.reqStr("to"), step.quadrant("to_quadrant"),
         )
         "swipe" -> executeSwipe(
-            session, step.reqStr("from"), step.int("from_zone"), step.reqStr("direction"),
+            session, step.reqStr("from"), step.quadrant("from_quadrant"), step.reqStr("direction"),
         )
         else -> webError("That action cannot run in a batch.")
     }

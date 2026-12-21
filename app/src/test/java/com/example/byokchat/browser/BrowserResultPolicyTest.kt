@@ -233,7 +233,7 @@ class BrowserResultPolicyTest {
     @Test
     fun cellGridParse() {
         assertEquals("C10", CellGrid.name(2, 9))
-        // Zone 0 is the cell centre; zones 1-4 are the Cartesian
+        // center is the cell centre; quadrant1-4 are the Cartesian
         // quadrants at 750/250 within the cell (Duy, 21/12/2026).
         val centre = CellGrid.parse("C10", 0) as CellGrid.Parsed.Ok
         assertEquals(250, centre.centreX)
@@ -244,18 +244,18 @@ class BrowserResultPolicyTest {
         assertEquals(475, (CellGrid.parse("E11", 1) as CellGrid.Parsed.Ok).centreX)
         assertEquals(597, (CellGrid.parse("E11", 4) as CellGrid.Parsed.Ok).centreY)
         assertEquals(425, (CellGrid.parse("E11", 3) as CellGrid.Parsed.Ok).centreX)
-        // Zone is required, and the old cluster syntax is refused
+        // Quadrant is required, and the old cluster syntax is refused
         // with its specific cause and the replacement form.
         val missing = CellGrid.parse("E11", null) as CellGrid.Parsed.Error
-        assertTrue(missing.cause.contains("without a zone"))
-        assertTrue(missing.cause.contains("Zone is required"))
+        assertTrue(missing.cause.contains("without a quadrant"))
+        assertTrue(missing.cause.contains("Quadrant is required"))
         val cluster = CellGrid.parse("A12+B12", 0) as CellGrid.Parsed.Error
         assertTrue(cluster.cause.contains("Cluster syntax"))
         assertTrue(cluster.cause.contains("no longer used"))
-        assertTrue(cluster.cause.contains("(E11, 2)"))
+        assertTrue(cluster.cause.contains("(E11, quadrant2)"))
         assertTrue(CellGrid.parse("E11", 5) is CellGrid.Parsed.Error)
         // Zoom sub-grid is sparse 6x9 (A-F, 1-9), same in drawing
-        // and tap parsing; the zone applies inside the sub-cell.
+        // and tap parsing; the quadrant applies inside the sub-cell.
         val sub = CellGrid.parse("A4.D2", 0) as CellGrid.Parsed.Ok
         assertEquals(58, sub.centreX)
         assertEquals(175, sub.centreY)

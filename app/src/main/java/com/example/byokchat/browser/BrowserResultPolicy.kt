@@ -293,8 +293,8 @@ object PresentationClassifier {
  * crosshairs. The gutters sit OUTSIDE the page image; cell mapping
  * stays page-only, so a tap centre is computed from the page area
  * alone and the gutter is never part of a cell. The model chooses
- * a cell plus a required zone (0 centre, 1-4 Cartesian quadrants);
- * the app computes that zone's point. No coordinate parameters.
+ * a cell plus a required quadrant (center, or Cartesian quadrant1-quadrant4);
+ * the app computes that quadrant's point. No coordinate parameters.
  *
  * Zoom sub-grid: a sparse 6x9 inside one parent cell (A4.D2),
  * drawn with the same spreadsheet headers — never the whole 10x18
@@ -322,6 +322,11 @@ object CellGrid {
     }
     fun name(col: Int, row: Int): String = "${'A' + col}${row + 1}"
     fun subName(col: Int, row: Int): String = "${'A' + col}${row + 1}"
+    fun quadrantName(quadrant: Int?): String = when (quadrant) {
+        0 -> "center"
+        1, 2, 3, 4 -> "quadrant$quadrant"
+        else -> "quadrant?"
+    }
     private fun parseCell(text: String): Cell? {
         val m = Regex("^([A-J])(1[0-8]|[1-9])$").matchEntire(text.trim().uppercase()) ?: return null
         return Cell(m.groupValues[1][0] - 'A', m.groupValues[2].toInt() - 1)
@@ -332,53 +337,54 @@ object CellGrid {
     }
     /**
      * Point in 0-1000 page units for a cell/sub-cell plus its
-     * required zone (Duy, 21/12/2026). Zone 0 is the cell centre
-     * (500,500 within the cell); zones 1-4 are the Cartesian
-     * quadrants: 1 upper-right (750,250), 2 upper-left (250,250),
-     * 3 lower-left (250,750), 4 lower-right (750,750). The old
+     * required quadrant (Duy, 21/12/2026). center is the cell centre
+     * (500,500 within the cell); quadrant1-quadrant4 are the Cartesian
+     * quadrants: quadrant1 upper-right (750,250), quadrant2 upper-left
+     * (250,250), quadrant3 lower-left (250,750), quadrant4 lower-right
+     * (750,750). The old
      * cluster syntax (A12+B12) is refused with the specific cause
      * and the replacement form, never silently reinterpreted.
      */
-    fun parse(spec: String, zone: Int?): Parsed {
+    fun parse(spec: String, quadrant: Int?): Parsed {
         val name = spec.trim().uppercase().replace(" ", "")
         if (name.isEmpty()) {
             return Parsed.Error(
                 "No cell was named. Name the cell containing the target " +
-                    "object's centre, like E11, plus its required zone " +
-                    "(0 centre, 1-4 Cartesian quadrants), for example (E11, 2).",
+                    "object's centre, like E11, plus its required quadrant " +
+                    "(center, or Cartesian quadrant1-quadrant4), for example (E11, quadrant2).",
             )
         }
         if ('+' in name) {
             return Parsed.Error(
                 "Cluster syntax \"$spec\" is no longer used. Give one " +
                     "cell containing the target object's centre plus a " +
-                    "required zone instead: 0 centre, or Cartesian " +
-                    "quadrants 1 upper-right, 2 upper-left, 3 lower-left, " +
-                    "4 lower-right, for example (E11, 2).",
+                    "required quadrant instead: center, or Cartesian " +
+                    "quadrant1 upper-right, quadrant2 upper-left, quadrant3 lower-left, " +
+                    "quadrant4 lower-right, for example (E11, quadrant2).",
             )
         }
-        if (zone == null) {
+        if (quadrant == null) {
             return Parsed.Error(
-                "Cell $name was given without a zone. Zone is required " +
-                    "with every cell: 0 centre, or Cartesian quadrants " +
-                    "1 upper-right, 2 upper-left, 3 lower-left, " +
-                    "4 lower-right, for example ($name, 2).",
+                "Cell $name was given without a quadrant. Quadrant is required " +
+                    "with every cell: center, or Cartesian quadrant1 upper-right, " +
+                    "quadrant2 upper-left, quadrant3 lower-left, " +
+                    "quadrant4 lower-right, for example ($name, quadrant2).",
             )
         }
-        val (zoneX, zoneY) = when (zone) {
+        val (quadrantX, quadrantY) = when (quadrant) {
             0 -> 500 to 500
             1 -> 750 to 250
             2 -> 250 to 250
             3 -> 250 to 750
             4 -> 750 to 750
             else -> return Parsed.Error(
-                "Zone $zone is outside 0-4. Zone is required with every " +
-                    "cell: 0 centre, or Cartesian quadrants 1 upper-right, " +
-                    "2 upper-left, 3 lower-left, 4 lower-right.",
+                "Quadrant value $quadrant is not valid. Quadrant is required with every " +
+                    "cell: center, or Cartesian quadrant1 upper-right, " +
+                    "quadrant2 upper-left, quadrant3 lower-left, quadrant4 lower-right.",
             )
         }
-        val fractionX = zoneX / 1000.0
-        val fractionY = zoneY / 1000.0
+        val fractionX = quadrantX / 1000.0
+        val fractionY = quadrantY / 1000.0
         return if ('.' in name) {
             val (parentText, subText) = name.split('.', limit = 2)
             val region = parseZoom(parentText)
@@ -390,7 +396,7 @@ object CellGrid {
                 ?: return Parsed.Error(
                     "Sub-cell \"$subText\" is outside the zoom grid " +
                         "(columns A-F, rows 1-9). Name a sub-cell like " +
-                        "A4.D2 or A1:F5.D2, plus a required zone 0-4.",
+                        "A4.D2 or A1:F5.D2, plus a required quadrant (center or quadrant1-quadrant4).",
                 )
             Parsed.Ok(
                 ((region.col0 + (sub.col + fractionX) / SUB_COLS * region.cols) /
@@ -403,7 +409,7 @@ object CellGrid {
                 ?: return Parsed.Error(
                     "Cell \"$name\" is outside the grid (columns A-J, " +
                         "rows 1-18). Name a cell like E11 plus a required " +
-                        "zone 0-4, for example (E11, 2).",
+                        "quadrant, for example (E11, quadrant2).",
                 )
             Parsed.Ok(
                 ((cell.col + fractionX) / COLS * 1000).toInt().coerceIn(0, 1000),
