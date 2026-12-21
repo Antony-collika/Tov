@@ -137,27 +137,33 @@ class BrowserStore(context: Context) : UserScriptStore {
     }
 
     /**
-     * The one shared download folder (user + agent), or null when
-     * the user has never chosen — the first download asks, whoever
-     * starts it; cancelling that ask stores nothing.
+     * One owner's download folder, or null when never chosen —
+     * that owner's first download asks; cancelling stores
+     * nothing. The user's keys are the original shared-folder
+     * keys, so the old shared choice becomes the user's folder.
      */
-    fun downloadFolder(): DownloadFolder? = synchronized(lock) {
-        val kind = prefs.getString(KEY_DOWNLOAD_FOLDER_KIND, null) ?: return null
-        val parsed = runCatching { DownloadFolderKind.valueOf(kind) }.getOrNull()
-            ?: return null
-        DownloadFolder(
-            kind = parsed,
-            treeUri = prefs.getString(KEY_DOWNLOAD_FOLDER_URI, "") ?: "",
-            label = prefs.getString(KEY_DOWNLOAD_FOLDER_LABEL, "Downloads") ?: "Downloads",
-        )
-    }
-
-    fun setDownloadFolder(folder: DownloadFolder) {
+    fun downloadFolder(owner: DownloadOwner = DownloadOwner.USER): DownloadFolder? =
         synchronized(lock) {
+            val prefix = if (owner == DownloadOwner.AGENT) "agent_" else ""
+            val kind = prefs.getString(prefix + KEY_DOWNLOAD_FOLDER_KIND, null)
+                ?: return null
+            val parsed = runCatching { DownloadFolderKind.valueOf(kind) }.getOrNull()
+                ?: return null
+            DownloadFolder(
+                kind = parsed,
+                treeUri = prefs.getString(prefix + KEY_DOWNLOAD_FOLDER_URI, "") ?: "",
+                label = prefs.getString(prefix + KEY_DOWNLOAD_FOLDER_LABEL, "Downloads")
+                    ?: "Downloads",
+            )
+        }
+
+    fun setDownloadFolder(folder: DownloadFolder, owner: DownloadOwner = DownloadOwner.USER) {
+        synchronized(lock) {
+            val prefix = if (owner == DownloadOwner.AGENT) "agent_" else ""
             prefs.edit()
-                .putString(KEY_DOWNLOAD_FOLDER_KIND, folder.kind.name)
-                .putString(KEY_DOWNLOAD_FOLDER_URI, folder.treeUri)
-                .putString(KEY_DOWNLOAD_FOLDER_LABEL, folder.label)
+                .putString(prefix + KEY_DOWNLOAD_FOLDER_KIND, folder.kind.name)
+                .putString(prefix + KEY_DOWNLOAD_FOLDER_URI, folder.treeUri)
+                .putString(prefix + KEY_DOWNLOAD_FOLDER_LABEL, folder.label)
                 .apply()
         }
     }
@@ -259,6 +265,70 @@ class BrowserStore(context: Context) : UserScriptStore {
             val current = readStringList(KEY_DOWNLOAD_GRANT_SUBDOMAINS).toMutableSet()
             if (enabled) current.add(root) else current.remove(root)
             writeStringList(KEY_DOWNLOAD_GRANT_SUBDOMAINS, current.toList())
+        }
+    }
+
+    // ------------------------------------------------------ fill grants
+
+    /** Hosts where the user always allows filling ordinary fields. */
+    fun fillGrantHosts(): Set<String> = synchronized(lock) {
+        readStringList(KEY_FILL_GRANT_HOSTS).toSet()
+    }
+
+    fun setFillGrantHost(host: String, enabled: Boolean) {
+        val variants = HostFamily.variants(host.trim())
+        if (variants.isEmpty()) return
+        synchronized(lock) {
+            val current = readStringList(KEY_FILL_GRANT_HOSTS).toMutableSet()
+            if (enabled) current.addAll(variants) else current.removeAll(variants)
+            writeStringList(KEY_FILL_GRANT_HOSTS, current.toList())
+        }
+    }
+
+    /** Roots where ordinary-field fill is always allowed incl. subdomains. */
+    fun fillGrantSubdomainRoots(): Set<String> = synchronized(lock) {
+        readStringList(KEY_FILL_GRANT_SUBDOMAINS).toSet()
+    }
+
+    fun setFillGrantSubdomains(host: String, enabled: Boolean) {
+        val root = HostFamily.bare(host.trim())
+        if (root.isBlank()) return
+        synchronized(lock) {
+            val current = readStringList(KEY_FILL_GRANT_SUBDOMAINS).toMutableSet()
+            if (enabled) current.add(root) else current.remove(root)
+            writeStringList(KEY_FILL_GRANT_SUBDOMAINS, current.toList())
+        }
+    }
+
+    // ------------------------------------------------------ send grants
+
+    /** Hosts where the user always allows sending/submitting. */
+    fun sendGrantHosts(): Set<String> = synchronized(lock) {
+        readStringList(KEY_SEND_GRANT_HOSTS).toSet()
+    }
+
+    fun setSendGrantHost(host: String, enabled: Boolean) {
+        val variants = HostFamily.variants(host.trim())
+        if (variants.isEmpty()) return
+        synchronized(lock) {
+            val current = readStringList(KEY_SEND_GRANT_HOSTS).toMutableSet()
+            if (enabled) current.addAll(variants) else current.removeAll(variants)
+            writeStringList(KEY_SEND_GRANT_HOSTS, current.toList())
+        }
+    }
+
+    /** Roots where sending/submitting is always allowed incl. subdomains. */
+    fun sendGrantSubdomainRoots(): Set<String> = synchronized(lock) {
+        readStringList(KEY_SEND_GRANT_SUBDOMAINS).toSet()
+    }
+
+    fun setSendGrantSubdomains(host: String, enabled: Boolean) {
+        val root = HostFamily.bare(host.trim())
+        if (root.isBlank()) return
+        synchronized(lock) {
+            val current = readStringList(KEY_SEND_GRANT_SUBDOMAINS).toMutableSet()
+            if (enabled) current.add(root) else current.remove(root)
+            writeStringList(KEY_SEND_GRANT_SUBDOMAINS, current.toList())
         }
     }
 
@@ -436,6 +506,12 @@ class BrowserStore(context: Context) : UserScriptStore {
                     desktopSite = o.optBoolean("desktopSite", false),
                     isActive = o.optBoolean("isActive", false),
                     ownerConversationId = o.optString("ownerConversationId").ifBlank { null },
+                    // Corrupt/oversized stored state is dropped
+                    // here; the tab then loads its URL fresh.
+                    stateBase64 = o.optString("stateBase64")
+                        .takeIf { TabStateBounds.decodeStateBytes(it) != null },
+                    scrollX = o.optInt("scrollX", 0),
+                    scrollY = o.optInt("scrollY", 0),
                 )
             }.getOrNull() ?: continue
             result.add(tab)
@@ -458,6 +534,9 @@ class BrowserStore(context: Context) : UserScriptStore {
                     .put("desktopSite", tab.desktopSite)
                     .put("isActive", tab.isActive)
                     .put("ownerConversationId", tab.ownerConversationId ?: "")
+                    .put("stateBase64", tab.stateBase64 ?: "")
+                    .put("scrollX", tab.scrollX)
+                    .put("scrollY", tab.scrollY)
             )
         }
         writeArray(KEY_SESSION_TABS, array)
@@ -553,6 +632,9 @@ class BrowserStore(context: Context) : UserScriptStore {
                     downloadedBytes = o.optLong("downloadedBytes", 0L),
                     mimeType = o.optString("mimeType"),
                     error = o.optString("error"),
+                    owner = runCatching {
+                        DownloadOwner.valueOf(o.optString("owner"))
+                    }.getOrDefault(DownloadOwner.USER),
                 )
             }.getOrNull() ?: continue
             result.add(entry)
@@ -575,6 +657,7 @@ class BrowserStore(context: Context) : UserScriptStore {
                     .put("downloadedBytes", entry.downloadedBytes)
                     .put("mimeType", entry.mimeType)
                     .put("error", entry.error)
+                    .put("owner", entry.owner.name)
             )
         }
         writeArray(KEY_DOWNLOADS, array)
@@ -643,6 +726,23 @@ class BrowserStore(context: Context) : UserScriptStore {
             videoAutoplay = o.optBoolean("videoAutoplay", defaults.videoAutoplay),
             scriptScope = ScriptScopeLevel.fromName(o.optString("scriptScope")),
             userAgent = UserAgentChoice.fromName(o.optString("userAgent")),
+            // Legacy single speed migrates to gap speed; hesitation starts at x1.
+            autoTypingGapSpeedMultiplier = TypingPlanner.normalizeSpeedMultiplier(
+                o.optDouble(
+                    "autoTypingGapSpeedMultiplier",
+                    o.optDouble(
+                        "autoTypingSpeedMultiplier",
+                        defaults.autoTypingGapSpeedMultiplier,
+                    ),
+                ),
+            ),
+            autoTypingHesitationSpeedMultiplier =
+                TypingPlanner.normalizeSpeedMultiplier(
+                    o.optDouble(
+                        "autoTypingHesitationSpeedMultiplier",
+                        defaults.autoTypingHesitationSpeedMultiplier,
+                    ),
+                ),
         )
     }
 
@@ -663,6 +763,16 @@ class BrowserStore(context: Context) : UserScriptStore {
             .put("videoAutoplay", s.videoAutoplay)
             .put("scriptScope", s.scriptScope.name)
             .put("userAgent", s.userAgent.name)
+            .put(
+                "autoTypingGapSpeedMultiplier",
+                TypingPlanner.normalizeSpeedMultiplier(s.autoTypingGapSpeedMultiplier),
+            )
+            .put(
+                "autoTypingHesitationSpeedMultiplier",
+                TypingPlanner.normalizeSpeedMultiplier(
+                    s.autoTypingHesitationSpeedMultiplier,
+                ),
+            )
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }
 
@@ -686,6 +796,10 @@ class BrowserStore(context: Context) : UserScriptStore {
         private const val KEY_DOWNLOAD_GRANT_HOSTS = "v1_download_grant_hosts"
         private const val KEY_DOWNLOAD_GRANT_SUBDOMAINS = "v1_download_grant_subdomains"
         private const val KEY_USER_SCRIPTS = "v1_user_scripts"
+        private const val KEY_FILL_GRANT_HOSTS = "v1_fill_grant_hosts"
+        private const val KEY_FILL_GRANT_SUBDOMAINS = "v1_fill_grant_subdomains"
+        private const val KEY_SEND_GRANT_HOSTS = "v1_send_grant_hosts"
+        private const val KEY_SEND_GRANT_SUBDOMAINS = "v1_send_grant_subdomains"
 
         const val HISTORY_CAP = 2000
         const val PROFILE_NORMAL = "normal"
@@ -694,9 +808,25 @@ class BrowserStore(context: Context) : UserScriptStore {
         // ------------------------------------------------ pure list logic
         // Kept free of Android/org.json so unit tests can cover it on the JVM.
 
-        /** Tabs that may be written to disk: everything except incognito. */
+        /**
+         * Tabs that may be written to disk: everything except
+         * incognito. Saved history state is kept only when it
+         * decodes within the bound — corrupt or oversized state
+         * from an older build never reaches disk again.
+         */
         internal fun persistableTabs(tabs: List<PersistedTab>): List<PersistedTab> =
-            tabs.filter { it.mode != TabMode.INCOGNITO }
+            // Length check only here: this runs on every persist,
+            // and full decode validation happens once at read.
+            tabs.filter { it.mode != TabMode.INCOGNITO }.map { tab ->
+                if (tab.stateBase64 != null &&
+                    tab.stateBase64.length >
+                    TabStateBounds.MAX_STATE_BYTES.toLong() * 4 / 3 + 8
+                ) {
+                    tab.copy(stateBase64 = null, scrollX = 0, scrollY = 0)
+                } else {
+                    tab
+                }
+            }
 
         /**
          * New history after a visit, newest first. A repeat of the newest URL

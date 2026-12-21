@@ -42,7 +42,7 @@ internal fun stepPhrase(step: WorkStep, agentNameFor: (String) -> String = { it 
     step as WorkStep.Tool
     val a = parseArgs(step.call.argsJson)
     val path = a.s("path")
-    return when (step.call.uid) {
+    return when (groupedMemberUid(step.call.uid, a.s("action"))) {
         // Files & folders.
         "fs.list" -> if (path == null) "Xem danh sách file" else "Xem danh sách file trong thư mục ${short(path)}"
         "fs.tree" -> if (path == null) "Xem cây thư mục" else "Xem cây thư mục ${short(path)}"
@@ -199,7 +199,7 @@ internal fun stepTarget(step: WorkStep, agentNameFor: (String) -> String = { it 
     if (step is WorkStep.Reasoning) return null
     step as WorkStep.Tool
     val a = parseArgs(step.call.argsJson)
-    return when (step.call.uid) {
+    return when (groupedMemberUid(step.call.uid, a.s("action"))) {
         "fs.list", "fs.tree", "fs.info", "fs.mkdir", "fs.delete",
         "txt.read", "txt.create", "txt.write", "txt.append", "txt.insert_lines",
         "txt.delete_lines", "txt.replace", "txt.count",

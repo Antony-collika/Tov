@@ -19,6 +19,11 @@ enum class BrowserEventType(val label: String) {
     MEDIA_NOT_INITIALIZED("media not initialized"),
     MEDIA_ENDED("media ended"),
     MEDIA_ERROR("media error"),
+    MEDIA_MUTED("media muted"),
+    MEDIA_UNMUTED("media unmuted"),
+    FULLSCREEN_ENTERED("fullscreen entered"),
+    FULLSCREEN_EXITED("fullscreen exited"),
+    PERMISSION_PENDING("permission request waiting for the user"),
     DOWNLOAD_STARTED("download started"),
     DOWNLOAD_FINISHED("download finished"),
     DOWNLOAD_FAILED("download failed"),
@@ -48,12 +53,18 @@ data class ActionEventBaseline(
     val clipboardToken: String? = null,
     val mediaPlaying: Boolean? = null,
     val mediaState: String? = null,
+    val mediaMuted: Boolean? = null,
+    val fullscreen: Boolean? = null,
+    val permissionPending: Boolean = false,
     val downloads: Map<String, String> = emptyMap(),
     val tabIds: Set<String> = emptySet(),
     val dialogOpen: Boolean = false,
     val fileChooserOpen: Boolean = false,
     val focusedLabel: String? = null,
     val chosenFileCount: Int? = null,
+    /** Visual state: page scroll (CSS px); null = could not observe. */
+    val scrollX: Int? = null,
+    val scrollY: Int? = null,
 )
 
 object ActionEventDiff {
@@ -89,6 +100,25 @@ object ActionEventDiff {
                 if (after.mediaPlaying) BrowserEventType.MEDIA_PLAYING
                 else BrowserEventType.MEDIA_PAUSED,
             )
+        }
+        if (before.mediaMuted != null && after.mediaMuted != null &&
+            before.mediaMuted != after.mediaMuted
+        ) {
+            events += BrowserActionEvent(
+                if (after.mediaMuted) BrowserEventType.MEDIA_MUTED
+                else BrowserEventType.MEDIA_UNMUTED,
+            )
+        }
+        if (before.fullscreen != null && after.fullscreen != null &&
+            before.fullscreen != after.fullscreen
+        ) {
+            events += BrowserActionEvent(
+                if (after.fullscreen) BrowserEventType.FULLSCREEN_ENTERED
+                else BrowserEventType.FULLSCREEN_EXITED,
+            )
+        }
+        if (!before.permissionPending && after.permissionPending) {
+            events += BrowserActionEvent(BrowserEventType.PERMISSION_PENDING)
         }
         for ((id, status) in after.downloads) {
             val previous = before.downloads[id]
@@ -127,10 +157,21 @@ object ActionEventDiff {
         ) {
             events += BrowserActionEvent(BrowserEventType.FOCUS_CHANGED, after.focusedLabel)
         }
+        // Visual change the snapshot text cannot see: the page
+        // scrolled (tap on a carousel/anchor, drag, scroll itself).
+        if (before.scrollX != null && after.scrollX != null &&
+            before.scrollY != null && after.scrollY != null &&
+            (before.scrollX != after.scrollX || before.scrollY != after.scrollY)
+        ) {
+            events += BrowserActionEvent(
+                BrowserEventType.PAGE_CHANGED,
+                "scrolled to x=${after.scrollX}, y=${after.scrollY}",
+            )
+        }
         return events
     }
 
-    /** "effect: click delivered; clipboard changed; page unchanged." */
+    /** "effect: click delivered; clipboard changed; snapshot unchanged." */
     fun renderEffect(
         action: String,
         events: List<BrowserActionEvent>,
@@ -146,14 +187,20 @@ object ActionEventDiff {
             // Movement/layout shift alone does not prove the target
             // was hit; destination state is reported separately.
             parts += if (events.isEmpty() && !navigated) {
-                "page changed; no destination-state change observed"
+                "snapshot changed; no destination-state change observed"
             } else {
                 BrowserEventType.PAGE_CHANGED.label
             }
         }
-        if (!pageChanged && !navigated) parts += "page unchanged"
-        if (events.isEmpty() && !pageChanged && !navigated) {
-            parts += "no observable change"
+        // Neutral wording (Duy, 20/12/2026): the action was
+        // delivered and the page did not change — a normal
+        // outcome (drag on canvas, click that copies), not a
+        // failure. Never "no effect": that read as an error and
+        // the agent retried in circles.
+        if (!pageChanged && !navigated && events.isEmpty()) {
+            parts += "the page did not change"
+        } else if (!pageChanged && !navigated) {
+            parts += "snapshot unchanged"
         }
         return "effect: " + parts.joinToString("; ") + "."
     }

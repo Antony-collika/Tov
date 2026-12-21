@@ -120,16 +120,14 @@ class SubAgentRunner(
     private val tools: ToolRuntime,
     private val fs: WorkspaceFs,
     private val requestLog: RequestLog? = null,
-    /** Diagnostic log (16/11/2026): the handoff steps, for the Diagnostics screen. Null = no logging. */
-    private val diagnosticsLog: DiagnosticsLog? = null,
     /** History sync (Phase 4 fix, 18/11/2026): the single shared instance —
      *  the same one ChatEngine uses — so a sub's messages also reach
      *  history.md. Null = no file export. */
     private val historySync: HistorySync? = null,
     /**
-     * Browser narration pop timing (17/12/2026), shared with
-     * ChatEngine: this sub's round text is held pending under its
-     * own owner id, hidden before each tool, shown after the action.
+     * Browser heads-up timing (21/12/2026), shared with
+     * ChatEngine: this sub's round text shows as it streams,
+     * before the tool/action it announces.
      * Null = no Browser pop (tests).
      */
     private val browserNarration: BrowserNarrationGate? = null,
@@ -589,8 +587,8 @@ class SubAgentRunner(
                             is AiEvent.Text -> {
                                 text.append(ev.delta)
                                 ev.signature?.let { textSignature = it }
-                                // Held pending for the Browser pop; the
-                                // previous round's pop stays up meanwhile.
+                                // Speak before acting: the heads-up shows this
+                                // round's text as it streams.
                                 // Round text is never persisted, so this
                                 // gate is how the Web agent's words reach
                                 // the Browser screen at all.
@@ -655,10 +653,8 @@ class SubAgentRunner(
                         // error-blocker đếm. Khớp theo tên hoặc uid đã tra
                         // — đổi tên tool cũng không lọt qua tools.execute.
                         val callUid = call.uid ?: tools.uidForName(call.name, exposed)
-                        // Pop down immediately before the tool runs; the current
-                        // round's text shows when the action is executed
-                        // (BrowserSession signal, before the settle) or when the
-                        // tool finishes, whichever comes first.
+                        // Speech already showed before this tool;
+                        // starting it only refreshes the dismiss clock.
                         browserNarration?.toolStarting(conversationId)
                         val outcome = try {
                             if (call.name == SEND_TOOL_NAME || callUid == SEND_TOOL_UID) {
@@ -820,12 +816,6 @@ class SubAgentRunner(
         // run of this agent.
         stopRequested.remove(key)
         _sessionSubTokens.update { it + (conversationId to (it[conversationId] ?: 0) + result.tokensUsed) }
-        // Handoff step (16/11/2026): the run returned — the next step is
-        // the brief delivery (or the stop tool awaiting this result).
-        diagnosticsLog?.handoff(
-            "sub.run.return", conversationId, turnId,
-            "agent=${agent.id} status=${result.status} rounds=${result.rounds} took=${System.currentTimeMillis() - startedAt}ms",
-        )
         return result
     }
 

@@ -66,24 +66,22 @@ class JsToolsTest {
 
     @Test
     fun groupSplitMovesDataToolsToDataAndKeepsTextTools() {
+        // Grouped sets (21/12/2026): csv/json/convert members are
+        // actions inside sets now.
         val data = DataTools.build()
-        assertEquals(13, data.size)
+        assertEquals(5, data.size)
         assertTrue(data.all { it.group == ToolGroup.DATA })
         assertEquals(
-            setOf(
-                "csv.read", "csv.filter", "csv.sort", "csv.stats", "csv.append_row", "csv.update_cell",
-                "json.validate", "json.format", "json.get", "json.set",
-                "convert.csv_to_json", "convert.json_to_csv", "convert.md_to_html",
-            ),
+            setOf("csv.analyze", "csv.edit", "json.read", "json.set", "convert.format"),
             data.map { it.uid }.toSet(),
         )
         val text = TextTools.build()
-        assertEquals(11, text.size)
+        assertEquals(9, text.size)
         assertTrue(text.all { it.group == ToolGroup.TEXT })
         assertEquals(
             setOf(
-                "txt.read", "txt.read_many", "txt.create", "txt.write", "txt.append",
-                "txt.replace", "txt.replace_many", "txt.insert_lines", "txt.delete_lines",
+                "txt.read_set", "txt.create", "txt.write", "txt.append",
+                "txt.replace", "txt.replace_many", "txt.edit_lines",
                 "txt.count", "txt.diff",
             ),
             text.map { it.uid }.toSet(),

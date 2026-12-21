@@ -52,13 +52,16 @@ private enum class GroupChoice(val label: String) {
 
 private fun applyToGroup(registry: ToolRegistry, tools: List<Tool>, choice: GroupChoice) {
     tools.forEach { t ->
-        val mode = when (choice) {
-            GroupChoice.DEFAULTS -> t.defaultMode
-            GroupChoice.AUTO -> if (t.risk == Risk.DELETE) ToolMode.ASK else ToolMode.AUTO
-            GroupChoice.ASK -> ToolMode.ASK
-            GroupChoice.OFF -> ToolMode.OFF
+        when (choice) {
+            // Defaults are per action inside a grouped set, so reset
+            // clears the stored mode instead of storing one mode.
+            GroupChoice.DEFAULTS -> registry.resetMode(t)
+            GroupChoice.AUTO -> registry.setMode(
+                t, if (t.risk == Risk.DELETE) ToolMode.ASK else ToolMode.AUTO,
+            )
+            GroupChoice.ASK -> registry.setMode(t, ToolMode.ASK)
+            GroupChoice.OFF -> registry.setMode(t, ToolMode.OFF)
         }
-        registry.setMode(t, mode)
     }
 }
 
@@ -345,9 +348,14 @@ private fun ToolSheet(
                     }
                 }
             }
-            if (tool.risk == Risk.DELETE) {
+            if (tool.risk == Risk.DELETE || tool.actionRisks.values.any { it == Risk.DELETE }) {
                 Text(
-                    "Delete tools always ask you first.",
+                    if (tool.isGrouped) {
+                        "Delete actions in this set always ask you first, " +
+                            "even when the set is set to Auto."
+                    } else {
+                        "Delete tools always ask you first."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

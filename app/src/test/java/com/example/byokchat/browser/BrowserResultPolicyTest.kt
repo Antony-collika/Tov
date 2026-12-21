@@ -44,8 +44,8 @@ class BrowserResultPolicyTest {
         assertFalse(BrowserCircuitBreaker.shouldRefuse(1))
         assertTrue(BrowserCircuitBreaker.shouldRefuse(2))
         assertTrue(
-            BrowserCircuitBreaker.refusal("click ref=79", "no effect")
-                .contains("Do not retry it unchanged"),
+            BrowserCircuitBreaker.refusal("drag_point", "the start point was outside the page")
+                .contains("same cause: the start point was outside the page"),
         )
     }
 
@@ -231,26 +231,54 @@ class BrowserResultPolicyTest {
     }
 
     @Test
-    fun coordinateGridLinesAndLabels() {
-        assertEquals(listOf(100, 200, 300, 400, 500, 600, 700, 800, 900), CoordinateGrid.lineUnits)
-        // Exactly one origin label; axes run 100..1000.
-        assertEquals(0, CoordinateGrid.originLabelUnit)
-        assertEquals((100..1000 step 100).toList(), CoordinateGrid.topLabelUnits)
-        assertEquals((100..1000 step 100).toList(), CoordinateGrid.leftLabelUnits)
-        assertFalse(0 in CoordinateGrid.topLabelUnits)
-        assertFalse(0 in CoordinateGrid.leftLabelUnits)
-        assertEquals(0f, CoordinateGrid.positionPx(0, 540), 0.01f)
-        assertEquals(270f, CoordinateGrid.positionPx(500, 540), 0.01f)
-        assertEquals(540f, CoordinateGrid.positionPx(1000, 540), 0.01f)
-        // Edge labels clamp inside the bitmap.
-        assertEquals(12f, CoordinateGrid.labelAnchorPx(0, 540, 12f), 0.01f)
-        assertEquals(528f, CoordinateGrid.labelAnchorPx(1000, 540, 12f), 0.01f)
-        assertEquals(270f, CoordinateGrid.labelAnchorPx(500, 540, 12f), 0.01f)
-        // Five reference dots: centre + quadrant centres, no text.
-        assertEquals(
-            listOf(500 to 500, 250 to 250, 750 to 250, 250 to 750, 750 to 750),
-            CoordinateGrid.referenceDots,
-        )
+    fun cellGridParse() {
+        assertEquals("C10", CellGrid.name(2, 9))
+        // 15x27 grid (A-O, 1-27); a cell names its centre.
+        assertEquals(15, CellGrid.COLS); assertEquals(27, CellGrid.ROWS)
+        val centre = CellGrid.parse("C10") as CellGrid.Parsed.Ok
+        assertEquals(166, centre.centreX)
+        assertEquals(351, centre.centreY)
+        val e11 = CellGrid.parse("E11") as CellGrid.Parsed.Ok
+        assertEquals(300, e11.centreX)
+        assertEquals(388, e11.centreY)
+        assertTrue(CellGrid.parse("O27") is CellGrid.Parsed.Ok)
+        assertTrue(CellGrid.parse("P27") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("O28") is CellGrid.Parsed.Error)
+        val cluster = CellGrid.parse("A12+B12") as CellGrid.Parsed.Error
+        assertTrue(cluster.cause.contains("Cluster syntax"))
+        assertTrue(cluster.cause.contains("no longer used"))
+        assertTrue(cluster.cause.contains("E11"))
+        // Auto-catch: sole candidate within 12dp, clearly nearest.
+        assertTrue(AutoCatch.shouldCatch(10.0, null))
+        assertTrue(AutoCatch.shouldCatch(10.0, 20.0))
+        assertFalse(AutoCatch.shouldCatch(10.0, 12.0))
+        assertFalse(AutoCatch.shouldCatch(13.0, null))
+        // Zoom sub-grid is sparse 6x9 (A-F, 1-9), same in drawing
+        // and tap parsing; a sub-cell names its centre.
+        val sub = CellGrid.parse("A4.D2") as CellGrid.Parsed.Ok
+        assertEquals(38, sub.centreX)
+        assertEquals(117, sub.centreY)
+        assertTrue(CellGrid.parse("A4.G2") is CellGrid.Parsed.Error)
+        // Two plain cells joined by a dot: error says dotted form is
+        // only after zoom and suggests the plain cell (21/12/2026).
+        val dotted = CellGrid.parse("K10.L10") as CellGrid.Parsed.Error
+        assertTrue(dotted.cause.contains("only for pointing"))
+        assertTrue(dotted.cause.contains("after web_zoom"))
+        assertTrue(dotted.cause.contains("\"K10\""))
+        assertTrue(CellGrid.parse("A4.D10") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A4.D2+A4.E2") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("Z99") is CellGrid.Parsed.Error)
+        // Spreadsheet header: ~30px at 1011px wide, scaled by width.
+        val region = CellGrid.parseZoom("A1:F5")!!
+        assertEquals(6, region.cols); assertEquals(5, region.rows)
+        assertEquals("A1:F5", CellGrid.parseZoom("F5:A1")!!.label)
+        assertEquals("A4", CellGrid.parseZoom("A4")!!.label)
+        assertEquals(null, CellGrid.parseZoom("A1:P5"))
+        assertTrue(CellGrid.parse("A1:F5.D2") is CellGrid.Parsed.Ok)
+        assertTrue(CellGrid.parse("A1:F5.D2+A1:F5.E2") is CellGrid.Parsed.Error)
+        assertEquals(30f, CellGrid.headerTextPx(1011), 0.01f)
+        assertTrue(CellGrid.headerTextPx(588) in 17f..18f)
+        assertTrue(CellGrid.gutterPx(588) > CellGrid.headerTextPx(588))
     }
 
     @Test
@@ -341,5 +369,18 @@ class BrowserResultPolicyTest {
         }.exceptionOrNull()
         assertTrue(cancelled is CancellationException)
         assertEquals(3, releases)
+    }
+
+    @Test
+    fun scrollPositionReportsEdges() {
+        val bottom = ScrollPosition(0, 1400, 360, 640, 360, 2040)
+        assertTrue(bottom.atBottom)
+        assertTrue(bottom.render("down").contains("bottom reached"))
+        assertTrue(bottom.render("down").contains("y=1400"))
+        val middle = ScrollPosition(0, 600, 360, 640, 360, 2040)
+        assertFalse(middle.atBottom)
+        assertFalse(middle.render("down").contains("bottom reached"))
+        val top = ScrollPosition(0, 0, 360, 640, 360, 2040)
+        assertTrue(top.render("up").contains("top reached"))
     }
 }

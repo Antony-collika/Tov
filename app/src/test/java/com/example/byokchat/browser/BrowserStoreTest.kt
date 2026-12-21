@@ -39,6 +39,26 @@ class BrowserStoreTest {
     }
 
     @Test
+    fun `persistableTabs never keeps incognito or oversized saved state`() {
+        val state = TabStateBounds.encodeStateBytes(byteArrayOf(1, 2, 3))
+        val tabs = listOf(
+            tab("a", TabMode.USER).copy(stateBase64 = state, scrollY = 42),
+            tab("b", TabMode.INCOGNITO).copy(stateBase64 = state, scrollY = 42),
+            tab("c", TabMode.USER).copy(
+                stateBase64 = "A".repeat(TabStateBounds.MAX_STATE_BYTES * 2),
+                scrollY = 42,
+            ),
+        )
+        val kept = BrowserStore.persistableTabs(tabs)
+        assertEquals(listOf("a", "c"), kept.map { it.id })
+        assertEquals(state, kept[0].stateBase64)
+        assertEquals(42, kept[0].scrollY)
+        // Oversized state is stripped, tab itself kept.
+        assertEquals(null, kept[1].stateBase64)
+        assertEquals(0, kept[1].scrollY)
+    }
+
+    @Test
     fun `persistableTabs of only incognito is empty`() {
         assertTrue(BrowserStore.persistableTabs(listOf(tab("x", TabMode.INCOGNITO))).isEmpty())
         assertTrue(BrowserStore.persistableTabs(emptyList()).isEmpty())

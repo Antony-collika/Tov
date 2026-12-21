@@ -31,8 +31,8 @@ class ToolErrorBlocker(private val maxConsecutiveErrors: Int) {
     private val disabled = mutableSetOf<String>()
 
     // Identical-error lock (12/12/2026): the same error text coming
-    // back from DIFFERENT tools (the model alternating web_navigate /
-    // web_new_tab / web_list_tabs against one blocked session) never
+    // back from DIFFERENT tools (the model alternating web_url /
+    // web_tab against against one blocked session) never
     // reached any single tool's limit. Count identical consecutive
     // errors across tools; at the limit, web tools refuse for the
     // rest of the run so the loop breaks and the model reports.

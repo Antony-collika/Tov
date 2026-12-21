@@ -38,8 +38,6 @@ class ToolRegistry(
     private val confirmations: ConfirmationBroker,
     /** The loaded sub-agent team (Phase 3): the delegate tool's agent enum is built from it. */
     private val teamProvider: () -> List<com.example.byokchat.chat.SubAgentConfig> = { emptyList() },
-    /** Diagnostic log (16/11/2026): the handoff steps, for the Diagnostics screen. Null = no logging. */
-    private val diagnosticsLog: com.example.byokchat.chat.DiagnosticsLog? = null,
     /** The agent store (recruit_teammate writes agents.json). Null = no recruiting. */
     private val agentStore: () -> com.example.byokchat.chat.SubAgentStore? = { null },
     /** Ask-the-user broker (08/12/2026): the ask_user tool suspends on it. Null = no ask_user tool (tests). */
@@ -61,7 +59,7 @@ class ToolRegistry(
     /** Wake Main with a message (peer mode, 19/11/2026): set by AppContainer to the engine's text-wake entry. Null = Main cannot be woken. Read lazily by the wake tool, like [subRunner]. */
     var onMainWakeText: ((String, String) -> Unit)? = null
 
-    val all: List<Tool> = FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, diagnosticsLog, agentStore = agentStore, allTools = { all }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList()) + (browserDeps?.let { WebTools.build(
+    val all: List<Tool> = FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, agentStore = agentStore, allTools = { all }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList()) + (browserDeps?.let { WebTools.build(
                 it.session, it.interpreter, it.vault, it.audit,
                 userScripts = it.userScripts
                     ?: com.example.byokchat.browser.InMemoryUserScriptStore(),
@@ -94,14 +92,50 @@ class ToolRegistry(
         }
     }
 
+    /**
+     * Mode shown in Manage tools. For a grouped set this is the stored
+     * choice, or the set's default when none is stored; the mode one
+     * call actually runs under is [modeFor], because actions inside a
+     * set carry different risks.
+     */
     fun mode(t: Tool): ToolMode {
         val m = prefs.get(t.uid).mode?.let { runCatching { ToolMode.valueOf(it) }.getOrNull() } ?: t.defaultMode
         // Công cụ xóa không bao giờ được chạy tự động
         return if (t.risk == Risk.DELETE && m == ToolMode.AUTO) ToolMode.ASK else m
     }
 
+    /**
+     * Mode one call runs under (grouped sets, 21/12/2026): checkpoint
+     * is per action, never per set.
+     * - Off/Ask first stored for the set applies to every action.
+     * - Auto stored for the set covers read/write actions; a delete
+     *   action still always asks.
+     * - Nothing stored: read actions run Auto, write/delete actions
+     *   ask — exactly the defaults the member tools had.
+     */
+    fun modeFor(t: Tool, args: JsonObject): ToolMode {
+        val stored = prefs.get(t.uid).mode?.let { runCatching { ToolMode.valueOf(it) }.getOrNull() }
+        val risk = t.riskFor(args)
+        return when (stored) {
+            ToolMode.OFF -> ToolMode.OFF
+            ToolMode.ASK -> ToolMode.ASK
+            ToolMode.AUTO -> if (risk == Risk.DELETE) ToolMode.ASK else ToolMode.AUTO
+            null -> if (risk == Risk.READ) ToolMode.AUTO else ToolMode.ASK
+        }
+    }
+
     fun setMode(t: Tool, m: ToolMode) {
-        prefs.update(t.uid) { it.copy(mode = if (m == t.defaultMode) null else m.name) }
+        // A grouped set stores every explicit choice: its default is
+        // per action (reads Auto, writes Ask), so "Ask first" chosen
+        // in the sheet must not collapse back to that default.
+        prefs.update(t.uid) {
+            it.copy(mode = if (!t.isGrouped && m == t.defaultMode) null else m.name)
+        }
+    }
+
+    /** Back to defaults: clears the stored mode (per-action for a set). */
+    fun resetMode(t: Tool) {
+        prefs.update(t.uid) { it.copy(mode = null) }
     }
 
     /** All per-tool edits (mode + edited description), for backup export. */
@@ -201,7 +235,9 @@ class ToolRegistry(
      * được mới trả về. Main và sub dùng chung (sub cũng thấy mô tả đã sửa).
      */
     override fun definitionsForUids(uids: List<String>): List<Pair<String, ToolDef>> {
-        val wanted = uids.toSet()
+        // Stored lists from before the grouping (21/12/2026) name the
+        // member tools; migrate so they keep their tools as sets.
+        val wanted = migrateToolUids(uids).toSet()
         return all.filter { it.uid in wanted && isAvailable(it) }
             .map { it.uid to ToolDef(it.defaultName, effectiveDescription(it), effectiveSchema(it)) }
     }
@@ -214,7 +250,7 @@ class ToolRegistry(
      */
     override fun definitionsForAgent(agent: com.example.byokchat.chat.SubAgentConfig, uids: List<String>): List<Pair<String, ToolDef>> {
         val folder = agent.workspaceFolder.trim()
-        val wanted = uids.toSet()
+        val wanted = migrateToolUids(uids).toSet()
         return all.filter { it.uid in wanted && isAvailable(it) }
             .filterNot { folder.isEmpty() && it.needsWorkspace }
             // ask_user is Main-only (08/12/2026): a sub asking would have
@@ -273,7 +309,11 @@ class ToolRegistry(
      *   hỏi user trước (và xóa không phải là ghi).
      */
     private fun aiWriteViolation(tool: Tool, args: JsonObject, jailFolder: String? = null): String? {
-        if (tool.risk != Risk.WRITE) return null
+        // Grouped sets: the action's own risk and member uid decide,
+        // so e.g. json_read format is checked like json.format was,
+        // while its read actions are not write-checked at all.
+        if (tool.riskFor(args) != Risk.WRITE) return null
+        val memberUid = tool.memberUidFor(args)
         val sub = normalizeWriteSubfolder(env.settings.allowedWriteSubfolder.value)
         // Chroot (12/2026): đường dẫn sub đưa vào là tương đối so với
         // workspace của nó — gắn tên folder vào trước khi kiểm tra subfolder
@@ -298,22 +338,22 @@ class ToolRegistry(
         // Đích ghi dạng file của từng tool ("path" của fs.copy/move là NGUỒN
         // đọc nên không tính; đích của chúng nằm ở "dest").
         val fileDestKeys: List<String> = when {
-            tool.uid.startsWith("txt.") -> listOf("path", "output_path")
-            tool.uid in setOf("fs.copy", "fs.move", "fs.rename", "fs.zip") -> listOf("dest")
-            tool.uid.startsWith("convert.") -> listOf("output_path")
-            tool.uid.startsWith("csv.") || tool.uid.startsWith("json.") -> listOf("path")
-            tool.uid == "fs.mkdir" || tool.uid == "note.save" || tool.uid == "note.update" -> emptyList()
+            memberUid.startsWith("txt.") -> listOf("path", "output_path")
+            memberUid in setOf("fs.copy", "fs.move", "fs.rename", "fs.zip") -> listOf("dest")
+            memberUid.startsWith("convert.") -> listOf("output_path")
+            memberUid.startsWith("csv.") || memberUid.startsWith("json.") -> listOf("path")
+            memberUid == "fs.mkdir" || memberUid == "note.save" || memberUid == "note.update" -> emptyList()
             else -> listOf("path", "dest", "output_path")
         }
         val dirDestKeys = listOf("dest_dir", "directory") +
-            if (tool.uid == "fs.mkdir") listOf("path") else emptyList()
-        val textWriter = tool.uid.startsWith("txt.")
+            if (memberUid == "fs.mkdir") listOf("path") else emptyList()
+        val textWriter = memberUid.startsWith("txt.")
         for (key in fileDestKeys) {
             val p = args.str(key) ?: continue
             if (textWriter && !isTextTarget(p)) return ModelFacingText.notTextFile(p)
             if (!underSubfolder(p)) return ModelFacingText.outsideWriteSubfolder(p, sub)
         }
-        if (tool.uid == "txt.replace_many") {
+        if (memberUid == "txt.replace_many") {
             args.strList("paths")?.forEach { p ->
                 if (!isTextTarget(p)) return ModelFacingText.notTextFile(p)
                 if (!underSubfolder(p)) return ModelFacingText.outsideWriteSubfolder(p, sub)
@@ -377,15 +417,25 @@ class ToolRegistry(
             return ToolOutcome(tool.uid, ModelFacingText.invalidArgsJson(e.message), true)
         }
 
+        // Grouped sets (21/12/2026): an unknown action or a parameter
+        // belonging to another action is refused with the specific
+        // cause BEFORE any checkpoint — the user is never asked to
+        // approve a call that cannot run as given.
+        tool.validateArgs?.invoke(args)?.let { cause ->
+            return ToolOutcome(tool.uid, tool.errorResult?.invoke(cause) ?: cause, true)
+        }
+
         // Đợt E, quyết định 6 + quyết định 14: "Allowed write subfolder" +
         // AI chỉ ghi file dạng text (theo nội dung, không theo extension) —
         // thực thi ở tầng tool (không phải tầng SAF), chặn ngay trước khi hỏi
         // user để không hỏi về một lần ghi vốn đã bị chặn.
         aiWriteViolation(tool, args, jailScope)?.let { return ToolOutcome(tool.uid, it, true) }
 
-        // Hỏi user trước khi chạy tool ở mode ASK (quyết định Ask): có hỏi
-        // hay không chỉ phụ thuộc mode của tool.
-        if (mode(tool) == ToolMode.ASK) {
+        // Hỏi user trước khi chạy tool ở mode ASK (quyết định Ask).
+        // Grouped sets: the action's own mode decides, so a delete
+        // action asks even when the set is Auto, and a read action
+        // in a write set does not ask by default.
+        if (modeFor(tool, args) == ToolMode.ASK) {
             val detail = try {
                 // Luồng công việc gắn kèm Job hiện tại: khi bấm Dừng, các vòng lặp của công cụ sẽ thoát sớm.
                 // Chroot (12/2026): preview cũng chạy trong jail của sub, để
@@ -405,7 +455,7 @@ class ToolRegistry(
             } ?: "Main"
             val roundId = currentRunKey() ?: "main:$turnId"
             val allowed = confirmations.ask(
-                ConfirmRequest(displayName, tool.uid, tool.risk, detail, turnId, agentName = agentName, roundId = roundId),
+                ConfirmRequest(displayName, tool.uid, tool.riskFor(args), detail, turnId, agentName = agentName, roundId = roundId),
             )
             if (!allowed) return ToolOutcome(tool.uid, ModelFacingText.DENIED_ACTION, true)
         }
@@ -429,16 +479,6 @@ class ToolRegistry(
                 tool.uid.startsWith("web.") && resultText.startsWith("ok=false"),
                 imagePaths = imageScope.imagePaths,
             )
-            // Handoff step (16/11/2026): the delegate tool returned — the
-            // next step is the engine recording the result in the chat
-            // history. Only the delegate is traced: it is the one whose
-            // result the next request depends on.
-            if (tool.uid == "sub.delegate") {
-                diagnosticsLog?.handoff(
-                    "delegate.execute.return", conversationId ?: "", turnId,
-                    "tool=${call.name} error=${outcome.isError}",
-                )
-            }
             outcome
         } catch (e: CancellationException) {
             throw e

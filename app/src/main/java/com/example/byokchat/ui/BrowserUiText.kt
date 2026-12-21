@@ -97,6 +97,7 @@ object BrowserUiText {
         content: String,
         url: String,
         tabIdentity: String = "",
+        fullContent: Boolean = false,
     ): String {
         val body = StringBuilder()
         val trimmedBrief = brief.trim()
@@ -105,7 +106,10 @@ object BrowserUiText {
             if (body.isNotEmpty()) body.append("\n\n")
             body.append(tabIdentity)
         }
-        val trimmedContent = content.trim().take(4000)
+        // Send text from the element picker carries the full
+        // content untrimmed (Duy, 21/12/2026); other briefs keep
+        // the cap so a long selection cannot flood the chat.
+        val trimmedContent = if (fullContent) content else content.trim().take(4000)
         if (trimmedContent.isNotEmpty()) {
             if (body.isNotEmpty()) body.append("\n\n")
             body.append("From this page")

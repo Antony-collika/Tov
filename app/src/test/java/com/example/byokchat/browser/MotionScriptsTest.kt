@@ -69,30 +69,66 @@ class MotionScriptsTest {
     }
 
     @Test
-    fun swipeUpPlanMapsShapeOntoRequestedPoints() {
-        // Acceptance: hands-free short-video swipe up, A -> B params.
+    fun fixedReplayTranslatesOnlyByStartCoordinate() {
         val profile = MotionScripts.fromSamples(swipeSamples())!!
         val values = Json.parseToJsonElement(
-            """{"from_x":500,"from_y":800,"to_x":500,"to_y":300}""",
+            """{"cell":"E20"}""",
         ) as JsonObject
         val (plan, error) = MotionScripts.plan(profile, values, Random(7))
         assertNull(error)
         assertNotNull(plan)
-        val first = plan!!.frames.first()
-        val last = plan.frames.last()
-        assertTrue(first.y > 700)
-        assertTrue(last.y < 400)
-        assertTrue(plan.frames.zipWithNext().all { (a, b) -> b.atMs >= a.atMs })
+        // Exact translation of the recording, nothing remapped.
+        assertEquals(300.0, plan!!.frames.first().x, 0.001)
+        assertEquals(722.0, plan.frames.first().y, 0.001)
+        assertEquals(222.0, plan.frames.last().y, 0.001)
+        assertEquals(profile.durationMs, plan.durationMs)
+        assertEquals("down", plan.frames.first().action)
+        assertEquals("up", plan.frames.last().action)
+        // Identical every run: a fixed recording has no variation.
+        val again = MotionScripts.plan(profile, values, Random(99)).first!!
+        assertEquals(plan.frames, again.frames)
+        // Only the start coordinate is a parameter.
+        val extra = Json.parseToJsonElement(
+            """{"cell":"E20","to_y":300}""",
+        ) as JsonObject
+        val (refused, cause) = MotionScripts.plan(profile, extra, Random(1))
+        assertNull(refused)
+        assertTrue(cause!!.contains("only the start cell"))
+        assertEquals(
+            listOf("cell"),
+            MotionScripts.defaultParams("sequence").map { it.name },
+        )
     }
 
     @Test
-    fun replayVariesInsideHumanRangeNeverIdentical() {
-        val profile = MotionScripts.fromSamples(swipeSamples())!!
-        val values = JsonObject(emptyMap())
-        val a = MotionScripts.plan(profile, values, Random(1)).first!!
-        val b = MotionScripts.plan(profile, values, Random(2)).first!!
-        assertNotEquals(a.frames.map { it.x }, b.frames.map { it.x })
-        assertTrue(a.frames.all { it.pressure in 0.1..1.0 })
+    fun wholeManipulationAccumulatesSegmentsWithGaps() {
+        val tap = listOf(
+            RawTouchSample(1000, listOf(0.5 to 0.5), action = "down"),
+            RawTouchSample(1090, listOf(0.5 to 0.5), action = "up"),
+        )
+        val drag = (0..4).map { i ->
+            RawTouchSample(
+                1600 + i * 100L,
+                listOf(0.5 to 0.6 - i * 0.05),
+                action = when (i) { 0 -> "down"; 4 -> "up"; else -> "move" },
+            )
+        }
+        val first = MotionScripts.fromSamples(tap)!!
+        val whole = MotionScripts.appendSegment(first, drag, 600)!!
+        assertEquals("sequence", whole.gesture)
+        assertEquals(2, whole.effectiveSegments().size)
+        assertEquals(1000, whole.durationMs)
+        val (decoded, error) = MotionScripts.decode(MotionScripts.encode(whole))
+        assertNull(error)
+        assertEquals(2, decoded!!.effectiveSegments().size)
+        val plan = MotionScripts.plan(decoded, JsonObject(emptyMap())).first!!
+        // Gap preserved: second segment starts 600ms in, actions exact.
+        assertEquals(
+            listOf("down", "up", "down", "move", "move", "move", "up"),
+            plan.frames.map { it.action },
+        )
+        assertEquals(600, plan.frames[2].atMs)
+        assertEquals(1000, plan.frames.last().atMs)
     }
 
     @Test
@@ -138,7 +174,7 @@ class MotionScriptsTest {
     fun intentWrapExposesMotionStep() {
         val script = UserScript(
             id = "i", name = "Flow", description = "d",
-            code = "await motion(\"Swipe up\", {from_y: 800, to_y: 300});",
+            code = "await motion(\"Swipe up\", {from_y: 800});",
             sites = listOf("youtube.com"),
         )
         val wrapped = UserScripts.wrapCode(script, JsonObject(emptyMap()))

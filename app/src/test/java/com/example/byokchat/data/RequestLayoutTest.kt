@@ -230,7 +230,7 @@ class RequestLayoutTest {
     fun noSavedToolsSelectionDefaultsToAllTools() {
         // 17/11/2026 — bỏ hẳn file tools.md: thẻ chưa có lựa chọn nào lưu
         // (null: mới, cũ, thêm lại) thì mặc định chọn hết.
-        val all = listOf("time.now", "txt.read", "web.search")
+        val all = listOf("time.now", "txt.read_set", "web.search")
         assertEquals(all, RequestLayout.defaultLayout("x").toolsCard()?.effectiveSelectedToolUids(all))
         assertNull(RequestLayout.defaultLayout("x").toolsCard()?.selectedToolUids)
     }
@@ -241,13 +241,13 @@ class RequestLayoutTest {
         // tắt thẻ): đã lưu rỗng khác với chưa lưu — rỗng đã lưu là 0 tools,
         // không phải chọn hết.
         val card = RequestCard(RequestLayout.TOOLS_ID, CardKind.TOOLS, selectedToolUids = emptyList())
-        assertEquals(emptyList<String>(), card.effectiveSelectedToolUids(listOf("time.now", "txt.read", "web.search")))
+        assertEquals(emptyList<String>(), card.effectiveSelectedToolUids(listOf("time.now", "txt.read_set", "web.search")))
     }
 
     @Test
     fun savedToolsSelectionIsKeptAsIs() {
-        val card = RequestCard(RequestLayout.TOOLS_ID, CardKind.TOOLS, selectedToolUids = listOf("txt.read"))
-        assertEquals(listOf("txt.read"), card.effectiveSelectedToolUids(listOf("time.now", "txt.read", "web.search")))
+        val card = RequestCard(RequestLayout.TOOLS_ID, CardKind.TOOLS, selectedToolUids = listOf("txt.read_set"))
+        assertEquals(listOf("txt.read_set"), card.effectiveSelectedToolUids(listOf("time.now", "txt.read_set", "web.search")))
     }
 
     @Test

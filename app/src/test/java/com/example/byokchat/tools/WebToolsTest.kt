@@ -54,7 +54,11 @@ class WebToolsTest {
         var tapTargetError: Exception? = null
         val keyCalls = mutableListOf<String>()
         val sensitiveCalls = mutableListOf<String>()
-        var endTaskCalls = 0
+        val fillApprovalCalls = mutableListOf<Triple<String, String, Boolean>>()
+        var fillApprovalAnswer: Boolean = true
+        val sendApprovalCalls = mutableListOf<Pair<String, String>>()
+        var sendApprovalAnswer: Boolean = true
+        var clickErrorRef: Int? = null
         val fillCalls = mutableListOf<Pair<Int, String>>()
         val scriptCalls = mutableListOf<String>()
         val motionCalls = mutableListOf<String>()
@@ -80,11 +84,17 @@ class WebToolsTest {
         override suspend fun getText(ref: Int?): String = "page text"
         override suspend fun click(ref: Int): Snapshot {
             clickCalls += ref
-            return snap()
+            return if (ref == clickErrorRef) {
+                snap(ok = false, error = "That element is disabled, so it cannot be clicked.")
+            } else {
+                snap()
+            }
         }
 
-        override suspend fun clickPoint(x: Int, y: Int): Snapshot {
+        val clickPointTargets = mutableListOf<String?>()
+        override suspend fun clickPoint(x: Int, y: Int, target: String?): Snapshot {
             clickPointCalls += x to y
+            clickPointTargets += target
             return snap(changed = true)
         }
 
@@ -98,10 +108,20 @@ class WebToolsTest {
             return sensitiveAnswer
         }
 
-        override suspend fun endTask(): String {
-            endTaskCalls++
-            return ""
+        override suspend fun requestFillApproval(
+            host: String,
+            actionLabel: String,
+            allowAlways: Boolean,
+        ): Boolean {
+            fillApprovalCalls += Triple(host, actionLabel, allowAlways)
+            return fillApprovalAnswer
         }
+
+        override suspend fun requestSendApproval(host: String, actionLabel: String): Boolean {
+            sendApprovalCalls += host to actionLabel
+            return sendApprovalAnswer
+        }
+
         override suspend fun fill(ref: Int, text: String): Snapshot {
             fillCalls += ref to text
             return snap(changed = true)
@@ -181,10 +201,11 @@ class WebToolsTest {
         label: String = "Search",
         isLocked: Boolean = false,
         sensitiveKind: String? = null,
+        type: String = "text",
     ) = RefEntry(
         ref,
         DistilledElement(
-            selector = "input", role = role, label = label, type = "text",
+            selector = "input", role = role, label = label, type = type,
             isLocked = isLocked, sensitiveKind = sensitiveKind,
         ),
     )
@@ -220,26 +241,34 @@ class WebToolsTest {
         // web.script is Risk.READ/AUTO on purpose: its specialized
         // script approval is the single approval, so the generic tool
         // ASK box must not ask again first.
-        assertEquals(ToolMode.AUTO, byUid.getValue("web.navigate").defaultMode)
-        assertEquals(ToolMode.AUTO, byUid.getValue("web.back").defaultMode)
-        assertEquals(ToolMode.AUTO, byUid.getValue("web.forward").defaultMode)
-        assertEquals(ToolMode.AUTO, byUid.getValue("web.reload").defaultMode)
-        assertEquals(ToolMode.AUTO, byUid.getValue("web.stop").defaultMode)
+        // Grouped sets (21/12/2026): url/navigation are read sets.
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.url").defaultMode)
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.navigation").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.read_page").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.click").defaultMode)
-        assertEquals(ToolMode.AUTO, byUid.getValue("web.done").defaultMode)
+        assertTrue("web.done" !in byUid)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.fill").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.script").defaultMode)
-        assertEquals(ToolMode.ASK, byUid.getValue("web.close_tab").defaultMode)
+        // web_tab derives READ (list/switch); close asks per action.
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.tab").defaultMode)
+        assertEquals(Risk.DELETE, byUid.getValue("web.tab").actionRisks["close"])
         assertEquals(Risk.READ, byUid.getValue("web.fill").risk)
         assertEquals(Risk.READ, byUid.getValue("web.script").risk)
-        assertEquals(Risk.DELETE, byUid.getValue("web.close_tab").risk)
+
         // Saved scripts: create carries its own approval dialog, run
         // needs no re-approval — both READ/AUTO like web.script.
         assertEquals(ToolMode.AUTO, byUid.getValue("web.create_script").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.run_script").defaultMode)
         assertEquals(Risk.READ, byUid.getValue("web.create_script").risk)
         assertEquals(Risk.READ, byUid.getValue("web.run_script").risk)
+        // Sub-cell syntax is taught only in the zoom result, never in
+        // tool descriptions/schemas: examples there made the model
+        // join two plain cells with a dot (K10.L10, 21/12/2026).
+        for (tool in built) {
+            val modelFacing = tool.defaultDescription + tool.schema.toString()
+            assertTrue(tool.uid, "sub-cell" !in modelFacing)
+            assertTrue(tool.uid, ".D2" !in modelFacing)
+        }
     }
 
     // ---------- Snapshot result shape ----------
@@ -314,7 +343,8 @@ class WebToolsTest {
     fun fillStaleRefReturnsReadableError() = runBlocking {
         val gateway = FakeGateway(refs = listOf(refEntry(1)))
         val result = WebTools.executeFill(gateway, 99, "text")
-        assertEquals("ref 99 is stale or not found on the current page. Re-read the page to get fresh references.", result)
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("ref 99 is stale or not found on the current page."))
         assertTrue(gateway.fillCalls.isEmpty())
     }
 
@@ -327,12 +357,128 @@ class WebToolsTest {
     }
 
     @Test
-    fun fillSearchFieldDoesNotAsk() = runBlocking {
+    fun fillOrdinaryFieldAsksWithAlwaysAllow() = runBlocking {
         val gateway = FakeGateway(refs = listOf(refEntry(1, label = "Search")))
         val result = WebTools.executeFill(gateway, 1, "lofi")
-        assertTrue(gateway.sensitiveCalls.isEmpty())
+        assertEquals(1, gateway.fillApprovalCalls.size)
+        assertEquals("example.com", gateway.fillApprovalCalls[0].first)
+        assertTrue(gateway.fillApprovalCalls[0].third)
         assertEquals(listOf(1 to "lofi"), gateway.fillCalls)
         assertTrue(result.startsWith("ok=true"))
+    }
+
+    @Test
+    fun fillPersonalFieldAsksWithoutAlwaysAllow() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(refEntry(1, label = "Email", type = "email")),
+        )
+        WebTools.executeFill(gateway, 1, "a@example.com")
+        assertEquals(1, gateway.fillApprovalCalls.size)
+        assertFalse(gateway.fillApprovalCalls[0].third)
+    }
+
+    @Test
+    fun fillDeniedDoesNotFill() = runBlocking {
+        val gateway = FakeGateway(refs = listOf(refEntry(1)))
+        gateway.fillApprovalAnswer = false
+        val result = WebTools.executeFill(gateway, 1, "hello")
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(gateway.fillCalls.isEmpty())
+    }
+
+    // ---------- web.batch ----------
+
+    private fun batchArgs(json: String) =
+        kotlinx.serialization.json.Json.parseToJsonElement(json)
+            as kotlinx.serialization.json.JsonObject
+
+    @Test
+    fun batchRunsStepsInOrder() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(
+                refEntry(1, role = "button", label = "One"),
+                refEntry(2, role = "button", label = "Two"),
+                refEntry(3, role = "button", label = "Three"),
+            ),
+        )
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs(
+                """{"actions":[{"action":"click","ref":1},""" +
+                    """{"action":"click","ref":2},{"action":"click","ref":3}]}""",
+            ),
+        )
+        assertEquals(listOf(1, 2, 3), gateway.clickCalls)
+        assertTrue(result.startsWith("ok=true effect=batch steps=3"))
+        assertTrue(result.contains("Step 1 click:"))
+        assertTrue(result.contains("Step 3 click:"))
+        assertTrue(result.contains("Final page:"))
+    }
+
+    @Test
+    fun batchFillThenEnterIsOneRound() = runBlocking {
+        val gateway = FakeGateway(refs = listOf(refEntry(1, label = "Search")))
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs(
+                """{"actions":[{"action":"fill","ref":1,"text":"lofi"},""" +
+                    """{"action":"key","keys":"Enter"}]}""",
+            ),
+        )
+        assertEquals(listOf(1 to "lofi"), gateway.fillCalls)
+        assertEquals(listOf("Enter"), gateway.keyCalls)
+        assertTrue(result.startsWith("ok=true effect=batch steps=2"))
+    }
+
+    @Test
+    fun batchStopsAtFirstFailureWithCause() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(
+                refEntry(1, role = "button", label = "One"),
+                refEntry(2, role = "button", label = "Two"),
+                refEntry(3, role = "button", label = "Three"),
+            ),
+        )
+        gateway.clickErrorRef = 2
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs(
+                """{"actions":[{"action":"click","ref":1},""" +
+                    """{"action":"click","ref":2},{"action":"click","ref":3}]}""",
+            ),
+        )
+        assertEquals(listOf(1, 2), gateway.clickCalls)
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("stopped at step 2 of 3 (click)"))
+        assertTrue(result.contains("disabled"))
+        assertTrue(result.contains("Later steps were not run"))
+    }
+
+    @Test
+    fun batchShapeErrorRunsNothing() = runBlocking {
+        val gateway = FakeGateway(refs = listOf(refEntry(1, role = "button", label = "One")))
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs(
+                """{"actions":[{"action":"click","ref":1},""" +
+                    """{"action":"fill","ref":1}]}""",
+            ),
+        )
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("step 2"))
+        assertTrue(result.contains("Nothing was run"))
+        assertTrue(gateway.clickCalls.isEmpty())
+    }
+
+    @Test
+    fun batchRejectsScreenshotStep() = runBlocking {
+        val gateway = FakeGateway()
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs("""{"actions":[{"action":"screenshot"}]}"""),
+        )
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("cannot run in a batch"))
     }
 
     @Test
@@ -369,6 +515,25 @@ class WebToolsTest {
     }
 
     @Test
+    fun sendClickUsesSendPermissionNotSensitive() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(refEntry(1, role = "button", label = "Send")),
+        )
+        WebTools.executeClick(gateway, 1)
+        assertEquals(listOf("example.com" to "Send"), gateway.sendApprovalCalls)
+        assertTrue(gateway.sensitiveCalls.isEmpty())
+        assertEquals(listOf(1), gateway.clickCalls)
+
+        val denied = FakeGateway(
+            refs = listOf(refEntry(1, role = "button", label = "Send")),
+        )
+        denied.sendApprovalAnswer = false
+        val result = WebTools.executeClick(denied, 1)
+        assertTrue(result.contains("did not approve"))
+        assertTrue(denied.clickCalls.isEmpty())
+    }
+
+    @Test
     fun ordinaryClickDoesNotAsk() = runBlocking {
         val gateway = FakeGateway(refs = listOf(refEntry(1, role = "button", label = "Search")))
         WebTools.executeClick(gateway, 1)
@@ -388,6 +553,24 @@ class WebToolsTest {
     }
 
     @Test
+    fun clickCellEchoesCellName() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.tapTarget = com.example.byokchat.browser.TapTarget("Play", locked = false)
+        WebTools.executeClick(gateway, ref = null, cell = "E11")
+        assertEquals(1, gateway.clickPointCalls.size)
+        assertEquals("cell E11 \"Play\"", gateway.clickPointTargets.single())
+        // A zoomed sub-cell works the same way.
+        WebTools.executeClick(gateway, ref = null, cell = "A4.D2")
+        assertEquals("cell A4.D2 \"Play\"", gateway.clickPointTargets.last())
+        // Old cluster syntax fails with the cause.
+        val cluster = WebTools.executeClick(
+            gateway, ref = null, cell = "A12+B12",
+        )
+        assertTrue(cluster.contains("Cluster syntax"))
+        assertTrue(cluster.contains("no longer used"))
+    }
+
+    @Test
     fun clickRejectsBothOrNeitherTarget() = runBlocking {
         val gateway = FakeGateway()
         val both = WebTools.executeClick(gateway, ref = 1, x = 500, y = 250)
@@ -395,7 +578,8 @@ class WebToolsTest {
         val neither = WebTools.executeClick(gateway, ref = null)
         assertTrue(neither.contains("Give ref"))
         val halfPoint = WebTools.executeClick(gateway, ref = null, x = 500)
-        assertTrue(halfPoint.contains("both x and y"))
+        // webError renders quotes as single quotes.
+        assertTrue(halfPoint.contains("{'cell':'E11'}"))
         val outside = WebTools.executeClick(gateway, ref = null, x = 1001, y = 0)
         assertTrue(outside.contains("0-1000"))
         assertTrue(gateway.clickCalls.isEmpty())
@@ -438,19 +622,15 @@ class WebToolsTest {
     fun clickDescriptionExplainsRefDefaultAndPointFallback() {
         val tool = tools().first { it.uid == "web.click" }
         assertTrue(
-            tool.defaultDescription.contains(
-                "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates.",
-            ),
+            tool.defaultDescription.contains("cell containing that point"),
         )
-        assertTrue(tool.defaultDescription.contains("0-1000"))
-        assertTrue(tool.defaultDescription.contains("Always try ref first."))
+        assertFalse(tool.defaultDescription.contains("sub-region"))
+        assertFalse(tool.schema.toString().contains("\"position\""))
+        assertFalse(tool.schema.toString().contains("quadrant"))
+        assertTrue(tool.defaultDescription.contains("check once more"))
         assertTrue(tool.defaultDescription.contains("stop repeating clicks"))
         assertTrue(tool.defaultDescription.contains("use web_script to investigate"))
-        assertFalse(tool.defaultDescription.contains("instead of trying workarounds"))
-        // Coordinate guidance: grid system only, never pixel, never guess.
-        assertTrue(tool.defaultDescription.contains("read from the red grid on the latest screenshot"))
-        assertTrue(tool.defaultDescription.contains("Never use pixel-dimension coordinates"))
-        assertTrue(tool.defaultDescription.contains("never guess a position"))
+        assertTrue(tool.defaultDescription.contains("never guess a cell"))
     }
 
     @Test
@@ -460,16 +640,20 @@ class WebToolsTest {
             sensitiveAnswer = false,
         )
         val result = WebTools.executeKey(gateway, "Enter")
-        assertEquals(listOf("Press Enter"), gateway.sensitiveCalls)
+        assertEquals(listOf("Press Enter to submit on example.com"), gateway.sensitiveCalls)
         assertTrue(result.contains("did not approve"))
         assertTrue(gateway.keyCalls.isEmpty())
     }
 
     @Test
-    fun enterOnOrdinaryPageDoesNotAsk() = runBlocking {
+    fun enterOnOrdinaryPageUsesSendPermission() = runBlocking {
         val gateway = FakeGateway()
         WebTools.executeKey(gateway, "Enter")
         assertTrue(gateway.sensitiveCalls.isEmpty())
+        assertEquals(
+            listOf("example.com" to "Press Enter to submit on example.com"),
+            gateway.sendApprovalCalls,
+        )
         assertEquals(listOf("Enter"), gateway.keyCalls)
     }
 
@@ -501,7 +685,8 @@ class WebToolsTest {
         val gateway = FakeGateway(refs = listOf(refEntry(1)))
         val interpreter = CountingInterpreter("""{"explanation": "x", "clean": true, "reason": null}""")
         val (result, logFile) = runScript(gateway, interpreter, "document.cookie")
-        assertTrue(result.startsWith("This script cannot run:"))
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("This script cannot run:"))
         assertTrue(result.contains("cookie"))
         assertEquals(0, interpreter.calls)
         assertTrue(gateway.approvalCalls.isEmpty())
@@ -514,7 +699,8 @@ class WebToolsTest {
         val gateway = FakeGateway(refs = listOf(refEntry(1)))
         val interpreter = CountingInterpreter("""{"explanation": "x", "clean": true, "reason": null}""")
         val (result, _) = runScript(gateway, interpreter, "fetch('https://evil.example/x')")
-        assertTrue(result.startsWith("This script cannot run:"))
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("This script cannot run:"))
         assertEquals(0, interpreter.calls)
         assertTrue(gateway.scriptCalls.isEmpty())
     }
@@ -542,7 +728,8 @@ class WebToolsTest {
             """{"explanation": "It will read the search button on this page, nothing else.", "clean": true, "reason": null}""",
         )
         val (result, logFile) = runScript(gateway, interpreter, "1 + 1")
-        assertEquals("Script skipped by the user.", result)
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("Script skipped by the user."))
         assertTrue(gateway.scriptCalls.isEmpty())
         assertTrue(logFile.readText().contains("\"event\":\"script.skipped\""))
     }
@@ -593,22 +780,23 @@ class WebToolsTest {
         gateway.screenshotCapture = ScreenshotCapture(
             byteArrayOf(9, 9), viewportCssWidth = 360, viewportCssHeight = 640, maskedFieldCount = 1,
         )
-        var savedBytes: ByteArray? = null
+        val saved = mutableListOf<ByteArray>()
         var attachedPath: String? = null
         val result = WebTools.executeScreenshot(
             gateway,
-            saveImage = { bytes -> savedBytes = bytes; "/tmp/shot.jpg" },
+            saveImage = { bytes -> saved += bytes; "/tmp/shot.jpg" },
             attach = { path -> attachedPath = path; true },
         )
-        assertTrue(savedBytes!!.contentEquals(byteArrayOf(9, 9)))
+        assertTrue(saved.first().contentEquals(byteArrayOf(9, 9)))
+        assertEquals(1, saved.size) // no fewshot example image
         assertEquals("/tmp/shot.jpg", attachedPath)
-        assertTrue(result.startsWith("Screenshot attached. Use the red-grid coordinate system"))
-        assertTrue(result.contains("never use pixel-dimension coordinates"))
-        assertTrue(result.contains("500,500"))
-        assertTrue(result.contains("250,250 and 750,250 and 250,750 and 750,750"))
+        assertTrue(result.startsWith("Screenshot attached. Columns A-O"))
+        assertTrue(result.contains("Step 1: locate the target object's centre point."))
+        assertTrue(result.contains("Step 2: select the grid cell containing that point."))
+        assertTrue(result.contains("{\"cell\":\"E11\"}"))
+        assertTrue(result.contains("Step 3: before calling the tool, check once more"))
+        assertTrue(result.contains("Zoom only when the target is very small"))
         assertFalse(result.contains("360x640"))
-        assertFalse(result.contains("Viewport"))
-        assertTrue(result.contains("0-1000"))
         assertTrue(result.contains("sensitive field(s) were covered"))
     }
 
@@ -631,7 +819,7 @@ class WebToolsTest {
     fun screenshotDescriptionIsOneSentenceAndToolHasNoModeParam() {
         val tool = tools().first { it.uid == "web.screenshot" }
         assertEquals(
-            "See the page layout as an attached image with coordinates on a 0-1000 scale.",
+            "Screenshot the page.",
             tool.defaultDescription,
         )
         assertFalse(tool.schema.toString().contains("\"mode\""))
@@ -642,9 +830,7 @@ class WebToolsTest {
     fun clickDescriptionCarriesRefFailureGuidance() {
         val tool = tools().first { it.uid == "web.click" }
         assertTrue(
-            tool.defaultDescription.contains(
-                "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates.",
-            ),
+            tool.defaultDescription.contains("cell containing that point"),
         )
         assertFalse(tool.defaultDescription.contains("mode="))
         assertFalse(tool.defaultDescription.contains("wireframe"))
@@ -661,20 +847,14 @@ class WebToolsTest {
         val result = WebTools.executeScreenshot(
             gateway, saveImage = { "/tmp/v.jpg" }, attach = { true },
         )
-        assertTrue(result.startsWith("Screenshot attached. Use the red-grid coordinate system"))
+        assertTrue(result.startsWith("Screenshot attached."))
+        assertTrue(result.contains("Step 1: locate the target object's centre point."))
+        assertTrue(result.contains("Step 2: select the grid cell containing that point."))
+        assertTrue(result.contains("{\"cell\":\"E11\"}"))
+        assertTrue(result.contains("Step 3: before calling the tool, check once more"))
         assertTrue(result.endsWith("1 sensitive field(s) were covered before capture."))
         assertFalse(result.contains("[ref="))
         assertFalse(result.contains("wireframe"))
-    }
-
-    // ---------- web.done ----------
-
-    @Test
-    fun doneEndsTaskAndReturnsText() = runBlocking {
-        val gateway = FakeGateway()
-        assertEquals("Task completed successfully. The price is \$12.", WebTools.executeDone(gateway, "The price is \$12.", true))
-        assertEquals("Task ended without success. Could not find the price.", WebTools.executeDone(gateway, "Could not find the price.", false))
-        assertEquals(2, gateway.endTaskCalls)
     }
 
     // ---------- State line, click note, active tab (Duy, 12/12/2026) ----------
@@ -737,7 +917,7 @@ class WebToolsTest {
     @Test
     fun `descriptions carry snapshot facts and no re-read invitation`() {
         val tools = tools(FakeGateway()).associateBy { it.uid }
-        val navigate = tools.getValue("web.navigate").defaultDescription
+        val navigate = tools.getValue("web.url").defaultDescription
         assertTrue(navigate.contains("Start here"))
         assertTrue(navigate.contains("Below"))
         assertTrue(navigate.contains("more below"))
@@ -746,8 +926,8 @@ class WebToolsTest {
         val readPage = tools.getValue("web.read_page").defaultDescription
         assertFalse(readPage.contains("after any action"))
         assertTrue(readPage.contains("instead of re-reading"))
-        assertTrue(tools.getValue("web.list_tabs").defaultDescription.contains("AI tabs"))
-        assertTrue(tools.getValue("web.new_tab").defaultDescription.contains("Start here"))
+        assertTrue(tools.getValue("web.tab").defaultDescription.contains("AI tabs"))
+        assertTrue(navigate.contains("new_tab"))
     }
 
     // ---------- Saved user scripts (create / run) ----------
@@ -872,8 +1052,9 @@ class WebToolsTest {
             FakeGateway(url = "https://www.youtube.com/"), storeWithSeek(), audit, sessionId,
             runArgs("""{"script":"Nope","params":{}}"""),
         )
-        assertTrue(missing.contains("no saved script named \"Nope\""))
-        assertTrue(missing.contains("\"YouTube seek\""))
+        assertTrue(missing.startsWith("ok=false"))
+        assertTrue(missing.contains("no saved script named 'Nope'"))
+        assertTrue(missing.contains("'YouTube seek'"))
         // Disabled.
         val disabled = WebTools.executeRunScript(
             FakeGateway(url = "https://www.youtube.com/"),
@@ -894,7 +1075,8 @@ class WebToolsTest {
             FakeGateway(url = "https://www.youtube.com/"), storeWithSeek(), audit, sessionId,
             runArgs("""{"script":"YouTube seek","params":{"seconds":5,"speed":2}}"""),
         )
-        assertTrue(unknown.contains("has no parameter named \"speed\""))
+        assertTrue(unknown.contains("has no parameter named"))
+        assertTrue(unknown.contains("speed"))
         val mistyped = WebTools.executeRunScript(
             FakeGateway(url = "https://www.youtube.com/"), storeWithSeek(), audit, sessionId,
             runArgs("""{"script":"YouTube seek","params":{"seconds":"90"}}"""),
@@ -963,7 +1145,7 @@ class WebToolsTest {
         )
         val catalog = WebTools.userScriptCatalog(store)
         assertTrue(catalog.contains("Intent (sequenced"))
-        assertTrue(catalog.contains("Motion (recorded hand movements"))
+        assertTrue(catalog.contains("Motion (fixed recordings"))
         assertTrue(catalog.indexOf("YouTube seek") < catalog.indexOf("Motion ("))
         assertTrue(catalog.indexOf("Swipe up") > catalog.indexOf("Motion ("))
         val gateway = FakeGateway(url = "https://www.youtube.com/shorts")
@@ -972,12 +1154,12 @@ class WebToolsTest {
             gateway, store, audit, { audit.startSession() },
             runArgs(
                 "{\"script\":\"Swipe up\",\"params\":" +
-                    "{\"from_x\":500,\"from_y\":800,\"to_x\":500,\"to_y\":300}}",
+                    "{\"cell\":\"E15\"}}",
             ),
         )
         assertTrue(result.contains("Motion \"Swipe up\" (swipe) done."))
         assertEquals(1, gateway.motionCalls.size)
-        assertTrue(gateway.motionCalls.single().contains("from_y"))
+        assertTrue(gateway.motionCalls.single().contains("E15"))
         assertTrue(gateway.scriptCalls.isEmpty())
     }
 }

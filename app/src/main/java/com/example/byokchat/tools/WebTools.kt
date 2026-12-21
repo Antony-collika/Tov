@@ -11,6 +11,7 @@ import com.example.byokchat.browser.FillFieldClassifier
 import com.example.byokchat.browser.FillFieldKind
 import com.example.byokchat.browser.SensitiveAction
 import com.example.byokchat.browser.InMemoryUserScriptStore
+import com.example.byokchat.browser.CellGrid
 import com.example.byokchat.browser.TapTarget
 import com.example.byokchat.browser.UserScript
 import com.example.byokchat.browser.UserScriptApprovalDecision
@@ -121,7 +122,7 @@ data class TabInfo(val id: String, val url: String, val title: String, val isAct
  *   (its error snapshots carry an empty snapshotText).
  * - newTab(url) → the active tab of the returned snapshot's tabs;
  *   listTabs() → the returned snapshot's tabs.
- * - scroll(direction, amount) → amount ?: 600.
+ * - scroll(direction, amount) → amount ?: one screen.
  * - requestScriptApproval(...) matches the session's signature exactly.
  *
  * Extra operation beyond the brief's list: [currentRefs] — web.fill's
@@ -176,12 +177,23 @@ interface BrowserSessionGateway {
     suspend fun requestSensitiveApproval(actionLabel: String): Boolean = false
 
     /**
-     * Ends the current browser task (web.done). The session starts a
-     * task implicitly on the agent's first action, so there is no
-     * matching start call here. Default no-op for test fakes.
+     * Fill permission for one field on [host]. Ordinary fields may
+     * be always-allowed per site ([allowAlways]); personal and
+     * unrecognised fields ask every time. Default refuses
+     * (fail-closed) so test fakes keep compiling.
      */
-    /** Ends the task; returns a note when the page was still loading. */
-    suspend fun endTask(): String = ""
+    suspend fun requestFillApproval(
+        host: String,
+        actionLabel: String,
+        allowAlways: Boolean,
+    ): Boolean = false
+
+    /**
+     * Send/submit permission for [host]: first time per site asks
+     * Allow once / Always allow / Don't allow. Truly sensitive
+     * actions use [requestSensitiveApproval] and ask every time.
+     */
+    suspend fun requestSendApproval(host: String, actionLabel: String): Boolean = false
 
     suspend fun readPage(): Snapshot
     suspend fun find(query: String): Snapshot
@@ -197,7 +209,7 @@ interface BrowserSessionGateway {
      * width/height, the screenshot scale). Default refuses with the
      * cause so test fakes keep compiling.
      */
-    suspend fun clickPoint(x: Int, y: Int): Snapshot = Snapshot(
+    suspend fun clickPoint(x: Int, y: Int, target: String? = null): Snapshot = Snapshot(
         ok = false, url = currentUrl(), title = currentTitle(),
         error = "A real tap is not available in this browser session.",
     )
@@ -205,6 +217,11 @@ interface BrowserSessionGateway {
     /** C4: what a relative-point tap would hit (label + locked), for the sensitive checkpoint. */
     suspend fun tapTargetAt(x: Int, y: Int): TapTarget = TapTarget("", false)
     suspend fun fill(ref: Int, text: String): Snapshot
+    /** Upload a playground file to the page's file input. */
+    suspend fun upload(path: String): Snapshot = Snapshot(
+        ok = false, url = currentUrl(), title = currentTitle(),
+        error = "Uploads are not available in this browser session.",
+    )
     suspend fun select(ref: Int, values: List<String>): Snapshot
     suspend fun scroll(direction: String, amount: Int?): Snapshot
     suspend fun key(keys: String): Snapshot
@@ -216,6 +233,17 @@ interface BrowserSessionGateway {
      * silent null the model cannot act on.
      */
     suspend fun screenshot(): ScreenshotCapture
+    suspend fun zoom(col: Int, row: Int): ScreenshotCapture = zoomRegion(col, row, col, row)
+    suspend fun zoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): ScreenshotCapture =
+        throw IllegalStateException("Zoom is not available in this browser session.")
+    suspend fun dragPoint(fromX: Int, fromY: Int, toX: Int, toY: Int, target: String? = null): Snapshot = Snapshot(
+        ok = false, url = currentUrl(), title = currentTitle(),
+        error = "A real drag is not available in this browser session.",
+    )
+    suspend fun swipePoint(x: Int, y: Int, direction: String, target: String? = null): Snapshot = Snapshot(
+        ok = false, url = currentUrl(), title = currentTitle(),
+        error = "A real swipe is not available in this browser session.",
+    )
     suspend fun newTab(url: String?): Snapshot
     suspend fun listTabs(): Snapshot
     suspend fun switchTab(id: String): Snapshot
@@ -301,12 +329,11 @@ object WebTools {
 
     /** All web.* UIDs, in the order they are offered (also the web agent's tool list). */
     val WEB_TOOL_UIDS: List<String> = listOf(
-        "web.navigate", "web.back", "web.forward", "web.reload", "web.stop",
+        "web.url", "web.navigation",
         "web.read_page", "web.find", "web.get_text", "web.read_download",
-        "web.click", "web.fill", "web.select", "web.scroll", "web.key",
-        "web.wait", "web.screenshot", "web.new_tab", "web.list_tabs",
-        "web.switch_tab", "web.close_tab", "web.script",
-        "web.create_script", "web.run_script", "web.done",
+        "web.click", "web.fill", "web.upload", "web.select", "web.scroll", "web.key",
+        "web.wait", "web.screenshot", "web.zoom", "web.drag", "web.swipe", "web.tab", "web.script",
+        "web.create_script", "web.run_script", "web.batch",
     )
 
     /**
@@ -327,11 +354,23 @@ object WebTools {
             "unavailable or error with the cause. Not initialized means a lazy player has " +
             "no source connected yet and usually needs its play control triggered; it is " +
             "not proof the stream is broken. A media task is done only when that line says " +
-            "playing."
+            "playing, and the line also says muted or the volume. A \"fullscreen:\" line means " +
+            "the page is in fullscreen; a \"permission:\" line means a site permission request " +
+            "is waiting for the user — do not retry until they answer."
+
+    /**
+     * Cell pointing on the 15x27 grid (Duy, 21/12/2026): only the
+     * cell containing the target object's centre, then a self-check.
+     */
+    const val CELL_GUIDE: String =
+        "Step 1: locate the target object's centre point. " +
+            "Step 2: select the grid cell containing that point. " +
+            "Step 3: before calling the tool, check once more that the " +
+            "object's centre really belongs to the selected cell."
 
     const val POPUP_LINE: String =
         "If the page opens a popup, the result includes a \"popup:\" line with the new " +
-            "tab id: use web_switch_tab to go there or web_close_tab to close it."
+            "tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it."
 
     /** Timeout for one web.script run in the page (brief §2: 30s starting default). */
     const val SCRIPT_TIMEOUT_MS = 30_000L
@@ -440,18 +479,18 @@ object WebTools {
                             currentRunKey() ?: currentTurnId()?.let { "main:$it" },
                             currentConversationId(),
                         )
-                        if (blocked != null) blocked else run(env, args)
+                        if (blocked != null) webError(blocked) else run(env, args)
                     }
                 } catch (e: IllegalStateException) {
-                    e.message ?: "The browser is busy with another agent task."
+                    webError(e.message ?: "The browser is busy with another agent task.")
                 }
             },
         )
 
-        return listOf(
+        val members = listOf(
             webTool(
                 "web.navigate", Risk.READ,
-                "Open a web page by URL. Start here (or with web_new_tab) when no page is open yet; " +
+                "Open a web page by URL in the current tab. " +
                     "the browsing session opens automatically on your first web tool call. " +
                     "Use a full https:// URL; a URL without a scheme is treated as https://. " +
                     SNAPSHOT_GUIDE + " " + POPUP_LINE,
@@ -459,17 +498,17 @@ object WebTools {
             ) { _, a -> executeNavigate(session, a.reqStr("url")) },
             webTool(
                 "web.back", Risk.READ,
-                "Go back to the previous page in this tab. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Go back to the previous page in this tab. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {},
             ) { _, _ -> renderSnapshot(session.back()) },
             webTool(
                 "web.forward", Risk.READ,
-                "Go forward to the next page in this tab, after going back. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Go forward to the next page in this tab, after going back. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {},
             ) { _, _ -> renderSnapshot(session.forward()) },
             webTool(
                 "web.reload", Risk.READ,
-                "Reload the current page. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Reload the current page. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {},
             ) { _, _ -> renderSnapshot(session.reload()) },
             webTool(
@@ -507,27 +546,28 @@ object WebTools {
             ) { _, a -> session.readDownload(a.reqStr("download_id")).cap() },
             webTool(
                 "web.click", Risk.READ,
-                "Click on the page by ref, or by point (x and y) — not both. " +
-                    "Always try ref first. " +
-                    "If a ref click fails or changes nothing, or the target has no ref or is unclear, call web_screenshot to learn coordinates and click by coordinates. " +
-                    "If clicking fails about twice, stop repeating clicks. When the target or page structure is unclear, use web_script to investigate the element and its event path; script approval still applies. " +
-                    "Coordinate parameters must be read from the red grid on the latest screenshot, on its 0-1000 scale across the viewport. " +
-                    "Never use pixel-dimension coordinates as parameters, and never guess a position or assume a default one (for example that a play button is at the centre): " +
-                    "if you have not seen the target on a screenshot, call web_screenshot first. " +
+                "Click by ref when the element is in the snapshot. " +
+                    "To touch something you can see, first locate the target object's centre point, " +
+                    "select the grid cell containing that point, then give that cell, " +
+                    "for example {\"cell\":\"E11\"}. " + CELL_GUIDE + " " +
+                    "If you have not seen the target, call web_screenshot first; never guess a cell. " +
+                    "A delivered click whose page did not change is a normal result, not a failure. " +
+                    "If clicking truly fails about twice, stop repeating clicks and use web_script to investigate; script approval still applies. " +
                     POPUP_LINE,
                 schema {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
-                    int("x", "Point to tap instead of a ref: 0-1000 across the viewport width, as seen in a screenshot. Give x and y together, without ref.")
-                    int("y", "Point to tap instead of a ref: 0-1000 across the viewport height, as seen in a screenshot. Give x and y together, without ref.")
+                    str("cell", "Cell containing the target object's centre, for example E11. Give instead of ref.")
                 },
-            ) { _, a -> executeClick(session, a.int("ref"), a.int("x"), a.int("y")) },
+            ) { _, a -> executeClick(session, a.int("ref"), cell = a.str("cell")) },
             webTool(
                 // READ/AUTO on purpose (12/12/2026): typing into an
                 // ordinary field (search included) is not submitting.
-                // Locked fields hard-block in executeFill; the submit
-                // action carries the sensitive checkpoint.
+                // Locked fields hard-block in executeFill; ordinary
+                // fields ask once per site with Always allow
+                // (20/12/2026); the submit action keeps its own
+                // sensitive checkpoint.
                 "web.fill", Risk.READ,
-                "Type text into a field by its reference number. Never use it on a password, one-time-code or payment field — those are locked. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Type text into a field by its reference number. Never use it on a password, one-time-code or payment field — those are locked. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {
                     int("ref", "Reference number of the field to fill", required = true)
                     str("text", "Text to type into the field", required = true)
@@ -540,8 +580,19 @@ object WebTools {
                 )
             },
             webTool(
+                "web.upload", Risk.WRITE,
+                "Upload a file from your playground to the page's file input. " +
+                    "Give a path inside a granted playground folder, for example " +
+                    "\"folder_01/report.pdf\". Only playground files can be uploaded; " +
+                    "files elsewhere on the device cannot. Open the page's upload " +
+                    "control first if the file input is not on the page yet.",
+                schema {
+                    str("path", "Playground path of the file to upload", required = true)
+                },
+            ) { _, a -> renderSnapshot(session.upload(a.reqStr("path"))) },
+            webTool(
                 "web.select", Risk.READ,
-                "Choose one or more options in a dropdown by its reference number. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Choose one or more options in a dropdown by its reference number. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {
                     int("ref", "Reference number of the dropdown", required = true)
                     strArray("values", "Option values to choose", required = true)
@@ -555,7 +606,7 @@ object WebTools {
             },
             webTool(
                 "web.scroll", Risk.READ,
-                "Scroll the page up, down, left or right. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Scroll to see more of the page: down for content below, up for content above, left or right for content to that side. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {
                     str("direction", "Which way to scroll", required = true, enum = listOf("up", "down", "left", "right"))
                     int("amount", "How far to scroll, in pixels. Leave empty for one screen.")
@@ -563,7 +614,7 @@ object WebTools {
             ) { _, a -> renderSnapshot(session.scroll(a.reqStr("direction"), a.int("amount"))) },
             webTool(
                 "web.key", Risk.READ,
-                "Press keys, for example Enter or Tab. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Press keys, for example Enter or Tab. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema { str("keys", "Keys to press, e.g. Enter, Tab, Escape", required = true) },
             ) { _, a -> executeKey(session, a.reqStr("keys")) },
             webTool(
@@ -573,7 +624,7 @@ object WebTools {
             ) { _, a -> renderSnapshot(session.wait(a.int("seconds") ?: throw ToolException("Missing parameter 'seconds'."))) },
             webTool(
                 "web.screenshot", Risk.READ,
-                "See the page layout as an attached image with coordinates on a 0-1000 scale.",
+                "Screenshot the page.",
                 schema {},
             ) { env, _ ->
                 executeScreenshot(
@@ -583,10 +634,40 @@ object WebTools {
                 )
             },
             webTool(
+                "web.zoom", Risk.READ,
+                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. Pass a cell like A4, or an area like A1:F5 (start and end cells, any size). Screenshot first if you have not seen the page yet. " + CELL_GUIDE,
+                schema { str("cell", "Cell or area to zoom into, for example A4 or A1:F5", required = true) },
+            ) { env, a ->
+                executeZoom(
+                    session, a.reqStr("cell"),
+                    saveImage = { bytes -> com.example.byokchat.ai.ImageStore.importBytes(env.app, bytes) },
+                    attach = { path -> attachToolImage(path) },
+                )
+            },
+            webTool(
+                "web.drag", Risk.READ,
+                "Drag from one point to another when you need to move something you can see. " +
+                    "For from, select the cell containing the centre of the object or handle. " +
+                    "For to, select the cell containing the intended drop point. " +
+                    "For example from A4 to D4. " + CELL_GUIDE,
+                schema {
+                    str("from", "Cell containing the centre of the object or handle to drag, for example A4", required = true)
+                    str("to", "Cell containing the intended drop point, for example D4", required = true)
+                },
+            ) { _, a -> executeDrag(session, a.reqStr("from"), a.reqStr("to")) },
+            webTool(
+                "web.swipe", Risk.READ,
+                "Swipe from a point in a direction when you need to flick content aside, " +
+                    "for example swipe from C10 left for the next card. Select the cell " +
+                    "containing the intended swipe start point, plus the direction. " + CELL_GUIDE,
+                schema {
+                    str("from", "Cell containing the intended swipe start point, for example C10", required = true)
+                    str("direction", "Which way to swipe", required = true, enum = listOf("up", "down", "left", "right"))
+                },
+            ) { _, a -> executeSwipe(session, a.reqStr("from"), a.reqStr("direction")) },
+            webTool(
                 "web.new_tab", Risk.READ,
-                "Open a new AI tab, optionally with a URL. Start here (or with web_navigate) when " +
-                    "no page is open yet; the browsing session opens automatically on your first " +
-                    "web tool call. Returns the new tab's page snapshot.",
+                "Open a new AI tab, optionally with a URL. Returns the new tab's page snapshot.",
                 schema { str("url", "Page to open in the new tab. Leave empty for a blank tab.") },
             ) { _, a ->
                 // The action's own snapshot is the result (12/12/2026):
@@ -603,13 +684,13 @@ object WebTools {
             ) { _, _ -> executeListTabs(session) },
             webTool(
                 "web.switch_tab", Risk.READ,
-                "Switch to another AI tab by its id (from web_list_tabs). Returns that tab's page snapshot.",
-                schema { str("tab_id", "Id of the AI tab to switch to (from web_list_tabs)", required = true) },
+                "Switch to another AI tab by its id. Returns that tab's page snapshot.",
+                schema { str("tab_id", "Id of the AI tab to switch to", required = true) },
             ) { _, a -> executeSwitchTab(session, a.reqStr("tab_id")) },
             webTool(
                 "web.close_tab", Risk.DELETE,
-                "Close an AI tab by its id (from web_list_tabs). Returns the snapshot of the tab that becomes active.",
-                schema { str("tab_id", "Id of the AI tab to close (from web_list_tabs)", required = true) },
+                "Close an AI tab by its id. Returns the snapshot of the tab that becomes active.",
+                schema { str("tab_id", "Id of the AI tab to close", required = true) },
             ) { _, a -> executeCloseTab(session, a.reqStr("tab_id")) },
             // Risk.READ on purpose: the specialized script approval
             // (interpreter verdict + plain-language dialog, §4) is the
@@ -666,9 +747,10 @@ object WebTools {
                 "Run a saved entry the user already approved. The catalog is split by tag: " +
                     "intent entries are sequenced multi-step work — use them when the job has " +
                     "steps in an order. Motion entries are recorded human movements (swipe, " +
-                    "drag, tap, hold, pinch) — use them when the job needs a real hand movement " +
-                    "that clicking and scrolling cannot do, and pass from_x/from_y/to_x/to_y " +
-                    "(0-1000) to place the movement. If no saved entry fits, use the normal web " +
+                    "drag, tap, hold, pinch, sequences) — use them when the job needs a real " +
+                    "hand movement that clicking and scrolling cannot do. A recording is " +
+                    "fixed and replays exactly; pass only cell, the start " +
+                    "coordinate. If no saved entry fits, use the normal web " +
                     "tools; new ad-hoc code still goes through web_script and its approval. " +
                     "The app enforces the user's script scope setting (current page or " +
                     "current tab) for every entry and stops it when it leaves that scope.",
@@ -690,14 +772,112 @@ object WebTools {
                 )
             },
             webTool(
-                "web.done", Risk.READ,
-                "Finish the task and report the result. Give the result text and whether the task succeeded.",
-                schema {
-                    str("text", "The result to report", required = true)
-                    bool("success", "Whether the task succeeded", required = true)
-                },
-            ) { _, a -> executeDone(session, a.reqStr("text"), a.bool("success") ?: true) },
+                // READ/AUTO like the steps it sequences: every step
+                // keeps its own checkpoint (fill permission,
+                // sensitive click/Enter), so batching never widens
+                // what one call may do — it only saves tool rounds.
+                "web.batch", Risk.READ,
+                "Run several page actions in order in one call, for example " +
+                    "click three buttons, or fill a field then press Enter. " +
+                    "Give 1 to 12 actions; the app runs them one by one in " +
+                    "the order given, never at the same time, and stops at " +
+                    "the first step that fails, naming its cause. Step names " +
+                    "are this tool's own action names, not tool names: " +
+                    "navigate(url), " +
+                    "back, forward, reload, stop, read_page, find(query), " +
+                    "get_text(ref), click(ref or cell), fill(ref, text), " +
+                    "select(ref, values), scroll(direction, amount), key(keys), " +
+                    "wait(seconds), drag(from, to), " +
+                    "swipe(from, direction). " + CELL_GUIDE + " " +
+                    "The result reports every step, then the final page. " +
+                    "Use separate calls for screenshot, zoom, upload, tabs, " +
+                    "scripts.",
+                batchSchema(),
+            ) { _, a -> executeBatch(session, a) },
         )
+        fun member(uid: String) = members.first { it.uid == uid }
+        val grouped = listOf(
+            groupedTool(
+                uid = "web.url",
+                group = ToolGroup.WEB,
+                name = "web_url",
+                description = "Open a web page by URL. Pick exactly one action: " +
+                    "current_tab opens the page in the current AI tab, replacing what is there (needs url); " +
+                    "new_tab opens a new AI tab so the current page stays open (url optional; leave it empty for a blank tab). " +
+                    "Start here when no page is open yet; the browsing session opens automatically on your first web tool call. " +
+                    "Use a full https:// URL; a URL without a scheme is treated as https://. " +
+                    "Returns the page as a list of elements with reference numbers. " +
+                    SNAPSHOT_GUIDE + " " + POPUP_LINE,
+                schema = schema {
+                    str("action", "Which action to run: current_tab or new_tab.", required = true,
+                        enum = listOf("current_tab", "new_tab"))
+                    str("url", "The page to open, e.g. https://example.com. Required for current_tab; optional for new_tab (empty = blank tab).")
+                },
+                needsWorkspace = false,
+                actions = listOf(
+                    member("web.navigate").asAction("current_tab", listOf("url")),
+                    member("web.new_tab").asAction("new_tab", emptyList(), setOf("url")),
+                ),
+                errorResult = ::webError,
+            ),
+            groupedTool(
+                uid = "web.navigation",
+                group = ToolGroup.WEB,
+                name = "web_navigation",
+                description = "Move within the current tab's history and loading state. " +
+                    "Pick exactly one action, with no other parameters: " +
+                    "back goes to the previous page; forward goes to the next page after going back; " +
+                    "reload reloads the current page; stop stops loading and returns the page as it is now. " +
+                    "Every action returns the page as a list of elements with reference numbers. " +
+                    "To open a different address, use web_url instead. " + POPUP_LINE,
+                schema = schema {
+                    str("action", "Which action to run: back, forward, reload or stop.", required = true,
+                        enum = listOf("back", "forward", "reload", "stop"))
+                },
+                needsWorkspace = false,
+                actions = listOf(
+                    member("web.back").asAction("back", emptyList(), emptySet()),
+                    member("web.forward").asAction("forward", emptyList(), emptySet()),
+                    member("web.reload").asAction("reload", emptyList(), emptySet()),
+                    member("web.stop").asAction("stop", emptyList(), emptySet()),
+                ),
+                errorResult = ::webError,
+            ),
+        )
+        val middle = members.filter {
+            it.uid !in setOf(
+                "web.navigate", "web.new_tab", "web.back", "web.forward",
+                "web.reload", "web.stop", "web.list_tabs", "web.switch_tab",
+                "web.close_tab",
+            )
+        }
+        val webTab = groupedTool(
+            uid = "web.tab",
+            group = ToolGroup.WEB,
+            name = "web_tab",
+            description = "Work with the AI tabs shared with you. Pick exactly one action: " +
+                "list glances over the AI tabs — title, domain, which is active, which is blank, no page content " +
+                "(tabs the user opened themselves are private and never listed, not even as a count); " +
+                "switch goes to another AI tab (needs tab_id, from the list action) and returns its page snapshot; " +
+                "close closes an AI tab (needs tab_id; the user must always confirm) and returns the snapshot of the tab that becomes active. " +
+                "To open a page in a new tab, use web_url action \"new_tab\" instead.",
+            schema = schema {
+                str("action", "Which action to run: list, switch or close.", required = true,
+                    enum = listOf("list", "switch", "close"))
+                str("tab_id", "switch/close: id of the AI tab, from the list action.")
+            },
+            needsWorkspace = false,
+            actions = listOf(
+                member("web.list_tabs").asAction("list", emptyList(), emptySet()),
+                member("web.switch_tab").asAction("switch", listOf("tab_id")),
+                member("web.close_tab").asAction("close", listOf("tab_id")),
+            ),
+            errorResult = ::webError,
+        )
+        // Offer order: web_url, web_navigation, the page tools, web_tab
+        // where the tab tools sat, then scripts and batch.
+        val scriptAt = middle.indexOfFirst { it.uid == "web.script" }
+        return grouped + middle.take(scriptAt) + webTab + middle.drop(scriptAt)
     }
 
     // ---------- Tab actions: own snapshot, own error (12/12/2026) ----------
@@ -759,9 +939,20 @@ object WebTools {
             tabs.firstOrNull { it.isActive }?.id,
         )
 
+    /**
+     * Structured web error (Duy, 20/12/2026): every web-tool
+     * failure starts ok=false so the repeated-error blocker and
+     * the work display see it as an error. Plain-prose errors
+     * used to read as successes and the agent looped.
+     */
+    internal fun webError(message: String): String =
+        "ok=false effect=refused error=\"" +
+            message.replace("\\", "\\\\").replace("\"", "'").replace("\n", " ") + "\""
+
     /** Brief §2: stale ref → readable error, never a crash. */
-    internal fun staleRefMessage(ref: Int): String =
-        "ref $ref is stale or not found on the current page. Re-read the page to get fresh references."
+    internal fun staleRefMessage(ref: Int): String = webError(
+        "ref $ref is stale or not found on the current page. Re-read the page to get fresh references.",
+    )
 
     internal fun lockedLabel(kind: String): String = when (kind) {
         "otp" -> "One-time code"
@@ -792,12 +983,12 @@ object WebTools {
         rawUrl: String?,
     ): String {
         val url = normalizeNavigateUrl(rawUrl)
-            ?: return "Give a valid https:// URL to open."
+            ?: return webError("Give a valid https:// URL to open.")
         try {
             URI(url).host?.lowercase()
         } catch (e: Exception) {
             null
-        } ?: return "Could not read a host from '$url'."
+        } ?: return webError("Could not read a host from '$url'.")
         return renderSnapshot(session.navigate(url))
     }
 
@@ -846,22 +1037,36 @@ object WebTools {
     ): String {
         val entry = session.currentRefs().firstOrNull { it.ref == ref }
             ?: return staleRefMessage(ref)
-        when (FillFieldClassifier.classify(
+        val kind = FillFieldClassifier.classify(
             entry.element.type, entry.element.label,
             entry.element.isLocked, entry.element.sensitiveKind,
-        )) {
-            FillFieldKind.LOCKED -> return "That field is locked " +
-                "(${lockedLabel(entry.element.sensitiveKind ?: "password")}). " +
-                "Password, one-time-code and payment fields cannot be filled."
-            FillFieldKind.UNKNOWN -> {
-                // Unrecognised field type: ask, never guess.
-                val actionLabel = "Fill field \"${entry.element.label}\" " +
-                    "(type ${entry.element.type})"
-                if (!session.requestSensitiveApproval(actionLabel)) {
-                    return sensitiveRefusalMessage(actionLabel)
-                }
-            }
-            FillFieldKind.ORDINARY, FillFieldKind.PERSONAL -> Unit
+        )
+        if (kind == FillFieldKind.LOCKED) {
+            return webError(
+                "That field is locked " +
+                    "(${lockedLabel(entry.element.sensitiveKind ?: "password")}). " +
+                    "Password, one-time-code and payment fields cannot be filled.",
+            )
+        }
+        // Fill permission (Duy, 20/12/2026): ordinary fields ask
+        // once per site with Always allow; personal and
+        // unrecognised fields ask every time. Submitting stays a
+        // separate checkpoint — a fill grant never covers it.
+        val host = runCatching { URI(session.currentUrl()).host?.lowercase() }
+            .getOrNull().orEmpty()
+        val label = entry.element.label.ifBlank { describeElement(entry.element) }
+        val actionLabel = when (kind) {
+            FillFieldKind.ORDINARY ->
+                "Fill field \"$label\" on ${host.ifBlank { "this site" }}"
+            FillFieldKind.PERSONAL ->
+                "Fill personal field \"$label\" on ${host.ifBlank { "this site" }}"
+            else -> "Fill field \"$label\" (type ${entry.element.type})"
+        }
+        if (!session.requestFillApproval(
+                host, actionLabel, allowAlways = kind == FillFieldKind.ORDINARY,
+            )
+        ) {
+            return sensitiveRefusalMessage(actionLabel)
         }
         return renderSnapshot(session.fill(ref, text))
     }
@@ -873,9 +1078,10 @@ object WebTools {
      * action. Plain text, not a snapshot: nothing happened on the page,
      * and the model must not retry the same action on its own.
      */
-    internal fun sensitiveRefusalMessage(actionLabel: String): String =
+    internal fun sensitiveRefusalMessage(actionLabel: String): String = webError(
         "The user did not approve this action (\"$actionLabel\"), so it was not done. " +
-            "Do not retry it; ask the user or choose a different approach."
+            "Do not retry it; ask the user or choose a different approach.",
+    )
 
     /**
      * Checkpoint shared by web.click and web.select: resolve the ref
@@ -890,12 +1096,33 @@ object WebTools {
     private suspend fun sensitiveCheckpoint(session: BrowserSessionGateway, ref: Int): String? {
         val entry = session.currentRefs().firstOrNull { it.ref == ref } ?: return null
         val label = entry.element.label
-        if (!SensitiveAction.isSensitive(label, url = session.currentUrl())) return null
         // A blank label can still be sensitive on a payment page
         // ("Continue"-style submit); show the role rather than "".
         val actionLabel = label.ifBlank { describeElement(entry.element) }
-        return if (session.requestSensitiveApproval(actionLabel)) null
-        else sensitiveRefusalMessage(actionLabel)
+        return approvalCheckpoint(session, label, actionLabel)
+    }
+
+    /**
+     * Send/submit asks once per site with Always allow (revocable in
+     * Browser settings); truly sensitive actions ask every time and
+     * a send grant never covers them. Returns the refusal text when
+     * the user says no, null when the action may proceed.
+     */
+    private suspend fun approvalCheckpoint(
+        session: BrowserSessionGateway,
+        label: String,
+        actionLabel: String,
+    ): String? = when (SensitiveAction.classify(label, url = session.currentUrl())) {
+        SensitiveAction.Kind.NONE -> null
+        SensitiveAction.Kind.SENSITIVE ->
+            if (session.requestSensitiveApproval(actionLabel)) null
+            else sensitiveRefusalMessage(actionLabel)
+        SensitiveAction.Kind.SEND_SUBMIT -> {
+            val host = runCatching { URI(session.currentUrl()).host?.lowercase() }
+                .getOrNull().orEmpty()
+            if (session.requestSendApproval(host, actionLabel)) null
+            else sensitiveRefusalMessage(actionLabel)
+        }
     }
 
     /**
@@ -913,40 +1140,66 @@ object WebTools {
         ref: Int?,
         x: Int? = null,
         y: Int? = null,
+        cell: String? = null,
+        cellEcho: String? = null,
     ): String {
+        if (cell != null) {
+            if (ref != null) return webError("Give either ref or a cell, not both. Use ref when the element is in the snapshot; use a cell for something you can see.")
+            return when (val parsed = CellGrid.parse(cell)) {
+                is CellGrid.Parsed.Error -> webError(parsed.cause)
+                is CellGrid.Parsed.Ok -> {
+                    // Bounded random deviation around the centre, human-like.
+                    val dx = kotlin.random.Random.nextInt(-10, 11)
+                    val dy = kotlin.random.Random.nextInt(-6, 7)
+                    executeClick(session, null,
+                        (parsed.centreX + dx).coerceIn(0, 1000),
+                        (parsed.centreY + dy).coerceIn(0, 1000),
+                        cellEcho = "cell ${cell.uppercase().replace(" ", "")}")
+                }
+            }
+        }
         if (ref != null && (x != null || y != null)) {
-            return "Give either ref or a point (x and y), not both. " +
-                "Use ref when the element is in the snapshot; use a point only as a visual fallback."
+            return webError(
+                "Give either ref or a point (x and y), not both. " +
+                    "Use ref when the element is in the snapshot; use a point only as a visual fallback.",
+            )
         }
         if (ref != null) {
             sensitiveCheckpoint(session, ref)?.let { return it }
             return renderSnapshot(session.click(ref))
         }
         if (x == null || y == null) {
-            return "Give ref (the element's reference number from the snapshot), " +
-                "or both x and y for a point tap on the 0-1000 viewport scale."
+            return webError(
+                "Give ref (the element's reference number from the snapshot), " +
+                    "or a cell containing the target object's centre, " +
+                    "for example {\"cell\":\"E11\"}, " +
+                    "from the latest screenshot.",
+            )
         }
         if (!isValidRelativePoint(x, y)) {
-            return "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height."
+            return webError("Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height.")
         }
         val target = try {
             session.tapTargetAt(x, y)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            return "Could not tap that point: ${e.message ?: e.javaClass.simpleName}"
+            return webError("Could not tap that point: ${e.message ?: e.javaClass.simpleName}")
         }
         if (target.locked) {
-            return "That point is on a locked field (password, one-time code or payment). " +
-                "Locked fields cannot be tapped — ask the user to type it."
+            return webError(
+                "That point is on a locked field (password, one-time code or payment). " +
+                    "Locked fields cannot be tapped — ask the user to type it.",
+            )
         }
-        if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
-            val actionLabel = target.label.ifBlank { "Tap at ($x, $y)" }
-            if (!session.requestSensitiveApproval(actionLabel)) {
-                return sensitiveRefusalMessage(actionLabel)
-            }
-        }
-        return renderSnapshot(session.clickPoint(x, y))
+        approvalCheckpoint(
+            session, target.label, target.label.ifBlank { cellEcho ?: "Tap on the page" },
+        )?.let { return it }
+        val echo = listOfNotNull(
+            cellEcho,
+            target.label.takeIf { it.isNotBlank() }?.let { "\"${it.take(120)}\"" },
+        ).joinToString(" ").ifBlank { null }
+        return renderSnapshot(session.clickPoint(x, y, echo))
     }
 
     internal suspend fun executeSelect(
@@ -959,16 +1212,20 @@ object WebTools {
     }
 
     /**
-     * Enter can submit a form, so on a payment-looking page it goes
-     * through the same checkpoint as a sensitive click. Other keys
-     * (Tab, Escape, …) never ask.
+     * Enter submits: on a payment-looking page it is sensitive and
+     * asks every time; elsewhere it is a send/submit, asked once per
+     * site with Always allow. Other keys (Tab, Escape, …) never ask.
      */
     internal suspend fun executeKey(session: BrowserSessionGateway, keys: String): String {
-        if (keys.trim().equals("Enter", ignoreCase = true) &&
-            SensitiveAction.isSensitive("", url = session.currentUrl())
-        ) {
-            val actionLabel = "Press Enter"
-            if (!session.requestSensitiveApproval(actionLabel)) {
+        if (keys.trim().equals("Enter", ignoreCase = true)) {
+            val host = runCatching { URI(session.currentUrl()).host?.lowercase() }
+                .getOrNull().orEmpty()
+            val actionLabel = "Press Enter to submit on ${host.ifBlank { "this site" }}"
+            if (SensitiveAction.isSensitive("", url = session.currentUrl())) {
+                if (!session.requestSensitiveApproval(actionLabel)) {
+                    return sensitiveRefusalMessage(actionLabel)
+                }
+            } else if (!session.requestSendApproval(host, actionLabel)) {
                 return sensitiveRefusalMessage(actionLabel)
             }
         }
@@ -994,50 +1251,392 @@ object WebTools {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            return "Could not take a screenshot: ${e.message ?: e.javaClass.simpleName}"
+            return webError("Could not take a screenshot: ${e.message ?: e.javaClass.simpleName}")
         }
         if (capture.bytes.isEmpty()) {
-            return "Could not take a screenshot: the page view returned an empty image."
+            return webError("Could not take a screenshot: the page view returned an empty image.")
         }
         val path = saveImage(capture.bytes)
-            ?: return "Could not take a screenshot: the captured image could not be saved."
+            ?: return webError("Could not take a screenshot: the captured image could not be saved.")
         if (!attach(path)) {
-            return "Could not take a screenshot: the image could not be attached to the tool result."
+            return webError("Could not take a screenshot: the image could not be attached to the tool result.")
         }
         return buildString {
-            append(
-                "Screenshot attached. Use the red-grid coordinate system on the image " +
-                    "(0-1000 across the viewport); never use pixel-dimension coordinates as parameters. " +
-                    "Reference: the small cyan dot at the centre is 500,500; the four cyan dots at the " +
-                    "quadrant centres are 250,250 and 750,250 and 250,750 and 750,750.",
-            )
+            append("Screenshot attached. Columns A-O across the top, ")
+            append("rows 1-27 down the left; name a cell by column and row, ")
+            append("for example C10.\n")
+            append("Use the screenshot to understand the page context unless a visual target ")
+            append("must be clicked, tapped, dragged, or otherwise located on the grid. ")
+            append("When a target location is required:\n")
+            append("Step 1: locate the target object's centre point.\n")
+            append("Step 2: select the grid cell containing that point.\n")
+            append("Step 3: before calling the tool, check once more that the object's ")
+            append("centre really belongs to the selected cell.\n")
+            append("Example: {\"cell\":\"E11\"}. ")
+            append("Zoom takes one cell or an area like A1:F5. Zoom only when the target is very small.")
             if (capture.maskedFieldCount > 0) {
                 append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
             }
         }
     }
 
-    // ---------- web.done ----------
+    internal suspend fun executeZoom(
+        session: BrowserSessionGateway,
+        cell: String,
+        saveImage: suspend (ByteArray) -> String?,
+        attach: suspend (String) -> Boolean,
+    ): String {
+        val region = CellGrid.parseZoom(cell.trim())
+            ?: return webError("Cell \"$cell\" is outside the grid (columns A-O, rows 1-27). Zoom one cell like A4 or an area like A1:F5.")
+        val capture = try { session.zoomRegion(region.col0, region.row0, region.col1, region.row1) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { return webError("Could not zoom cell ${cell.uppercase()}: ${e.message ?: e.javaClass.simpleName}") }
+        if (capture.bytes.isEmpty()) return webError("Could not zoom cell ${cell.uppercase()}: the page view returned an empty image.")
+        val path = saveImage(capture.bytes) ?: return webError("Could not zoom cell ${cell.uppercase()}: the image could not be saved.")
+        if (!attach(path)) return webError("Could not zoom cell ${cell.uppercase()}: the image could not be attached to the tool result.")
+        return "Zoomed ${region.label} attached. Sub-columns A-F across the top, " +
+            "sub-rows 1-9 down the left; name a sub-cell as ${region.label}.D2.\n" +
+            "Step 1: locate the target object's centre point.\n" +
+            "Step 2: select the sub-cell containing that point.\n" +
+            "Step 3: before calling the tool, check once more that the object's " +
+            "centre really belongs to the selected sub-cell.\n" +
+            "Example: {\"cell\":\"${region.label}.D2\"}. "
+    }
+
+    internal suspend fun executeDrag(
+        session: BrowserSessionGateway,
+        from: String,
+        to: String,
+    ): String {
+        val start = when (val p = CellGrid.parse(from)) {
+            is CellGrid.Parsed.Error -> return webError("Drag start: ${p.cause}")
+            is CellGrid.Parsed.Ok -> p
+        }
+        val end = when (val p = CellGrid.parse(to)) {
+            is CellGrid.Parsed.Error -> return webError("Drag end: ${p.cause}")
+            is CellGrid.Parsed.Ok -> p
+        }
+        val target = try { session.tapTargetAt(start.centreX, start.centreY) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { return webError("Could not drag from $from: ${e.message ?: e.javaClass.simpleName}") }
+        if (target.locked) return webError("That drag starts on a locked field (password, one-time code or payment), so it was not performed.")
+        approvalCheckpoint(
+            session, target.label,
+            target.label.ifBlank { "Drag from $from to $to" },
+        )?.let { return it }
+        return renderSnapshot(session.dragPoint(start.centreX, start.centreY, end.centreX, end.centreY, "from ${from.uppercase().replace(" ", "")} to ${to.uppercase().replace(" ", "")}"))
+    }
+
+    internal suspend fun executeSwipe(
+        session: BrowserSessionGateway,
+        from: String,
+        direction: String,
+    ): String {
+        val dir = direction.lowercase()
+        if (dir !in setOf("up", "down", "left", "right")) {
+            return webError("Swipe direction must be up, down, left or right.")
+        }
+        val start = when (val p = CellGrid.parse(from)) {
+            is CellGrid.Parsed.Error -> return webError("Swipe start: ${p.cause}")
+            is CellGrid.Parsed.Ok -> p
+        }
+        val target = try { session.tapTargetAt(start.centreX, start.centreY) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { return webError("Could not swipe from $from: ${e.message ?: e.javaClass.simpleName}") }
+        if (target.locked) return webError("That swipe starts on a locked field (password, one-time code or payment), so it was not performed.")
+        approvalCheckpoint(
+            session, target.label,
+            target.label.ifBlank { "Swipe $dir from $from" },
+        )?.let { return it }
+        return renderSnapshot(session.swipePoint(start.centreX, start.centreY, dir, from.uppercase().replace(" ", "")))
+    }
+
+
+    // ---------- web.batch: sequential actions, one tool round ----------
+
+    /** Actions web.batch may sequence; everything else keeps its own call. */
+    internal val BATCH_ACTIONS = listOf(
+        "navigate", "back", "forward", "reload", "stop", "read_page",
+        "find", "get_text", "click", "fill", "select", "scroll",
+        "key", "wait", "drag", "swipe",
+    )
+
+    internal const val BATCH_MAX_ACTIONS = 12
+
+    /** JSON Schema for web.batch (hand-built: array of action objects). */
+    internal fun batchSchema(): JsonObject = buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            put("actions", buildJsonObject {
+                put("type", "array")
+                put(
+                    "description",
+                    "1 to 12 actions, run in order. Each has an 'action' plus " +
+                        "that action's own parameters.",
+                )
+                put("minItems", 1)
+                put("maxItems", BATCH_MAX_ACTIONS)
+                put("items", buildJsonObject {
+                    put("type", "object")
+                    put("properties", buildJsonObject {
+                        fun prop(
+                            name: String,
+                            type: String,
+                            desc: String,
+                            enum: List<String>? = null,
+                        ) {
+                            put(name, buildJsonObject {
+                                put("type", type)
+                                put("description", desc)
+                                if (enum != null) {
+                                    put("enum", JsonArray(enum.map { JsonPrimitive(it) }))
+                                }
+                            })
+                        }
+                        put("action", buildJsonObject {
+                            put("type", "string")
+                            put("enum", JsonArray(BATCH_ACTIONS.map { JsonPrimitive(it) }))
+                            put("description", "Which action to run at this step")
+                        })
+                        prop("url", "string", "navigate: page to open")
+                        prop("query", "string", "find: word or phrase to look for")
+                        prop("ref", "integer", "click/fill/select/get_text: reference number")
+                        prop("cell", "string", "click: cell containing the target object's centre, for example E11")
+                        prop("text", "string", "fill: text to type")
+                        put("values", buildJsonObject {
+                            put("type", "array")
+                            put("description", "select: option values to choose")
+                            put("items", buildJsonObject { put("type", "string") })
+                        })
+                        prop("direction", "string", "scroll/swipe: up, down, left or right")
+                        prop("amount", "integer", "scroll: pixels; leave empty for one screen")
+                        prop("keys", "string", "key: keys to press, for example Enter")
+                        prop("seconds", "integer", "wait: seconds to wait")
+                        prop("from", "string", "drag: cell containing the centre of the object or handle; swipe: cell containing the swipe start point")
+                        prop("to", "string", "drag: cell containing the intended drop point")
+                    })
+                    put("required", JsonArray(listOf(JsonPrimitive("action"))))
+                })
+            })
+        })
+        put("required", JsonArray(listOf(JsonPrimitive("actions"))))
+    }
 
     /**
-     * No "done" precedent exists in the engine — the runner treats a
-     * tool result as the turn's text and the model stops calling tools
-     * after this one. web.done ends the browser task in the session
-     * (real task lifecycle; the session started it implicitly on the
-     * agent's first action), then returns its text.
+     * Sequential batch (Duy, 20/12/2026): many actions in one tool
+     * round, run strictly in order — three clicks, or fill then
+     * Enter, without a round each. Every step keeps its own
+     * checkpoint, results are reported per step, and the first
+     * failure stops the batch with its specific cause; later
+     * steps are not run. Shape errors are caught before anything
+     * runs, so a typo in step 5 never leaves steps 1-4 half-done
+     * by surprise.
      */
-    internal suspend fun executeDone(
+    internal suspend fun executeBatch(
         session: BrowserSessionGateway,
-        text: String,
-        success: Boolean,
+        args: JsonObject,
     ): String {
-        val note = session.endTask()
-        val result = if (success) {
-            "Task completed successfully. $text"
-        } else {
-            "Task ended without success. $text"
+        val raw = args["actions"] as? JsonArray
+            ?: return webError("Give 'actions': a list of 1 to $BATCH_MAX_ACTIONS actions to run in order.")
+        if (raw.isEmpty()) {
+            return webError("Give at least one action in 'actions'.")
         }
-        return if (note.isBlank()) result else "$result\n$note"
+        if (raw.size > BATCH_MAX_ACTIONS) {
+            return webError(
+                "A batch holds at most $BATCH_MAX_ACTIONS actions; " +
+                    "you gave ${raw.size}. Split it into two batches.",
+            )
+        }
+        val steps = mutableListOf<JsonObject>()
+        for ((index, element) in raw.withIndex()) {
+            val step = element as? JsonObject
+                ?: return webError("Batch step ${index + 1} is not an action object.")
+            validateBatchStep(step)?.let { cause ->
+                return webError("Batch step ${index + 1}: $cause Nothing was run.")
+            }
+            steps += step
+        }
+        val lines = mutableListOf<String>()
+        var lastResult = ""
+        for ((index, step) in steps.withIndex()) {
+            val action = step.str("action").orEmpty()
+            val result = try {
+                runBatchStep(session, step)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                webError(e.message ?: e.javaClass.simpleName)
+            }
+            lastResult = result
+            lines += "Step ${index + 1} $action: ${compactStepResult(result)}"
+            if (result.startsWith("ok=false")) {
+                val cause = batchErrorCause(result)
+                return buildString {
+                    append("ok=false effect=refused error=\"Batch stopped at step ")
+                    append("${index + 1} of ${steps.size} ($action): ")
+                    append(cause.replace("\"", "'"))
+                    append(" Later steps were not run.\"\n")
+                    append(lines.joinToString("\n"))
+                    append("\nFinal page:\n").append(lastResult)
+                }
+            }
+        }
+        return buildString {
+            append("ok=true effect=batch steps=${steps.size} ")
+            append("url=${session.currentUrl()} title=\"${session.currentTitle()}\"\n")
+            append(lines.joinToString("\n"))
+            append("\nFinal page:\n").append(lastResult)
+        }
+    }
+
+    /** Shape check for one step; returns the specific cause, or null when runnable. */
+    internal fun validateBatchStep(step: JsonObject): String? {
+        val action = step.str("action")?.trim()?.lowercase()
+            ?: return "give an 'action' for this step."
+        if (action !in BATCH_ACTIONS) {
+            return "\"$action\" cannot run in a batch. Batch actions are: " +
+                BATCH_ACTIONS.joinToString(", ") +
+                ". Use its own tool for screenshot, zoom, upload, tabs and scripts."
+        }
+        fun missing(name: String) = "$action needs '$name'."
+        return when (action) {
+            "navigate" -> {
+                val url = step.str("url")
+                if (url.isNullOrBlank()) missing("url")
+                else if (normalizeNavigateUrl(url) == null) {
+                    "give a valid https:// URL to open."
+                } else null
+            }
+            "find" -> if (step.str("query").isNullOrBlank()) missing("query") else null
+            "get_text" -> {
+                val ref = step.int("ref")
+                if (ref != null && ref <= 0) "ref must be a positive reference number." else null
+            }
+            "click" -> {
+                val ref = step.int("ref")
+                val cell = step.str("cell")
+                when {
+                    ref != null && cell != null ->
+                        "give either ref or a cell, not both."
+                    ref == null && cell.isNullOrBlank() ->
+                        "give ref, or a cell containing the target object's centre, " +
+                            "for example {\"cell\":\"E11\"}."
+                    ref != null && ref <= 0 -> "ref must be a positive reference number."
+                    cell != null -> when (val parsed = CellGrid.parse(cell)) {
+                        is CellGrid.Parsed.Error -> parsed.cause
+                        is CellGrid.Parsed.Ok -> null
+                    }
+                    else -> null
+                }
+            }
+            "fill" -> when {
+                step.int("ref") == null -> missing("ref")
+                (step.int("ref") ?: 0) <= 0 -> "ref must be a positive reference number."
+                step.str("text") == null -> missing("text")
+                else -> null
+            }
+            "select" -> when {
+                step.int("ref") == null -> missing("ref")
+                step.strList("values").isNullOrEmpty() -> missing("values")
+                else -> null
+            }
+            "scroll" -> {
+                val dir = step.str("direction")?.lowercase()
+                val amount = step.int("amount")
+                when {
+                    dir !in setOf("up", "down", "left", "right") ->
+                        "scroll direction must be up, down, left or right."
+                    amount != null && amount < 0 -> "scroll amount cannot be negative."
+                    else -> null
+                }
+            }
+            "key" -> if (step.str("keys").isNullOrBlank()) missing("keys") else null
+            "wait" -> {
+                val seconds = step.int("seconds")
+                when {
+                    seconds == null -> missing("seconds")
+                    seconds !in 0..30 -> "wait seconds must be between 0 and 30."
+                    else -> null
+                }
+            }
+            "drag" -> {
+                val from = step.str("from")
+                val to = step.str("to")
+                when {
+                    from.isNullOrBlank() -> missing("from")
+                    to.isNullOrBlank() -> missing("to")
+                    else -> when (val p = CellGrid.parse(from)) {
+                        is CellGrid.Parsed.Error -> "drag start: ${p.cause}"
+                        is CellGrid.Parsed.Ok -> when (val q = CellGrid.parse(to)) {
+                            is CellGrid.Parsed.Error -> "drag end: ${q.cause}"
+                            is CellGrid.Parsed.Ok -> null
+                        }
+                    }
+                }
+            }
+            "swipe" -> {
+                val from = step.str("from")
+                val dir = step.str("direction")?.lowercase()
+                when {
+                    from.isNullOrBlank() -> missing("from")
+                    dir !in setOf("up", "down", "left", "right") ->
+                        "swipe direction must be up, down, left or right."
+                    else -> when (val p = CellGrid.parse(from)) {
+                        is CellGrid.Parsed.Error -> "swipe start: ${p.cause}"
+                        is CellGrid.Parsed.Ok -> null
+                    }
+                }
+            }
+            else -> null
+        }
+    }
+
+    private suspend fun runBatchStep(
+        session: BrowserSessionGateway,
+        step: JsonObject,
+    ): String = when (step.str("action")?.trim()?.lowercase()) {
+        "navigate" -> executeNavigate(session, step.str("url"))
+        "back" -> renderSnapshot(session.back())
+        "forward" -> renderSnapshot(session.forward())
+        "reload" -> renderSnapshot(session.reload())
+        "stop" -> renderSnapshot(session.stopLoading())
+        "read_page" -> renderSnapshot(session.readPage())
+        "find" -> renderSnapshot(session.find(step.reqStr("query")))
+        "get_text" -> executeGetText(session, step.int("ref"))
+        "click" -> executeClick(
+            session, step.int("ref"), cell = step.str("cell"),
+        )
+        "fill" -> executeFill(session, step.int("ref")!!, step.reqStr("text"))
+        "select" -> executeSelect(session, step.int("ref")!!, step.strList("values")!!)
+        "scroll" -> renderSnapshot(
+            session.scroll(step.reqStr("direction"), step.int("amount")),
+        )
+        "key" -> executeKey(session, step.reqStr("keys"))
+        "wait" -> renderSnapshot(session.wait(step.int("seconds")!!))
+        "drag" -> executeDrag(session, step.reqStr("from"), step.reqStr("to"))
+        "swipe" -> executeSwipe(session, step.reqStr("from"), step.reqStr("direction"))
+        else -> webError("That action cannot run in a batch.")
+    }
+
+    /** One step's result in short: header plus its note/state lines. */
+    internal fun compactStepResult(result: String): String {
+        val lines = result.lines()
+        val head = lines.firstOrNull().orEmpty()
+        if (head.startsWith("ok=false")) return head
+        if (!head.startsWith("ok=true")) {
+            // Plain-text result (get_text): keep a bounded excerpt.
+            return result.replace("\n", " ").take(300)
+        }
+        val extra = lines.drop(1).take(2)
+            .filter { it.isNotBlank() && !it.startsWith("- ") }
+            .joinToString(" ") { it.take(240) }
+        return if (extra.isBlank()) head else "$head $extra"
+    }
+
+    internal fun batchErrorCause(result: String): String {
+        val match = Regex("""error="([^"]*)"""").find(result)
+        return match?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+            ?: result.lines().firstOrNull().orEmpty().take(300)
     }
 
     // ---------- web.script: the §4 gate, in order ----------
@@ -1081,7 +1680,7 @@ object WebTools {
         val checkpointBlocked = when (val check = ScriptCheckpoint.check(code, origin)) {
             is CheckpointResult.Blocked -> {
                 audit.log(auditSessionId(), "script.blocked", mapOf("url" to url, "reason" to check.reason))
-                return "This script cannot run: ${check.reason}"
+                return webError("This script cannot run: ${check.reason}")
             }
             CheckpointResult.Allowed -> false
         }
@@ -1121,7 +1720,7 @@ object WebTools {
         // ((a) already returned), kept so a future reorder cannot skip it.
         if (!verdict.clean && checkpointBlocked) {
             audit.log(auditSessionId(), "script.blocked", mapOf("url" to url, "reason" to (verdict.reason ?: "")))
-            return "This script cannot run: ${verdict.reason ?: "It was not verified as safe."}"
+            return webError("This script cannot run: ${verdict.reason ?: "It was not verified as safe."}")
         }
         val approved = session.requestScriptApproval(verdict.explanation, verdict.clean, verdict.reason, code)
         if (!approved) {
@@ -1129,7 +1728,7 @@ object WebTools {
                 auditSessionId(), "script.skipped",
                 mapOf("url" to url, "clean" to verdict.clean.toString(), "reason" to (verdict.reason ?: "")),
             )
-            return "Script skipped by the user."
+            return webError("Script skipped by the user.")
         }
         audit.log(
             auditSessionId(), "script.approved",
@@ -1139,7 +1738,7 @@ object WebTools {
         val result = try {
             withTimeout(SCRIPT_TIMEOUT_MS) { session.runScriptApproved(code) }
         } catch (e: TimeoutCancellationException) {
-            return "The script timed out after ${SCRIPT_TIMEOUT_MS / 1000} seconds."
+            return webError("The script timed out after ${SCRIPT_TIMEOUT_MS / 1000} seconds.")
         }
         return "Script result: ${result.cap()}\n" + renderSnapshot(session.readPage())
     }
@@ -1232,6 +1831,13 @@ object WebTools {
             append("\"${script.name}\" — ${script.description}")
             append(" Sites: ${script.scopeSummary()}.")
             if (!script.enabled) append(" Disabled.")
+            if (script.autoRun && script.enabled) {
+                append(
+                    " Auto-run is on: it runs by itself on matching page " +
+                        "loads (${script.autoRunTiming.label.lowercase()}), " +
+                        "so do not run it again for that.",
+                )
+            }
             if (script.params.isEmpty()) {
                 append(" No parameters.")
             } else {
@@ -1254,7 +1860,7 @@ object WebTools {
             append("Intent (sequenced multi-step work):")
             if (intent.isEmpty()) append("\n(none)")
             else intent.forEach { append("\n").append(line(it)) }
-            append("\nMotion (recorded hand movements; pass from_x/from_y/to_x/to_y 0-1000):")
+            append("\nMotion (fixed recordings, replayed exactly; pass only cell):")
             if (motion.isEmpty()) append("\n(none)")
             else motion.forEach { append("\n").append(line(it)) }
         }
@@ -1344,23 +1950,27 @@ object WebTools {
         args: JsonObject,
     ): String {
         val (draft, parseError) = parseScriptDraft(args)
-        if (parseError != null) return parseError
+        if (parseError != null) return webError(parseError)
         draft!!
-        UserScripts.validateDraft(draft, store.list().map { it.name })?.let { return it }
+        UserScripts.validateDraft(draft, store.list().map { it.name })?.let { return webError(it) }
         val decision = session.requestUserScriptApproval(draft)
         if (decision == null) {
             audit.log(
                 auditSessionId(), "user_script.rejected",
                 mapOf("name" to draft.name),
             )
-            return "The user did not approve saving the script \"${draft.name}\", so it was " +
-                "not saved. Do not retry saving it without asking the user."
+            return webError(
+                "The user did not approve saving the script \"${draft.name}\", so it was " +
+                    "not saved. Do not retry saving it without asking the user.",
+            )
         }
         val sites = if (decision.allSites) emptyList()
         else UserScripts.normalizeSites(decision.sites)
         if (!decision.allSites && sites.isEmpty()) {
-            return "The approved scope for \"${draft.name}\" has no valid site, so the " +
-                "script was not saved."
+            return webError(
+                "The approved scope for \"${draft.name}\" has no valid site, so the " +
+                    "script was not saved.",
+            )
         }
         val script = UserScript(
             id = java.util.UUID.randomUUID().toString(),
@@ -1404,35 +2014,41 @@ object WebTools {
         args: JsonObject,
     ): String {
         val name = args.str("script")?.trim()
-            ?: return "Missing parameter 'script': give the saved script's name."
+            ?: return webError("Missing parameter 'script': give the saved script's name.")
         val script = store.find(name) ?: run {
             val available = store.list().map { it.name }
-            return if (available.isEmpty()) {
-                "There is no saved script named \"$name\"; no scripts are saved yet. " +
-                    "Use the normal web tools, or create the script first if the user " +
-                    "wants it saved."
-            } else {
-                "There is no saved script named \"$name\". Saved scripts: " +
-                    available.joinToString(", ") { "\"$it\"" } + "."
-            }
+            return webError(
+                if (available.isEmpty()) {
+                    "There is no saved script named \"$name\"; no scripts are saved yet. " +
+                        "Use the normal web tools, or create the script first if the user " +
+                        "wants it saved."
+                } else {
+                    "There is no saved script named \"$name\". Saved scripts: " +
+                        available.joinToString(", ") { "\"$it\"" } + "."
+                },
+            )
         }
         if (!script.enabled) {
-            return "Saved ${script.kind} \"${script.name}\" is disabled, so it was not run. " +
-                "The user can enable it in Browser settings, under Saved scripts. " +
-                "Use the normal web tools meanwhile."
+            return webError(
+                "Saved ${script.kind} \"${script.name}\" is disabled, so it was not run. " +
+                    "The user can enable it in Browser settings, under Saved scripts. " +
+                    "Use the normal web tools meanwhile.",
+            )
         }
         val rawParams = args["params"]
         if (rawParams != null && rawParams !is JsonObject) {
-            return "Parameter 'params' must be an object of parameter values by name."
+            return webError("Parameter 'params' must be an object of parameter values by name.")
         }
         val values = when (val check = UserScripts.validateParams(script, rawParams as? JsonObject)) {
-            is UserScripts.ParamCheck.Error -> return check.cause
+            is UserScripts.ParamCheck.Error -> return webError(check.cause)
             is UserScripts.ParamCheck.Ok -> check.values
         }
         val url = session.currentUrl()
         if (url.isBlank() || url == "about:blank") {
-            return "Saved script \"${script.name}\" was not run: no page is open in the " +
-                "AI tab. Open the page first, then run it."
+            return webError(
+                "Saved script \"${script.name}\" was not run: no page is open in the " +
+                    "AI tab. Open the page first, then run it.",
+            )
         }
         if (!UserScripts.matchesScope(script, url)) {
             val host = com.example.byokchat.browser.AddressInput.hostOf(url)
@@ -1440,21 +2056,31 @@ object WebTools {
                 auditSessionId(), "user_script.out_of_scope",
                 mapOf("name" to script.name, "host" to host),
             )
-            return "Saved script \"${script.name}\" was not run: this page is on $host, " +
-                "outside its approved scope (${script.scopeSummary()}). Use the normal " +
-                "web tools here, or ask the user to widen the scope in Browser settings, " +
-                "under Saved scripts."
+            return webError(
+                "Saved script \"${script.name}\" was not run: this page is on $host, " +
+                    "outside its approved scope (${script.scopeSummary()}). Use the normal " +
+                    "web tools here, or ask the user to widen the scope in Browser settings, " +
+                    "under Saved scripts.",
+            )
         }
         if (script.kind == com.example.byokchat.browser.MotionScripts.KIND_MOTION) {
             audit.log(
                 auditSessionId(), "motion.run",
                 mapOf("name" to script.name, "url" to url),
             )
+            // Fixed replay runs its recorded duration; timeout
+            // scales with it instead of cutting long recordings.
+            val motionTimeoutMs = (
+                com.example.byokchat.browser.MotionScripts.decode(script.code)
+                    .first?.durationMs ?: 0L
+                ) + SCRIPT_TIMEOUT_MS
             val result = try {
-                withTimeout(SCRIPT_TIMEOUT_MS) { session.runMotion(script, values) }
+                withTimeout(motionTimeoutMs) { session.runMotion(script, values) }
             } catch (e: TimeoutCancellationException) {
-                return "Motion \"${script.name}\" timed out after " +
-                    "${SCRIPT_TIMEOUT_MS / 1000} seconds."
+                return webError(
+                    "Motion \"${script.name}\" timed out after " +
+                        "${motionTimeoutMs / 1000} seconds.",
+                )
             }
             return "$result\n" + renderSnapshot(session.readPage())
         }
@@ -1466,7 +2092,7 @@ object WebTools {
                     auditSessionId(), "user_script.blocked",
                     mapOf("name" to script.name, "url" to url, "reason" to check.reason),
                 )
-                return "Saved script \"${script.name}\" cannot run: ${check.reason}"
+                return webError("Saved script \"${script.name}\" cannot run: ${check.reason}")
             }
             CheckpointResult.Allowed -> Unit
         }
@@ -1475,9 +2101,11 @@ object WebTools {
         val touched = extractRefNumbers(script.code)
         val lockedTouched = touched.firstOrNull { byRef[it]?.element?.isLocked == true }
         if (lockedTouched != null) {
-            return "Saved script \"${script.name}\" was not run: it touches ref " +
-                "$lockedTouched, a locked password, one-time-code or payment field. " +
-                "Locked fields cannot be read or changed by code."
+            return webError(
+                "Saved script \"${script.name}\" was not run: it touches ref " +
+                    "$lockedTouched, a locked password, one-time-code or payment field. " +
+                    "Locked fields cannot be read or changed by code.",
+            )
         }
         val stale = touched.firstOrNull { it !in byRef }
         if (stale != null) return staleRefMessage(stale)
@@ -1494,8 +2122,10 @@ object WebTools {
                 session.runScriptApproved(wrapped, script.sites, script.allSites)
             }
         } catch (e: TimeoutCancellationException) {
-            return "Saved script \"${script.name}\" timed out after " +
-                "${SCRIPT_TIMEOUT_MS / 1000} seconds."
+            return webError(
+                "Saved script \"${script.name}\" timed out after " +
+                    "${SCRIPT_TIMEOUT_MS / 1000} seconds.",
+            )
         }
         return "Saved script \"${script.name}\" result: ${result.cap()}\n" +
             renderSnapshot(session.readPage())

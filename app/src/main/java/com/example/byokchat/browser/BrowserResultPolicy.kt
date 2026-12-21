@@ -24,8 +24,7 @@ enum class BrowserEffect(val label: String) {
     NAVIGATED("navigated"),
     PAGE_CHANGED("page changed"),
     EVENT("event"),
-    NO_EFFECT("no effect"),
-    UNVERIFIED("effect unverified"),
+    DELIVERED("delivered"),
     REFUSED("refused"),
 }
 
@@ -71,9 +70,10 @@ object SnapshotDelta {
 }
 
 /**
- * Circuit breaker for repeated identical failures / no-effect actions.
- * The first repeat gets a warning in the result; the next identical
- * attempt is refused before touching the page again.
+ * Circuit breaker for repeated identical real failures (timeout or
+ * exception while dispatching). A delivered action whose page did
+ * not change is a normal result, never a failure, and never feeds
+ * this breaker (Duy, 20/12/2026).
  */
 object BrowserCircuitBreaker {
     const val MAX_IDENTICAL_ATTEMPTS = 2
@@ -82,8 +82,8 @@ object BrowserCircuitBreaker {
         previousIdenticalFailures >= MAX_IDENTICAL_ATTEMPTS
 
     fun refusal(action: String, cause: String): String =
-        "Circuit breaker: stopped repeating $action: it already failed or had no effect " +
-            "$MAX_IDENTICAL_ATTEMPTS times with the same result ($cause). " +
+        "Circuit breaker: stopped repeating $action: it already failed " +
+            "$MAX_IDENTICAL_ATTEMPTS times with the same cause: $cause " +
             "Do not retry it unchanged. Choose a different element/action, read the page once " +
             "if its state may have changed, or report this blocker to the user."
 }
@@ -287,36 +287,171 @@ object PresentationClassifier {
 }
 
 /**
- * Thin coordinate grid drawn on agent screenshots: lines every 100
- * units on the 0-1000 scale, labels at the edges only, so the model
- * can read coordinates off the image without the grid covering the
- * page centre.
+ * Cell grid on agent screenshots (Duy, 19/12/2026): spreadsheet
+ * headers — column letters in a top gutter, row numbers in a left
+ * gutter, thin faint inner lines, no per-cell labels and no
+ * crosshairs. The gutters sit OUTSIDE the page image; cell mapping
+ * stays page-only, so a tap centre is computed from the page area
+ * alone and the gutter is never part of a cell. The model chooses
+ * only the cell containing the target object's centre (15x27,
+ * columns A-O, rows 1-27; Duy, 21/12/2026); the app taps that
+ * cell's centre. No coordinate or sub-region parameters.
+ *
+ * Zoom sub-grid: a sparse 6x9 inside one parent cell (A4.D2),
+ * drawn with the same spreadsheet headers — never the whole 15x27
+ * shrunk into the cell. Tap parsing below uses the same 6x9, so
+ * the name the model reads is the centre the app taps.
  */
-object CoordinateGrid {
-    val lineUnits: List<Int> = (100..900 step 100).toList()
+object CellGrid {
+    const val COLS = 15
+    const val ROWS = 27
+    const val SUB_COLS = 6
+    const val SUB_ROWS = 9
 
-    /** Exactly one origin label; axes start at 100 (Duy, 15/12/2026). */
-    const val originLabelUnit: Int = 0
-    val topLabelUnits: List<Int> = (100..1000 step 100).toList()
-    val leftLabelUnits: List<Int> = (100..1000 step 100).toList()
+    /** Header font: ~30px on a 1011px-wide sample, scaled by width. */
+    fun headerTextPx(pageWidthPx: Int): Float =
+        (pageWidthPx * 30f / 1011f).coerceAtLeast(10f)
 
-    /** Pixel position of a 0-1000 unit along an axis of [sizePx]. */
-    fun positionPx(unit: Int, sizePx: Int): Float =
-        unit.coerceIn(0, 1000) / 1000f * sizePx.coerceAtLeast(1)
+    /** Top gutter height / left gutter width for [pageWidthPx]. */
+    fun gutterPx(pageWidthPx: Int): Int =
+        (headerTextPx(pageWidthPx) * 1.7f).toInt().coerceAtLeast(18)
 
+    data class Cell(val col: Int, val row: Int)
+    sealed interface Parsed {
+        data class Ok(val centreX: Int, val centreY: Int) : Parsed
+        data class Error(val cause: String) : Parsed
+    }
+    fun name(col: Int, row: Int): String = "${'A' + col}${row + 1}"
+    fun subName(col: Int, row: Int): String = "${'A' + col}${row + 1}"
+    private fun parseCell(text: String): Cell? {
+        val m = Regex("^([A-O])(2[0-7]|1[0-9]|[1-9])$").matchEntire(text.trim().uppercase()) ?: return null
+        return Cell(m.groupValues[1][0] - 'A', m.groupValues[2].toInt() - 1)
+    }
+    private fun parseSubCell(text: String): Cell? {
+        val m = Regex("^([A-F])([1-9])$").matchEntire(text.trim().uppercase()) ?: return null
+        return Cell(m.groupValues[1][0] - 'A', m.groupValues[2].toInt() - 1)
+    }
     /**
-     * Five small reference dots (Duy, 18/12/2026): centre plus the
-     * four quadrant centres, no text on the image. They pin the
-     * model to the grid coordinate system — without them it defaults
-     * to pixel-dimension coordinates and ignores the grid.
+     * Centre point in 0-1000 page units for a cell (or zoomed
+     * sub-cell). The denser 15x27 grid plus auto-catch replaces
+     * sub-region pointing (Duy, 21/12/2026). The old cluster
+     * syntax (A12+B12) is refused with the specific cause and the
+     * replacement form, never silently reinterpreted.
      */
-    val referenceDots: List<Pair<Int, Int>> = listOf(
-        500 to 500, 250 to 250, 750 to 250, 250 to 750, 750 to 750,
-    )
+    fun parse(spec: String): Parsed {
+        val name = spec.trim().uppercase().replace(" ", "")
+        if (name.isEmpty()) {
+            return Parsed.Error(
+                "No cell was named. Name the cell containing the target " +
+                    "object's centre, like E11.",
+            )
+        }
+        if ('+' in name) {
+            return Parsed.Error(
+                "Cluster syntax \"$spec\" is no longer used. Give one " +
+                    "cell containing the target object's centre instead, " +
+                    "for example E11.",
+            )
+        }
+        return if ('.' in name) {
+            val (parentText, subText) = name.split('.', limit = 2)
+            val region = parseZoom(parentText)
+                ?: return Parsed.Error(
+                    "The dotted form \"$spec\" is only for pointing " +
+                        "inside a zoomed image, after web_zoom, and " +
+                        "\"$parentText\" is outside the grid (columns " +
+                        "A-O, rows 1-27). On a normal screenshot give " +
+                        "one plain cell instead, for example E11.",
+                )
+            val sub = parseSubCell(subText)
+                ?: return Parsed.Error(
+                    "The dotted form \"$spec\" is only for pointing " +
+                        "inside a zoomed image, after web_zoom. " +
+                        "\"$subText\" is not a zoom sub-cell (columns " +
+                        "A-F, rows 1-9). On a normal screenshot give " +
+                        "one plain cell instead" +
+                        (if (parseCell(parentText) != null)
+                            ", for example \"$parentText\" if that is " +
+                                "the cell containing the target " +
+                                "object's centre."
+                        else
+                            ", the cell containing the target " +
+                                "object's centre, for example E11."),
+                )
+            Parsed.Ok(
+                ((region.col0 + (sub.col + 0.5) / SUB_COLS * region.cols) /
+                    COLS * 1000).toInt().coerceIn(0, 1000),
+                ((region.row0 + (sub.row + 0.5) / SUB_ROWS * region.rows) /
+                    ROWS * 1000).toInt().coerceIn(0, 1000),
+            )
+        } else {
+            val cell = parseCell(name)
+                ?: return Parsed.Error(
+                    "Cell \"$name\" is outside the grid (columns A-O, " +
+                        "rows 1-27). Name a cell like E11.",
+                )
+            Parsed.Ok(
+                ((cell.col + 0.5) / COLS * 1000).toInt().coerceIn(0, 1000),
+                ((cell.row + 0.5) / ROWS * 1000).toInt().coerceIn(0, 1000),
+            )
+        }
+    }
+    /** One parent cell for zoom; null when invalid. */
+    fun parseParent(spec: String): Cell? = parseCell(spec)
 
-    /** Label anchor clamped so edge labels (0 / 1000) stay inside. */
-    fun labelAnchorPx(unit: Int, sizePx: Int, labelHalfPx: Float): Float =
-        positionPx(unit, sizePx).coerceIn(labelHalfPx, (sizePx - labelHalfPx).coerceAtLeast(labelHalfPx))
+    /** Zoom region, spreadsheet area A1:F5: any rows/cols within the grid. */
+    data class Region(val col0: Int, val row0: Int, val col1: Int, val row1: Int) {
+        val cols: Int get() = col1 - col0 + 1
+        val rows: Int get() = row1 - row0 + 1
+        val label: String get() = if (cols == 1 && rows == 1) name(col0, row0)
+            else "${name(col0, row0)}:${name(col1, row1)}"
+    }
+
+    /** Parse a zoom target: one cell A4 or an area A1:F5 (either corner order). */
+    fun parseZoom(spec: String): Region? {
+        val parts = spec.trim().uppercase().split(':').map { it.trim() }
+        return when (parts.size) {
+            1 -> parseCell(parts[0])?.let { Region(it.col, it.row, it.col, it.row) }
+            2 -> {
+                val a = parseCell(parts[0]) ?: return null
+                val b = parseCell(parts[1]) ?: return null
+                Region(minOf(a.col, b.col), minOf(a.row, b.row),
+                    maxOf(a.col, b.col), maxOf(a.row, b.row))
+            }
+            else -> null
+        }
+    }
+}
+
+/**
+ * Page scroll position after a scroll (CSS px), so the result can
+ * say where the page now sits and whether an edge was reached —
+ * "scrolled" alone leaves the model guessing whether more exists.
+ */
+data class ScrollPosition(
+    val scrollX: Int,
+    val scrollY: Int,
+    val viewportWidth: Int,
+    val viewportHeight: Int,
+    val documentWidth: Int,
+    val documentHeight: Int,
+) {
+    val maxScrollX: Int get() = (documentWidth - viewportWidth).coerceAtLeast(0)
+    val maxScrollY: Int get() = (documentHeight - viewportHeight).coerceAtLeast(0)
+    val atTop: Boolean get() = scrollY <= 0
+    val atBottom: Boolean get() = scrollY >= maxScrollY - 1
+    val atLeft: Boolean get() = scrollX <= 0
+    val atRight: Boolean get() = scrollX >= maxScrollX - 1
+
+    fun render(direction: String): String {
+        val edges = mutableListOf<String>()
+        if (atBottom && maxScrollY > 0) edges += "bottom reached"
+        if (atTop && direction == "up") edges += "top reached"
+        if (atRight && maxScrollX > 0) edges += "right edge reached"
+        if (atLeft && direction == "left") edges += "left edge reached"
+        val edgeText = if (edges.isEmpty()) "" else "; " + edges.joinToString(", ")
+        return "scroll: now at x=$scrollX, y=$scrollY of max x=$maxScrollX, y=$maxScrollY$edgeText."
+    }
 }
 
 /**
@@ -413,4 +548,19 @@ object ScreenshotSize {
     fun heightPx(widthPx: Int, heightPx: Int): Int =
         if (widthPx <= 0 || heightPx <= 0) heightPx
         else maxOf(1, Math.round(heightPx.toDouble() * WIDTH_PX / widthPx).toInt())
+}
+
+/**
+ * Auto-catch (Duy, 21/12/2026): a coordinate point within 12dp of
+ * an element centre snaps to that centre only when it is the sole
+ * candidate within 12dp and clearly nearer than the next element,
+ * so intention cannot reasonably be another element.
+ */
+object AutoCatch {
+    const val RADIUS_DP = 12.0
+    const val CLEAR_MARGIN_DP = 8.0
+    fun shouldCatch(nearestDp: Double, secondDp: Double?): Boolean =
+        nearestDp <= RADIUS_DP &&
+            (secondDp == null || secondDp > RADIUS_DP ||
+                secondDp >= nearestDp + CLEAR_MARGIN_DP)
 }

@@ -1,7 +1,6 @@
 package com.example.byokchat.tools
 
 import com.example.byokchat.chat.ActiveSubRun
-import com.example.byokchat.chat.DiagnosticsLog
 import com.example.byokchat.chat.SubAgentConfig
 import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.chat.SubAgentStore
@@ -52,8 +51,6 @@ object SubAgentTools {
     fun build(
         subRunner: () -> SubAgentRunner?,
         teamProvider: () -> List<SubAgentConfig> = { emptyList() },
-        /** Diagnostic log (16/11/2026): the handoff steps, for the Diagnostics screen. Null = no logging. */
-        diagnosticsLog: DiagnosticsLog? = null,
         /** The agent store (recruit_teammate writes agents.json). Null = no recruiting. */
         agentStore: () -> SubAgentStore? = { null },
         /** All tools in the registry, for resolving the recruit's tool names/uids. A lambda: it is evaluated only when the tool runs, after the registry finished building. */
@@ -91,7 +88,6 @@ object SubAgentTools {
             // maxTurnNo fallback only covers a turn with no rows yet.
             val turnNo = env.db.messages().getTurn(conversationId, turnId).firstOrNull()?.turnNo
                 ?: ((env.db.messages().maxTurnNo(conversationId) ?: 0) + 1)
-            val handoffStartedAt = System.currentTimeMillis()
             // Who started this run (20/11/2026): Main when there is no
             // caller scope, else the peer sub-agent delegating — the
             // conversation screens show the brief under that name.
@@ -101,12 +97,6 @@ object SubAgentTools {
             // returns at once — Main never waits for the result.
             runner.startRun(agent, title, brief, conversationId, turnId, callerId ?: "main", callerName)
                 ?: throw ToolException("Sub-agent '${agent.name}' is already running a task. Wait for it to finish, or stop it first with stop_subagent.")
-            // Handoff step (16/11/2026): the run started — the next step
-            // is the engine recording this receipt in the chat history.
-            diagnosticsLog?.handoff(
-                "delegate.handler.start", conversationId, turnId,
-                "agent=${agent.id} took=${System.currentTimeMillis() - handoffStartedAt}ms",
-            )
             buildSubRunStartedReceipt(agent.name, agent.id, title, turnNo)
         },
         Tool(

@@ -50,6 +50,8 @@ data class DistilledElement(
     val mediaTimeSec: Int? = null,
     /** C3: media duration, coarsely rounded; null when unknown, NaN or Infinity (live streams). */
     val mediaDurationSec: Int? = null,
+    val mediaMuted: Boolean = false,
+    val mediaVolumePercent: Int? = null,
     /** False for compact below-the-viewport items (settle/snapshot wave, 12/12/2026). */
     val inView: Boolean = true,
     /**
@@ -128,6 +130,11 @@ data class DistilledPage(
     val mediaTimeSec: Int? = null,
     val mediaDurationSec: Int? = null,
     val mediaUnavailableText: Boolean = false,
+    /** Sound state of the primary player (Duy, 20/12/2026). */
+    val mediaMuted: Boolean = false,
+    val mediaVolumePercent: Int? = null,
+    /** Page is in DOM fullscreen right now. */
+    val fullscreen: Boolean = false,
 )
 
 /**
@@ -161,12 +168,17 @@ object MediaStatusLine {
                 "This idle state is not proof the stream is broken"
         }
         val times = times(page)
+        val sound = when {
+            page.mediaMuted -> ", muted"
+            page.mediaVolumePercent != null -> ", volume ${page.mediaVolumePercent}%"
+            else -> ""
+        }
         return when {
-            page.mediaEnded -> "media: ended$times"
-            !page.mediaPaused && page.mediaReadyState >= 2 -> "media: playing$times"
-            !page.mediaPaused -> "media: loading, not ready yet"
-            page.mediaReadyState < 2 -> "media: loading, not ready yet"
-            else -> "media: paused$times"
+            page.mediaEnded -> "media: ended$times$sound"
+            !page.mediaPaused && page.mediaReadyState >= 2 -> "media: playing$times$sound"
+            !page.mediaPaused -> "media: loading, not ready yet$sound"
+            page.mediaReadyState < 2 -> "media: loading, not ready yet$sound"
+            else -> "media: paused$times$sound"
         }
     }
 
@@ -403,7 +415,7 @@ object BrowserGlance {
         // (id, url, title)
         if (tabs.isEmpty()) {
             return "No AI tabs are open. Tabs the user opened themselves are private " +
-                "and are never listed or read. Next step: web_navigate or web_new_tab " +
+                "and are never listed or read. Next step: web_url (action 'current_tab' or 'new_tab') " +
                 "to open an AI tab, or ask the user to enable With AI on their tab."
         }
         return buildString {
@@ -672,8 +684,10 @@ object WebDomDistiller {
               state: el.error ? 'error'
                 : (el.networkState === 3 || (!el.currentSrc && !el.src && el.readyState === 0)
                   ? 'not initialized'
-                  : (el.ended ? 'ended' : (el.paused ? 'paused' : 'playing')))
-                + (el.muted ? ', muted' : ''),
+                  : (el.ended ? 'ended' : (el.paused ? 'paused' : 'playing'))),
+              muted: !!el.muted,
+              volume: (typeof el.volume === 'number' && isFinite(el.volume))
+                ? Math.round(el.volume * 100) : null,
               time: bucket(el.currentTime),
               duration: bucket(el.duration)
             };
@@ -762,6 +776,8 @@ object WebDomDistiller {
               depth: depthOf(el),
               bounds: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
               mediaState: media ? media.state : null,
+              mediaMuted: media ? media.muted : false,
+              mediaVolumePercent: media ? media.volume : null,
               mediaTimeSec: media ? media.time : null,
               mediaDurationSec: media ? media.duration : null,
               value: fst.value, checked: fst.checked, selected: fst.selected,
@@ -867,7 +883,10 @@ object WebDomDistiller {
                 mediaHasSource: !!(primary.currentSrc || primary.src),
                 mediaTimeSec: mbucket(primary.currentTime),
                 mediaDurationSec: mbucket(primary.duration),
-                mediaUnavailableText: unavailableText
+                mediaUnavailableText: unavailableText,
+                mediaMuted: !!primary.muted,
+                mediaVolumePercent: (typeof primary.volume === 'number' && isFinite(primary.volume))
+                  ? Math.round(primary.volume * 100) : null
               };
             } else if (unavailableText) {
               mediaInfo = { mediaPresent: false, mediaUnavailableText: true };
@@ -877,7 +896,8 @@ object WebDomDistiller {
             elements: out, below: below, belowTotal: belowTotal,
             viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
             readyState: document.readyState,
-            overlayCoverage: overlayHits / 9, overlayVideo: overlayVideo
+            overlayCoverage: overlayHits / 9, overlayVideo: overlayVideo,
+            fullscreen: !!document.fullscreenElement
           };
           for (var mk in mediaInfo) result[mk] = mediaInfo[mk];
           return JSON.stringify(result);
@@ -1093,7 +1113,12 @@ object SnapshotBuilder {
                 time != null -> " ${formatMediaTime(time)}"
                 else -> ""
             }
-            return "$name [$state$times]"
+            val sound = when {
+                el.mediaMuted -> ", muted"
+                el.mediaVolumePercent != null -> ", volume ${el.mediaVolumePercent}%"
+                else -> ""
+            }
+            return "$name [$state$sound$times]"
         }
         val label = el.label.replace("\"", "'")
         val base = if (label.isEmpty()) {

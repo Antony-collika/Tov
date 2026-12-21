@@ -9,8 +9,9 @@ enum class TabMode { USER, INCOGNITO, AI_COLLAB }
 /**
  * How an agent run ended (Duy, 12/12/2026): ONE run-end event from
  * the runner closes the browser task, whatever the path — normal
- * finish, user stop, round/token cap, timeout, or error. web_done
- * is an optional report, never the only way a task closes.
+ * finish, user stop, round/token cap, timeout, or error. The
+ * model's final report is ordinary streamed text; no tool call
+ * is needed to finish.
  */
 enum class AgentRunEnd { NORMAL, USER_STOP, CAP, TIMEOUT, ERROR, SUPERSEDED }
 
@@ -288,8 +289,8 @@ object FingerTouchSpec {
     const val MIN_HOLD_MS = 50L
     const val MAX_HOLD_MS = 110L
     const val PRESSURE = 1.0f
-    const val MIN_CONTACT_PX = 3
-    const val MAX_CONTACT_PX = 8
+    const val MIN_CONTACT_DP = 6.0
+    const val MAX_CONTACT_DP = 12.0
     const val TOOL_TYPE = "finger"
     const val SOURCE = "touchscreen"
     val ACTIONS = listOf("ACTION_DOWN", "ACTION_UP")
@@ -297,9 +298,13 @@ object FingerTouchSpec {
     /** One tap's randomised parameters, inside the logged human ranges. */
     data class Sample(val holdMs: Long, val contactPx: Float)
 
-    fun sample(random: kotlin.random.Random): Sample = Sample(
+    /** Contact diameter random 6-12dp, converted by density (Duy, 21/12/2026). */
+    fun contactPx(random: kotlin.random.Random, density: Double): Float =
+        (random.nextDouble(MIN_CONTACT_DP, MAX_CONTACT_DP) *
+            density.coerceAtLeast(0.5)).toFloat()
+    fun sample(random: kotlin.random.Random, density: Double = 1.0): Sample = Sample(
         holdMs = random.nextLong(MIN_HOLD_MS, MAX_HOLD_MS + 1),
-        contactPx = random.nextInt(MIN_CONTACT_PX, MAX_CONTACT_PX + 1).toFloat(),
+        contactPx = contactPx(random, density),
     )
 }
 
@@ -346,6 +351,10 @@ data class BrowserSettings(
      * enforces it; script code carries no scope of its own.
      */
     val scriptScope: ScriptScopeLevel = ScriptScopeLevel.CURRENT_PAGE,
+    /** Auto-typing gap speed: x2 halves ordinary gaps between character releases. */
+    val autoTypingGapSpeedMultiplier: Double = 1.0,
+    /** Auto-typing hesitation speed: x2 halves hesitation pauses only. */
+    val autoTypingHesitationSpeedMultiplier: Double = 1.0,
 )
 
 data class PersistedTab(
@@ -359,6 +368,16 @@ data class PersistedTab(
     val isActive: Boolean = false,
     /** Chat that owns this AI-collab tab; null for user tabs / unclaimed AI tabs. */
     val ownerConversationId: String? = null,
+    /**
+     * Bounded WebView history state (base64) so back/forward
+     * survives process restart. Normal tabs only — incognito
+     * state is never persisted, and the store strips it
+     * defensively. Form values are never persisted.
+     */
+    val stateBase64: String? = null,
+    /** Page scroll (CSS px) at save time. */
+    val scrollX: Int = 0,
+    val scrollY: Int = 0,
 )
 
 data class HistoryEntry(val url: String, val title: String, val visitedAt: Long)
@@ -379,6 +398,8 @@ data class DownloadEntry(
     val mimeType: String = "",
     /** Real failure cause when status is FAILED; empty otherwise. */
     val error: String = "",
+    /** Whose download this is; decides the save folder. */
+    val owner: DownloadOwner = DownloadOwner.USER,
 )
 
 enum class SitePermissionKind { CAMERA, MICROPHONE, LOCATION, NOTIFICATIONS, PROTECTED_MEDIA }
@@ -587,19 +608,39 @@ object FillFieldClassifier {
 }
 
 object SensitiveAction {
-    private val KEYWORDS = listOf(
+    enum class Kind { NONE, SEND_SUBMIT, SENSITIVE }
+
+    private val SENSITIVE_KEYWORDS = listOf(
         // English
         "pay", "payment", "checkout", "place order", "buy now", "purchase",
-        "delete", "remove account", "send", "publish", "post", "transfer",
+        "delete", "remove account", "transfer",
         "confirm order", "subscribe", "book now", "reserve",
         // Vietnamese
-        "thanh toán", "đặt hàng", "mua ngay", "xóa", "xoá", "gửi",
-        "đăng bài", "chuyển tiền", "xác nhận đơn", "đăng ký trả phí", "đặt vé",
+        "thanh toán", "đặt hàng", "mua ngay", "xóa", "xoá",
+        "chuyển tiền", "xác nhận đơn", "đăng ký trả phí", "đặt vé",
     )
+
+    private val SEND_SUBMIT_KEYWORDS = listOf(
+        "send", "submit", "publish", "post", "gửi", "đăng bài",
+    )
+
+    /**
+     * Send/submit may be always-allowed per site; truly sensitive
+     * actions (pay, delete, transfer, checkout, ...) still ask every
+     * time, even when the label also says send/submit.
+     */
+    fun classify(label: String, contextText: String = "", url: String = ""): Kind {
+        if (isSensitive(label, contextText, url)) return Kind.SENSITIVE
+        val l = label.lowercase().trim()
+        if (l.isNotBlank() && SEND_SUBMIT_KEYWORDS.any { kw -> containsWord(l, kw) }) {
+            return Kind.SEND_SUBMIT
+        }
+        return Kind.NONE
+    }
 
     fun isSensitive(label: String, contextText: String = "", url: String = ""): Boolean {
         val l = label.lowercase().trim()
-        if (l.isNotBlank() && KEYWORDS.any { kw -> containsWord(l, kw) }) return true
+        if (l.isNotBlank() && SENSITIVE_KEYWORDS.any { kw -> containsWord(l, kw) }) return true
         val u = url.lowercase()
         if (listOf("/checkout", "/payment", "/pay/", "/order/confirm").any { it in u }) {
             // On a payment page, a submit-like button is sensitive even

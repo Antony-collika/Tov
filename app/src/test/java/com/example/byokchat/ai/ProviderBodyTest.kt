@@ -3,7 +3,12 @@ package com.example.byokchat.ai
 import com.example.byokchat.data.ProviderConfig
 import com.example.byokchat.data.ProviderType
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -372,6 +377,36 @@ class ProviderBodyTest {
         assertEquals("MEDIUM", gen["thinkingConfig"]?.jsonObject?.get("thinkingLevel")?.jsonPrimitive?.content)
         assertNoSamplingFieldsInGenerationConfig(body)
         assertNull(body["serviceTier"])
+    }
+
+    @Test
+    fun geminiNumericEnumBecomesRangeAndStringEnumStays() {
+        val schema = buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") {
+                putJsonObject("position") {
+                    put("type", "string")
+                    putJsonArray("enum") { listOf("center", "top-right", "top-left", "bottom-left", "bottom-right").forEach { add(JsonPrimitive(it)) } }
+                }
+                putJsonObject("legacy_position") {
+                    put("type", "integer")
+                    put("enum", JsonArray(listOf(0, 1, 2, 3, 4).map { JsonPrimitive(it) }))
+                }
+            }
+        }
+        val body = GeminiProvider(cfg(ProviderType.GEMINI)).buildBody(
+            request(ProviderType.GEMINI, tools = listOf(ToolDef("point", "Point", schema)))
+        )
+        val props = body["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!
+            .jsonArray[0].jsonObject["parameters"]!!.jsonObject["properties"]!!.jsonObject
+        assertEquals(
+            listOf("center", "top-right", "top-left", "bottom-left", "bottom-right"),
+            props["position"]!!.jsonObject["enum"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        val legacy = props["legacy_position"]!!.jsonObject
+        assertNull(legacy["enum"])
+        assertEquals("0.0", legacy["minimum"]?.jsonPrimitive?.content)
+        assertEquals("4.0", legacy["maximum"]?.jsonPrimitive?.content)
     }
 
     @Test

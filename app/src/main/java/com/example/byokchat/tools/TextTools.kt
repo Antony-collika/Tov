@@ -31,7 +31,73 @@ private fun lineRange(a: JsonObject, total: Int): Pair<Int, Int> {
 
 /** Nhóm 2 (phần văn bản): đọc, ghi, sửa, so sánh, thống kê. */
 object TextTools {
-    fun build(): List<Tool> = listOf(
+    fun build(): List<Tool> {
+        val members = memberTools()
+        fun member(uid: String) = members.first { it.uid == uid }
+        return listOf(
+            groupedTool(
+                uid = "txt.read_set",
+                group = ToolGroup.TEXT,
+                name = "text_read",
+                description = "Read text files in the AI playground. " +
+                    "Pick exactly one action: " +
+                    "read reads one file, whole or a range of lines (needs path; start_line/end_line select the range, and a ranged result includes line numbers); " +
+                    "read_many reads several files at once, each in full and truncated if too long (needs paths, at most 20 files). " +
+                    "Use read when you need one file or part of a long file; use read_many to compare or gather several whole files. " +
+                    FILE_NOTE,
+                schema = schema {
+                    str("action", "Which action to run: read or read_many.", required = true,
+                        enum = listOf("read", "read_many"))
+                    str("path", "read: file path.")
+                    int("start_line", "read: first line (1-based).")
+                    int("end_line", "read: last line (inclusive).")
+                    bool("line_numbers", "read: whether to number the lines (default: yes when a line range is given).")
+                    strArray("paths", "read_many: list of file paths.")
+                },
+                needsWorkspace = true,
+                actions = listOf(
+                    member("txt.read").asAction(
+                        "read", listOf("path"),
+                        setOf("path", "start_line", "end_line", "line_numbers"),
+                    ),
+                    member("txt.read_many").asAction("read_many", listOf("paths")),
+                ),
+            ),
+            member("txt.create"),
+            member("txt.write"),
+            member("txt.append"),
+            groupedTool(
+                uid = "txt.edit_lines",
+                group = ToolGroup.TEXT,
+                name = "text_edit_lines",
+                description = "Edit a text file by line position. " +
+                    "Pick exactly one action: " +
+                    "insert inserts text BEFORE a line (needs path, line and text; line = line count + 1 inserts at the end; text may span several lines); " +
+                    "delete deletes a range of lines (needs path, start_line and end_line, both inclusive). " +
+                    "Read the file with line numbers first so the line numbers are exact.",
+                schema = schema {
+                    str("action", "Which action to run: insert or delete.", required = true,
+                        enum = listOf("insert", "delete"))
+                    str("path", "File path.")
+                    int("line", "insert: line number (1-based) the new text will be placed before.")
+                    str("text", "insert: text to insert (may span several lines).")
+                    int("start_line", "delete: first line (1-based).")
+                    int("end_line", "delete: last line (inclusive).")
+                },
+                needsWorkspace = true,
+                actions = listOf(
+                    member("txt.insert_lines").asAction("insert", listOf("path", "line", "text")),
+                    member("txt.delete_lines").asAction("delete", listOf("path", "start_line", "end_line")),
+                ),
+            ),
+            member("txt.replace"),
+            member("txt.replace_many"),
+            member("txt.diff"),
+            member("txt.count"),
+        )
+    }
+
+    private fun memberTools(): List<Tool> = listOf(
         textTool(
             "txt.read", Risk.READ, "read_file",
             "Read a text file, either the whole file or a range of lines. $FILE_NOTE When a line range is given, the result includes line numbers.",
@@ -65,7 +131,7 @@ object TextTools {
             paths.joinToString("\n\n") { p ->
                 try {
                     val text = env.fs.readText(p)
-                    val body = if (text.length > 15000) text.take(15000) + "\n…[truncated; use read_file with a line range to continue]" else text
+                    val body = if (text.length > 15000) text.take(15000) + "\n…[truncated; use text_read action 'read' with a line range to continue]" else text
                     "===== ${env.fs.display(p)} =====\n$body"
                 } catch (e: ToolException) {
                     "===== ${env.fs.display(p)} =====\n[Error] ${e.message}"

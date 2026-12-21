@@ -66,11 +66,29 @@ object ScriptLifetime {
      * Timer callbacks inherit the run that created them, so a
      * loop rescheduling itself stays registered.
      */
-    fun installGuardJs(level: ScriptScopeLevel, startUrl: String, runId: String): String = """
+    fun installGuardJs(level: ScriptScopeLevel, startUrl: String, runId: String): String =
+        guardJs(level, JsonPrimitive(pageOf(startUrl)).toString(), JsonPrimitive(runId).toString())
+
+    /**
+     * Same guard for a run that starts inside the page itself
+     * (auto-run at document start): the start page is wherever
+     * the document actually is, and the run id is read from
+     * `window.__tovPendingGuardRunId`, set by the wrapper just
+     * before this runs — the page address is not known when the
+     * document-start script is registered.
+     */
+    fun installGuardJsForCurrentPage(level: ScriptScopeLevel): String =
+        guardJs(level, """location.href.split("#")[0]""", "window.__tovPendingGuardRunId")
+
+    private fun guardJs(
+        level: ScriptScopeLevel,
+        startPageJs: String,
+        runIdJs: String,
+    ): String = """
 (function () {
-  var runId = ${JsonPrimitive(runId)};
+  var runId = $runIdJs;
   var level = ${JsonPrimitive(level.name)};
-  var startPage = ${JsonPrimitive(pageOf(startUrl))};
+  var startPage = $startPageJs;
   window.__tovScopeGuards = window.__tovScopeGuards || {};
   if (!window.__tovScopeWrapped) {
     window.__tovScopeWrapped = true;
@@ -82,7 +100,16 @@ object ScriptLifetime {
     function owner() {
       if (window.__tovScopeOwner) return window.__tovScopeOwner;
       var ids = Object.keys(window.__tovScopeGuards);
-      return ids.length ? ids[ids.length - 1] : null;
+      // A sealed guard (an auto-run run whose synchronous part
+      // is over) no longer claims new timers: at document start
+      // the whole page is still to come, and its timers must
+      // never be cleared as if they were the script's. Timers
+      // the script itself reschedules still register, through
+      // the owner its callbacks carry.
+      for (var i = ids.length - 1; i >= 0; i--) {
+        if (!window.__tovScopeGuards[ids[i]].sealed) return ids[i];
+      }
+      return null;
     }
     function wrap(orig) {
       return function (fn, ms) {
@@ -109,7 +136,18 @@ object ScriptLifetime {
     window.setInterval = wrap(origInterval);
     window.__tovScopeStop = function (id) {
       var guard = window.__tovScopeGuards[id];
-      if (!guard) return "none";
+      // Mutation observers an auto-run script created are loops
+      // too (watch for the ad, remove it): leaving the page, or
+      // the user switching auto-run off, disconnects them with
+      // the timers. See AutoRunScripts.runJs for the registry.
+      var observers = (window.__tovAutoRunObservers || {})[id];
+      if (observers) {
+        delete window.__tovAutoRunObservers[id];
+        observers.forEach(function (o) {
+          try { o.disconnect(); } catch (e) {}
+        });
+      }
+      if (!guard) return observers ? "stopped" : "none";
       delete window.__tovScopeGuards[id];
       if (guard.checker) window.__tovOrigClearInterval(guard.checker);
       guard.timers.forEach(function (t) {
@@ -120,7 +158,7 @@ object ScriptLifetime {
     };
     window.__tovOrigSetInterval = origInterval;
   }
-  var guard = { timers: [], checker: null };
+  var guard = { timers: [], checker: null, sealed: false };
   window.__tovScopeGuards[runId] = guard;
   window.__tovScopeOwner = runId;
   if (level === "CURRENT_PAGE") {

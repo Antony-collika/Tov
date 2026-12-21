@@ -23,12 +23,13 @@ import okhttp3.Protocol
 import okhttp3.Response
 
 /**
- * Where downloads go (Duy, 13/12/2026): ONE shared folder for the
- * user's own downloads and the agent's. The app asks on the first
- * download ever — whoever starts it — remembers the choice, and
- * the choice can be changed any time in Browser settings or from
- * the Downloads sheet. Cancelling the first ask remembers nothing.
+ * Where downloads go (Duy, 20/12/2026): the user's downloads and
+ * the agent's downloads have SEPARATE folders. Each is asked on
+ * its first download, remembered, and changeable any time in
+ * Browser settings. Cancelling an ask remembers nothing. The
+ * pre-separation shared choice becomes the user's folder.
  */
+enum class DownloadOwner { USER, AGENT }
 enum class DownloadFolderKind { DEVICE_DOWNLOADS, CHOSEN_FOLDER }
 
 data class DownloadFolder(

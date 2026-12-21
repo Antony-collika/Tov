@@ -223,9 +223,9 @@ class BrowserCoreTest {
         val holds = mutableSetOf<Long>()
         val contacts = mutableSetOf<Float>()
         repeat(500) {
-            val sample = FingerTouchSpec.sample(random)
+            val sample = FingerTouchSpec.sample(random, density = 3.0)
             assertTrue(sample.holdMs in 50L..110L)
-            assertTrue(sample.contactPx in 3f..8f)
+            assertTrue(sample.contactPx in 18f..36f)
             holds += sample.holdMs
             contacts += sample.contactPx
         }
@@ -354,9 +354,15 @@ class BrowserCoreTest {
         // Unrecognised type asks instead of guessing.
         assertEquals(FillFieldKind.UNKNOWN,
             FillFieldClassifier.classify("weird-widget", "Thing", false, null))
-        // Submit/send stays sensitive; typing is not submitting.
-        assertTrue(SensitiveAction.isSensitive("Send"))
-        assertFalse(SensitiveAction.isSensitive("Search"))
+        // Send/submit is its own per-site permission; truly sensitive
+        // actions still ask every time, even labelled send.
+        assertFalse(SensitiveAction.isSensitive("Send"))
+        assertEquals(SensitiveAction.Kind.SEND_SUBMIT, SensitiveAction.classify("Send"))
+        assertEquals(SensitiveAction.Kind.SEND_SUBMIT, SensitiveAction.classify("Submit"))
+        assertEquals(SensitiveAction.Kind.SEND_SUBMIT, SensitiveAction.classify("Gửi"))
+        assertEquals(SensitiveAction.Kind.SENSITIVE, SensitiveAction.classify("Send payment"))
+        assertEquals(SensitiveAction.Kind.SENSITIVE, SensitiveAction.classify("Delete"))
+        assertEquals(SensitiveAction.Kind.NONE, SensitiveAction.classify("Search"))
     }
 
     @Test

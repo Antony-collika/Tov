@@ -52,6 +52,16 @@ data class UserScript(
     val createdAt: Long = 0L,
     /** Tag: "intent" (semantic program) or "motion" (recorded hand movement). */
     val kind: String = MotionScripts.KIND_INTENT,
+    /**
+     * Run by itself on every matching page load, without the AI
+     * and without asking again (see [AutoRunScripts]). Default
+     * OFF, for old scripts and new ones alike; only the user
+     * switches it on, per script, in Saved scripts. A draft the
+     * agent proposes never carries it.
+     */
+    val autoRun: Boolean = false,
+    /** When auto-run fires; early by default so removed ads never flash. */
+    val autoRunTiming: AutoRunTiming = AutoRunTiming.EARLY,
 ) {
     /** Plain scope summary for the user and for the model catalog. */
     fun scopeSummary(): String =
@@ -91,6 +101,12 @@ interface UserScriptStore {
     fun upsert(script: UserScript)
     fun delete(id: String)
     fun setEnabled(id: String, enabled: Boolean)
+
+    /** Switch one script's auto-run on or off, with its timing. User action only. */
+    fun setAutoRun(id: String, autoRun: Boolean, timing: AutoRunTiming) {
+        val script = list().firstOrNull { it.id == id } ?: return
+        upsert(script.copy(autoRun = autoRun, autoRunTiming = timing))
+    }
 
     /** By id, else by exact name, else by case-insensitive name. */
     fun find(idOrName: String): UserScript? {
@@ -197,6 +213,11 @@ object UserScripts {
         }
         if (draft.kind == MotionScripts.KIND_MOTION) {
             MotionScripts.decode(draft.code).second?.let { return it }
+            val extra = draft.params.map { it.name } - setOf("cell")
+            if (extra.isNotEmpty()) {
+                return "Recorded scripts take only the start cell; " +
+                    "remove ${extra.joinToString(", ")}."
+            }
         }
         val seen = mutableSetOf<String>()
         for (param in draft.params) {
@@ -245,6 +266,8 @@ object UserScripts {
         enabled: Boolean,
         id: String,
         createdAt: Long,
+        autoRun: Boolean = false,
+        autoRunTiming: AutoRunTiming = AutoRunTiming.EARLY,
     ): Pair<UserScript?, String?> {
         validateDraft(draft, existingNames, forUser = true)?.let { return null to it }
         return UserScript(
@@ -258,6 +281,11 @@ object UserScripts {
             enabled = enabled,
             createdAt = createdAt,
             kind = draft.kind,
+            // The user typing it in the sheet may switch auto-run
+            // on in the same form; that is their decision, made
+            // with the code and scope in front of them.
+            autoRun = autoRun,
+            autoRunTiming = autoRunTiming,
         ) to null
     }
 
@@ -366,7 +394,7 @@ object UserScripts {
     fun wrapCode(script: UserScript, values: JsonObject): String =
         "(async function (args) {\n" +
             // Intent scripts may call a recorded motion as one step:
-            //   await motion("Swipe up", {from_x:500, from_y:800, to_x:500, to_y:300});
+            //   await motion("Swipe up", {cell:"E11"});
             // The app picks the request up while the script runs.
             "var motion = function (name, params) { return new Promise(function (resolve, reject) {" +
             "window.__tovMotionQueue = window.__tovMotionQueue || [];" +
@@ -443,6 +471,8 @@ object UserScripts {
                 put("enabled", script.enabled)
                 put("createdAt", script.createdAt)
                 put("kind", script.kind)
+                put("autoRun", script.autoRun)
+                put("autoRunTiming", script.autoRunTiming.name)
             })
         }
     }.toString()
@@ -475,19 +505,28 @@ object UserScripts {
             )
             val allSites = (o["allSites"] as? JsonPrimitive)?.booleanOrNull ?: false
             if (!allSites && sites.isEmpty()) return@mapNotNull null
+            val kind = o.str("kind")?.takeIf { it in MotionScripts.KINDS }
+                ?: MotionScripts.KIND_INTENT
             UserScript(
                 id = id,
                 name = name,
                 description = o.str("description") ?: "",
                 code = code,
-                params = params,
+                // Fixed recordings take only the start cell;
+                // older motion entries declared end/speed/hold too.
+                params = if (kind == MotionScripts.KIND_MOTION) {
+                    MotionScripts.defaultParams("")
+                } else params,
                 sites = sites,
                 allSites = allSites,
                 enabled = (o["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true,
                 createdAt = (o["createdAt"] as? JsonPrimitive)?.contentOrNull
                     ?.toLongOrNull() ?: 0L,
-                kind = o.str("kind")?.takeIf { it in MotionScripts.KINDS }
-                    ?: MotionScripts.KIND_INTENT,
+                kind = kind,
+                // Scripts saved before auto-run existed have no
+                // field: they decode with auto-run OFF, never on.
+                autoRun = (o["autoRun"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                autoRunTiming = AutoRunTiming.fromName(o.str("autoRunTiming")),
             )
         }
     }

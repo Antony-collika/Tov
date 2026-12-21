@@ -132,9 +132,39 @@ class Tool(
      * (origin_description) and a team edit must never break that file.
      */
     val schemaProvider: (() -> JsonObject)? = null,
+    /**
+     * Grouped tool sets (Duy, 21/12/2026): action name -> that action's
+     * own risk. Empty for a single-action tool, whose [risk] applies.
+     * A set's [risk] is the highest non-delete member risk, so the
+     * Manage-tools sheet can still offer Auto for the safe actions;
+     * a delete action inside a set always asks (see ToolRegistry).
+     */
+    val actionRisks: Map<String, Risk> = emptyMap(),
+    /** Grouped sets: action name -> the member tool uid it replaced. */
+    val actionMemberUids: Map<String, String> = emptyMap(),
+    /**
+     * Shape check run before any checkpoint: returns the specific
+     * cause when the call cannot run as given, null when it can.
+     * Grouped sets use it so an invalid action or a parameter that
+     * belongs to another action never reaches an approval dialog.
+     */
+    val validateArgs: ((JsonObject) -> String?)? = null,
+    /** Wraps a validation cause into this tool's result shape (web: ok=false). */
+    val errorResult: ((String) -> String)? = null,
     val run: suspend (ToolEnv, JsonObject) -> String,
 ) {
     val defaultMode: ToolMode get() = if (risk == Risk.READ) ToolMode.AUTO else ToolMode.ASK
+
+    /** True for a grouped set of formerly separate tools. */
+    val isGrouped: Boolean get() = actionRisks.isNotEmpty()
+
+    /** Risk of this call: the action's own risk inside a set, else [risk]. */
+    fun riskFor(args: JsonObject): Risk =
+        args.str("action")?.trim()?.lowercase()?.let { actionRisks[it] } ?: risk
+
+    /** Member uid this call's action replaced, or this tool's own uid. */
+    fun memberUidFor(args: JsonObject): String =
+        args.str("action")?.trim()?.lowercase()?.let { actionMemberUids[it] } ?: uid
 
     suspend fun preview(env: ToolEnv, args: JsonObject): String =
         previewFn?.invoke(env, args) ?: args.entries.joinToString("\n") { (k, v) ->
@@ -146,7 +176,11 @@ class Tool(
 
 fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.contentOrNull
 fun JsonObject.reqStr(k: String): String = str(k) ?: throw ToolException("Missing parameter '$k'.")
-fun JsonObject.int(k: String): Int? = (this[k] as? JsonPrimitive)?.let { it.intOrNull ?: it.doubleOrNull?.toInt() }
+fun JsonObject.int(k: String): Int? = (this[k] as? JsonPrimitive)?.let {
+    it.intOrNull ?: it.doubleOrNull?.toInt()
+        ?: it.contentOrNull?.trim()?.toIntOrNull()
+        ?: it.contentOrNull?.trim()?.toDoubleOrNull()?.takeIf { d -> d % 1.0 == 0.0 }?.toInt()
+}
 fun JsonObject.bool(k: String): Boolean? = (this[k] as? JsonPrimitive)?.booleanOrNull
 fun JsonObject.strList(k: String): List<String>? =
     (this[k] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
@@ -171,7 +205,14 @@ class SchemaBuilder {
             if (enum != null) put("enum", JsonArray(enum.map { JsonPrimitive(it) }))
         }
 
-    fun int(name: String, desc: String, required: Boolean = false) = add(name, "integer", desc, required)
+    fun int(
+        name: String,
+        desc: String,
+        required: Boolean = false,
+        enum: List<Int>? = null,
+    ) = add(name, "integer", desc, required) {
+        if (enum != null) put("enum", JsonArray(enum.map { JsonPrimitive(it) }))
+    }
     fun bool(name: String, desc: String, required: Boolean = false) = add(name, "boolean", desc, required)
     fun strArray(name: String, desc: String, required: Boolean = false) = add(name, "array", desc, required) {
         put("items", buildJsonObject { put("type", "string") })

@@ -350,6 +350,12 @@ class BrowserBackgroundMedia(
         }
     }
 
+    /** Tabs with media playing (or provisionally armed): never discard. */
+    fun playingTabIds(): Set<String> =
+        knownMedia.values.filter { it.playing }.map { it.tabId }.toSet() +
+            provisionalArmedTabIds +
+            listOfNotNull(_state.value?.takeIf { it.playing }?.tabId)
+
     /** Tab closed / renderer gone / profile swapped: forget its media at once. */
     fun onTabClosed(tabId: String) {
         scope.launch {

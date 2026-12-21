@@ -151,7 +151,125 @@ private const val CSV_NOTE = "The first row is the column header. A column can b
 
 /** Nhóm 2 (phần dữ liệu): CSV, JSON, chuyển đổi định dạng. */
 object DataTools {
-    fun build(): List<Tool> = listOf(
+    fun build(): List<Tool> {
+        val members = memberTools()
+        fun member(uid: String) = members.first { it.uid == uid }
+        return listOf(
+            groupedTool(
+                uid = "csv.analyze",
+                group = ToolGroup.DATA,
+                name = "csv_analyze",
+                description = "Look at a CSV file without changing it. " +
+                    "Pick exactly one action: " +
+                    "read shows rows as a table (needs path; offset skips data rows, limit caps how many show, delimiter overrides auto-detection); " +
+                    "filter shows rows matching a condition on one column (needs path, column and op; value is the comparison value, not needed for empty/not_empty); " +
+                    "sort shows rows sorted by one column (needs path and column; descending reverses; the file itself is NOT modified); " +
+                    "stats summarizes columns — count/min/max/sum/average for numeric columns, distinct count and most common values for text (needs path; column empty covers every column). " +
+                    "To change CSV data, use csv_edit instead. " + CSV_NOTE,
+                schema = schema {
+                    str("action", "Which action to run: read, filter, sort or stats.", required = true,
+                        enum = listOf("read", "filter", "sort", "stats"))
+                    str("path", "CSV file path.")
+                    int("offset", "read: skip this many data rows from the start (default 0).")
+                    int("limit", "read/filter/sort: maximum number of rows to show (default 50).")
+                    str("delimiter", "read: delimiter character (default: auto-detect).")
+                    str("column", "filter/sort: column name or position. stats: column name or position (empty = all columns).")
+                    str("op", "filter: comparison operator.", enum = listOf("eq", "ne", "contains", "gt", "ge", "lt", "le", "starts_with", "ends_with", "empty", "not_empty"))
+                    str("value", "filter: value to compare with (not needed for empty/not_empty).")
+                    bool("descending", "sort: sort descending (default false).")
+                },
+                needsWorkspace = true,
+                actions = listOf(
+                    member("csv.read").asAction("read", listOf("path"),
+                        setOf("path", "offset", "limit", "delimiter")),
+                    member("csv.filter").asAction("filter", listOf("path", "column", "op"),
+                        setOf("path", "column", "op", "value", "limit")),
+                    member("csv.sort").asAction("sort", listOf("path", "column"),
+                        setOf("path", "column", "descending", "limit")),
+                    member("csv.stats").asAction("stats", listOf("path"),
+                        setOf("path", "column")),
+                ),
+            ),
+            groupedTool(
+                uid = "csv.edit",
+                group = ToolGroup.DATA,
+                name = "csv_edit",
+                description = "Change the data in a CSV file. " +
+                    "Pick exactly one action: " +
+                    "add_row appends one row at the end (needs path and values, the cell values in column order); " +
+                    "set_cell edits one existing cell (needs path, row, column and value; row counts data rows from 1, the header is not counted). " +
+                    "To only look at CSV data, use csv_analyze instead. " + CSV_NOTE,
+                schema = schema {
+                    str("action", "Which action to run: add_row or set_cell.", required = true,
+                        enum = listOf("add_row", "set_cell"))
+                    str("path", "CSV file path.")
+                    strArray("values", "add_row: cell values in column order.")
+                    int("row", "set_cell: data row number (1-based, header not counted).")
+                    str("column", "set_cell: column name or position.")
+                    str("value", "set_cell: new value for the cell.")
+                },
+                needsWorkspace = true,
+                actions = listOf(
+                    member("csv.append_row").asAction("add_row", listOf("path", "values")),
+                    member("csv.update_cell").asAction("set_cell", listOf("path", "row", "column", "value")),
+                ),
+            ),
+            groupedTool(
+                uid = "json.read",
+                group = ToolGroup.DATA,
+                name = "json_read",
+                description = "Inspect a JSON file. " +
+                    "Pick exactly one action: " +
+                    "validate checks whether the file is valid JSON and reports the root kind (needs path); " +
+                    "get returns one value by key path such as 'users[0].name', or the whole document when pointer is empty (needs path); " +
+                    "format pretty-prints the file with 2-space indentation and OVERWRITES it in place (needs path) — it is the only action here that changes the file. " +
+                    "To change a value, use json_set instead.",
+                schema = schema {
+                    str("action", "Which action to run: validate, format or get.", required = true,
+                        enum = listOf("validate", "format", "get"))
+                    str("path", "JSON file path.")
+                    str("pointer", "get: key path, e.g. 'a.b[2].c'. Empty returns the whole document.")
+                },
+                needsWorkspace = true,
+                actions = listOf(
+                    member("json.validate").asAction("validate", listOf("path")),
+                    member("json.format").asAction("format", listOf("path")),
+                    member("json.get").asAction("get", listOf("path"), setOf("path", "pointer")),
+                ),
+            ),
+            member("json.set"),
+            groupedTool(
+                uid = "convert.format",
+                group = ToolGroup.DATA,
+                name = "convert_format",
+                description = "Convert a file from one format to another; the action name is the direction. " +
+                    "Pick exactly one action: " +
+                    "csv_to_json turns a CSV file into a JSON array of objects (keys from the header row, all values strings); " +
+                    "json_to_csv turns a JSON array of flat objects into a CSV file; " +
+                    "markdown_to_html turns a Markdown file into a complete HTML page (tables and strikethrough supported). " +
+                    "Every action needs path (the source file); output_path is optional and defaults to the same name with the new extension. " +
+                    "The source file is left unchanged.",
+                schema = schema {
+                    str("action", "Which conversion to run: csv_to_json, json_to_csv or markdown_to_html.",
+                        required = true,
+                        enum = listOf("csv_to_json", "json_to_csv", "markdown_to_html"))
+                    str("path", "Source file path.")
+                    str("output_path", "Output file path (default: same name with the new extension).")
+                },
+                needsWorkspace = true,
+                actions = listOf(
+                    member("convert.csv_to_json").asAction("csv_to_json", listOf("path"),
+                        setOf("path", "output_path")),
+                    member("convert.json_to_csv").asAction("json_to_csv", listOf("path"),
+                        setOf("path", "output_path")),
+                    member("convert.md_to_html").asAction("markdown_to_html", listOf("path"),
+                        setOf("path", "output_path")),
+                ),
+            ),
+        )
+    }
+
+    private fun memberTools(): List<Tool> = listOf(
         dataTool("csv.read", Risk.READ, "csv_read", "Read a CSV file as a table. $CSV_NOTE",
             schema {
                 str("path", "CSV file path.", required = true)
