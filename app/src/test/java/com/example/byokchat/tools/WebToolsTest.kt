@@ -241,20 +241,20 @@ class WebToolsTest {
         // web.script is Risk.READ/AUTO on purpose: its specialized
         // script approval is the single approval, so the generic tool
         // ASK box must not ask again first.
-        assertEquals(ToolMode.AUTO, byUid.getValue("web.navigate").defaultMode)
-        assertEquals(ToolMode.AUTO, byUid.getValue("web.back").defaultMode)
-        assertEquals(ToolMode.AUTO, byUid.getValue("web.forward").defaultMode)
-        assertEquals(ToolMode.AUTO, byUid.getValue("web.reload").defaultMode)
-        assertEquals(ToolMode.AUTO, byUid.getValue("web.stop").defaultMode)
+        // Grouped sets (21/12/2026): url/navigation are read sets.
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.url").defaultMode)
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.navigation").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.read_page").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.click").defaultMode)
         assertTrue("web.done" !in byUid)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.fill").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.script").defaultMode)
-        assertEquals(ToolMode.ASK, byUid.getValue("web.close_tab").defaultMode)
+        // web_tab derives READ (list/switch); close asks per action.
+        assertEquals(ToolMode.AUTO, byUid.getValue("web.tab").defaultMode)
+        assertEquals(Risk.DELETE, byUid.getValue("web.tab").actionRisks["close"])
         assertEquals(Risk.READ, byUid.getValue("web.fill").risk)
         assertEquals(Risk.READ, byUid.getValue("web.script").risk)
-        assertEquals(Risk.DELETE, byUid.getValue("web.close_tab").risk)
+
         // Saved scripts: create carries its own approval dialog, run
         // needs no re-approval — both READ/AUTO like web.script.
         assertEquals(ToolMode.AUTO, byUid.getValue("web.create_script").defaultMode)
@@ -917,7 +917,7 @@ class WebToolsTest {
     @Test
     fun `descriptions carry snapshot facts and no re-read invitation`() {
         val tools = tools(FakeGateway()).associateBy { it.uid }
-        val navigate = tools.getValue("web.navigate").defaultDescription
+        val navigate = tools.getValue("web.url").defaultDescription
         assertTrue(navigate.contains("Start here"))
         assertTrue(navigate.contains("Below"))
         assertTrue(navigate.contains("more below"))
@@ -926,8 +926,8 @@ class WebToolsTest {
         val readPage = tools.getValue("web.read_page").defaultDescription
         assertFalse(readPage.contains("after any action"))
         assertTrue(readPage.contains("instead of re-reading"))
-        assertTrue(tools.getValue("web.list_tabs").defaultDescription.contains("AI tabs"))
-        assertTrue(tools.getValue("web.new_tab").defaultDescription.contains("Start here"))
+        assertTrue(tools.getValue("web.tab").defaultDescription.contains("AI tabs"))
+        assertTrue(navigate.contains("new_tab"))
     }
 
     // ---------- Saved user scripts (create / run) ----------

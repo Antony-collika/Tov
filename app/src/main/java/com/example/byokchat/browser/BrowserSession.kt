@@ -2836,14 +2836,14 @@ class BrowserSession(
         val error = when {
             active != null && active.mode == TabMode.INCOGNITO ->
                 "No AI tab is open, and the tab on screen is incognito, so it was not read. " +
-                    "Next step: web_navigate or web_new_tab to open an AI tab."
+                    "Next step: web_url (action 'current_tab' or 'new_tab') to open an AI tab."
             active != null && active.mode == TabMode.USER ->
                 "No AI tab is open, and the tab on screen is the user's own private tab, " +
-                    "so it was not read. Next step: web_navigate or web_new_tab to open an " +
+                    "so it was not read. Next step: web_url (action 'current_tab' or 'new_tab') to open an " +
                     "AI tab, or ask the user to enable With AI on their tab."
             else ->
                 "No AI tab is open, so there is no page to read. Next step: " +
-                    "web_navigate or web_new_tab to open an AI tab."
+                    "web_url (action 'current_tab' or 'new_tab') to open an AI tab."
         }
         return errorSnapshot(error)
     }
@@ -3020,7 +3020,7 @@ class BrowserSession(
         if (!awaitLoginGateIfNeeded()) return "Could not run the motion: ${loginTimeoutMessage()}"
         val tab = agentTab()
             ?: return "Could not run the motion: no AI tab is open. " +
-                "Next step: web_navigate or web_new_tab to open an AI tab."
+                "Next step: web_url (action 'current_tab' or 'new_tab') to open an AI tab."
         val (profile, decodeError) = MotionScripts.decode(script.code)
         if (profile == null) return "Motion \"${script.name}\" cannot run: $decodeError"
         val (plan, planError) = MotionScripts.plan(profile, values)
@@ -3510,7 +3510,7 @@ class BrowserSession(
             if (scanned.url.isBlank() || scanned.url == "about:blank") {
                 append(
                     "\nThis AI tab is blank: no page is open in it yet. " +
-                        "Next step: web_navigate to open a page; do not probe further.",
+                        "Next step: web_url action 'current_tab' to open a page; do not probe further.",
                 )
             }
             scanned.mediaLine?.let { append("\n").append(it) }
@@ -4664,7 +4664,7 @@ class BrowserSession(
                 null,
                 note = if (wasLoading) {
                     "Loading was stopped; the page may be incomplete. " +
-                        "Next step: web_reload to load it fully, or work with what is shown."
+                        "Next step: web_navigation action 'reload' to load it fully, or work with what is shown."
                 } else {
                     "The AI tab was not loading; the page is unchanged."
                 },
@@ -4860,7 +4860,7 @@ class BrowserSession(
                             "Next step: wait, then read again."
                     text.isBlank() && (tab.url.isBlank() || tab.url == "about:blank") ->
                         "This AI tab is blank: no page is open in it yet. " +
-                            "Next step: web_navigate to open a page."
+                            "Next step: web_url action 'current_tab' to open a page."
                     text.isBlank() ->
                         "The page loaded but has no readable text."
                     else -> null
@@ -4973,7 +4973,7 @@ class BrowserSession(
         val tab = agentTab()
             ?: throw IllegalStateException(
                 "No AI tab is open, so there is no page to tap. " +
-                    "Next step: web_navigate or web_new_tab to open an AI tab.",
+                    "Next step: web_url (action 'current_tab' or 'new_tab') to open an AI tab.",
             )
         return driverFor(tab).tapTargetAt(x, y)
     }
@@ -5215,13 +5215,13 @@ class BrowserSession(
         val tab = agentTab()
             ?: throw IllegalStateException(
                 "No AI tab is open, so there is no page to screenshot; the user's own " +
-                    "tab was not captured. Next step: web_navigate or web_new_tab to " +
+                    "tab was not captured. Next step: web_url (action 'current_tab' or 'new_tab') to " +
                     "open an AI tab, or ask the user to enable With AI on their tab.",
             )
         if ((tab.url.isBlank() || tab.url == "about:blank") && tab.pendingRestoreUrl == null) {
             throw IllegalStateException(
                 "This AI tab is blank: no page is open in it yet, so there is nothing " +
-                    "to screenshot. Next step: web_navigate to open a page.",
+                    "to screenshot. Next step: web_url action 'current_tab' to open a page.",
             )
         }
         val settle = settleForRead(tab)
@@ -5280,7 +5280,7 @@ class BrowserSession(
         agentBlockedReason()?.let { throw IllegalStateException(it) }
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab() ?: throw IllegalStateException(
-            "No AI tab is open, so there is no page to zoom. Next step: web_navigate or web_new_tab to open an AI tab.",
+            "No AI tab is open, so there is no page to zoom. Next step: web_url (action 'current_tab' or 'new_tab') to open an AI tab.",
         )
         // Crop of the kept screenshot only — no recapture, so no
         // overlay hiding and no virtual screen here.
@@ -5471,7 +5471,7 @@ class BrowserSession(
                     stateLine = "state: blank AI tab, no page open yet · presentation: offscreen layout",
                     note = listOfNotNull(
                         consumeNotice(),
-                        "A new blank AI tab was created. Next step: web_navigate to open a page.",
+                        "A new blank AI tab was created. Next step: web_url action 'current_tab' to open a page.",
                     ).joinToString("\n"),
                     tabId = tab.id,
                 )
@@ -5509,12 +5509,12 @@ class BrowserSession(
         agentBlockedReason()?.let { return errorSnapshot(it) }
         // Agent path: AI-collab tabs only.
         val tab = tabsMap[id] ?: return errorSnapshot(
-            "No AI tab with id $id. Call web_list_tabs to see the AI tabs and their ids.",
+            "No AI tab with id $id. Call web_tab action 'list' to see the AI tabs and their ids.",
         )
         if (!isAgentVisible(tab)) {
             return errorSnapshot(
                 "That tab is not shared with the AI (it is the user's own tab). " +
-                    "Use web_list_tabs to see the AI tabs you can switch to.",
+                    "Use web_tab action 'list' to see the AI tabs you can switch to.",
             )
         }
         ensureAgentTask(createTabIfMissing = false)
@@ -5577,12 +5577,12 @@ class BrowserSession(
     suspend fun closeTab(id: String): BrowserSnapshot {
         agentBlockedReason()?.let { return errorSnapshot(it) }
         val tab = tabsMap[id] ?: return errorSnapshot(
-            "No AI tab with id $id. Call web_list_tabs to see the AI tabs and their ids.",
+            "No AI tab with id $id. Call web_tab action 'list' to see the AI tabs and their ids.",
         )
         if (!isAgentVisible(tab)) {
             return errorSnapshot(
                 "That tab is not shared with the AI (it is the user's own tab), so it " +
-                    "cannot be closed. Use web_list_tabs to see the AI tabs.",
+                    "cannot be closed. Use web_tab action 'list' to see the AI tabs.",
             )
         }
         return closeTabInternal(id, agentDriven = true)
@@ -5869,7 +5869,7 @@ class BrowserSession(
         agentBlockedReason()?.let { return "Could not run the script: $it" }
         val tab = agentTab()
             ?: return "Could not run the script: no AI tab is open. " +
-                "Next step: web_navigate or web_new_tab to open an AI tab."
+                "Next step: web_url (action 'current_tab' or 'new_tab') to open an AI tab."
         val checkpoint = ScriptCheckpoint.check(code, originOf(tab.url))
         if (checkpoint is CheckpointResult.Blocked) {
             auditLog.log(sessionId, "script_blocked", mapOf("reason" to checkpoint.reason))

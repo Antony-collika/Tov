@@ -383,7 +383,8 @@ class SubAgentStoreTest {
         file.writeText(teamJson(web))
         val store = SubAgentStore(file)
         val agent = store.team.value.byId("web-agent")!!
-        assertEquals(listOf("web.navigate", "sub.send"), agent.toolUids)
+        // web.navigate migrates to the web_url set (21/12/2026).
+        assertEquals(listOf("web.url", "sub.send"), agent.toolUids)
         assertFalse(agent.systemPrompt.contains("web.done"))
         assertTrue(agent.systemPrompt.contains("final message"))
         assertFalse(file.readText().contains("web.done"))

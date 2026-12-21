@@ -7,7 +7,7 @@ package com.example.byokchat.browser
  * popup — opened or blocked — is queued here and reported once, in
  * the next tool result, next to the state line. The current page
  * stays the main snapshot; the agent decides whether to switch to
- * the popup tab (web_switch_tab) or close it (web_close_tab).
+ * the popup tab (web_tab switch) or close it (web_tab close).
  */
 data class PopupEvent(
     /** True: opened as a background tab. False: blocked. */

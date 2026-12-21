@@ -35,7 +35,7 @@ private fun short(s: String?, max: Int = 60): String {
 internal fun toolSummary(uid: String?, name: String, argsJson: String): String {
     val a = parseArgs(argsJson)
     val path = a.s("path")
-    return when (uid) {
+    return when (groupedMemberUid(uid, a.s("action"))) {
         "fs.list" -> if (path == null) "List playground folders" else "List folder ${short(path)}"
         "fs.tree" -> if (path == null) "Show playground folder tree" else "Show folder tree of ${short(path)}"
         "fs.info" -> "Get info for ${short(path)}"
@@ -112,4 +112,61 @@ internal fun prettyArgs(argsJson: String): String {
     if (argsJson.isBlank()) return "(no arguments)"
     return runCatching { pretty.encodeToString(JsonElement.serializer(), lenient.parseToJsonElement(argsJson)) }
         .getOrDefault(argsJson)
+}
+
+/**
+ * Member uid behind a grouped set + action (21/12/2026), for the
+ * label tables. Non-grouped uids pass through, so calls recorded
+ * before the grouping keep their labels.
+ */
+internal fun groupedMemberUid(uid: String?, action: String?): String? = when (uid) {
+    "fs.manage" -> when (action) {
+        "make_dir" -> "fs.mkdir"; "copy" -> "fs.copy"; "move" -> "fs.move"
+        "rename" -> "fs.rename"; "delete" -> "fs.delete"; else -> uid
+    }
+    "fs.archive" -> when (action) {
+        "zip" -> "fs.zip"; "unzip" -> "fs.unzip"; else -> uid
+    }
+    "txt.read_set" -> when (action) {
+        "read" -> "txt.read"; "read_many" -> "txt.read_many"; else -> uid
+    }
+    "txt.edit_lines" -> when (action) {
+        "insert" -> "txt.insert_lines"; "delete" -> "txt.delete_lines"; else -> uid
+    }
+    "csv.analyze" -> when (action) {
+        "read" -> "csv.read"; "filter" -> "csv.filter"
+        "sort" -> "csv.sort"; "stats" -> "csv.stats"; else -> uid
+    }
+    "csv.edit" -> when (action) {
+        "add_row" -> "csv.append_row"; "set_cell" -> "csv.update_cell"; else -> uid
+    }
+    "json.read" -> when (action) {
+        "validate" -> "json.validate"; "format" -> "json.format"
+        "get" -> "json.get"; else -> uid
+    }
+    "convert.format" -> when (action) {
+        "csv_to_json" -> "convert.csv_to_json"
+        "json_to_csv" -> "convert.json_to_csv"
+        "markdown_to_html" -> "convert.md_to_html"; else -> uid
+    }
+    "note" -> when (action) {
+        "save" -> "note.save"; "list" -> "note.list"; "read" -> "note.get"
+        "update" -> "note.update"; "delete" -> "note.delete"; else -> uid
+    }
+    "todo" -> when (action) {
+        "add" -> "todo.add"; "list" -> "todo.list"
+        "complete" -> "todo.complete"; "delete" -> "todo.delete"; else -> uid
+    }
+    "web.url" -> when (action) {
+        "current_tab" -> "web.navigate"; "new_tab" -> "web.new_tab"; else -> uid
+    }
+    "web.navigation" -> when (action) {
+        "back" -> "web.back"; "forward" -> "web.forward"
+        "reload" -> "web.reload"; "stop" -> "web.stop"; else -> uid
+    }
+    "web.tab" -> when (action) {
+        "list" -> "web.list_tabs"; "switch" -> "web.switch_tab"
+        "close" -> "web.close_tab"; else -> uid
+    }
+    else -> uid
 }

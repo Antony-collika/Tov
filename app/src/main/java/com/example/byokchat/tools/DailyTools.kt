@@ -46,7 +46,7 @@ fun dailyTool(
     isAvailable: (ToolEnv) -> Boolean = { true },
     preview: (suspend (ToolEnv, JsonObject) -> String)? = null,
     run: suspend (ToolEnv, JsonObject) -> String,
-) = Tool(uid, ToolGroup.DAILY, risk, name, description, schema, false, unavailableHint, isAvailable, preview, null, run)
+) = Tool(uid, ToolGroup.DAILY, risk, name, description, schema, false, unavailableHint, isAvailable, preview, null, run = run)
 
 // ---------- Máy tính ----------
 private class Calc(private val s: String) {
@@ -322,7 +322,76 @@ private suspend fun exportTodos(env: ToolEnv) {
 
 /** Nhóm 4: công cụ công việc hằng ngày. */
 object DailyTools {
-    fun build(): List<Tool> = listOf(
+    fun build(): List<Tool> {
+        val members = memberTools()
+        fun member(uid: String) = members.first { it.uid == uid }
+        // Keep the original offer order: calculator/time/fetch/search,
+        // then the note and todo sets, then alarm/calendar/clipboard.
+        val head = members.takeWhile { it.uid != "note.save" }
+        val tail = members.dropWhile { it.uid != "alarm.set" }
+        return head + listOf(
+            groupedTool(
+                uid = "note",
+                group = ToolGroup.DAILY,
+                name = "note",
+                description = "Work with the user's long-term notes, which persist across conversations. " +
+                    "Pick exactly one action: " +
+                    "save stores a new note (needs title and content; the result gives its id); " +
+                    "list shows saved notes with id, title and the start of the content (query optionally filters by keyword); " +
+                    "read returns one note in full (needs id, from list); " +
+                    "update edits a note's title or content (needs id; append=true adds content to the end instead of replacing it); " +
+                    "delete removes a note (needs id; the user must always confirm).",
+                schema = schema {
+                    str("action", "Which action to run: save, list, read, update or delete.",
+                        required = true,
+                        enum = listOf("save", "list", "read", "update", "delete"))
+                    str("title", "save: short title. update: new title (optional).")
+                    str("content", "save: note content. update: new content, or text to append when append=true (optional).")
+                    str("query", "list: only show notes containing this keyword (optional).")
+                    str("id", "read/update/delete: note id, from the list action.")
+                    bool("append", "update: append content to the end instead of replacing (default false).")
+                },
+                needsWorkspace = false,
+                actions = listOf(
+                    member("note.save").asAction("save", listOf("title", "content")),
+                    member("note.list").asAction("list", emptyList(), setOf("query")),
+                    member("note.get").asAction("read", listOf("id")),
+                    member("note.update").asAction("update", listOf("id"),
+                        setOf("id", "title", "content", "append")),
+                    member("note.delete").asAction("delete", listOf("id")),
+                ),
+            ),
+            groupedTool(
+                uid = "todo",
+                group = ToolGroup.DAILY,
+                name = "todo",
+                description = "Work with the user's to-do list. " +
+                    "Pick exactly one action: " +
+                    "add adds an item (needs text; the result gives its id); " +
+                    "list shows the list (filter is all, open or done); " +
+                    "complete marks an item done, or not done when done=false (needs id); " +
+                    "delete removes an item (needs id; the user must always confirm).",
+                schema = schema {
+                    str("action", "Which action to run: add, list, complete or delete.",
+                        required = true,
+                        enum = listOf("add", "list", "complete", "delete"))
+                    str("text", "add: to-do text.")
+                    str("filter", "list: filter by status.", enum = listOf("all", "open", "done"))
+                    str("id", "complete/delete: to-do id, from the list action.")
+                    bool("done", "complete: true = done (default), false = not done.")
+                },
+                needsWorkspace = false,
+                actions = listOf(
+                    member("todo.add").asAction("add", listOf("text")),
+                    member("todo.list").asAction("list", emptyList(), setOf("filter")),
+                    member("todo.complete").asAction("complete", listOf("id"), setOf("id", "done")),
+                    member("todo.delete").asAction("delete", listOf("id")),
+                ),
+            ),
+        ) + tail
+    }
+
+    private fun memberTools(): List<Tool> = listOf(
         dailyTool("calc.eval", Risk.READ, "calculator",
             "Evaluate a math expression with real numbers only. Supports + - * / % ^, parentheses, pi, e, sqrt, abs, sin, cos, tan, asin, acos, atan, ln, log, exp, floor, ceil, round, pow, min, max (angles in radians). No imaginary or complex numbers.",
             schema { str("expression", "Expression, e.g. (12.5 + 3) * 4 / sqrt(16)", required = true) }) { _, a ->
@@ -464,7 +533,7 @@ object DailyTools {
         },
 
         dailyTool("note.get", Risk.READ, "read_note", "Read a note in full by id.",
-            schema { str("id", "Note id (from list_notes).", required = true) }) { env, a ->
+            schema { str("id", "Note id (from the note list action).", required = true) }) { env, a ->
             val n = env.db.notes().get(a.reqStr("id").trim()) ?: throw ToolException("No note with id '${a.reqStr("id")}'.")
             "# ${n.title}\n\n${n.content}"
         },

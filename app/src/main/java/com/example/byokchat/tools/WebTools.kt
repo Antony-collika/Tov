@@ -329,11 +329,10 @@ object WebTools {
 
     /** All web.* UIDs, in the order they are offered (also the web agent's tool list). */
     val WEB_TOOL_UIDS: List<String> = listOf(
-        "web.navigate", "web.back", "web.forward", "web.reload", "web.stop",
+        "web.url", "web.navigation",
         "web.read_page", "web.find", "web.get_text", "web.read_download",
         "web.click", "web.fill", "web.upload", "web.select", "web.scroll", "web.key",
-        "web.wait", "web.screenshot", "web.zoom", "web.drag", "web.swipe", "web.new_tab", "web.list_tabs",
-        "web.switch_tab", "web.close_tab", "web.script",
+        "web.wait", "web.screenshot", "web.zoom", "web.drag", "web.swipe", "web.tab", "web.script",
         "web.create_script", "web.run_script", "web.batch",
     )
 
@@ -371,7 +370,7 @@ object WebTools {
 
     const val POPUP_LINE: String =
         "If the page opens a popup, the result includes a \"popup:\" line with the new " +
-            "tab id: use web_switch_tab to go there or web_close_tab to close it."
+            "tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it."
 
     /** Timeout for one web.script run in the page (brief §2: 30s starting default). */
     const val SCRIPT_TIMEOUT_MS = 30_000L
@@ -488,10 +487,10 @@ object WebTools {
             },
         )
 
-        return listOf(
+        val members = listOf(
             webTool(
                 "web.navigate", Risk.READ,
-                "Open a web page by URL. Start here (or with web_new_tab) when no page is open yet; " +
+                "Open a web page by URL in the current tab. " +
                     "the browsing session opens automatically on your first web tool call. " +
                     "Use a full https:// URL; a URL without a scheme is treated as https://. " +
                     SNAPSHOT_GUIDE + " " + POPUP_LINE,
@@ -499,17 +498,17 @@ object WebTools {
             ) { _, a -> executeNavigate(session, a.reqStr("url")) },
             webTool(
                 "web.back", Risk.READ,
-                "Go back to the previous page in this tab. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Go back to the previous page in this tab. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {},
             ) { _, _ -> renderSnapshot(session.back()) },
             webTool(
                 "web.forward", Risk.READ,
-                "Go forward to the next page in this tab, after going back. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Go forward to the next page in this tab, after going back. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {},
             ) { _, _ -> renderSnapshot(session.forward()) },
             webTool(
                 "web.reload", Risk.READ,
-                "Reload the current page. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Reload the current page. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {},
             ) { _, _ -> renderSnapshot(session.reload()) },
             webTool(
@@ -568,7 +567,7 @@ object WebTools {
                 // (20/12/2026); the submit action keeps its own
                 // sensitive checkpoint.
                 "web.fill", Risk.READ,
-                "Type text into a field by its reference number. Never use it on a password, one-time-code or payment field — those are locked. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Type text into a field by its reference number. Never use it on a password, one-time-code or payment field — those are locked. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {
                     int("ref", "Reference number of the field to fill", required = true)
                     str("text", "Text to type into the field", required = true)
@@ -593,7 +592,7 @@ object WebTools {
             ) { _, a -> renderSnapshot(session.upload(a.reqStr("path"))) },
             webTool(
                 "web.select", Risk.READ,
-                "Choose one or more options in a dropdown by its reference number. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Choose one or more options in a dropdown by its reference number. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {
                     int("ref", "Reference number of the dropdown", required = true)
                     strArray("values", "Option values to choose", required = true)
@@ -607,7 +606,7 @@ object WebTools {
             },
             webTool(
                 "web.scroll", Risk.READ,
-                "Scroll to see more of the page: down for content below, up for content above, left or right for content to that side. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Scroll to see more of the page: down for content below, up for content above, left or right for content to that side. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {
                     str("direction", "Which way to scroll", required = true, enum = listOf("up", "down", "left", "right"))
                     int("amount", "How far to scroll, in pixels. Leave empty for one screen.")
@@ -615,7 +614,7 @@ object WebTools {
             ) { _, a -> renderSnapshot(session.scroll(a.reqStr("direction"), a.int("amount"))) },
             webTool(
                 "web.key", Risk.READ,
-                "Press keys, for example Enter or Tab. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_switch_tab to go there or web_close_tab to close it.",
+                "Press keys, for example Enter or Tab. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema { str("keys", "Keys to press, e.g. Enter, Tab, Escape", required = true) },
             ) { _, a -> executeKey(session, a.reqStr("keys")) },
             webTool(
@@ -668,9 +667,7 @@ object WebTools {
             ) { _, a -> executeSwipe(session, a.reqStr("from"), a.reqStr("direction")) },
             webTool(
                 "web.new_tab", Risk.READ,
-                "Open a new AI tab, optionally with a URL. Start here (or with web_navigate) when " +
-                    "no page is open yet; the browsing session opens automatically on your first " +
-                    "web tool call. Returns the new tab's page snapshot.",
+                "Open a new AI tab, optionally with a URL. Returns the new tab's page snapshot.",
                 schema { str("url", "Page to open in the new tab. Leave empty for a blank tab.") },
             ) { _, a ->
                 // The action's own snapshot is the result (12/12/2026):
@@ -687,13 +684,13 @@ object WebTools {
             ) { _, _ -> executeListTabs(session) },
             webTool(
                 "web.switch_tab", Risk.READ,
-                "Switch to another AI tab by its id (from web_list_tabs). Returns that tab's page snapshot.",
-                schema { str("tab_id", "Id of the AI tab to switch to (from web_list_tabs)", required = true) },
+                "Switch to another AI tab by its id. Returns that tab's page snapshot.",
+                schema { str("tab_id", "Id of the AI tab to switch to", required = true) },
             ) { _, a -> executeSwitchTab(session, a.reqStr("tab_id")) },
             webTool(
                 "web.close_tab", Risk.DELETE,
-                "Close an AI tab by its id (from web_list_tabs). Returns the snapshot of the tab that becomes active.",
-                schema { str("tab_id", "Id of the AI tab to close (from web_list_tabs)", required = true) },
+                "Close an AI tab by its id. Returns the snapshot of the tab that becomes active.",
+                schema { str("tab_id", "Id of the AI tab to close", required = true) },
             ) { _, a -> executeCloseTab(session, a.reqStr("tab_id")) },
             // Risk.READ on purpose: the specialized script approval
             // (interpreter verdict + plain-language dialog, §4) is the
@@ -784,8 +781,9 @@ object WebTools {
                     "click three buttons, or fill a field then press Enter. " +
                     "Give 1 to 12 actions; the app runs them one by one in " +
                     "the order given, never at the same time, and stops at " +
-                    "the first step that fails, naming its cause. Each action " +
-                    "uses the same parameters as its own tool: navigate(url), " +
+                    "the first step that fails, naming its cause. Step names " +
+                    "are this tool's own action names, not tool names: " +
+                    "navigate(url), " +
                     "back, forward, reload, stop, read_page, find(query), " +
                     "get_text(ref), click(ref or cell), fill(ref, text), " +
                     "select(ref, values), scroll(direction, amount), key(keys), " +
@@ -797,6 +795,89 @@ object WebTools {
                 batchSchema(),
             ) { _, a -> executeBatch(session, a) },
         )
+        fun member(uid: String) = members.first { it.uid == uid }
+        val grouped = listOf(
+            groupedTool(
+                uid = "web.url",
+                group = ToolGroup.WEB,
+                name = "web_url",
+                description = "Open a web page by URL. Pick exactly one action: " +
+                    "current_tab opens the page in the current AI tab, replacing what is there (needs url); " +
+                    "new_tab opens a new AI tab so the current page stays open (url optional; leave it empty for a blank tab). " +
+                    "Start here when no page is open yet; the browsing session opens automatically on your first web tool call. " +
+                    "Use a full https:// URL; a URL without a scheme is treated as https://. " +
+                    "Returns the page as a list of elements with reference numbers. " +
+                    SNAPSHOT_GUIDE + " " + POPUP_LINE,
+                schema = schema {
+                    str("action", "Which action to run: current_tab or new_tab.", required = true,
+                        enum = listOf("current_tab", "new_tab"))
+                    str("url", "The page to open, e.g. https://example.com. Required for current_tab; optional for new_tab (empty = blank tab).")
+                },
+                needsWorkspace = false,
+                actions = listOf(
+                    member("web.navigate").asAction("current_tab", listOf("url")),
+                    member("web.new_tab").asAction("new_tab", emptyList(), setOf("url")),
+                ),
+                errorResult = ::webError,
+            ),
+            groupedTool(
+                uid = "web.navigation",
+                group = ToolGroup.WEB,
+                name = "web_navigation",
+                description = "Move within the current tab's history and loading state. " +
+                    "Pick exactly one action, with no other parameters: " +
+                    "back goes to the previous page; forward goes to the next page after going back; " +
+                    "reload reloads the current page; stop stops loading and returns the page as it is now. " +
+                    "Every action returns the page as a list of elements with reference numbers. " +
+                    "To open a different address, use web_url instead. " + POPUP_LINE,
+                schema = schema {
+                    str("action", "Which action to run: back, forward, reload or stop.", required = true,
+                        enum = listOf("back", "forward", "reload", "stop"))
+                },
+                needsWorkspace = false,
+                actions = listOf(
+                    member("web.back").asAction("back", emptyList(), emptySet()),
+                    member("web.forward").asAction("forward", emptyList(), emptySet()),
+                    member("web.reload").asAction("reload", emptyList(), emptySet()),
+                    member("web.stop").asAction("stop", emptyList(), emptySet()),
+                ),
+                errorResult = ::webError,
+            ),
+        )
+        val middle = members.filter {
+            it.uid !in setOf(
+                "web.navigate", "web.new_tab", "web.back", "web.forward",
+                "web.reload", "web.stop", "web.list_tabs", "web.switch_tab",
+                "web.close_tab",
+            )
+        }
+        val webTab = groupedTool(
+            uid = "web.tab",
+            group = ToolGroup.WEB,
+            name = "web_tab",
+            description = "Work with the AI tabs shared with you. Pick exactly one action: " +
+                "list glances over the AI tabs — title, domain, which is active, which is blank, no page content " +
+                "(tabs the user opened themselves are private and never listed, not even as a count); " +
+                "switch goes to another AI tab (needs tab_id, from the list action) and returns its page snapshot; " +
+                "close closes an AI tab (needs tab_id; the user must always confirm) and returns the snapshot of the tab that becomes active. " +
+                "To open a page in a new tab, use web_url action \"new_tab\" instead.",
+            schema = schema {
+                str("action", "Which action to run: list, switch or close.", required = true,
+                    enum = listOf("list", "switch", "close"))
+                str("tab_id", "switch/close: id of the AI tab, from the list action.")
+            },
+            needsWorkspace = false,
+            actions = listOf(
+                member("web.list_tabs").asAction("list", emptyList(), emptySet()),
+                member("web.switch_tab").asAction("switch", listOf("tab_id")),
+                member("web.close_tab").asAction("close", listOf("tab_id")),
+            ),
+            errorResult = ::webError,
+        )
+        // Offer order: web_url, web_navigation, the page tools, web_tab
+        // where the tab tools sat, then scripts and batch.
+        val scriptAt = middle.indexOfFirst { it.uid == "web.script" }
+        return grouped + middle.take(scriptAt) + webTab + middle.drop(scriptAt)
     }
 
     // ---------- Tab actions: own snapshot, own error (12/12/2026) ----------

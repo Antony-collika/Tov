@@ -25,7 +25,7 @@ class ToolPickerSheetTest {
         tool("web.search", ToolGroup.DAILY),
         tool("fs.list", ToolGroup.FILES),
         tool("fs.tree", ToolGroup.FILES),
-        tool("csv.read", ToolGroup.DATA),
+        tool("csv.analyze", ToolGroup.DATA),
         tool("time.now", ToolGroup.DAILY),
     )
 
@@ -37,7 +37,7 @@ class ToolPickerSheetTest {
             grouped.map { it.first },
         )
         assertEquals(listOf("fs.list", "fs.tree"), grouped[0].second.map { it.uid })
-        assertEquals(listOf("csv.read"), grouped[1].second.map { it.uid })
+        assertEquals(listOf("csv.analyze"), grouped[1].second.map { it.uid })
         assertEquals(listOf("web.search", "time.now"), grouped[2].second.map { it.uid })
     }
 
@@ -77,17 +77,17 @@ class ToolPickerSheetTest {
     @Test
     fun displayLabelComesFromTableNotUidOrName() {
         assertEquals("list file/folder", displayInfoFor(tool("fs.list", ToolGroup.FILES)).label)
-        assertEquals("read csv file", displayInfoFor(tool("csv.read", ToolGroup.DATA)).label)
+        assertEquals("analyze CSV data", displayInfoFor(tool("csv.analyze", ToolGroup.DATA)).label)
         assertEquals("run JS code", displayInfoFor(tool("js.run", ToolGroup.DATA)).label)
         assertEquals("Liệt kê file trong thư mục", displayInfoFor(tool("fs.list", ToolGroup.FILES)).description)
     }
 
     @Test
     fun searchMatchesDisplayLabelAndDescriptionNotUid() {
-        assertTrue(toolMatchesQuery(tool("csv.read", ToolGroup.DATA), "csv"))
-        assertTrue(toolMatchesQuery(tool("csv.read", ToolGroup.DATA), "bảng"))
-        assertTrue(toolMatchesQuery(tool("csv.read", ToolGroup.DATA), ""))
-        assertFalse(toolMatchesQuery(tool("csv.read", ToolGroup.DATA), "csv_read"))
+        assertTrue(toolMatchesQuery(tool("csv.analyze", ToolGroup.DATA), "csv"))
+        assertTrue(toolMatchesQuery(tool("csv.analyze", ToolGroup.DATA), "thống kê"))
+        assertTrue(toolMatchesQuery(tool("csv.analyze", ToolGroup.DATA), ""))
+        assertFalse(toolMatchesQuery(tool("csv.analyze", ToolGroup.DATA), "csv_analyze"))
     }
 
     @Test

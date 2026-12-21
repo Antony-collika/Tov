@@ -415,7 +415,7 @@ object BrowserGlance {
         // (id, url, title)
         if (tabs.isEmpty()) {
             return "No AI tabs are open. Tabs the user opened themselves are private " +
-                "and are never listed or read. Next step: web_navigate or web_new_tab " +
+                "and are never listed or read. Next step: web_url (action 'current_tab' or 'new_tab') " +
                 "to open an AI tab, or ask the user to enable With AI on their tab."
         }
         return buildString {

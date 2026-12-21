@@ -66,8 +66,10 @@ class SubAgentStore(private val file: File) {
         }
         return try {
             val parsed = json.decodeFromString<SubAgentTeam>(file.readText()).sanitized()
-            val migrated = migrateRemoveWebDone(
-                migrateSeedWebAgent(migrateAddSendMessage(migrateDropResearch(parsed))),
+            val migrated = migrateGroupedTools(
+                migrateRemoveWebDone(
+                    migrateSeedWebAgent(migrateAddSendMessage(migrateDropResearch(parsed))),
+                ),
             )
             if (migrated != parsed) runCatching { writeFile(migrated) }
             snapshot = migrated
@@ -156,6 +158,17 @@ class SubAgentStore(private val file: File) {
                 )
             },
         )
+    }
+
+    /**
+     * Grouped tool sets (Duy, 21/12/2026): stored agents that named
+     * a member tool now name its set. sanitized() already maps the
+     * uids on every load; this step only moves the version to 5 so
+     * the file is rewritten once with the grouped uids.
+     */
+    private fun migrateGroupedTools(team: SubAgentTeam): SubAgentTeam {
+        if (team.version >= 5) return team
+        return team.copy(version = 5)
     }
 
     /** The default web agent: editable/dismissible like any agent. */

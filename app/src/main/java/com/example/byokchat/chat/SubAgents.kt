@@ -1,5 +1,6 @@
 package com.example.byokchat.chat
 
+import com.example.byokchat.tools.migrateToolUids
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -92,7 +93,7 @@ data class SubAgentConfig(
         role = role.trim(),
         description = description.trim(),
         systemPrompt = systemPrompt.trim(),
-        toolUids = toolUids.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
+        toolUids = migrateToolUids(toolUids.map { it.trim() }.filter { it.isNotBlank() }),
         workspaceFolder = workspaceFolder.trim(),
         roundCap = roundCap.coerceIn(MIN_ROUND_CAP, MAX_ROUND_CAP),
         tokenBudget = tokenBudget.coerceIn(MIN_TOKEN_BUDGET, MAX_TOKEN_BUDGET),

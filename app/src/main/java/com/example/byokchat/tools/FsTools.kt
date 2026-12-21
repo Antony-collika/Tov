@@ -25,7 +25,71 @@ fun fsTool(
 
 /** Nhóm 1: công cụ tệp và thư mục. */
 object FsTools {
-    fun build(): List<Tool> = listOf(
+    fun build(): List<Tool> {
+        val members = memberTools()
+        fun member(uid: String) = members.first { it.uid == uid }
+        return listOf(
+            member("fs.list"),
+            member("fs.tree"),
+            member("fs.info"),
+            groupedTool(
+                uid = "fs.manage",
+                group = ToolGroup.FILES,
+                name = "file_manage",
+                description = "Manage one file or folder in the AI playground. " +
+                    "Pick exactly one action: " +
+                    "make_dir creates a folder (parent folders are created too; needs path); " +
+                    "copy copies a file or whole folder (needs source and dest; never overwrites); " +
+                    "move moves a file or folder elsewhere, optionally renaming it (needs source and dest; never overwrites); " +
+                    "rename renames a file or folder in place (needs path and new_name, name only); " +
+                    "delete deletes a file or folder including everything inside it (needs path; cannot be undone, the user must always confirm). " +
+                    "For copy and move, if dest is an existing folder the item is placed inside it, otherwise dest is the new path. " +
+                    "Paths start with a playground folder name, e.g. 'folder_01/reports/november.md'.",
+                schema = schema {
+                    str("action", "Which action to run: make_dir, copy, move, rename or delete.", required = true,
+                        enum = listOf("make_dir", "copy", "move", "rename", "delete"))
+                    str("path", "make_dir: folder path to create. rename: current path. delete: path to delete.")
+                    str("source", "copy/move: source path.")
+                    str("dest", "copy/move: destination path, or an existing folder to place the item inside.")
+                    str("new_name", "rename: new name only, no '/'.")
+                },
+                needsWorkspace = true,
+                actions = listOf(
+                    member("fs.mkdir").asAction("make_dir", listOf("path")),
+                    member("fs.copy").asAction("copy", listOf("source", "dest")),
+                    member("fs.move").asAction("move", listOf("source", "dest")),
+                    member("fs.rename").asAction("rename", listOf("path", "new_name")),
+                    member("fs.delete").asAction("delete", listOf("path")),
+                ),
+            ),
+            member("fs.find"),
+            member("fs.grep"),
+            groupedTool(
+                uid = "fs.archive",
+                group = ToolGroup.FILES,
+                name = "file_archive",
+                description = "Pack or unpack a zip archive in the AI playground. " +
+                    "Pick exactly one action: " +
+                    "zip compresses files/folders into a new .zip file (needs sources and dest; dest must end with .zip and must not exist yet); " +
+                    "unzip extracts a .zip file into a folder (needs source; dest_dir is the destination folder inside a playground folder and cannot be empty; files with the same name are overwritten).",
+                schema = schema {
+                    str("action", "Which action to run: zip or unzip.", required = true,
+                        enum = listOf("zip", "unzip"))
+                    strArray("sources", "zip: list of file/folder paths to compress.")
+                    str("dest", "zip: output zip file path, e.g. 'folder_01/backup.zip'.")
+                    str("source", "unzip: zip file path.")
+                    str("dest_dir", "unzip: destination folder inside a playground folder, e.g. 'folder_01/extracted'.")
+                },
+                needsWorkspace = true,
+                actions = listOf(
+                    member("fs.zip").asAction("zip", listOf("sources", "dest")),
+                    member("fs.unzip").asAction("unzip", listOf("source"), setOf("source", "dest_dir")),
+                ),
+            ),
+        )
+    }
+
+    private fun memberTools(): List<Tool> = listOf(
         fsTool(
             "fs.list", Risk.READ, "list_dir",
             "List the files and subfolders inside a playground folder. Leave path empty to list the playground folders.",
