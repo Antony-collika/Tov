@@ -39,7 +39,8 @@ fun ConfirmationHost() {
     val req = pending.firstOrNull() ?: return
     val danger = req.risk == Risk.DELETE
     AlertDialog(
-        onDismissRequest = { /* the user must choose Allow or Deny */ },
+        onDismissRequest = { /* must choose a button */ },
+        properties = AgentPromptDialogProperties,
         title = { Text(if (danger) "${req.agentName} wants to DELETE data" else "${req.agentName} wants to do something") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {

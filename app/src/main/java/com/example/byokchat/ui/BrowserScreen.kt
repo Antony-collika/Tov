@@ -1,6 +1,5 @@
 package com.example.byokchat.ui
 
-import android.Manifest
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -10,7 +9,6 @@ import android.net.Uri
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.PermissionRequest
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -693,12 +691,6 @@ fun BrowserScreen(
     val pendingSensitive by session.pendingSensitiveApproval.collectAsState()
     val pendingUserScript by session.pendingUserScriptApproval.collectAsState()
     val notice by session.notice.collectAsState()
-    val externalLink by session.externalLink.collectAsState()
-    val permissionAsk by session.permissionAsk.collectAsState()
-    val geolocationAsk by session.geolocationAsk.collectAsState()
-    val fileChooserAsk by session.fileChooserAsk.collectAsState()
-    val jsDialogAsk by session.jsDialogAsk.collectAsState()
-    val downloadFolderAsk by session.downloadFolderAsk.collectAsState()
     val downloads by session.downloads.collectAsState()
     val downloadProgress by session.downloadProgress.collectAsState()
     val fullscreenView by session.fullscreenView.collectAsState()
@@ -862,13 +854,6 @@ fun BrowserScreen(
     var findQuery by rememberSaveable { mutableStateOf("") }
     var libraryTick by remember { mutableStateOf(0) }
     var longPressLink by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
-    var jsPromptValue by remember { mutableStateOf("") }
-    // Pending "allow" answers waiting on the Android runtime permission.
-    var pendingPermissionRemember by remember { mutableStateOf<Boolean?>(null) }
-    var pendingGeolocationRemember by remember { mutableStateOf<Boolean?>(null) }
-    var pendingPermissionAsk by remember { mutableStateOf<com.example.byokchat.browser.PermissionAsk?>(null) }
-    var pendingGeolocationAsk by remember { mutableStateOf<com.example.byokchat.browser.GeolocationAsk?>(null) }
-    var pendingFileChooserAsk by remember { mutableStateOf<com.example.byokchat.browser.FileChooserAsk?>(null) }
 
     // Throttled hint shown when the user tries to drive while the
     // agent is driving. Only the Take over / Hand back buttons switch
@@ -931,36 +916,6 @@ fun BrowserScreen(
                 }
             }
         }
-    }
-
-    // Android runtime permissions for camera / microphone / location:
-    // asked only when the user taps Allow on a site's request.
-    val runtimePermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grants ->
-        val allGranted = grants.values.all { it }
-        pendingPermissionRemember?.let { remember ->
-            pendingPermissionRemember = null
-            session.resolvePermissionAsk(remember, allGranted, pendingPermissionAsk)
-            pendingPermissionAsk = null
-            if (!allGranted) toast(context, "Permission not given, so the site can't use it.")
-        }
-        pendingGeolocationRemember?.let { remember ->
-            pendingGeolocationRemember = null
-            session.resolveGeolocationAsk(remember, allGranted, pendingGeolocationAsk)
-            pendingGeolocationAsk = null
-            if (!allGranted) toast(context, "Location permission not given.")
-        }
-    }
-
-    val fileChooserLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris ->
-        session.resolveFileChooser(
-            if (uris.isEmpty()) null else uris.toTypedArray(),
-            pendingFileChooserAsk,
-        )
-        pendingFileChooserAsk = null
     }
 
     // Download folder picker: used by the first-download ask and by
@@ -1037,19 +992,6 @@ fun BrowserScreen(
         }
         downloadFolderTick++
         libraryTick++
-    }
-
-    LaunchedEffect(fileChooserAsk) {
-        val ask = fileChooserAsk ?: return@LaunchedEffect
-        pendingFileChooserAsk = ask
-        val types = ask.acceptTypes.filter { it.isNotBlank() }
-            .ifEmpty { listOf("*/*") }.toTypedArray()
-        runCatching { fileChooserLauncher.launch(types) }
-            .onFailure { session.resolveFileChooser(null, ask) }
-    }
-
-    LaunchedEffect(jsDialogAsk) {
-        jsPromptValue = jsDialogAsk?.defaultValue ?: ""
     }
 
     // Long-press on a link or image offers a small menu. Only link /
@@ -3758,57 +3700,6 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Login sheet (brief §5): masked account only, never a password. ----------
-    // While the user types it themselves the sheet stays away and a
-    // slim banner (below) carries Done/Skip, so the page + keyboard
-    // are usable and the agent stays paused until Done (A06).
-    loginNeeded?.takeIf { !loginManualTyping }?.let { event ->
-        ModalBottomSheet(
-            onDismissRequest = {
-                scope.launch { session.resolveLogin(LoginResolution.Skipped) }
-            },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("Sign in to ${event.host}", style = MaterialTheme.typography.titleMedium)
-                if (event.maskedUsername != null) {
-                    Text("Saved account: ${event.maskedUsername}")
-                }
-                if (event.isLookalike) {
-                    Text(
-                        "This address looks very similar to a site you already trust. Double-check it before signing in.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                if (event.hasVaultLogin) {
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                val result = session.fillLoginFromVault()
-                                if (!result.ok) toast(context, result.error ?: "Could not sign in with the saved account.")
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Use saved login") }
-                }
-                OutlinedButton(
-                    onClick = { session.beginManualLogin() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("I'll type it myself") }
-                TextButton(
-                    onClick = { scope.launch { session.resolveLogin(LoginResolution.Skipped) } },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Skip login") }
-                Spacer(Modifier.height(16.dp))
-            }
-        }
-    }
-
     // ---------- Stop confirmation: Stop ends the task, unlike Take over. ----------
     if (showStopConfirm) {
         AlertDialog(
@@ -4086,48 +3977,6 @@ fun BrowserScreen(
                 },
             )
         }
-    }
-
-    // ---------- First-download folder ask ----------
-    downloadFolderAsk?.let { ask ->
-        AlertDialog(
-            onDismissRequest = { session.resolveDownloadFolderAsk(null) },
-            title = {
-                Text(
-                    if (ask.owner == DownloadOwner.AGENT) {
-                        "Where should agent downloads be saved?"
-                    } else "Where should your downloads be saved?",
-                )
-            },
-            text = {
-                Text(
-                    "\"${ask.fileName}\" is ready to download. Choose a folder once; " +
-                        if (ask.owner == DownloadOwner.AGENT) {
-                            "every later agent download uses it. Your own downloads " +
-                                "keep their separate folder. "
-                        } else {
-                            "every later download of yours uses it. The agent's " +
-                                "downloads keep their separate folder. "
-                        } +
-                        "You can change it in Browser settings.",
-                )
-            },
-            confirmButton = {
-                Button(onClick = { useDeviceDownloads(forAsk = true, owner = ask.owner) }) {
-                    Text("Downloads folder")
-                }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { chooseDownloadFolder(forAsk = true, owner = ask.owner) }) {
-                        Text("Choose folder…")
-                    }
-                    TextButton(onClick = { session.resolveDownloadFolderAsk(null) }) {
-                        Text("Cancel download")
-                    }
-                }
-            },
-        )
     }
 
     // ---------- Downloads sheet ----------
@@ -4425,197 +4274,6 @@ fun BrowserScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearDataDialog = false }) { Text("Cancel") }
-            },
-        )
-    }
-
-    // ---------- Site permission ask (camera / microphone) ----------
-    permissionAsk?.let { ask ->
-        val host = AddressInput.hostOf(ask.origin).ifBlank { ask.origin }
-        val plainNames = ask.resources.map { resource ->
-            when (resource) {
-                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "camera"
-                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "microphone"
-                PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID ->
-                    "protected media (DRM) for video playback"
-                PermissionRequest.RESOURCE_MIDI_SYSEX -> "MIDI devices"
-                else -> "device features"
-            }
-        }.distinct()
-        fun allow(remember: Boolean) {
-            val needed = ask.resources.mapNotNull { resource ->
-                when (resource) {
-                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
-                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
-                    else -> null
-                }
-            }.distinct().toTypedArray()
-            if (needed.isEmpty()) {
-                session.resolvePermissionAsk(remember = remember, allowed = true)
-            } else {
-                pendingPermissionRemember = remember
-                pendingPermissionAsk = ask
-                runCatching { runtimePermissionLauncher.launch(needed) }
-                    .onFailure {
-                        pendingPermissionRemember = null
-                        session.resolvePermissionAsk(remember = remember, allowed = false)
-                    }
-            }
-        }
-        AlertDialog(
-            onDismissRequest = {
-                session.resolvePermissionAsk(remember = false, allowed = false)
-            },
-            title = { Text("Allow $host to use your ${plainNames.joinToString(" and ")}?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Button(
-                        onClick = { allow(remember = false) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Allow once") }
-                    Button(
-                        onClick = { allow(remember = true) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Always allow") }
-                    TextButton(
-                        onClick = {
-                            session.resolvePermissionAsk(remember = false, allowed = false)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Don't allow") }
-                }
-            },
-            confirmButton = {},
-        )
-    }
-
-    // ---------- Geolocation ask ----------
-    geolocationAsk?.let { ask ->
-        val host = AddressInput.hostOf(ask.origin).ifBlank { ask.origin }
-        fun allow(remember: Boolean) {
-            pendingGeolocationRemember = remember
-            pendingGeolocationAsk = ask
-            runCatching {
-                runtimePermissionLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.ACCESS_FINE_LOCATION,
-                        Manifest.permission.ACCESS_COARSE_LOCATION,
-                    ),
-                )
-            }.onFailure {
-                pendingGeolocationRemember = null
-                session.resolveGeolocationAsk(remember = remember, allowed = false)
-            }
-        }
-        AlertDialog(
-            onDismissRequest = {
-                session.resolveGeolocationAsk(remember = false, allowed = false)
-            },
-            title = { Text("Allow $host to see your location?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Button(
-                        onClick = { allow(remember = false) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Allow once") }
-                    Button(
-                        onClick = { allow(remember = true) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Always allow") }
-                    TextButton(
-                        onClick = {
-                            session.resolveGeolocationAsk(remember = false, allowed = false)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Don't allow") }
-                }
-            },
-            confirmButton = {},
-        )
-    }
-
-    // ---------- Page dialog (alert / confirm / prompt / leave page) ----------
-    jsDialogAsk?.let { ask ->
-        val host = AddressInput.hostOf(currentUrl)
-        AlertDialog(
-            onDismissRequest = { session.resolveJsDialog(false) },
-            title = {
-                Text(
-                    when (ask.kind) {
-                        "beforeunload" -> "Leave this page?"
-                        else -> if (host.isNotBlank()) host else "Message from the page"
-                    },
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        ask.message.ifBlank {
-                            if (ask.kind == "beforeunload") {
-                                "Changes you made may not be saved."
-                            } else {
-                                ""
-                            }
-                        },
-                    )
-                    if (ask.kind == "prompt") {
-                        OutlinedTextField(
-                            value = jsPromptValue,
-                            onValueChange = { jsPromptValue = it },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        session.resolveJsDialog(
-                            true,
-                            if (ask.kind == "prompt") jsPromptValue else null,
-                        )
-                    },
-                ) {
-                    Text(
-                        when (ask.kind) {
-                            "alert" -> "OK"
-                            "beforeunload" -> "Leave"
-                            else -> "OK"
-                        },
-                    )
-                }
-            },
-            dismissButton = {
-                if (ask.kind != "alert") {
-                    TextButton(onClick = { session.resolveJsDialog(false) }) {
-                        Text(if (ask.kind == "beforeunload") "Stay" else "Cancel")
-                    }
-                }
-            },
-        )
-    }
-
-    // ---------- Link that opens in another app ----------
-    externalLink?.let { link ->
-        AlertDialog(
-            onDismissRequest = { session.clearExternalLink() },
-            title = { Text("Open in another app?") },
-            text = {
-                Text(
-                    link,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    session.clearExternalLink()
-                    openExternally(context, link)
-                }) { Text("Open") }
-            },
-            dismissButton = {
-                TextButton(onClick = { session.clearExternalLink() }) { Text("Cancel") }
             },
         )
     }

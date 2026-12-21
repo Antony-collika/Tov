@@ -334,7 +334,16 @@ fun AppNav() {
     }
     ConfirmationHost()
     AskUserHost()
-    // Agent web approvals live at the root so they can be answered
-    // from chat; rendered once, never duplicated in Browser.
-    BrowserApprovalHost()
+    // Every agent prompt lives at the root so it shows on any screen
+    // and is answered by button only; rendered once, never
+    // duplicated in Browser. Manual login needs the page itself, so
+    // that one choice also opens Browser.
+    BrowserApprovalHost(
+        onOpenBrowser = {
+            if (nav.currentDestination?.route?.startsWith("browser") != true) {
+                val cid = chatId
+                nav.navigate(if (cid != null) "browser?cid=$cid" else "browser")
+            }
+        },
+    )
 }

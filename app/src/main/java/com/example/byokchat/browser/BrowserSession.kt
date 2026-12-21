@@ -922,7 +922,10 @@ class BrowserSession(
                 combine(
                     _downloadFolderAsk, _pendingDownloadApproval, _pendingUserScriptApproval,
                 ) { a, b, c -> Triple(a, b, c) },
-            ) { parts, downloadPair ->
+                combine(
+                    _permissionAsk, _geolocationAsk, _fileChooserAsk, _externalLink,
+                ) { a, b, c, d -> listOf(a, b, c, d) },
+            ) { parts, downloadPair, promptParts ->
                 val downloadAsk = downloadPair.first
                 val downloadApproval = downloadPair.second
                 val userScriptApproval = downloadPair.third
@@ -931,6 +934,10 @@ class BrowserSession(
                 val site = parts[2] as SiteApprovalRequest?
                 val sensitive = parts[3] as SensitiveApprovalRequest?
                 val js = parts[4] as JsDialogAsk?
+                val permission = promptParts[0] as PermissionAsk?
+                val geolocation = promptParts[1] as GeolocationAsk?
+                val fileChooser = promptParts[2] as FileChooserAsk?
+                val external = promptParts[3] as String?
                 when {
                     downloadAsk != null -> BrowserWaiting(
                         "A download is waiting for you to choose where to save " +
@@ -964,7 +971,23 @@ class BrowserSession(
                         currentConversationId,
                     )
                     js != null -> BrowserWaiting(
-                        "A page dialog is waiting for your answer in the browser.",
+                        "A page dialog is waiting for your answer.",
+                        currentConversationId,
+                    )
+                    permission != null -> BrowserWaiting(
+                        "A site is waiting for your permission answer.",
+                        currentConversationId,
+                    )
+                    geolocation != null -> BrowserWaiting(
+                        "A site is waiting for your location permission answer.",
+                        currentConversationId,
+                    )
+                    fileChooser != null -> BrowserWaiting(
+                        "The page is waiting for you to choose a file.",
+                        currentConversationId,
+                    )
+                    external != null -> BrowserWaiting(
+                        "A link is waiting for your answer before opening another app.",
                         currentConversationId,
                     )
                     else -> null

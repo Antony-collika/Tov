@@ -17,6 +17,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -38,9 +39,10 @@ import androidx.compose.material3.MaterialTheme
 /**
  * Shown app-wide when Main asks the user a question (ask_user tool,
  * 08/12/2026, Duy) — same host pattern as [ConfirmationHost]: the
- * broker holds the pending request, the sheet answers it. Dismissing
- * the sheet (back / scrim) counts as skipping everything, so the run
- * never stalls waiting for an answer that will not come.
+ * broker holds the pending request, the sheet answers it. Back,
+ * scrim tap and swipe never dismiss it (Duy, 21/12/2026): the user
+ * must tap Send answers or Skip all, so an accidental touch is
+ * never read as skipping.
  */
 @Composable
 fun AskUserHost() {
@@ -71,11 +73,14 @@ private fun AskUserSheet(
     // Keyed by the request id so a second question round starts fresh.
     val selected = remember(req.id) { mutableStateMapOf<Int, Int>() }
     val notes = remember(req.id) { mutableStateMapOf<Int, String>() }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden },
+    )
     fun answers(): List<AskUserAnswer> = req.questions.indices.map { i ->
         AskUserAnswer(selected[i], notes[i].orEmpty().trim())
     }
-    ModalBottomSheet(onDismissRequest = onSkipAll, sheetState = sheetState) {
+    ModalBottomSheet(onDismissRequest = { /* must choose a button */ }, sheetState = sheetState) {
         Column(
             Modifier.fillMaxWidth().fillMaxHeight(0.75f)
                 .padding(horizontal = 16.dp).navigationBarsPadding().imePadding()
