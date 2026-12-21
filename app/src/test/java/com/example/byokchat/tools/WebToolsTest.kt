@@ -548,17 +548,18 @@ class WebToolsTest {
     fun clickCellEchoesCellName() = runBlocking {
         val gateway = FakeGateway()
         gateway.tapTarget = com.example.byokchat.browser.TapTarget("Play", locked = false)
-        WebTools.executeClick(gateway, ref = null, cell = "E11", position = 2)
+        WebTools.executeClick(gateway, ref = null, cell = "E11", position = 0)
         assertEquals(1, gateway.clickPointCalls.size)
         assertEquals("cell E11 top-left \"Play\"", gateway.clickPointTargets.single())
         // A zoomed sub-cell takes a position the same way.
-        WebTools.executeClick(gateway, ref = null, cell = "A4.D2", position = 1)
+        WebTools.executeClick(gateway, ref = null, cell = "A4.D2", position = 2)
         assertEquals("cell A4.D2 top-right \"Play\"", gateway.clickPointTargets.last())
-        // Missing position and old cluster syntax fail with the cause.
+        // Missing position is allowed (cell centre); old cluster
+        // syntax fails with the cause.
         val missing = WebTools.executeClick(gateway, ref = null, cell = "E11")
-        assertTrue(missing.contains("without a position"))
+        assertTrue(missing.startsWith("ok=true"))
         val cluster = WebTools.executeClick(
-            gateway, ref = null, cell = "A12+B12", position = 0,
+            gateway, ref = null, cell = "A12+B12", position = 4,
         )
         assertTrue(cluster.contains("Cluster syntax"))
         assertTrue(cluster.contains("no longer used"))
@@ -572,7 +573,7 @@ class WebToolsTest {
         val neither = WebTools.executeClick(gateway, ref = null)
         assertTrue(neither.contains("Give ref"))
         val halfPoint = WebTools.executeClick(gateway, ref = null, x = 500)
-        assertTrue(halfPoint.contains("required position"))
+        assertTrue(halfPoint.contains("smaller than the cell"))
         val outside = WebTools.executeClick(gateway, ref = null, x = 1001, y = 0)
         assertTrue(outside.contains("0-1000"))
         assertTrue(gateway.clickCalls.isEmpty())
@@ -617,24 +618,24 @@ class WebToolsTest {
         assertTrue(
             tool.defaultDescription.contains("cell containing that point"),
         )
-        assertTrue(tool.defaultDescription.contains("positions"))
-        assertTrue(tool.defaultDescription.contains("Position is required with every cell"))
+        assertTrue(tool.defaultDescription.contains("sub-region"))
+        assertTrue(tool.defaultDescription.contains("smaller than the cell, you must also select the sub-region"))
         assertTrue(tool.schema.toString().contains("\"position\""))
-        // Position is a string enum (center/top-right/top-left/bottom-left/bottom-right): Gemini rejects numeric enum
+        // Position is a nine-value string enum: Gemini rejects numeric enum
         // values, and the argument parser accepts both forms.
-        assertTrue(tool.schema.toString().contains("\"enum\":[\"center\",\"top-right\",\"top-left\",\"bottom-left\",\"bottom-right\"]"))
-        assertEquals(2, kotlinx.serialization.json.buildJsonObject {
+        assertTrue(tool.schema.toString().contains("\"enum\":[\"top-left\",\"top-mid\",\"top-right\",\"centre-left\",\"centre-mid\",\"centre-right\",\"bottom-left\",\"bottom-mid\",\"bottom-right\"]"))
+        assertEquals(0, kotlinx.serialization.json.buildJsonObject {
             put("position", kotlinx.serialization.json.JsonPrimitive("top-left"))
         }.position("position"))
-        assertEquals(2, kotlinx.serialization.json.buildJsonObject {
+        assertEquals(0, kotlinx.serialization.json.buildJsonObject {
             put("position", kotlinx.serialization.json.JsonPrimitive(2))
         }.position("position"))
         // Legacy quadrant/zone names and values still parse, but are
         // never in the schema or description shown to the model.
-        assertEquals(2, kotlinx.serialization.json.buildJsonObject {
+        assertEquals(0, kotlinx.serialization.json.buildJsonObject {
             put("quadrant", kotlinx.serialization.json.JsonPrimitive("quadrant2"))
         }.position("position", "quadrant", "zone"))
-        assertEquals(4, kotlinx.serialization.json.buildJsonObject {
+        assertEquals(8, kotlinx.serialization.json.buildJsonObject {
             put("zone", kotlinx.serialization.json.JsonPrimitive(4))
         }.position("position", "quadrant", "zone"))
         assertFalse(tool.schema.toString().contains("quadrant"))
@@ -801,13 +802,13 @@ class WebToolsTest {
         assertTrue(saved.first().contentEquals(byteArrayOf(9, 9)))
         assertEquals(1, saved.size) // no fewshot example image
         assertEquals("/tmp/shot.jpg", attachedPath)
-        assertTrue(result.startsWith("Screenshot attached. Columns A-J across the top, rows 1-18 down the left"))
-        assertTrue(result.contains("First locate the target object's centre point."))
-        assertTrue(result.contains("Select the grid cell containing that point."))
-        assertTrue(result.contains("center, top-right, top-left, bottom-left, bottom-right"))
-        assertTrue(result.contains("top-left | top-right\n--+--\nbottom-left | bottom-right"))
-        assertTrue(result.contains("(E11, top-left)"))
-        assertTrue(result.contains("Position is required with every cell."))
+        assertTrue(result.startsWith("Screenshot attached on the left, guide on the right."))
+        assertTrue(result.contains("Step 1: locate the target object's centre point."))
+        assertTrue(result.contains("Step 2: select the grid cell containing that point."))
+        assertTrue(result.contains("centre-left, centre-mid, centre-right"))
+        assertTrue(result.contains("smaller than the cell, you must also select the sub-region"))
+        assertTrue(result.contains("{\"cell\":\"E11\",\"position\":\"centre-left\"}"))
+        assertTrue(result.contains("Step 4: before calling the tool, check once more"))
         assertTrue(result.contains("Zoom only when the target is very small"))
         assertFalse(result.contains("360x640"))
         assertTrue(result.contains("sensitive field(s) were covered"))
@@ -860,14 +861,14 @@ class WebToolsTest {
         val result = WebTools.executeScreenshot(
             gateway, saveImage = { "/tmp/v.jpg" }, attach = { true },
         )
-        assertTrue(result.startsWith("Screenshot attached. Columns A-J"))
-        assertTrue(result.contains("First locate the target object's centre point."))
-        assertTrue(result.contains("Select the grid cell containing that point."))
-        assertTrue(result.contains("center, top-right, top-left, bottom-left, bottom-right"))
-        assertTrue(result.contains("top-left | top-right\n--+--\nbottom-left | bottom-right"))
-        assertTrue(result.contains("center is at the centre"))
-        assertTrue(result.contains("(E11, top-left)"))
-        assertTrue(result.contains("Position is required with every cell."))
+        assertTrue(result.startsWith("Screenshot attached on the left"))
+        assertTrue(result.contains("Step 1: locate the target object's centre point."))
+        assertTrue(result.contains("Step 2: select the grid cell containing that point."))
+        assertTrue(result.contains("centre-left, centre-mid, centre-right"))
+        assertTrue(result.contains("smaller than the cell, you must also select the sub-region"))
+        assertTrue(result.contains("at least as large as the cell, the cell alone is enough"))
+        assertTrue(result.contains("{\"cell\":\"E11\",\"position\":\"centre-left\"}"))
+        assertTrue(result.contains("Step 4: before calling the tool, check once more"))
         assertTrue(result.endsWith("1 sensitive field(s) were covered before capture."))
         assertFalse(result.contains("[ref="))
         assertFalse(result.contains("wireframe"))
@@ -1170,12 +1171,12 @@ class WebToolsTest {
             gateway, store, audit, { audit.startSession() },
             runArgs(
                 "{\"script\":\"Swipe up\",\"params\":" +
-                    "{\"from_x\":500,\"from_y\":800}}",
+                    "{\"cell\":\"E15\",\"position\":\"centre-mid\"}}",
             ),
         )
         assertTrue(result.contains("Motion \"Swipe up\" (swipe) done."))
         assertEquals(1, gateway.motionCalls.size)
-        assertTrue(gateway.motionCalls.single().contains("from_y"))
+        assertTrue(gateway.motionCalls.single().contains("centre-mid"))
         assertTrue(gateway.scriptCalls.isEmpty())
     }
 }

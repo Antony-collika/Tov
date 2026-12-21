@@ -2612,6 +2612,7 @@ class WebViewDriver(
             throw IllegalStateException("The page viewport has no size yet, so the finger touch was not sent.")
         }
         val presentation = presentation()
+        val (tapX, tapY) = autoCatchPoint(x, y)
         agentTouchActive = true
         try {
             withContext(Dispatchers.Main) {
@@ -2619,17 +2620,17 @@ class WebViewDriver(
                 // Screenshot fraction -> same fraction of the view
                 // bitmap. innerWidth/visual scale describe the page
                 // box, not the image, and drift under ad overflow.
-                val startX = relativePointToViewPx(x, view.width.toDouble())
+                val startX = relativePointToViewPx(tapX, view.width.toDouble())
                     .coerceIn(0.0, (view.width - 1).toDouble()).toFloat()
-                val startY = relativePointToViewPx(y, view.height.toDouble())
+                val startY = relativePointToViewPx(tapY, view.height.toDouble())
                     .coerceIn(0.0, (view.height - 1).toDouble()).toFloat()
-                val sample = FingerTouchSpec.sample(kotlin.random.Random)
+                val sample = FingerTouchSpec.sample(kotlin.random.Random, view.resources.displayMetrics.density.toDouble())
                 val downTime = SystemClock.uptimeMillis()
                 val downAccepted = dispatchFingerTouch(
                     view, MotionEvent.ACTION_DOWN, downTime, downTime, startX, startY,
                     sample.contactPx,
                 )
-                if (downAccepted) onAgentTap?.invoke(x, y)
+                if (downAccepted) onAgentTap?.invoke(tapX, tapY)
                 delay(sample.holdMs)
                 dispatchFingerTouch(
                     view, MotionEvent.ACTION_UP, downTime,
@@ -2787,6 +2788,53 @@ class WebViewDriver(
             event.recycle()
         }
     }
+
+
+    /**
+     * Auto-catch: snap a near-miss point to an element centre when
+     * within 12dp (CSS px here), sole candidate and clearly nearest.
+     * Any failure keeps the original point.
+     */
+    private suspend fun autoCatchPoint(x: Int, y: Int): Pair<Int, Int> = try {
+        val r = org.json.JSONObject(unquoteJsResult(evaluateJs(autoCatchJs(x, y))))
+        if (r.optBoolean("caught", false)) {
+            r.optInt("x", x).coerceIn(0, 1000) to r.optInt("y", y).coerceIn(0, 1000)
+        } else x to y
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        x to y
+    }
+
+    private fun autoCatchJs(x: Int, y: Int): String = """
+        (function() {
+          var vv = window.visualViewport;
+          var vw = vv ? vv.width : window.innerWidth;
+          var vh = vv ? vv.height : window.innerHeight;
+          var vox = vv ? vv.offsetLeft : 0, voy = vv ? vv.offsetTop : 0;
+          var px = vox + $x / 1000 * vw, py = voy + $y / 1000 * vh;
+          var hit = document.elementFromPoint(px, py);
+          var hitInteractive = hit && hit.closest('a,button,input,select,textarea,[role="button"],[role="link"],label');
+          if (hitInteractive) return JSON.stringify({caught:false});
+          var els = document.querySelectorAll('a,button,input,select,textarea,[role="button"],[role="link"],label');
+          var best = null, bestD = 1e9, secondD = 1e9, bestCx = 0, bestCy = 0;
+          for (var i = 0; i < els.length; i++) {
+            var el = els[i], r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0 || el.disabled) continue;
+            var cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+            if (cx < vox || cx >= vox + vw || cy < voy || cy >= voy + vh) continue;
+            var d = Math.hypot(px - cx, py - cy);
+            if (d < bestD) { secondD = bestD; bestD = d; best = el; bestCx = cx; bestCy = cy; }
+            else if (d < secondD) { secondD = d; }
+          }
+          var caught = best && bestD <= ${AutoCatch.RADIUS_DP} &&
+            (secondD > ${AutoCatch.RADIUS_DP} || secondD >= bestD + ${AutoCatch.CLEAR_MARGIN_DP});
+          if (!caught) return JSON.stringify({caught:false});
+          return JSON.stringify({caught:true,
+            x: Math.round((bestCx - vox) / vw * 1000),
+            y: Math.round((bestCy - voy) / vh * 1000)});
+        })()
+    """.trimIndent()
 
     /**
      * C4: label/locked state of what a relative-point tap would hit,
@@ -3159,7 +3207,7 @@ class WebViewDriver(
             var strokes = 0
             while (target - travelled > MotionSimulation.tolerance(target) && strokes < 120) {
                 val left = target - travelled
-                val profile = MotionSimulation.scrollProfile(random)
+                val profile = MotionSimulation.scrollProfile(random, context.resources.displayMetrics.density.toDouble())
                 val finalStroke = left <= viewportCss * profile.strokeViewportShare
                 val chunk = if (finalStroke) left * random.nextDouble(0.94, 1.0)
                     else (viewportCss * profile.strokeViewportShare)
@@ -3167,7 +3215,7 @@ class WebViewDriver(
                 val strokeProfile = if (finalStroke) {
                     // Final stroke decelerates onto the target, still
                     // redrawn so its timing is not a fixed signature.
-                    MotionSimulation.correctionProfile(random)
+                    MotionSimulation.correctionProfile(random, context.resources.displayMetrics.density.toDouble())
                 } else profile
                 val cross = (touchFractions[attempt % touchFractions.size] +
                     random.nextDouble(-0.10, 0.10)).coerceIn(0.15, 0.85)
@@ -3215,7 +3263,7 @@ class WebViewDriver(
                 scrollStroke(
                     fixDir,
                     kotlin.math.abs(missing).coerceAtMost(viewportCss.toDouble()),
-                    MotionSimulation.correctionProfile(random),
+                    MotionSimulation.correctionProfile(random, context.resources.displayMetrics.density.toDouble()),
                     touchFractions[(attempt + corrections) % touchFractions.size],
                 )
                 position = awaitScrollSettle(vertical)
@@ -3695,8 +3743,9 @@ class WebViewDriver(
                 if (drawGrid) keepScreenshotOriginal(bitmap, masked)
                 val shotBitmap = if (drawGrid) {
                     val page = standardiseScreenshot(bitmap)
-                    spreadsheetGridImage(page, CellGrid.COLS, CellGrid.ROWS)
-                        .also { if (page !== bitmap) page.recycle() }
+                    screenshotGuideComposite(
+                        spreadsheetGridImage(page, CellGrid.COLS, CellGrid.ROWS),
+                    ).also { if (page !== bitmap) page.recycle() }
                 } else bitmap
                 val out = ByteArrayOutputStream()
                 if (!shotBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
@@ -4178,8 +4227,9 @@ class WebViewDriver(
             if (drawGrid) keepScreenshotOriginal(frame, masked)
             val shotFrame = if (drawGrid) {
                 val page = standardiseScreenshot(frame)
-                spreadsheetGridImage(page, CellGrid.COLS, CellGrid.ROWS)
-                    .also { if (page !== frame) page.recycle() }
+                screenshotGuideComposite(
+                    spreadsheetGridImage(page, CellGrid.COLS, CellGrid.ROWS),
+                ).also { if (page !== frame) page.recycle() }
             } else frame
             val out = ByteArrayOutputStream()
             if (!shotFrame.compress(Bitmap.CompressFormat.PNG, 100, out)) {
@@ -4277,6 +4327,114 @@ class WebViewDriver(
         return out
     }
 
+
+    /**
+     * Square agent-screenshot composite (Duy, 21/12/2026): the
+     * gridded screenshot fills the left at full height with minimal
+     * padding, the nine-sub-region guide fills the right, total
+     * square with max edge [ScreenshotSize.COMPOSITE_EDGE_PX] so
+     * providers do not shrink it further. The kept original stays
+     * page-only for zoom; only the sent image is composited.
+     */
+    private fun screenshotGuideComposite(shot: Bitmap): Bitmap {
+        val edge = ScreenshotSize.COMPOSITE_EDGE_PX
+        val shotW = (shot.width.toDouble() * edge / shot.height).toInt()
+            .coerceIn(1, edge - 240)
+        val out = Bitmap.createBitmap(edge, edge, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+        val scaled = Bitmap.createScaledBitmap(shot, shotW, edge, true)
+        canvas.drawBitmap(scaled, 0f, 0f, null)
+        if (scaled !== shot) scaled.recycle()
+        if (shot !== scaled) shot.recycle()
+        val gx = shotW + 6
+        val gw = edge - gx
+        val sep = Paint().apply { color = Color.rgb(200, 60, 60); strokeWidth = 5f }
+        canvas.drawLine(shotW + 3f, 0f, shotW + 3f, edge.toFloat(), sep)
+        val title = Paint().apply {
+            color = Color.BLACK; isAntiAlias = true
+            textSize = (gw * 0.055f).coerceIn(26f, 52f)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        canvas.drawText("Guide", gx + 12f, title.textSize + 14f, title)
+        val labels = CellGrid.POSITION_NAMES
+        val fills = listOf(
+            Color.rgb(255, 235, 200), Color.rgb(220, 240, 255), Color.rgb(230, 255, 230),
+            Color.rgb(255, 225, 235), Color.rgb(245, 245, 210), Color.rgb(225, 235, 255),
+            Color.rgb(235, 255, 245), Color.rgb(255, 240, 220), Color.rgb(240, 230, 255),
+        )
+        val gridTop = title.textSize + 36f
+        val cellW = (gw - 24f) / 3f
+        val cellH = cellW * 1.08f
+        val labelPaint = Paint().apply {
+            color = Color.BLACK; isAntiAlias = true
+            textSize = (cellW * 0.145f).coerceIn(20f, 44f)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+        val border = Paint().apply {
+            color = Color.rgb(180, 80, 80); style = Paint.Style.STROKE; strokeWidth = 3f
+        }
+        labels.forEachIndexed { i, label ->
+            val x = gx + 12f + (i % 3) * cellW
+            val y = gridTop + (i / 3) * cellH
+            val fill = Paint().apply { color = fills[i] }
+            canvas.drawRect(x, y, x + cellW, y + cellH, fill)
+            canvas.drawRect(x, y, x + cellW, y + cellH, border)
+            val parts = label.split("-")
+            if (labelPaint.measureText(label) <= cellW - 8f) {
+                canvas.drawText(label, x + cellW / 2, y + cellH / 2, labelPaint)
+            } else {
+                canvas.drawText(parts[0] + "-", x + cellW / 2, y + cellH / 2 - labelPaint.textSize * 0.55f, labelPaint)
+                canvas.drawText(parts[1], x + cellW / 2, y + cellH / 2 + labelPaint.textSize * 0.65f, labelPaint)
+            }
+        }
+        // Object example in centre-left, below its label so the
+        // label stays readable (Duy, 21/12/2026).
+        val objCx = gx + 12f + cellW / 2
+        val objCy = gridTop + cellH + cellH * 0.72f
+        val objR = minOf(cellW, cellH) * 0.24f
+        val objPaint = Paint().apply { color = Color.rgb(40, 120, 220); isAntiAlias = true }
+        canvas.drawCircle(objCx, objCy, objR, objPaint)
+        canvas.drawCircle(objCx, objCy, objR, border)
+        val objText = Paint().apply {
+            color = Color.WHITE; isAntiAlias = true
+            textSize = (objR * 0.52f).coerceAtLeast(18f)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("object", objCx, objCy + objText.textSize * 0.35f, objText)
+        val body = Paint().apply {
+            color = Color.BLACK; isAntiAlias = true
+            textSize = (gw * 0.042f).coerceIn(24f, 42f)
+        }
+        val lines = listOf(
+            "Step 1: Locate the target",
+            "object's centre point.",
+            "Step 2: Select the cell",
+            "containing that point.",
+            "Step 3: If the object is",
+            "smaller than the cell,",
+            "select its sub-region.",
+            "If it is at least as large",
+            "as the cell, cell alone",
+            "is enough.",
+            "Step 4: Check the cell",
+            "and sub-region again.",
+            "",
+            "Example:",
+            "{\"cell\":\"E11\",",
+            "\"position\":\"centre-left\"}",
+        )
+        var y = gridTop + 3 * cellH + body.textSize * 1.5f
+        for (line in lines) {
+            if (y > edge - 12f) break
+            canvas.drawText(line, gx + 12f, y, body)
+            y += body.textSize * 1.32f
+        }
+        return out
+    }
+
     /**
      * Zoom crops the kept full-resolution original of the latest
      * agent screenshot (masked, no grid) — no recapture and no
@@ -4341,7 +4499,7 @@ class WebViewDriver(
             view,
             px(fromX, view.width), px(fromY, view.height),
             px(toX, view.width), px(toY, view.height),
-            MotionSimulation.dragProfile(kotlin.random.Random),
+            MotionSimulation.dragProfile(kotlin.random.Random, view.resources.displayMetrics.density.toDouble()),
         )
     }
 
@@ -4356,7 +4514,7 @@ class WebViewDriver(
         val sign = if (direction == "down" || direction == "right") 1f else -1f
         val ex = if (vertical) sx else (sx + sign * travel).coerceIn(view.width * 0.03f, view.width * 0.97f)
         val ey = if (vertical) (sy + sign * travel).coerceIn(view.height * 0.03f, view.height * 0.97f) else sy
-        dispatchMotionPath(view, sx, sy, ex, ey, MotionSimulation.swipeProfile(random))
+        dispatchMotionPath(view, sx, sy, ex, ey, MotionSimulation.swipeProfile(random, view.resources.displayMetrics.density.toDouble()))
     }
 
     /**
@@ -4442,8 +4600,23 @@ class WebViewDriver(
           var px = (vv ? vv.offsetLeft : 0) + $x / 1000 * (vv ? vv.width : window.innerWidth);
           var py = (vv ? vv.offsetTop : 0) + $y / 1000 * (vv ? vv.height : window.innerHeight);
           var el = document.elementFromPoint(px, py);
+          var interactive = el ? el.closest('a,button,input,select,textarea,[role="button"],[role="link"],label') : null;
+          if (!interactive) {
+            var els = document.querySelectorAll('a,button,input,select,textarea,[role="button"],[role="link"],label');
+            var best = null, bestD = 1e9, secondD = 1e9;
+            for (var i = 0; i < els.length; i++) {
+              var cand = els[i], r = cand.getBoundingClientRect();
+              if (r.width <= 0 || r.height <= 0 || cand.disabled) continue;
+              var cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+              var d = Math.hypot(px - cx, py - cy);
+              if (d < bestD) { secondD = bestD; bestD = d; best = cand; }
+              else if (d < secondD) { secondD = d; }
+            }
+            if (best && bestD <= 12 && (secondD > 12 || secondD >= bestD + 8)) {
+              el = best; interactive = best;
+            }
+          }
           if (!el) return JSON.stringify({ label: '', locked: false });
-          var interactive = el.closest('a,button,input,select,textarea,[role="button"],[role="link"],label');
           var hit = interactive || el;
           function sensitive(node) {
             if (node.tagName !== 'INPUT') return false;

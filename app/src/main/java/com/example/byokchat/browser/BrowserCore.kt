@@ -289,8 +289,8 @@ object FingerTouchSpec {
     const val MIN_HOLD_MS = 50L
     const val MAX_HOLD_MS = 110L
     const val PRESSURE = 1.0f
-    const val MIN_CONTACT_PX = 3
-    const val MAX_CONTACT_PX = 8
+    const val MIN_CONTACT_DP = 6.0
+    const val MAX_CONTACT_DP = 12.0
     const val TOOL_TYPE = "finger"
     const val SOURCE = "touchscreen"
     val ACTIONS = listOf("ACTION_DOWN", "ACTION_UP")
@@ -298,9 +298,13 @@ object FingerTouchSpec {
     /** One tap's randomised parameters, inside the logged human ranges. */
     data class Sample(val holdMs: Long, val contactPx: Float)
 
-    fun sample(random: kotlin.random.Random): Sample = Sample(
+    /** Contact diameter random 6-12dp, converted by density (Duy, 21/12/2026). */
+    fun contactPx(random: kotlin.random.Random, density: Double): Float =
+        (random.nextDouble(MIN_CONTACT_DP, MAX_CONTACT_DP) *
+            density.coerceAtLeast(0.5)).toFloat()
+    fun sample(random: kotlin.random.Random, density: Double = 1.0): Sample = Sample(
         holdMs = random.nextLong(MIN_HOLD_MS, MAX_HOLD_MS + 1),
-        contactPx = random.nextInt(MIN_CONTACT_PX, MAX_CONTACT_PX + 1).toFloat(),
+        contactPx = contactPx(random, density),
     )
 }
 

@@ -223,9 +223,9 @@ class BrowserCoreTest {
         val holds = mutableSetOf<Long>()
         val contacts = mutableSetOf<Float>()
         repeat(500) {
-            val sample = FingerTouchSpec.sample(random)
+            val sample = FingerTouchSpec.sample(random, density = 3.0)
             assertTrue(sample.holdMs in 50L..110L)
-            assertTrue(sample.contactPx in 3f..8f)
+            assertTrue(sample.contactPx in 18f..36f)
             holds += sample.holdMs
             contacts += sample.contactPx
         }

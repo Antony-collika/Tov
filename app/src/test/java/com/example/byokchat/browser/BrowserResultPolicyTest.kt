@@ -233,46 +233,46 @@ class BrowserResultPolicyTest {
     @Test
     fun cellGridParse() {
         assertEquals("C10", CellGrid.name(2, 9))
-        // center is the cell centre; top/bottom-left/right are
-        // at 750/250 within the cell (Duy, 21/12/2026).
-        val centre = CellGrid.parse("C10", 0) as CellGrid.Parsed.Ok
+        // Nine sub-regions; no position means cell centre.
+        val centre = CellGrid.parse("C10", null) as CellGrid.Parsed.Ok
         assertEquals(250, centre.centreX)
         assertEquals(527, centre.centreY)
-        val e11TopLeft = CellGrid.parse("E11", 2) as CellGrid.Parsed.Ok
-        assertEquals(425, e11TopLeft.centreX)
-        assertEquals(569, e11TopLeft.centreY)
-        assertEquals(475, (CellGrid.parse("E11", 1) as CellGrid.Parsed.Ok).centreX)
-        assertEquals(597, (CellGrid.parse("E11", 4) as CellGrid.Parsed.Ok).centreY)
-        assertEquals(425, (CellGrid.parse("E11", 3) as CellGrid.Parsed.Ok).centreX)
-        // Position is required, and the old cluster syntax is refused
-        // with its specific cause and the replacement form.
-        val missing = CellGrid.parse("E11", null) as CellGrid.Parsed.Error
-        assertTrue(missing.cause.contains("without a position"))
-        assertTrue(missing.cause.contains("Position is required"))
-        val cluster = CellGrid.parse("A12+B12", 0) as CellGrid.Parsed.Error
+        val e11TopLeft = CellGrid.parse("E11", 0) as CellGrid.Parsed.Ok
+        assertEquals(416, e11TopLeft.centreX)
+        assertEquals(564, e11TopLeft.centreY)
+        assertEquals(483, (CellGrid.parse("E11", 2) as CellGrid.Parsed.Ok).centreX)
+        assertEquals(601, (CellGrid.parse("E11", 8) as CellGrid.Parsed.Ok).centreY)
+        assertEquals(416, (CellGrid.parse("E11", 6) as CellGrid.Parsed.Ok).centreX)
+        assertEquals("centre-left", CellGrid.positionName(3))
+        val cluster = CellGrid.parse("A12+B12", 4) as CellGrid.Parsed.Error
         assertTrue(cluster.cause.contains("Cluster syntax"))
         assertTrue(cluster.cause.contains("no longer used"))
-        assertTrue(cluster.cause.contains("(E11, top-left)"))
-        assertTrue(CellGrid.parse("E11", 5) is CellGrid.Parsed.Error)
+        assertTrue(cluster.cause.contains("(E11, centre-left)"))
+        assertTrue(CellGrid.parse("E11", 9) is CellGrid.Parsed.Error)
+        // Auto-catch: sole candidate within 12dp, clearly nearest.
+        assertTrue(AutoCatch.shouldCatch(10.0, null))
+        assertTrue(AutoCatch.shouldCatch(10.0, 20.0))
+        assertFalse(AutoCatch.shouldCatch(10.0, 12.0))
+        assertFalse(AutoCatch.shouldCatch(13.0, null))
         // Zoom sub-grid is sparse 6x9 (A-F, 1-9), same in drawing
         // and tap parsing; the position applies inside the sub-cell.
-        val sub = CellGrid.parse("A4.D2", 0) as CellGrid.Parsed.Ok
+        val sub = CellGrid.parse("A4.D2", 4) as CellGrid.Parsed.Ok
         assertEquals(58, sub.centreX)
         assertEquals(175, sub.centreY)
-        val subTopRight = CellGrid.parse("A4.D2", 1) as CellGrid.Parsed.Ok
+        val subTopRight = CellGrid.parse("A4.D2", 2) as CellGrid.Parsed.Ok
         assertTrue(subTopRight.centreX > sub.centreX)
         assertTrue(subTopRight.centreY < sub.centreY)
-        assertTrue(CellGrid.parse("A4.G2", 0) is CellGrid.Parsed.Error)
-        assertTrue(CellGrid.parse("A4.D10", 0) is CellGrid.Parsed.Error)
-        assertTrue(CellGrid.parse("A4.D2+A4.E2", 0) is CellGrid.Parsed.Error)
-        assertTrue(CellGrid.parse("Z99", 0) is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A4.G2", 4) is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A4.D10", 4) is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A4.D2+A4.E2", 4) is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("Z99", 4) is CellGrid.Parsed.Error)
         // Spreadsheet header: ~30px at 1011px wide, scaled by width.
         val region = CellGrid.parseZoom("A1:F5")!!
         assertEquals(6, region.cols); assertEquals(5, region.rows)
         assertEquals("A1:F5", CellGrid.parseZoom("F5:A1")!!.label)
         assertEquals("A4", CellGrid.parseZoom("A4")!!.label)
         assertEquals(null, CellGrid.parseZoom("A1:K5"))
-        assertTrue(CellGrid.parse("A1:F5.D2", 2) is CellGrid.Parsed.Ok)
+        assertTrue(CellGrid.parse("A1:F5.D2", 0) is CellGrid.Parsed.Ok)
         assertTrue(CellGrid.parse("A1:F5.D2+A1:F5.E2", 2) is CellGrid.Parsed.Error)
         assertEquals(30f, CellGrid.headerTextPx(1011), 0.01f)
         assertTrue(CellGrid.headerTextPx(588) in 17f..18f)

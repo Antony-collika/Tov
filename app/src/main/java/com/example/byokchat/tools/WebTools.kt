@@ -360,15 +360,27 @@ object WebTools {
             "is waiting for the user — do not retry until they answer."
 
     /**
-     * Cell + required position pointing (Duy, 21/12/2026): the
+     * Cell + sub-region position pointing (Duy, 21/12/2026): the
      * position parameter forces the centre decision the old cluster
      * syntax let the model skip.
      */
-    val POSITION_VALUES = listOf("center", "top-right", "top-left", "bottom-left", "bottom-right")
+    val POSITION_VALUES = listOf(
+        "top-left", "top-mid", "top-right",
+        "centre-left", "centre-mid", "centre-right",
+        "bottom-left", "bottom-mid", "bottom-right",
+    )
     const val POSITION_GUIDE: String =
-        "Position is required with every cell: center, or " +
-            "top-right, top-left, " +
-            "bottom-left, bottom-right."
+        "Step 1: locate the target object's centre point. " +
+            "Step 2: select the cell containing that point. " +
+            "Step 3: compare the object's size with the cell: if the object is " +
+            "smaller than the cell, you must also select the sub-region within " +
+            "the cell containing that point (top-left, top-mid, top-right, " +
+            "centre-left, centre-mid, centre-right, bottom-left, bottom-mid, " +
+            "bottom-right); if the object is at least as large as the cell, " +
+            "the cell alone is enough. " +
+            "Step 4: before calling the tool, check once more that the object's " +
+            "centre really belongs to the selected cell and, when given, that " +
+            "the selected sub-region is the one containing that centre."
 
     const val POPUP_LINE: String =
         "If the page opens a popup, the result includes a \"popup:\" line with the new " +
@@ -551,7 +563,7 @@ object WebTools {
                 "Click by ref when the element is in the snapshot. " +
                     "To touch something you can see, first locate the target object's centre point, " +
                     "select the grid cell containing that point, then give that cell and the position " +
-                    "within it containing the point or nearest to it, for example cell E11, position top-left, " +
+                    "within it containing the point or nearest to it, for example {\"cell\":\"E11\",\"position\":\"centre-left\"}, " +
                     "or a zoomed sub-cell A4.D2 with its position. " + POSITION_GUIDE + " " +
                     "If you have not seen the target, call web_screenshot first; never guess a cell. " +
                     "A delivered click whose page did not change is a normal result, not a failure. " +
@@ -559,8 +571,8 @@ object WebTools {
                     POPUP_LINE,
                 schema {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
-                    str("cell", "Cell containing the target object's centre, for example E11 or zoomed sub-cell A4.D2. Give instead of ref, always with position.")
-                    str("position", "Required with cell: center or position within the cell containing the target object's centre or nearest to it: center, top-right, top-left, bottom-left, bottom-right.", enum = POSITION_VALUES)
+                    str("cell", "Cell containing the target object's centre, for example E11 or zoomed sub-cell A4.D2. Give instead of ref, plus position when the object is smaller than the cell.")
+                    str("position", "Sub-region within the cell containing the target object's centre. Required when the object is smaller than the cell; omit when it is at least as large as the cell.", enum = POSITION_VALUES)
                 },
             ) { _, a -> executeClick(session, a.int("ref"), cell = a.str("cell"), position = a.position("position", "quadrant", "zone")) },
             webTool(
@@ -639,7 +651,7 @@ object WebTools {
             },
             webTool(
                 "web.zoom", Risk.READ,
-                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. Pass a cell like A4, or an area like A1:F5 (start and end cells, any size). Screenshot first if you have not seen the page yet. After zooming, point with the sub-cell containing the target object's centre plus its required position, like a normal cell. " + POSITION_GUIDE,
+                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. Pass a cell like A4, or an area like A1:F5 (start and end cells, any size). Screenshot first if you have not seen the page yet. After zooming, point with the sub-cell containing the target object's centre, plus its sub-region position when the object is smaller than the cell, like a normal cell. " + POSITION_GUIDE,
                 schema { str("cell", "Cell or area to zoom into, for example A4 or A1:F5", required = true) },
             ) { env, a ->
                 executeZoom(
@@ -657,20 +669,20 @@ object WebTools {
                     POSITION_GUIDE,
                 schema {
                     str("from", "Cell containing the centre of the object or handle to drag, for example A4.D2", required = true)
-                    str("from_position", "Required position within from containing that centre or nearest to it: center, top-right, top-left, bottom-left, bottom-right.", required = true, enum = POSITION_VALUES)
+                    str("from_position", "Sub-region within from containing that centre; required when the object is smaller than the cell.", enum = POSITION_VALUES)
                     str("to", "Cell containing the intended drop point, for example D4.D2", required = true)
-                    str("to_position", "Required position within to containing the drop point or nearest to it: center, top-right, top-left, bottom-left, bottom-right.", required = true, enum = POSITION_VALUES)
+                    str("to_position", "Sub-region within to containing the drop point; give it when the drop target is smaller than the cell.", enum = POSITION_VALUES)
                 },
             ) { _, a -> executeDrag(session, a.reqStr("from"), a.position("from_position", "from_quadrant", "from_zone"), a.reqStr("to"), a.position("to_position", "to_quadrant", "to_zone")) },
             webTool(
                 "web.swipe", Risk.READ,
                 "Swipe from a point in a direction when you need to flick content aside, " +
-                    "for example swipe from C10 center left for the next card. Select the cell " +
-                    "containing the intended swipe start point, give its required position, plus the direction. " +
+                    "for example swipe from C10 centre-mid left for the next card. Select the cell " +
+                    "containing the intended swipe start point, give its sub-region position when the start object is smaller than the cell, plus the direction. " +
                     POSITION_GUIDE,
                 schema {
                     str("from", "Cell containing the intended swipe start point, for example C10", required = true)
-                    str("from_position", "Required position within from containing the swipe start point or nearest to it: center, top-right, top-left, bottom-left, bottom-right.", required = true, enum = POSITION_VALUES)
+                    str("from_position", "Sub-region within from containing the swipe start point; give it when the start target is smaller than the cell.", enum = POSITION_VALUES)
                     str("direction", "Which way to swipe", required = true, enum = listOf("up", "down", "left", "right"))
                 },
             ) { _, a -> executeSwipe(session, a.reqStr("from"), a.position("from_position", "from_quadrant", "from_zone"), a.reqStr("direction")) },
@@ -760,7 +772,7 @@ object WebTools {
                     "steps in an order. Motion entries are recorded human movements (swipe, " +
                     "drag, tap, hold, pinch, sequences) — use them when the job needs a real " +
                     "hand movement that clicking and scrolling cannot do. A recording is " +
-                    "fixed and replays exactly; pass only from_x/from_y (0-1000), the start " +
+                    "fixed and replays exactly; pass only cell (plus position when the start object is smaller than the cell), the start " +
                     "coordinate. If no saved entry fits, use the normal web " +
                     "tools; new ad-hoc code still goes through web_script and its approval. " +
                     "The app enforces the user's script scope setting (current page or " +
@@ -1072,7 +1084,7 @@ object WebTools {
         cellEcho: String? = null,
     ): String {
         if (cell != null) {
-            if (ref != null) return webError("Give either ref or a cell with its required position, not both. Use ref when the element is in the snapshot; use a cell and position for something you can see.")
+            if (ref != null) return webError("Give either ref or a cell (plus its sub-region position when the object is smaller than the cell), not both. Use ref when the element is in the snapshot; use a cell and position for something you can see.")
             return when (val parsed = CellGrid.parse(cell, position)) {
                 is CellGrid.Parsed.Error -> webError(parsed.cause)
                 is CellGrid.Parsed.Ok -> {
@@ -1099,8 +1111,8 @@ object WebTools {
         if (x == null || y == null) {
             return webError(
                 "Give ref (the element's reference number from the snapshot), " +
-                    "or a cell containing the target object's centre plus its required position " +
-                    "(center, top-right, top-left, bottom-left or bottom-right), for example cell E11, position top-left, " +
+                    "or a cell containing the target object's centre, plus its sub-region position when the object is smaller than the cell " +
+                    "(one of the nine sub-regions), for example {\"cell\":\"E11\",\"position\":\"centre-left\"}, " +
                     "from the latest screenshot.",
             )
         }
@@ -1190,22 +1202,24 @@ object WebTools {
             return webError("Could not take a screenshot: the image could not be attached to the tool result.")
         }
         return buildString {
-            append("Screenshot attached. Columns A-J across the top, rows 1-18 down the left; ")
+            append("Screenshot attached on the left, guide on the right. ")
+            append("Columns A-J across the top of the screenshot, rows 1-18 down its left; ")
             append("name a cell by column and row, for example C10.\n")
             append("Use the screenshot to understand the page context unless a visual target ")
             append("must be clicked, tapped, dragged, or otherwise located on the grid. ")
             append("When a target location is required:\n")
-            append("First locate the target object's centre point. ")
-            append("Select the grid cell containing that point. ")
-            append("Then identify which of the five positions within that cell ")
-            append("contains the point or is nearest to it: center, ")
-            append("top-right, top-left, bottom-left, ")
-            append("bottom-right.\n")
-            append("Layout:\ntop-left | top-right\n--+--\nbottom-left | bottom-right\n")
-            append("center is at the centre, where the lines cross. ")
-            append("Return the result as (cell, position), for example (E11, top-left), meaning: ")
-            append("The system will take the coordinate of the top-left position of the cell E11. ")
-            append("Position is required with every cell. ")
+            append("Step 1: locate the target object's centre point.\n")
+            append("Step 2: select the grid cell containing that point.\n")
+            append("Step 3: compare the object's size with the cell. If the object is ")
+            append("smaller than the cell, you must also select the sub-region within ")
+            append("the cell containing that point: top-left, top-mid, top-right, ")
+            append("centre-left, centre-mid, centre-right, bottom-left, bottom-mid, ")
+            append("bottom-right. If the object is at least as large as the cell, ")
+            append("the cell alone is enough.\n")
+            append("Step 4: before calling the tool, check once more that the object's ")
+            append("centre really belongs to the selected cell and, when given, that ")
+            append("the selected sub-region is the one containing that centre.\n")
+            append("Example: {\"cell\":\"E11\",\"position\":\"centre-left\"}. ")
             append("Zoom takes one cell or an area like A1:F5. Zoom only when the target is very small.")
             if (capture.maskedFieldCount > 0) {
                 append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
@@ -1228,16 +1242,18 @@ object WebTools {
         val path = saveImage(capture.bytes) ?: return webError("Could not zoom cell ${cell.uppercase()}: the image could not be saved.")
         if (!attach(path)) return webError("Could not zoom cell ${cell.uppercase()}: the image could not be attached to the tool result.")
         return "Zoomed ${region.label} attached. Sub-columns A-F across the top, " +
-            "sub-rows 1-9 down the left; name a sub-cell as ${region.label}.D2. " +
-            "First locate the target object's centre point, select the sub-cell " +
-            "containing that point, then identify which of the five positions within " +
-            "that sub-cell contains the point or is nearest to it: center, " +
-            "top-right, top-left, " +
-            "bottom-left, bottom-right. " +
-            "Layout:\ntop-left | top-right\n--+--\nbottom-left | bottom-right\n" +
-            "center is at the centre, where the lines cross. Return the result as " +
-            "(sub-cell, position), for example (${region.label}.D2, top-left). " +
-            "Position is required with every sub-cell."
+            "sub-rows 1-9 down the left; name a sub-cell as ${region.label}.D2.\n" +
+            "Step 1: locate the target object's centre point.\n" +
+            "Step 2: select the sub-cell containing that point.\n" +
+            "Step 3: compare the object's size with the sub-cell. If the object is " +
+            "smaller than the sub-cell, you must also select its sub-region: " +
+            "top-left, top-mid, top-right, centre-left, centre-mid, centre-right, " +
+            "bottom-left, bottom-mid, bottom-right. If the object is at least as " +
+            "large as the sub-cell, the sub-cell alone is enough.\n" +
+            "Step 4: before calling the tool, check once more that the object's " +
+            "centre really belongs to the selected sub-cell and, when given, that " +
+            "the selected sub-region is the one containing that centre.\n" +
+            "Example: {\"cell\":\"${region.label}.D2\",\"position\":\"centre-left\"}. "
     }
 
     internal suspend fun executeDrag(
@@ -1341,8 +1357,8 @@ object WebTools {
                         prop("url", "string", "navigate: page to open")
                         prop("query", "string", "find: word or phrase to look for")
                         prop("ref", "integer", "click/fill/select/get_text: reference number")
-                        prop("cell", "string", "click: cell containing the target object's centre, for example E11; always with position")
-                        prop("position", "string", "click: required with cell; center or position within the cell containing the target object's centre or nearest to it: center, top-right, top-left, bottom-left, bottom-right", enum = POSITION_VALUES)
+                        prop("cell", "string", "click: cell containing the target object's centre, for example E11; plus position when the object is smaller than the cell")
+                        prop("position", "string", "click: sub-region within the cell containing the target object's centre; required when the object is smaller than the cell", enum = POSITION_VALUES)
                         prop("text", "string", "fill: text to type")
                         put("values", buildJsonObject {
                             put("type", "array")
@@ -1354,9 +1370,9 @@ object WebTools {
                         prop("keys", "string", "key: keys to press, for example Enter")
                         prop("seconds", "integer", "wait: seconds to wait")
                         prop("from", "string", "drag: cell containing the centre of the object or handle; swipe: cell containing the swipe start point")
-                        prop("from_position", "string", "drag/swipe: required position within from containing that point or nearest to it: center, top-right, top-left, bottom-left, bottom-right", enum = POSITION_VALUES)
+                        prop("from_position", "string", "drag/swipe: sub-region within from containing that point; required when the object is smaller than the cell", enum = POSITION_VALUES)
                         prop("to", "string", "drag: cell containing the intended drop point")
-                        prop("to_position", "string", "drag: required position within to containing the drop point or nearest to it: center, top-right, top-left, bottom-left, bottom-right", enum = POSITION_VALUES)
+                        prop("to_position", "string", "drag: sub-region within to containing the drop point; give it when the drop target is smaller than the cell", enum = POSITION_VALUES)
                     })
                     put("required", JsonArray(listOf(JsonPrimitive("action"))))
                 })
@@ -1460,11 +1476,11 @@ object WebTools {
                 val cell = step.str("cell")
                 when {
                     ref != null && cell != null ->
-                        "give either ref or a cell with its required position, not both."
+                        "give either ref or a cell (plus its sub-region position when the object is smaller than the cell), not both."
                     ref == null && cell.isNullOrBlank() ->
                         "give ref, or a cell containing the target object's centre " +
-                            "plus its required position (center, top-right, top-left, bottom-left or bottom-right), " +
-                            "for example cell E11, position top-left."
+                            "plus its sub-region position when the object is smaller than the cell (one of the nine sub-regions), " +
+                            "for example {\"cell\":\"E11\",\"position\":\"centre-left\"}."
                     ref != null && ref <= 0 -> "ref must be a positive reference number."
                     cell != null -> when (val parsed = CellGrid.parse(cell, step.position("position", "quadrant", "zone"))) {
                         is CellGrid.Parsed.Error -> parsed.cause
@@ -1809,7 +1825,7 @@ object WebTools {
             append("Intent (sequenced multi-step work):")
             if (intent.isEmpty()) append("\n(none)")
             else intent.forEach { append("\n").append(line(it)) }
-            append("\nMotion (fixed recordings, replayed exactly; pass only from_x/from_y 0-1000):")
+            append("\nMotion (fixed recordings, replayed exactly; pass only cell, plus position when the start object is smaller than the cell):")
             if (motion.isEmpty()) append("\n(none)")
             else motion.forEach { append("\n").append(line(it)) }
         }

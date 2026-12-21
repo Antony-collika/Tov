@@ -98,13 +98,13 @@ object MotionSimulation {
      * recorded ranges: type 1 ~170ms, type 2 ~90ms fling, type 3
      * ~900ms held scroll. Distance share and rest vary per stroke.
      */
-    fun scrollProfile(random: Random): Profile =
+    fun scrollProfile(random: Random, density: Double = 1.0): Profile =
         when (chooseScrollType(random)) {
             ScrollType.TYPE_1 -> Profile(
                 durationMs = random.nextLong(120, 231),
                 holdBeforeMs = random.nextLong(25, 71),
                 settleHoldMs = 0,
-                contactPx = contact(random),
+                contactPx = contact(random, density),
                 curvePx = random.nextDouble(8.0, 34.0).toFloat(),
                 touchShare = random.nextDouble(0.90, 0.97),
                 behaviour = ScrollBehaviour.FAST,
@@ -118,7 +118,7 @@ object MotionSimulation {
                 durationMs = random.nextLong(70, 141),
                 holdBeforeMs = random.nextLong(20, 65),
                 settleHoldMs = 0,
-                contactPx = contact(random),
+                contactPx = contact(random, density),
                 curvePx = random.nextDouble(10.0, 38.0).toFloat(),
                 touchShare = random.nextDouble(0.86, 0.95),
                 behaviour = ScrollBehaviour.FAST,
@@ -132,7 +132,7 @@ object MotionSimulation {
                 durationMs = random.nextLong(650, 1201),
                 holdBeforeMs = random.nextLong(70, 141),
                 settleHoldMs = random.nextLong(0, 61),
-                contactPx = contact(random),
+                contactPx = contact(random, density),
                 curvePx = random.nextDouble(6.0, 30.0).toFloat(),
                 touchShare = random.nextDouble(0.96, 1.0),
                 behaviour = ScrollBehaviour.SLOW,
@@ -145,11 +145,11 @@ object MotionSimulation {
         }
 
     /** Correction stroke: gentle, decelerating, travels the full remaining distance. */
-    fun correctionProfile(random: Random): Profile = Profile(
+    fun correctionProfile(random: Random, density: Double = 1.0): Profile = Profile(
         durationMs = random.nextLong(350, 701),
         holdBeforeMs = random.nextLong(40, 91),
         settleHoldMs = random.nextLong(30, 81),
-        contactPx = contact(random),
+        contactPx = contact(random, density),
         curvePx = random.nextDouble(5.0, 20.0).toFloat(),
         touchShare = 1.0,
         behaviour = ScrollBehaviour.SLOW,
@@ -159,11 +159,11 @@ object MotionSimulation {
     )
 
     /** Drag: hold 90-150ms, 900-1900ms decelerating, exact endpoints, still at release. */
-    fun dragProfile(random: Random): Profile = Profile(
+    fun dragProfile(random: Random, density: Double = 1.0): Profile = Profile(
         durationMs = random.nextLong(900, 1901),
         holdBeforeMs = random.nextLong(90, 151),
         settleHoldMs = random.nextLong(30, 91),
-        contactPx = contact(random),
+        contactPx = contact(random, density),
         curvePx = random.nextDouble(14.0, 28.0).toFloat(),
         touchShare = 1.0,
         behaviour = ScrollBehaviour.SLOW,
@@ -172,11 +172,11 @@ object MotionSimulation {
     )
 
     /** Swipe: 100-160ms accelerating to release. */
-    fun swipeProfile(random: Random): Profile = Profile(
+    fun swipeProfile(random: Random, density: Double = 1.0): Profile = Profile(
         durationMs = random.nextLong(100, 161),
         holdBeforeMs = random.nextLong(20, 51),
         settleHoldMs = 0,
-        contactPx = contact(random),
+        contactPx = contact(random, density),
         curvePx = random.nextDouble(10.0, 36.0).toFloat(),
         touchShare = 1.0,
         behaviour = ScrollBehaviour.FAST,
@@ -184,8 +184,8 @@ object MotionSimulation {
         curveExponent = random.nextDouble(1.4, 1.9),
     )
 
-    private fun contact(random: Random): Float =
-        random.nextInt(FingerTouchSpec.MIN_CONTACT_PX, FingerTouchSpec.MAX_CONTACT_PX + 1).toFloat()
+    private fun contact(random: Random, density: Double): Float =
+        FingerTouchSpec.contactPx(random, density)
 
     /** Tolerated deviation: max(5% of request, ~80px floor). */
     fun tolerance(requested: Double): Double =

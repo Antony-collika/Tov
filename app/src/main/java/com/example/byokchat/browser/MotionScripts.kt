@@ -28,7 +28,7 @@ import kotlinx.serialization.json.put
  * A motion entry is a FIXED recording of the whole manipulation:
  * every touch segment, gap, path, timing, pressure and contact,
  * replayed exactly as recorded (Duy, 20/12/2026). The only run
- * parameter is the start coordinate; replay translates the whole
+ * parameters are the start cell and sub-region position; replay translates the whole
  * recording to that start and changes nothing else. It is general
  * by construction — tap, double-tap, drag, pinch, sequences — not
  * optimised for swipe or any one gesture.
@@ -119,10 +119,14 @@ object MotionScripts {
     val KINDS = setOf(KIND_INTENT, KIND_MOTION)
     val GESTURES = setOf("swipe", "drag", "tap", "hold", "pinch", "sequence")
 
-    /** The only parameter: start coordinate. Everything else replays as recorded. */
+    /**
+     * The only parameters: start cell, plus sub-region position
+     * when the start object is smaller than the cell (Duy,
+     * 21/12/2026). Everything else replays as recorded.
+     */
     fun defaultParams(gesture: String): List<UserScriptParam> = listOf(
-        UserScriptParam("from_x", "number", false, "Start x, 0-1000 across the viewport width"),
-        UserScriptParam("from_y", "number", false, "Start y, 0-1000 down the viewport height"),
+        UserScriptParam("cell", "string", false, "Cell containing the start object's centre, for example E11"),
+        UserScriptParam("position", "string", false, "Sub-region within the cell containing that centre; required when the object is smaller than the cell: top-left, top-mid, top-right, centre-left, centre-mid, centre-right, bottom-left, bottom-mid, bottom-right"),
     )
 
     /**
@@ -350,10 +354,13 @@ object MotionScripts {
         values: JsonObject,
         random: Random = Random,
     ): Pair<PlannedMotion?, String?> {
-        val extra = values.keys - setOf("from_x", "from_y")
+        // Legacy from_x/from_y still accepted for stored intent
+        // scripts calling motion, never shown to the model.
+        val extra = values.keys - setOf("cell", "position", "from_x", "from_y")
         if (extra.isNotEmpty()) {
-            return null to "Recorded scripts take only the start coordinate " +
-                "(from_x/from_y); ${extra.joinToString(", ")} cannot change a fixed recording."
+            return null to "Recorded scripts take only the start cell " +
+                "(plus position when the start object is smaller than the cell); " +
+                "${extra.joinToString(", ")} cannot change a fixed recording."
         }
         fun given(name: String): Double? =
             (values[name] as? JsonPrimitive)?.doubleOrNull
@@ -364,8 +371,31 @@ object MotionScripts {
             }
             return v to null
         }
-        val (fromX, e1) = coord("from_x", profile.startX * 1000); if (e1 != null) return null to e1
-        val (fromY, e2) = coord("from_y", profile.startY * 1000); if (e2 != null) return null to e2
+        val cellName = (values["cell"] as? JsonPrimitive)?.contentOrNull
+        val positionName = (values["position"] as? JsonPrimitive)?.contentOrNull
+        val fromX: Double?
+        val fromY: Double?
+        if (cellName != null) {
+            val posIndex = if (positionName == null) null
+                else CellGrid.positionIndex(positionName)
+                    ?: return null to "Position \"$positionName\" is not one of the nine sub-regions: " +
+                        CellGrid.POSITION_NAMES.joinToString(", ") + "."
+            when (val parsed = CellGrid.parse(cellName, posIndex)) {
+                is CellGrid.Parsed.Error -> return null to parsed.cause
+                is CellGrid.Parsed.Ok -> {
+                    fromX = parsed.centreX.toDouble(); fromY = parsed.centreY.toDouble()
+                }
+            }
+        } else {
+            if (positionName != null) {
+                return null to "Position was given without a cell. Give the cell " +
+                    "containing the start object's centre, plus its sub-region " +
+                    "position when the object is smaller than the cell."
+            }
+            val (lx, e1) = coord("from_x", profile.startX * 1000); if (e1 != null) return null to e1
+            val (ly, e2) = coord("from_y", profile.startY * 1000); if (e2 != null) return null to e2
+            fromX = lx; fromY = ly
+        }
         val frames = mutableListOf<PlannedMotionFrame>()
         for (segment in profile.effectiveSegments()) {
             segment.points.forEachIndexed { index, p ->
@@ -420,7 +450,7 @@ object MotionScripts {
     fun suggestedDescription(profile: MotionProfile): String =
         "Fixed recorded manipulation (${profile.durationMs} ms, " +
             "${profile.effectiveSegments().size} touch segment(s)). " +
-            "Run it with from_x/from_y only; it replays exactly as recorded."
+            "Run it with cell only, plus position when the start object is smaller than the cell; it replays exactly as recorded."
 
     fun uniqueName(base: String, existing: List<String>): String {
         if (existing.none { it.equals(base, ignoreCase = true) }) return base

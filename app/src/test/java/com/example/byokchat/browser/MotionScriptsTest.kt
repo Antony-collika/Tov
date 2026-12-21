@@ -72,15 +72,15 @@ class MotionScriptsTest {
     fun fixedReplayTranslatesOnlyByStartCoordinate() {
         val profile = MotionScripts.fromSamples(swipeSamples())!!
         val values = Json.parseToJsonElement(
-            """{"from_x":400,"from_y":700}""",
+            """{"cell":"E13","position":"centre-mid"}""",
         ) as JsonObject
         val (plan, error) = MotionScripts.plan(profile, values, Random(7))
         assertNull(error)
         assertNotNull(plan)
         // Exact translation of the recording, nothing remapped.
-        assertEquals(400.0, plan!!.frames.first().x, 0.001)
-        assertEquals(700.0, plan.frames.first().y, 0.001)
-        assertEquals(200.0, plan.frames.last().y, 0.001)
+        assertEquals(450.0, plan!!.frames.first().x, 0.001)
+        assertEquals(694.0, plan.frames.first().y, 0.001)
+        assertEquals(194.0, plan.frames.last().y, 0.001)
         assertEquals(profile.durationMs, plan.durationMs)
         assertEquals("down", plan.frames.first().action)
         assertEquals("up", plan.frames.last().action)
@@ -89,13 +89,13 @@ class MotionScriptsTest {
         assertEquals(plan.frames, again.frames)
         // Only the start coordinate is a parameter.
         val extra = Json.parseToJsonElement(
-            """{"from_x":400,"from_y":700,"to_y":300}""",
+            """{"cell":"E13","to_y":300}""",
         ) as JsonObject
         val (refused, cause) = MotionScripts.plan(profile, extra, Random(1))
         assertNull(refused)
-        assertTrue(cause!!.contains("only the start coordinate"))
+        assertTrue(cause!!.contains("only the start cell"))
         assertEquals(
-            listOf("from_x", "from_y"),
+            listOf("cell", "position"),
             MotionScripts.defaultParams("sequence").map { it.name },
         )
     }

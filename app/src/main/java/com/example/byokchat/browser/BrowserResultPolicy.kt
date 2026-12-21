@@ -293,7 +293,7 @@ object PresentationClassifier {
  * crosshairs. The gutters sit OUTSIDE the page image; cell mapping
  * stays page-only, so a tap centre is computed from the page area
  * alone and the gutter is never part of a cell. The model chooses
- * a cell plus a required position (center, top-right, top-left, bottom-left or bottom-right);
+ * a cell plus an optional position naming one of nine sub-regions;
  * the app computes that position's point. No coordinate parameters.
  *
  * Zoom sub-grid: a sparse 6x9 inside one parent cell (A4.D2),
@@ -322,13 +322,22 @@ object CellGrid {
     }
     fun name(col: Int, row: Int): String = "${'A' + col}${row + 1}"
     fun subName(col: Int, row: Int): String = "${'A' + col}${row + 1}"
-    fun positionName(position: Int?): String = when (position) {
-        0 -> "center"
-        1 -> "top-right"
-        2 -> "top-left"
-        3 -> "bottom-left"
-        4 -> "bottom-right"
-        else -> "position?"
+    val POSITION_NAMES = listOf(
+        "top-left", "top-mid", "top-right",
+        "centre-left", "centre-mid", "centre-right",
+        "bottom-left", "bottom-mid", "bottom-right",
+    )
+    fun positionName(position: Int?): String =
+        position?.let { POSITION_NAMES.getOrNull(it) } ?: "centre-mid"
+    fun positionIndex(name: String?): Int? = when (
+        name?.trim()?.lowercase()?.replace('_', '-')
+    ) {
+        "top-left" -> 0; "top-mid" -> 1; "top-right" -> 2
+        "centre-left", "center-left" -> 3
+        "centre-mid", "center-mid", "centre", "center" -> 4
+        "centre-right", "center-right" -> 5
+        "bottom-left" -> 6; "bottom-mid" -> 7; "bottom-right" -> 8
+        else -> null
     }
     private fun parseCell(text: String): Cell? {
         val m = Regex("^([A-J])(1[0-8]|[1-9])$").matchEntire(text.trim().uppercase()) ?: return null
@@ -340,49 +349,47 @@ object CellGrid {
     }
     /**
      * Point in 0-1000 page units for a cell/sub-cell plus its
-     * required position (Duy, 21/12/2026). center is the cell centre
-     * (500,500 within the cell); top-right, top-left, bottom-left or bottom-right are: top-right (750,250), top-left
-     * (250,250), bottom-left (250,750), bottom-right
-     * (750,750). The old
-     * cluster syntax (A12+B12) is refused with the specific cause
-     * and the replacement form, never silently reinterpreted.
+     * optional sub-region position (Duy, 21/12/2026). Nine
+     * sub-regions: rows top/centre/bottom, columns left/mid/right;
+     * each point is that sub-region's centre (1/6, 1/2, 5/6 across
+     * the cell). No position means the cell centre, for objects at
+     * least as large as the cell. The old cluster syntax
+     * (A12+B12) is refused with the specific cause and the
+     * replacement form, never silently reinterpreted.
      */
     fun parse(spec: String, position: Int?): Parsed {
         val name = spec.trim().uppercase().replace(" ", "")
         if (name.isEmpty()) {
             return Parsed.Error(
                 "No cell was named. Name the cell containing the target " +
-                    "object's centre, like E11, plus its required position " +
-                    "(center, top-right, top-left, bottom-left or bottom-right), for example (E11, top-left).",
+                    "object's centre, like E11. If the object is smaller " +
+                    "than the cell, also give its sub-region position, " +
+                    "for example (E11, centre-left).",
             )
         }
         if ('+' in name) {
             return Parsed.Error(
                 "Cluster syntax \"$spec\" is no longer used. Give one " +
-                    "cell containing the target object's centre plus a " +
-                    "required position instead: center, " +
-                    "top-right, top-left, bottom-left, " +
-                    "bottom-right, for example (E11, top-left).",
+                    "cell containing the target object's centre instead, " +
+                    "plus its sub-region position when the object is " +
+                    "smaller than the cell, for example (E11, centre-left).",
             )
         }
-        if (position == null) {
-            return Parsed.Error(
-                "Cell $name was given without a position. Position is required " +
-                    "with every cell: center, top-right, " +
-                    "top-left, bottom-left, " +
-                    "bottom-right, for example ($name, top-left).",
-            )
-        }
-        val (positionX, positionY) = when (position) {
-            0 -> 500 to 500
-            1 -> 750 to 250
-            2 -> 250 to 250
-            3 -> 250 to 750
-            4 -> 750 to 750
+        val (positionX, positionY) = when (position ?: 4) {
+            0 -> 167 to 167
+            1 -> 500 to 167
+            2 -> 833 to 167
+            3 -> 167 to 500
+            4 -> 500 to 500
+            5 -> 833 to 500
+            6 -> 167 to 833
+            7 -> 500 to 833
+            8 -> 833 to 833
             else -> return Parsed.Error(
-                "Position value is not valid. Position is required with every " +
-                    "cell: center, top-right, " +
-                    "top-left, bottom-left, bottom-right.",
+                "Position value is not valid. Give one of the nine " +
+                    "sub-regions: top-left, top-mid, top-right, " +
+                    "centre-left, centre-mid, centre-right, " +
+                    "bottom-left, bottom-mid, bottom-right.",
             )
         }
         val fractionX = positionX / 1000.0
@@ -398,7 +405,7 @@ object CellGrid {
                 ?: return Parsed.Error(
                     "Sub-cell \"$subText\" is outside the zoom grid " +
                         "(columns A-F, rows 1-9). Name a sub-cell like " +
-                        "A4.D2 or A1:F5.D2, plus a required position (center or top-right, top-left, bottom-left or bottom-right).",
+                        "A4.D2 or A1:F5.D2, plus its sub-region position when the object is smaller than the sub-cell.",
                 )
             Parsed.Ok(
                 ((region.col0 + (sub.col + fractionX) / SUB_COLS * region.cols) /
@@ -410,8 +417,9 @@ object CellGrid {
             val cell = parseCell(name)
                 ?: return Parsed.Error(
                     "Cell \"$name\" is outside the grid (columns A-J, " +
-                        "rows 1-18). Name a cell like E11 plus a required " +
-                        "position, for example (E11, top-left).",
+                        "rows 1-18). Name a cell like E11, plus its " +
+                        "sub-region position when the object is smaller " +
+                        "than the cell, for example (E11, centre-left).",
                 )
             Parsed.Ok(
                 ((cell.col + fractionX) / COLS * 1000).toInt().coerceIn(0, 1000),
@@ -567,8 +575,25 @@ object ScrollClickPolicy {
  */
 object ScreenshotSize {
     const val WIDTH_PX = 588
+    /** Square composite (screenshot + guide) max edge, provider-safe. */
+    const val COMPOSITE_EDGE_PX = 1568
 
     fun heightPx(widthPx: Int, heightPx: Int): Int =
         if (widthPx <= 0 || heightPx <= 0) heightPx
         else maxOf(1, Math.round(heightPx.toDouble() * WIDTH_PX / widthPx).toInt())
+}
+
+/**
+ * Auto-catch (Duy, 21/12/2026): a coordinate point within 12dp of
+ * an element centre snaps to that centre only when it is the sole
+ * candidate within 12dp and clearly nearer than the next element,
+ * so intention cannot reasonably be another element.
+ */
+object AutoCatch {
+    const val RADIUS_DP = 12.0
+    const val CLEAR_MARGIN_DP = 8.0
+    fun shouldCatch(nearestDp: Double, secondDp: Double?): Boolean =
+        nearestDp <= RADIUS_DP &&
+            (secondDp == null || secondDp > RADIUS_DP ||
+                secondDp >= nearestDp + CLEAR_MARGIN_DP)
 }
