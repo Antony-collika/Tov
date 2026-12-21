@@ -5310,6 +5310,4 @@ fun BrowserScreen(
             )
         }
     }
-
-    }
 }
