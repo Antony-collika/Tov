@@ -786,7 +786,8 @@ class WebViewDriver(
      * instrumentation is injected while off.
      */
     var browserLogEnabled: Boolean = false
-    var autoTypingSpeedMultiplier: Double = 1.0
+    var autoTypingGapSpeedMultiplier: Double = 1.0
+    var autoTypingHesitationSpeedMultiplier: Double = 1.0
 
     /** One recorded interaction block (who, android lines, page lines). */
     var onBrowserLogInteraction: ((who: String, block: String) -> Unit)? = null
@@ -2922,7 +2923,8 @@ class WebViewDriver(
         }
         val steps = TypingPlanner.plan(
             value,
-            speedMultiplier = autoTypingSpeedMultiplier,
+            gapSpeedMultiplier = autoTypingGapSpeedMultiplier,
+            hesitationSpeedMultiplier = autoTypingHesitationSpeedMultiplier,
         )
         for (step in steps) {
             beginAgentInput()

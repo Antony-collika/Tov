@@ -4408,12 +4408,21 @@ fun BrowserScreen(
                 SectionTitle("Typing")
                 BrowserSettingsCard {
                     SettingsRow(
-                        "Auto-typing speed",
-                        "x${formatTypingSpeed(draft.autoTypingSpeedMultiplier)}",
-                    ) { settingsChoice = "typingSpeed" }
+                        "Auto-typing gap speed",
+                        "x${formatTypingSpeed(draft.autoTypingGapSpeedMultiplier)}",
+                    ) { settingsChoice = "typingGapSpeed" }
                     BrowserSettingsFootnote(
-                        "How fast the agent releases characters when filling a field. " +
-                            "x2 halves the gap between characters.",
+                        "Ordinary gaps between characters when the agent fills " +
+                            "a field. x2 halves each gap.",
+                    )
+                    SettingsRowDivider()
+                    SettingsRow(
+                        "Auto-typing hesitation speed",
+                        "x${formatTypingSpeed(draft.autoTypingHesitationSpeedMultiplier)}",
+                    ) { settingsChoice = "typingHesitationSpeed" }
+                    BrowserSettingsFootnote(
+                        "Longer hesitation pauses while typing. x2 halves " +
+                            "each pause, without rushing ordinary gaps.",
                     )
                     SettingsRowDivider()
                     BrowserToggleRow(
@@ -4741,17 +4750,36 @@ fun BrowserScreen(
                 },
                 onDismiss = { settingsChoice = null },
             )
-            "typingSpeed" -> SettingsChoiceSheet(
-                title = "Auto-typing speed",
+            "typingGapSpeed" -> SettingsChoiceSheet(
+                title = "Auto-typing gap speed",
                 options = TypingPlanner.SPEED_MULTIPLIERS.map {
                     "x${formatTypingSpeed(it)}"
                 },
-                selected = "x${formatTypingSpeed(draft.autoTypingSpeedMultiplier)}",
+                selected = "x${formatTypingSpeed(draft.autoTypingGapSpeedMultiplier)}",
                 onSelect = { label ->
                     TypingPlanner.SPEED_MULTIPLIERS.firstOrNull {
                         "x${formatTypingSpeed(it)}" == label
                     }?.let {
-                        saveSettings(draft.copy(autoTypingSpeedMultiplier = it))
+                        saveSettings(draft.copy(autoTypingGapSpeedMultiplier = it))
+                    }
+                    settingsChoice = null
+                },
+                onDismiss = { settingsChoice = null },
+            )
+            "typingHesitationSpeed" -> SettingsChoiceSheet(
+                title = "Auto-typing hesitation speed",
+                options = TypingPlanner.SPEED_MULTIPLIERS.map {
+                    "x${formatTypingSpeed(it)}"
+                },
+                selected =
+                    "x${formatTypingSpeed(draft.autoTypingHesitationSpeedMultiplier)}",
+                onSelect = { label ->
+                    TypingPlanner.SPEED_MULTIPLIERS.firstOrNull {
+                        "x${formatTypingSpeed(it)}" == label
+                    }?.let {
+                        saveSettings(
+                            draft.copy(autoTypingHesitationSpeedMultiplier = it),
+                        )
                     }
                     settingsChoice = null
                 },

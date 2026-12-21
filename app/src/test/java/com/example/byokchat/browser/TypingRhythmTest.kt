@@ -64,15 +64,18 @@ class TypingRhythmTest {
     }
 
     @Test
-    fun plannerSpeedMultiplierDividesGaps() {
+    fun plannerGapAndHesitationSpeedsAreSeparate() {
         val text = "hello world, this is a sentence to type."
-        val normal = TypingPlanner.plan(text, Random(7), speedMultiplier = 1.0)
-        val double = TypingPlanner.plan(text, Random(7), speedMultiplier = 2.0)
-        assertEquals(normal.size, double.size)
+        val normal = TypingPlanner.plan(text, Random(7))
+        val bothDouble = TypingPlanner.plan(
+            text, Random(7),
+            gapSpeedMultiplier = 2.0, hesitationSpeedMultiplier = 2.0,
+        )
+        assertEquals(normal.size, bothDouble.size)
         for (i in normal.indices) {
             assertTrue(
-                "step $i ${normal[i].delayBeforeMs} vs ${double[i].delayBeforeMs}",
-                kotlin.math.abs(normal[i].delayBeforeMs - 2 * double[i].delayBeforeMs) <= 1,
+                "step $i ${normal[i].delayBeforeMs} vs ${bothDouble[i].delayBeforeMs}",
+                kotlin.math.abs(normal[i].delayBeforeMs - 2 * bothDouble[i].delayBeforeMs) <= 1,
             )
         }
         assertEquals(
@@ -82,6 +85,49 @@ class TypingRhythmTest {
         assertEquals(2.0, TypingPlanner.normalizeSpeedMultiplier(2.4), 0.0)
         assertEquals(8.0, TypingPlanner.normalizeSpeedMultiplier(9.0), 0.0)
         assertEquals(20.0, TypingPlanner.normalizeSpeedMultiplier(99.0), 0.0)
+        // Defaults are x1 for both settings.
+        assertEquals(1.0, BrowserSettings().autoTypingGapSpeedMultiplier, 0.0)
+        assertEquals(1.0, BrowserSettings().autoTypingHesitationSpeedMultiplier, 0.0)
+    }
+
+    @Test
+    fun plannerHesitationSpeedTamesPausesNotOrdinaryGaps() {
+        fun gaps(gapSpeed: Double, hesitationSpeed: Double): List<Long> {
+            val out = mutableListOf<Long>()
+            for (seed in 1..60) {
+                val steps = TypingPlanner.plan(
+                    "abcdefghij".repeat(20), Random(seed),
+                    gapSpeedMultiplier = gapSpeed,
+                    hesitationSpeedMultiplier = hesitationSpeed,
+                )
+                out += steps.drop(1).map { it.delayBeforeMs }
+            }
+            return out
+        }
+        fun median(values: List<Long>): Long = values.sorted()[values.size / 2]
+        val normal = gaps(1.0, 1.0)
+        val hesitationFast = gaps(1.0, 20.0)
+        val gapFast = gaps(20.0, 1.0)
+        // Hesitation x20: ordinary median barely moves, long tail collapses.
+        assertTrue(
+            "median ${median(normal)} vs ${median(hesitationFast)}",
+            median(hesitationFast) > median(normal) / 2,
+        )
+        assertTrue(
+            "over800 normal ${normal.count { it > 800 }} " +
+                "hesitationFast ${hesitationFast.count { it > 800 }}",
+            hesitationFast.count { it > 800 } < normal.count { it > 800 } / 4,
+        )
+        // Gap x20: ordinary median collapses, hesitation tail remains.
+        assertTrue(
+            "median ${median(normal)} vs ${median(gapFast)}",
+            median(gapFast) < median(normal) / 3,
+        )
+        assertTrue(
+            "over800 normal ${normal.count { it > 800 }} " +
+                "gapFast ${gapFast.count { it > 800 }}",
+            gapFast.count { it > 800 } > normal.count { it > 800 } / 2,
+        )
     }
 
     @Test

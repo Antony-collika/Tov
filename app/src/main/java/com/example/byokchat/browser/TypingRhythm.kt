@@ -107,10 +107,16 @@ object TypingPlanner {
     fun plan(
         text: String,
         random: Random = Random.Default,
-        speedMultiplier: Double = 1.0,
+        gapSpeedMultiplier: Double = 1.0,
+        hesitationSpeedMultiplier: Double = 1.0,
     ): List<TypingStep> {
-        // x2 means half the gap between character releases.
-        val speed = normalizeSpeedMultiplier(speedMultiplier)
+        // Separate speeds (Duy, 21/12/2026): x2 gap speed halves
+        // ordinary gaps between character releases; x2 hesitation
+        // speed halves hesitation pauses only. Hesitations run
+        // several times an ordinary gap, so one shared multiplier
+        // could not tame them without rushing ordinary typing.
+        val gapSpeed = normalizeSpeedMultiplier(gapSpeedMultiplier)
+        val hesitationSpeed = normalizeSpeedMultiplier(hesitationSpeedMultiplier)
         val units = graphemes(text)
         if (units.isEmpty()) return emptyList()
         if (units.size > PASTE_CAP_CHARS) {
@@ -132,15 +138,18 @@ object TypingPlanner {
                 burstLeft = random.nextInt(5, 16)
             }
             val delay: Double = if (index == 0) {
-                random.nextLong(120, 380).toDouble() / speed
+                random.nextLong(120, 380).toDouble() / gapSpeed
             } else {
-                gapMs(random, prev, unit) * fillFactor * burstFactor / speed
+                val parts = gapPartsMs(random, prev, unit)
+                (parts.ordinaryMs / gapSpeed +
+                    parts.hesitationMs / hesitationSpeed) *
+                    fillFactor * burstFactor
             }
             val base = diacriticBase(unit)
             if (base != null && random.nextDouble() < 0.85) {
-                steps += TypingStep(base, delay.roundToLong().coerceAtLeast((30 / speed).roundToLong()))
+                steps += TypingStep(base, delay.roundToLong().coerceAtLeast((30 / gapSpeed).roundToLong()))
                 val formDelay = logNormal(random, median = 174.0, sigma = 0.35)
-                    .coerceIn(100.0, 300.0) / speed
+                    .coerceIn(100.0, 300.0) / gapSpeed
                 steps += TypingStep(
                     unit,
                     formDelay.roundToLong(),
@@ -148,7 +157,7 @@ object TypingPlanner {
                     replaces = base,
                 )
             } else {
-                steps += TypingStep(unit, delay.roundToLong().coerceAtLeast((30 / speed).roundToLong()))
+                steps += TypingStep(unit, delay.roundToLong().coerceAtLeast((30 / gapSpeed).roundToLong()))
             }
             prev = unit
         }
@@ -164,38 +173,46 @@ object TypingPlanner {
      * 350–800ms, ~4% thinking pause 800–1800ms, ~1% long pause
      * 1800–3500ms at sentence boundaries only.
      */
-    private fun gapMs(random: Random, prev: String?, unit: String): Double {
+    /** Ordinary gap and hesitation pause, sped up separately. */
+    internal data class GapParts(val ordinaryMs: Double, val hesitationMs: Double)
+
+    private fun gapPartsMs(random: Random, prev: String?, unit: String): GapParts {
         val prevCh = prev?.lastOrNull()
         val sentenceBoundary = prevCh != null && prevCh in ".!?…\n"
-        var gap = when (val roll = random.nextDouble()) {
+        var ordinaryMs = 0.0
+        var hesitationMs = 0.0
+        when (val roll = random.nextDouble()) {
             in 0.0..0.84 ->
-                logNormal(random, median = 195.0, sigma = 0.42)
+                ordinaryMs = logNormal(random, median = 195.0, sigma = 0.42)
                     .coerceIn(55.0, 650.0)
-            in 0.84..0.95 -> random.nextDouble(350.0, 800.0)
-            in 0.95..0.99 -> random.nextDouble(800.0, 1_800.0)
+            in 0.84..0.95 -> hesitationMs = random.nextDouble(350.0, 800.0)
+            in 0.95..0.99 -> hesitationMs = random.nextDouble(800.0, 1_800.0)
             else ->
-                if (sentenceBoundary) random.nextDouble(1_800.0, 3_500.0)
-                else random.nextDouble(800.0, 1_800.0)
+                hesitationMs =
+                    if (sentenceBoundary) random.nextDouble(1_800.0, 3_500.0)
+                    else random.nextDouble(800.0, 1_800.0)
         }
         // Word start: the log's after-space median is ~1.4x the
         // in-word median; redraw the factor each time.
         if (prevCh != null && prevCh.isWhitespace() && prevCh != '\n') {
-            gap *= logNormal(random, median = 1.4, sigma = 0.18)
+            val factor = logNormal(random, median = 1.4, sigma = 0.18)
                 .coerceIn(1.15, 1.7)
+            ordinaryMs *= factor
+            hesitationMs *= factor
         }
         // Boundary pauses, by probability, not every time.
         when {
             prevCh == ',' || prevCh == ';' || prevCh == ':' ->
                 if (random.nextDouble() < 0.85) {
-                    gap += random.nextDouble(250.0, 600.0)
+                    hesitationMs += random.nextDouble(250.0, 600.0)
                 }
             prevCh != null && prevCh in ".!?…" ->
                 if (random.nextDouble() < 0.9) {
-                    gap += random.nextDouble(500.0, 1_200.0)
+                    hesitationMs += random.nextDouble(500.0, 1_200.0)
                 }
             prevCh == '\n' ->
                 if (random.nextDouble() < 0.9) {
-                    gap += random.nextDouble(600.0, 1_500.0)
+                    hesitationMs += random.nextDouble(600.0, 1_500.0)
                 }
         }
         // Digits, symbols and capitals need a layout/shift reach.
@@ -204,14 +221,16 @@ object TypingPlanner {
                 (!ch.isLetterOrDigit() && !ch.isWhitespace()))
         ) {
             if (random.nextDouble() < 0.6) {
-                gap += random.nextDouble(150.0, 500.0)
+                hesitationMs += random.nextDouble(150.0, 500.0)
             }
         }
         // A repeated character is a familiar, faster key.
         if (prev != null && prev == unit) {
-            gap *= random.nextDouble(0.8, 1.0)
+            val factor = random.nextDouble(0.8, 1.0)
+            ordinaryMs *= factor
+            hesitationMs *= factor
         }
-        return gap
+        return GapParts(ordinaryMs, hesitationMs)
     }
 
     /**

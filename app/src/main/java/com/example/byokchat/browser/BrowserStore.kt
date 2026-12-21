@@ -717,9 +717,23 @@ class BrowserStore(context: Context) : UserScriptStore {
             videoAutoplay = o.optBoolean("videoAutoplay", defaults.videoAutoplay),
             scriptScope = ScriptScopeLevel.fromName(o.optString("scriptScope")),
             userAgent = UserAgentChoice.fromName(o.optString("userAgent")),
-            autoTypingSpeedMultiplier = TypingPlanner.normalizeSpeedMultiplier(
-                o.optDouble("autoTypingSpeedMultiplier", defaults.autoTypingSpeedMultiplier),
+            // Legacy single speed migrates to gap speed; hesitation starts at x1.
+            autoTypingGapSpeedMultiplier = TypingPlanner.normalizeSpeedMultiplier(
+                o.optDouble(
+                    "autoTypingGapSpeedMultiplier",
+                    o.optDouble(
+                        "autoTypingSpeedMultiplier",
+                        defaults.autoTypingGapSpeedMultiplier,
+                    ),
+                ),
             ),
+            autoTypingHesitationSpeedMultiplier =
+                TypingPlanner.normalizeSpeedMultiplier(
+                    o.optDouble(
+                        "autoTypingHesitationSpeedMultiplier",
+                        defaults.autoTypingHesitationSpeedMultiplier,
+                    ),
+                ),
         )
     }
 
@@ -741,8 +755,14 @@ class BrowserStore(context: Context) : UserScriptStore {
             .put("scriptScope", s.scriptScope.name)
             .put("userAgent", s.userAgent.name)
             .put(
-                "autoTypingSpeedMultiplier",
-                TypingPlanner.normalizeSpeedMultiplier(s.autoTypingSpeedMultiplier),
+                "autoTypingGapSpeedMultiplier",
+                TypingPlanner.normalizeSpeedMultiplier(s.autoTypingGapSpeedMultiplier),
+            )
+            .put(
+                "autoTypingHesitationSpeedMultiplier",
+                TypingPlanner.normalizeSpeedMultiplier(
+                    s.autoTypingHesitationSpeedMultiplier,
+                ),
             )
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }
