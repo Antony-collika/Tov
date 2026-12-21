@@ -213,10 +213,9 @@ object UserScripts {
         }
         if (draft.kind == MotionScripts.KIND_MOTION) {
             MotionScripts.decode(draft.code).second?.let { return it }
-            val extra = draft.params.map { it.name } - setOf("cell", "position")
+            val extra = draft.params.map { it.name } - setOf("cell")
             if (extra.isNotEmpty()) {
-                return "Recorded scripts take only the start cell " +
-                    "(plus position when the start object is smaller than the cell); " +
+                return "Recorded scripts take only the start cell; " +
                     "remove ${extra.joinToString(", ")}."
             }
         }
@@ -395,7 +394,7 @@ object UserScripts {
     fun wrapCode(script: UserScript, values: JsonObject): String =
         "(async function (args) {\n" +
             // Intent scripts may call a recorded motion as one step:
-            //   await motion("Swipe up", {cell:"E11", position:"centre-left"});
+            //   await motion("Swipe up", {cell:"E11"});
             // The app picks the request up while the script runs.
             "var motion = function (name, params) { return new Promise(function (resolve, reject) {" +
             "window.__tovMotionQueue = window.__tovMotionQueue || [];" +
@@ -513,7 +512,7 @@ object UserScripts {
                 name = name,
                 description = o.str("description") ?: "",
                 code = code,
-                // Fixed recordings take only the start cell/position;
+                // Fixed recordings take only the start cell;
                 // older motion entries declared end/speed/hold too.
                 params = if (kind == MotionScripts.KIND_MOTION) {
                     MotionScripts.defaultParams("")

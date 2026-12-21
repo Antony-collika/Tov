@@ -218,32 +218,3 @@ fun previewText(s: String, maxLines: Int = 12, maxChars: Int = 800): String {
     if (lines.size > maxLines) out += "\n… (${lines.size - maxLines} more lines)"
     return if (out.length > maxChars) out.take(maxChars) + "…" else out
 }
-
-/**
- * Position parameter: one of nine sub-regions (top/centre/bottom x
- * left/mid/right). Legacy quadrant/zone names and values
- * (quadrant1..4, 0..4, center) are still accepted for robustness,
- * but are never shown to the model. Keys are tried in order, so
- * callers pass the new name first, then the legacy names.
- */
-fun JsonObject.position(vararg keys: String): Int? {
-    for (k in keys) {
-        val raw = (this[k] as? JsonPrimitive) ?: continue
-        return when (raw.contentOrNull?.trim()?.lowercase()?.replace('_', '-')) {
-            "top-left", "quadrant2" -> 0
-            "top-mid", "top-center", "top-centre" -> 1
-            "top-right", "quadrant1" -> 2
-            "centre-left", "center-left" -> 3
-            "centre-mid", "center-mid", "centre", "center" -> 4
-            "centre-right", "center-right" -> 5
-            "bottom-left", "quadrant3" -> 6
-            "bottom-mid", "bottom-center", "bottom-centre" -> 7
-            "bottom-right", "quadrant4" -> 8
-            else -> when (int(k)) {
-                0 -> 4; 1 -> 2; 2 -> 0; 3 -> 6; 4 -> 8
-                else -> null
-            }
-        }
-    }
-    return null
-}

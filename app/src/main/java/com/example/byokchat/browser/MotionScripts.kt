@@ -28,7 +28,7 @@ import kotlinx.serialization.json.put
  * A motion entry is a FIXED recording of the whole manipulation:
  * every touch segment, gap, path, timing, pressure and contact,
  * replayed exactly as recorded (Duy, 20/12/2026). The only run
- * parameters are the start cell and sub-region position; replay translates the whole
+ * parameter is the start cell; replay translates the whole
  * recording to that start and changes nothing else. It is general
  * by construction — tap, double-tap, drag, pinch, sequences — not
  * optimised for swipe or any one gesture.
@@ -120,13 +120,11 @@ object MotionScripts {
     val GESTURES = setOf("swipe", "drag", "tap", "hold", "pinch", "sequence")
 
     /**
-     * The only parameters: start cell, plus sub-region position
-     * when the start object is smaller than the cell (Duy,
-     * 21/12/2026). Everything else replays as recorded.
+     * The only parameter: start cell (Duy, 21/12/2026).
+     * Everything else replays as recorded.
      */
     fun defaultParams(gesture: String): List<UserScriptParam> = listOf(
         UserScriptParam("cell", "string", false, "Cell containing the start object's centre, for example E11"),
-        UserScriptParam("position", "string", false, "Sub-region within the cell containing that centre; required when the object is smaller than the cell: top-left, top-mid, top-right, centre-left, centre-mid, centre-right, bottom-left, bottom-mid, bottom-right"),
     )
 
     /**
@@ -358,8 +356,7 @@ object MotionScripts {
         // scripts calling motion, never shown to the model.
         val extra = values.keys - setOf("cell", "position", "from_x", "from_y")
         if (extra.isNotEmpty()) {
-            return null to "Recorded scripts take only the start cell " +
-                "(plus position when the start object is smaller than the cell); " +
+            return null to "Recorded scripts take only the start cell; " +
                 "${extra.joinToString(", ")} cannot change a fixed recording."
         }
         fun given(name: String): Double? =
@@ -372,26 +369,19 @@ object MotionScripts {
             return v to null
         }
         val cellName = (values["cell"] as? JsonPrimitive)?.contentOrNull
-        val positionName = (values["position"] as? JsonPrimitive)?.contentOrNull
+        // Legacy position/from_x/from_y values from stored scripts
+        // are accepted internally and ignored for cell starts;
+        // they are never shown to the model.
         val fromX: Double?
         val fromY: Double?
         if (cellName != null) {
-            val posIndex = if (positionName == null) null
-                else CellGrid.positionIndex(positionName)
-                    ?: return null to "Position \"$positionName\" is not one of the nine sub-regions: " +
-                        CellGrid.POSITION_NAMES.joinToString(", ") + "."
-            when (val parsed = CellGrid.parse(cellName, posIndex)) {
+            when (val parsed = CellGrid.parse(cellName)) {
                 is CellGrid.Parsed.Error -> return null to parsed.cause
                 is CellGrid.Parsed.Ok -> {
                     fromX = parsed.centreX.toDouble(); fromY = parsed.centreY.toDouble()
                 }
             }
         } else {
-            if (positionName != null) {
-                return null to "Position was given without a cell. Give the cell " +
-                    "containing the start object's centre, plus its sub-region " +
-                    "position when the object is smaller than the cell."
-            }
             val (lx, e1) = coord("from_x", profile.startX * 1000); if (e1 != null) return null to e1
             val (ly, e2) = coord("from_y", profile.startY * 1000); if (e2 != null) return null to e2
             fromX = lx; fromY = ly
@@ -450,7 +440,7 @@ object MotionScripts {
     fun suggestedDescription(profile: MotionProfile): String =
         "Fixed recorded manipulation (${profile.durationMs} ms, " +
             "${profile.effectiveSegments().size} touch segment(s)). " +
-            "Run it with cell only, plus position when the start object is smaller than the cell; it replays exactly as recorded."
+            "Run it with cell only; it replays exactly as recorded."
 
     fun uniqueName(base: String, existing: List<String>): String {
         if (existing.none { it.equals(base, ignoreCase = true) }) return base

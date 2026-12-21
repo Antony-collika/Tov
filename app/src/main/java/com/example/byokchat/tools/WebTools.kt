@@ -360,27 +360,14 @@ object WebTools {
             "is waiting for the user — do not retry until they answer."
 
     /**
-     * Cell + sub-region position pointing (Duy, 21/12/2026): the
-     * position parameter forces the centre decision the old cluster
-     * syntax let the model skip.
+     * Cell pointing on the 15x27 grid (Duy, 21/12/2026): only the
+     * cell containing the target object's centre, then a self-check.
      */
-    val POSITION_VALUES = listOf(
-        "top-left", "top-mid", "top-right",
-        "centre-left", "centre-mid", "centre-right",
-        "bottom-left", "bottom-mid", "bottom-right",
-    )
-    const val POSITION_GUIDE: String =
+    const val CELL_GUIDE: String =
         "Step 1: locate the target object's centre point. " +
-            "Step 2: select the cell containing that point. " +
-            "Step 3: compare the object's size with the cell: if the object is " +
-            "smaller than the cell, you must also select the sub-region within " +
-            "the cell containing that point (top-left, top-mid, top-right, " +
-            "centre-left, centre-mid, centre-right, bottom-left, bottom-mid, " +
-            "bottom-right); if the object is at least as large as the cell, " +
-            "the cell alone is enough. " +
-            "Step 4: before calling the tool, check once more that the object's " +
-            "centre really belongs to the selected cell and, when given, that " +
-            "the selected sub-region is the one containing that centre."
+            "Step 2: select the grid cell containing that point. " +
+            "Step 3: before calling the tool, check once more that the " +
+            "object's centre really belongs to the selected cell."
 
     const val POPUP_LINE: String =
         "If the page opens a popup, the result includes a \"popup:\" line with the new " +
@@ -562,19 +549,17 @@ object WebTools {
                 "web.click", Risk.READ,
                 "Click by ref when the element is in the snapshot. " +
                     "To touch something you can see, first locate the target object's centre point, " +
-                    "select the grid cell containing that point, then give that cell and the position " +
-                    "within it containing the point or nearest to it, for example {\"cell\":\"E11\",\"position\":\"centre-left\"}, " +
-                    "or a zoomed sub-cell A4.D2 with its position. " + POSITION_GUIDE + " " +
+                    "select the grid cell containing that point, then give that cell, " +
+                    "for example {\"cell\":\"E11\"}, or a zoomed sub-cell A4.D2. " + CELL_GUIDE + " " +
                     "If you have not seen the target, call web_screenshot first; never guess a cell. " +
                     "A delivered click whose page did not change is a normal result, not a failure. " +
                     "If clicking truly fails about twice, stop repeating clicks and use web_script to investigate; script approval still applies. " +
                     POPUP_LINE,
                 schema {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
-                    str("cell", "Cell containing the target object's centre, for example E11 or zoomed sub-cell A4.D2. Give instead of ref, plus position when the object is smaller than the cell.")
-                    str("position", "Sub-region within the cell containing the target object's centre. Required when the object is smaller than the cell; omit when it is at least as large as the cell.", enum = POSITION_VALUES)
+                    str("cell", "Cell containing the target object's centre, for example E11 or zoomed sub-cell A4.D2. Give instead of ref.")
                 },
-            ) { _, a -> executeClick(session, a.int("ref"), cell = a.str("cell"), position = a.position("position", "quadrant", "zone")) },
+            ) { _, a -> executeClick(session, a.int("ref"), cell = a.str("cell")) },
             webTool(
                 // READ/AUTO on purpose (12/12/2026): typing into an
                 // ordinary field (search included) is not submitting.
@@ -651,7 +636,7 @@ object WebTools {
             },
             webTool(
                 "web.zoom", Risk.READ,
-                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. Pass a cell like A4, or an area like A1:F5 (start and end cells, any size). Screenshot first if you have not seen the page yet. After zooming, point with the sub-cell containing the target object's centre, plus its sub-region position when the object is smaller than the cell, like a normal cell. " + POSITION_GUIDE,
+                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. Pass a cell like A4, or an area like A1:F5 (start and end cells, any size). Screenshot first if you have not seen the page yet. After zooming, point with the sub-cell containing the target object's centre, like a normal cell. " + CELL_GUIDE,
                 schema { str("cell", "Cell or area to zoom into, for example A4 or A1:F5", required = true) },
             ) { env, a ->
                 executeZoom(
@@ -663,29 +648,24 @@ object WebTools {
             webTool(
                 "web.drag", Risk.READ,
                 "Drag from one point to another when you need to move something you can see. " +
-                    "For from, locate the centre of the object or handle, select the cell containing " +
-                    "that point, and give its position. For to, select the cell containing the intended " +
-                    "drop point and give its position. For example from A4.D2 top-right to D4.D2 bottom-left. " +
-                    POSITION_GUIDE,
+                    "For from, select the cell containing the centre of the object or handle. " +
+                    "For to, select the cell containing the intended drop point. " +
+                    "For example from A4.D2 to D4.D2. " + CELL_GUIDE,
                 schema {
                     str("from", "Cell containing the centre of the object or handle to drag, for example A4.D2", required = true)
-                    str("from_position", "Sub-region within from containing that centre; required when the object is smaller than the cell.", enum = POSITION_VALUES)
                     str("to", "Cell containing the intended drop point, for example D4.D2", required = true)
-                    str("to_position", "Sub-region within to containing the drop point; give it when the drop target is smaller than the cell.", enum = POSITION_VALUES)
                 },
-            ) { _, a -> executeDrag(session, a.reqStr("from"), a.position("from_position", "from_quadrant", "from_zone"), a.reqStr("to"), a.position("to_position", "to_quadrant", "to_zone")) },
+            ) { _, a -> executeDrag(session, a.reqStr("from"), a.reqStr("to")) },
             webTool(
                 "web.swipe", Risk.READ,
                 "Swipe from a point in a direction when you need to flick content aside, " +
-                    "for example swipe from C10 centre-mid left for the next card. Select the cell " +
-                    "containing the intended swipe start point, give its sub-region position when the start object is smaller than the cell, plus the direction. " +
-                    POSITION_GUIDE,
+                    "for example swipe from C10 left for the next card. Select the cell " +
+                    "containing the intended swipe start point, plus the direction. " + CELL_GUIDE,
                 schema {
                     str("from", "Cell containing the intended swipe start point, for example C10", required = true)
-                    str("from_position", "Sub-region within from containing the swipe start point; give it when the start target is smaller than the cell.", enum = POSITION_VALUES)
                     str("direction", "Which way to swipe", required = true, enum = listOf("up", "down", "left", "right"))
                 },
-            ) { _, a -> executeSwipe(session, a.reqStr("from"), a.position("from_position", "from_quadrant", "from_zone"), a.reqStr("direction")) },
+            ) { _, a -> executeSwipe(session, a.reqStr("from"), a.reqStr("direction")) },
             webTool(
                 "web.new_tab", Risk.READ,
                 "Open a new AI tab, optionally with a URL. Start here (or with web_navigate) when " +
@@ -772,7 +752,7 @@ object WebTools {
                     "steps in an order. Motion entries are recorded human movements (swipe, " +
                     "drag, tap, hold, pinch, sequences) — use them when the job needs a real " +
                     "hand movement that clicking and scrolling cannot do. A recording is " +
-                    "fixed and replays exactly; pass only cell (plus position when the start object is smaller than the cell), the start " +
+                    "fixed and replays exactly; pass only cell, the start " +
                     "coordinate. If no saved entry fits, use the normal web " +
                     "tools; new ad-hoc code still goes through web_script and its approval. " +
                     "The app enforces the user's script scope setting (current page or " +
@@ -807,10 +787,10 @@ object WebTools {
                     "the first step that fails, naming its cause. Each action " +
                     "uses the same parameters as its own tool: navigate(url), " +
                     "back, forward, reload, stop, read_page, find(query), " +
-                    "get_text(ref), click(ref, or cell + position), fill(ref, text), " +
+                    "get_text(ref), click(ref or cell), fill(ref, text), " +
                     "select(ref, values), scroll(direction, amount), key(keys), " +
-                    "wait(seconds), drag(from + from_position, to + to_position), " +
-                    "swipe(from + from_position, direction). " + POSITION_GUIDE + " " +
+                    "wait(seconds), drag(from, to), " +
+                    "swipe(from, direction). " + CELL_GUIDE + " " +
                     "The result reports every step, then the final page. " +
                     "Use separate calls for screenshot, zoom, upload, tabs, " +
                     "scripts.",
@@ -1080,12 +1060,11 @@ object WebTools {
         x: Int? = null,
         y: Int? = null,
         cell: String? = null,
-        position: Int? = null,
         cellEcho: String? = null,
     ): String {
         if (cell != null) {
-            if (ref != null) return webError("Give either ref or a cell (plus its sub-region position when the object is smaller than the cell), not both. Use ref when the element is in the snapshot; use a cell and position for something you can see.")
-            return when (val parsed = CellGrid.parse(cell, position)) {
+            if (ref != null) return webError("Give either ref or a cell, not both. Use ref when the element is in the snapshot; use a cell for something you can see.")
+            return when (val parsed = CellGrid.parse(cell)) {
                 is CellGrid.Parsed.Error -> webError(parsed.cause)
                 is CellGrid.Parsed.Ok -> {
                     // Bounded random deviation around the centre, human-like.
@@ -1094,7 +1073,7 @@ object WebTools {
                     executeClick(session, null,
                         (parsed.centreX + dx).coerceIn(0, 1000),
                         (parsed.centreY + dy).coerceIn(0, 1000),
-                        cellEcho = "cell ${cell.uppercase().replace(" ", "")} ${CellGrid.positionName(position)}")
+                        cellEcho = "cell ${cell.uppercase().replace(" ", "")}")
                 }
             }
         }
@@ -1111,8 +1090,8 @@ object WebTools {
         if (x == null || y == null) {
             return webError(
                 "Give ref (the element's reference number from the snapshot), " +
-                    "or a cell containing the target object's centre, plus its sub-region position when the object is smaller than the cell " +
-                    "(one of the nine sub-regions), for example {\"cell\":\"E11\",\"position\":\"centre-left\"}, " +
+                    "or a cell containing the target object's centre, " +
+                    "for example {\"cell\":\"E11\"}, " +
                     "from the latest screenshot.",
             )
         }
@@ -1202,24 +1181,17 @@ object WebTools {
             return webError("Could not take a screenshot: the image could not be attached to the tool result.")
         }
         return buildString {
-            append("Screenshot attached on the left, guide on the right. ")
-            append("Columns A-J across the top of the screenshot, rows 1-18 down its left; ")
-            append("name a cell by column and row, for example C10.\n")
+            append("Screenshot attached. Columns A-O across the top, ")
+            append("rows 1-27 down the left; name a cell by column and row, ")
+            append("for example C10.\n")
             append("Use the screenshot to understand the page context unless a visual target ")
             append("must be clicked, tapped, dragged, or otherwise located on the grid. ")
             append("When a target location is required:\n")
             append("Step 1: locate the target object's centre point.\n")
             append("Step 2: select the grid cell containing that point.\n")
-            append("Step 3: compare the object's size with the cell. If the object is ")
-            append("smaller than the cell, you must also select the sub-region within ")
-            append("the cell containing that point: top-left, top-mid, top-right, ")
-            append("centre-left, centre-mid, centre-right, bottom-left, bottom-mid, ")
-            append("bottom-right. If the object is at least as large as the cell, ")
-            append("the cell alone is enough.\n")
-            append("Step 4: before calling the tool, check once more that the object's ")
-            append("centre really belongs to the selected cell and, when given, that ")
-            append("the selected sub-region is the one containing that centre.\n")
-            append("Example: {\"cell\":\"E11\",\"position\":\"centre-left\"}. ")
+            append("Step 3: before calling the tool, check once more that the object's ")
+            append("centre really belongs to the selected cell.\n")
+            append("Example: {\"cell\":\"E11\"}. ")
             append("Zoom takes one cell or an area like A1:F5. Zoom only when the target is very small.")
             if (capture.maskedFieldCount > 0) {
                 append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
@@ -1234,7 +1206,7 @@ object WebTools {
         attach: suspend (String) -> Boolean,
     ): String {
         val region = CellGrid.parseZoom(cell.trim())
-            ?: return webError("Cell \"$cell\" is outside the grid (columns A-J, rows 1-18). Zoom one cell like A4 or an area like A1:F5.")
+            ?: return webError("Cell \"$cell\" is outside the grid (columns A-O, rows 1-27). Zoom one cell like A4 or an area like A1:F5.")
         val capture = try { session.zoomRegion(region.col0, region.row0, region.col1, region.row1) }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { return webError("Could not zoom cell ${cell.uppercase()}: ${e.message ?: e.javaClass.simpleName}") }
@@ -1245,29 +1217,21 @@ object WebTools {
             "sub-rows 1-9 down the left; name a sub-cell as ${region.label}.D2.\n" +
             "Step 1: locate the target object's centre point.\n" +
             "Step 2: select the sub-cell containing that point.\n" +
-            "Step 3: compare the object's size with the sub-cell. If the object is " +
-            "smaller than the sub-cell, you must also select its sub-region: " +
-            "top-left, top-mid, top-right, centre-left, centre-mid, centre-right, " +
-            "bottom-left, bottom-mid, bottom-right. If the object is at least as " +
-            "large as the sub-cell, the sub-cell alone is enough.\n" +
-            "Step 4: before calling the tool, check once more that the object's " +
-            "centre really belongs to the selected sub-cell and, when given, that " +
-            "the selected sub-region is the one containing that centre.\n" +
-            "Example: {\"cell\":\"${region.label}.D2\",\"position\":\"centre-left\"}. "
+            "Step 3: before calling the tool, check once more that the object's " +
+            "centre really belongs to the selected sub-cell.\n" +
+            "Example: {\"cell\":\"${region.label}.D2\"}. "
     }
 
     internal suspend fun executeDrag(
         session: BrowserSessionGateway,
         from: String,
-        fromPosition: Int?,
         to: String,
-        toPosition: Int?,
     ): String {
-        val start = when (val p = CellGrid.parse(from, fromPosition)) {
+        val start = when (val p = CellGrid.parse(from)) {
             is CellGrid.Parsed.Error -> return webError("Drag start: ${p.cause}")
             is CellGrid.Parsed.Ok -> p
         }
-        val end = when (val p = CellGrid.parse(to, toPosition)) {
+        val end = when (val p = CellGrid.parse(to)) {
             is CellGrid.Parsed.Error -> return webError("Drag end: ${p.cause}")
             is CellGrid.Parsed.Ok -> p
         }
@@ -1277,22 +1241,21 @@ object WebTools {
         if (target.locked) return webError("That drag starts on a locked field (password, one-time code or payment), so it was not performed.")
         approvalCheckpoint(
             session, target.label,
-            target.label.ifBlank { "Drag from $from ${CellGrid.positionName(fromPosition)} to $to ${CellGrid.positionName(toPosition)}" },
+            target.label.ifBlank { "Drag from $from to $to" },
         )?.let { return it }
-        return renderSnapshot(session.dragPoint(start.centreX, start.centreY, end.centreX, end.centreY, "from ${from.uppercase().replace(" ", "")} ${CellGrid.positionName(fromPosition)} to ${to.uppercase().replace(" ", "")} ${CellGrid.positionName(toPosition)}"))
+        return renderSnapshot(session.dragPoint(start.centreX, start.centreY, end.centreX, end.centreY, "from ${from.uppercase().replace(" ", "")} to ${to.uppercase().replace(" ", "")}"))
     }
 
     internal suspend fun executeSwipe(
         session: BrowserSessionGateway,
         from: String,
-        fromPosition: Int?,
         direction: String,
     ): String {
         val dir = direction.lowercase()
         if (dir !in setOf("up", "down", "left", "right")) {
             return webError("Swipe direction must be up, down, left or right.")
         }
-        val start = when (val p = CellGrid.parse(from, fromPosition)) {
+        val start = when (val p = CellGrid.parse(from)) {
             is CellGrid.Parsed.Error -> return webError("Swipe start: ${p.cause}")
             is CellGrid.Parsed.Ok -> p
         }
@@ -1302,9 +1265,9 @@ object WebTools {
         if (target.locked) return webError("That swipe starts on a locked field (password, one-time code or payment), so it was not performed.")
         approvalCheckpoint(
             session, target.label,
-            target.label.ifBlank { "Swipe $dir from $from ${CellGrid.positionName(fromPosition)}" },
+            target.label.ifBlank { "Swipe $dir from $from" },
         )?.let { return it }
-        return renderSnapshot(session.swipePoint(start.centreX, start.centreY, dir, "${from.uppercase().replace(" ", "")} ${CellGrid.positionName(fromPosition)}"))
+        return renderSnapshot(session.swipePoint(start.centreX, start.centreY, dir, from.uppercase().replace(" ", "")))
     }
 
 
@@ -1357,8 +1320,7 @@ object WebTools {
                         prop("url", "string", "navigate: page to open")
                         prop("query", "string", "find: word or phrase to look for")
                         prop("ref", "integer", "click/fill/select/get_text: reference number")
-                        prop("cell", "string", "click: cell containing the target object's centre, for example E11; plus position when the object is smaller than the cell")
-                        prop("position", "string", "click: sub-region within the cell containing the target object's centre; required when the object is smaller than the cell", enum = POSITION_VALUES)
+                        prop("cell", "string", "click: cell containing the target object's centre, for example E11")
                         prop("text", "string", "fill: text to type")
                         put("values", buildJsonObject {
                             put("type", "array")
@@ -1370,9 +1332,7 @@ object WebTools {
                         prop("keys", "string", "key: keys to press, for example Enter")
                         prop("seconds", "integer", "wait: seconds to wait")
                         prop("from", "string", "drag: cell containing the centre of the object or handle; swipe: cell containing the swipe start point")
-                        prop("from_position", "string", "drag/swipe: sub-region within from containing that point; required when the object is smaller than the cell", enum = POSITION_VALUES)
                         prop("to", "string", "drag: cell containing the intended drop point")
-                        prop("to_position", "string", "drag: sub-region within to containing the drop point; give it when the drop target is smaller than the cell", enum = POSITION_VALUES)
                     })
                     put("required", JsonArray(listOf(JsonPrimitive("action"))))
                 })
@@ -1476,13 +1436,12 @@ object WebTools {
                 val cell = step.str("cell")
                 when {
                     ref != null && cell != null ->
-                        "give either ref or a cell (plus its sub-region position when the object is smaller than the cell), not both."
+                        "give either ref or a cell, not both."
                     ref == null && cell.isNullOrBlank() ->
-                        "give ref, or a cell containing the target object's centre " +
-                            "plus its sub-region position when the object is smaller than the cell (one of the nine sub-regions), " +
-                            "for example {\"cell\":\"E11\",\"position\":\"centre-left\"}."
+                        "give ref, or a cell containing the target object's centre, " +
+                            "for example {\"cell\":\"E11\"}."
                     ref != null && ref <= 0 -> "ref must be a positive reference number."
-                    cell != null -> when (val parsed = CellGrid.parse(cell, step.position("position", "quadrant", "zone"))) {
+                    cell != null -> when (val parsed = CellGrid.parse(cell)) {
                         is CellGrid.Parsed.Error -> parsed.cause
                         is CellGrid.Parsed.Ok -> null
                     }
@@ -1525,9 +1484,9 @@ object WebTools {
                 when {
                     from.isNullOrBlank() -> missing("from")
                     to.isNullOrBlank() -> missing("to")
-                    else -> when (val p = CellGrid.parse(from, step.position("from_position", "from_quadrant", "from_zone"))) {
+                    else -> when (val p = CellGrid.parse(from)) {
                         is CellGrid.Parsed.Error -> "drag start: ${p.cause}"
-                        is CellGrid.Parsed.Ok -> when (val q = CellGrid.parse(to, step.position("to_position", "to_quadrant", "to_zone"))) {
+                        is CellGrid.Parsed.Ok -> when (val q = CellGrid.parse(to)) {
                             is CellGrid.Parsed.Error -> "drag end: ${q.cause}"
                             is CellGrid.Parsed.Ok -> null
                         }
@@ -1541,7 +1500,7 @@ object WebTools {
                     from.isNullOrBlank() -> missing("from")
                     dir !in setOf("up", "down", "left", "right") ->
                         "swipe direction must be up, down, left or right."
-                    else -> when (val p = CellGrid.parse(from, step.position("from_position", "from_quadrant", "from_zone"))) {
+                    else -> when (val p = CellGrid.parse(from)) {
                         is CellGrid.Parsed.Error -> "swipe start: ${p.cause}"
                         is CellGrid.Parsed.Ok -> null
                     }
@@ -1564,7 +1523,7 @@ object WebTools {
         "find" -> renderSnapshot(session.find(step.reqStr("query")))
         "get_text" -> executeGetText(session, step.int("ref"))
         "click" -> executeClick(
-            session, step.int("ref"), cell = step.str("cell"), position = step.position("position", "quadrant", "zone"),
+            session, step.int("ref"), cell = step.str("cell"),
         )
         "fill" -> executeFill(session, step.int("ref")!!, step.reqStr("text"))
         "select" -> executeSelect(session, step.int("ref")!!, step.strList("values")!!)
@@ -1573,13 +1532,8 @@ object WebTools {
         )
         "key" -> executeKey(session, step.reqStr("keys"))
         "wait" -> renderSnapshot(session.wait(step.int("seconds")!!))
-        "drag" -> executeDrag(
-            session, step.reqStr("from"), step.position("from_position", "from_quadrant", "from_zone"),
-            step.reqStr("to"), step.position("to_position", "to_quadrant", "to_zone"),
-        )
-        "swipe" -> executeSwipe(
-            session, step.reqStr("from"), step.position("from_position", "from_quadrant", "from_zone"), step.reqStr("direction"),
-        )
+        "drag" -> executeDrag(session, step.reqStr("from"), step.reqStr("to"))
+        "swipe" -> executeSwipe(session, step.reqStr("from"), step.reqStr("direction"))
         else -> webError("That action cannot run in a batch.")
     }
 
@@ -1825,7 +1779,7 @@ object WebTools {
             append("Intent (sequenced multi-step work):")
             if (intent.isEmpty()) append("\n(none)")
             else intent.forEach { append("\n").append(line(it)) }
-            append("\nMotion (fixed recordings, replayed exactly; pass only cell, plus position when the start object is smaller than the cell):")
+            append("\nMotion (fixed recordings, replayed exactly; pass only cell):")
             if (motion.isEmpty()) append("\n(none)")
             else motion.forEach { append("\n").append(line(it)) }
         }

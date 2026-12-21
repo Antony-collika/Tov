@@ -3743,9 +3743,8 @@ class WebViewDriver(
                 if (drawGrid) keepScreenshotOriginal(bitmap, masked)
                 val shotBitmap = if (drawGrid) {
                     val page = standardiseScreenshot(bitmap)
-                    screenshotGuideComposite(
-                        spreadsheetGridImage(page, CellGrid.COLS, CellGrid.ROWS),
-                    ).also { if (page !== bitmap) page.recycle() }
+                    spreadsheetGridImage(page, CellGrid.COLS, CellGrid.ROWS)
+                        .also { if (page !== bitmap) page.recycle() }
                 } else bitmap
                 val out = ByteArrayOutputStream()
                 if (!shotBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
@@ -4227,9 +4226,8 @@ class WebViewDriver(
             if (drawGrid) keepScreenshotOriginal(frame, masked)
             val shotFrame = if (drawGrid) {
                 val page = standardiseScreenshot(frame)
-                screenshotGuideComposite(
-                    spreadsheetGridImage(page, CellGrid.COLS, CellGrid.ROWS),
-                ).also { if (page !== frame) page.recycle() }
+                spreadsheetGridImage(page, CellGrid.COLS, CellGrid.ROWS)
+                    .also { if (page !== frame) page.recycle() }
             } else frame
             val out = ByteArrayOutputStream()
             if (!shotFrame.compress(Bitmap.CompressFormat.PNG, 100, out)) {
@@ -4327,113 +4325,6 @@ class WebViewDriver(
         return out
     }
 
-
-    /**
-     * Square agent-screenshot composite (Duy, 21/12/2026): the
-     * gridded screenshot fills the left at full height with minimal
-     * padding, the nine-sub-region guide fills the right, total
-     * square with max edge [ScreenshotSize.COMPOSITE_EDGE_PX] so
-     * providers do not shrink it further. The kept original stays
-     * page-only for zoom; only the sent image is composited.
-     */
-    private fun screenshotGuideComposite(shot: Bitmap): Bitmap {
-        val edge = ScreenshotSize.COMPOSITE_EDGE_PX
-        val shotW = (shot.width.toDouble() * edge / shot.height).toInt()
-            .coerceIn(1, edge - 240)
-        val out = Bitmap.createBitmap(edge, edge, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        canvas.drawColor(Color.WHITE)
-        val scaled = Bitmap.createScaledBitmap(shot, shotW, edge, true)
-        canvas.drawBitmap(scaled, 0f, 0f, null)
-        if (scaled !== shot) scaled.recycle()
-        if (shot !== scaled) shot.recycle()
-        val gx = shotW + 6
-        val gw = edge - gx
-        val sep = Paint().apply { color = Color.rgb(200, 60, 60); strokeWidth = 5f }
-        canvas.drawLine(shotW + 3f, 0f, shotW + 3f, edge.toFloat(), sep)
-        val title = Paint().apply {
-            color = Color.BLACK; isAntiAlias = true
-            textSize = (gw * 0.055f).coerceIn(26f, 52f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-        }
-        canvas.drawText("Guide", gx + 12f, title.textSize + 14f, title)
-        val labels = CellGrid.POSITION_NAMES
-        val fills = listOf(
-            Color.rgb(255, 235, 200), Color.rgb(220, 240, 255), Color.rgb(230, 255, 230),
-            Color.rgb(255, 225, 235), Color.rgb(245, 245, 210), Color.rgb(225, 235, 255),
-            Color.rgb(235, 255, 245), Color.rgb(255, 240, 220), Color.rgb(240, 230, 255),
-        )
-        val gridTop = title.textSize + 36f
-        val cellW = (gw - 24f) / 3f
-        val cellH = cellW * 1.08f
-        val labelPaint = Paint().apply {
-            color = Color.BLACK; isAntiAlias = true
-            textSize = (cellW * 0.145f).coerceIn(20f, 44f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            textAlign = Paint.Align.CENTER
-        }
-        val border = Paint().apply {
-            color = Color.rgb(180, 80, 80); style = Paint.Style.STROKE; strokeWidth = 3f
-        }
-        labels.forEachIndexed { i, label ->
-            val x = gx + 12f + (i % 3) * cellW
-            val y = gridTop + (i / 3) * cellH
-            val fill = Paint().apply { color = fills[i] }
-            canvas.drawRect(x, y, x + cellW, y + cellH, fill)
-            canvas.drawRect(x, y, x + cellW, y + cellH, border)
-            val parts = label.split("-")
-            if (labelPaint.measureText(label) <= cellW - 8f) {
-                canvas.drawText(label, x + cellW / 2, y + cellH / 2, labelPaint)
-            } else {
-                canvas.drawText(parts[0] + "-", x + cellW / 2, y + cellH / 2 - labelPaint.textSize * 0.55f, labelPaint)
-                canvas.drawText(parts[1], x + cellW / 2, y + cellH / 2 + labelPaint.textSize * 0.65f, labelPaint)
-            }
-        }
-        // Object example in centre-left, below its label so the
-        // label stays readable (Duy, 21/12/2026).
-        val objCx = gx + 12f + cellW / 2
-        val objCy = gridTop + cellH + cellH * 0.72f
-        val objR = minOf(cellW, cellH) * 0.24f
-        val objPaint = Paint().apply { color = Color.rgb(40, 120, 220); isAntiAlias = true }
-        canvas.drawCircle(objCx, objCy, objR, objPaint)
-        canvas.drawCircle(objCx, objCy, objR, border)
-        val objText = Paint().apply {
-            color = Color.WHITE; isAntiAlias = true
-            textSize = (objR * 0.52f).coerceAtLeast(18f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            textAlign = Paint.Align.CENTER
-        }
-        canvas.drawText("object", objCx, objCy + objText.textSize * 0.35f, objText)
-        val body = Paint().apply {
-            color = Color.BLACK; isAntiAlias = true
-            textSize = (gw * 0.042f).coerceIn(24f, 42f)
-        }
-        val lines = listOf(
-            "Step 1: Locate the target",
-            "object's centre point.",
-            "Step 2: Select the cell",
-            "containing that point.",
-            "Step 3: If the object is",
-            "smaller than the cell,",
-            "select its sub-region.",
-            "If it is at least as large",
-            "as the cell, cell alone",
-            "is enough.",
-            "Step 4: Check the cell",
-            "and sub-region again.",
-            "",
-            "Example:",
-            "{\"cell\":\"E11\",",
-            "\"position\":\"centre-left\"}",
-        )
-        var y = gridTop + 3 * cellH + body.textSize * 1.5f
-        for (line in lines) {
-            if (y > edge - 12f) break
-            canvas.drawText(line, gx + 12f, y, body)
-            y += body.textSize * 1.32f
-        }
-        return out
-    }
 
     /**
      * Zoom crops the kept full-resolution original of the latest
