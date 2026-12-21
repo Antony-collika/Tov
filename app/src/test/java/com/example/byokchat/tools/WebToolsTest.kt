@@ -56,6 +56,8 @@ class WebToolsTest {
         val sensitiveCalls = mutableListOf<String>()
         val fillApprovalCalls = mutableListOf<Triple<String, String, Boolean>>()
         var fillApprovalAnswer: Boolean = true
+        val sendApprovalCalls = mutableListOf<Pair<String, String>>()
+        var sendApprovalAnswer: Boolean = true
         var clickErrorRef: Int? = null
         val fillCalls = mutableListOf<Pair<Int, String>>()
         val scriptCalls = mutableListOf<String>()
@@ -113,6 +115,11 @@ class WebToolsTest {
         ): Boolean {
             fillApprovalCalls += Triple(host, actionLabel, allowAlways)
             return fillApprovalAnswer
+        }
+
+        override suspend fun requestSendApproval(host: String, actionLabel: String): Boolean {
+            sendApprovalCalls += host to actionLabel
+            return sendApprovalAnswer
         }
 
         override suspend fun fill(ref: Int, text: String): Snapshot {
@@ -500,6 +507,25 @@ class WebToolsTest {
     }
 
     @Test
+    fun sendClickUsesSendPermissionNotSensitive() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(refEntry(1, role = "button", label = "Send")),
+        )
+        WebTools.executeClick(gateway, 1)
+        assertEquals(listOf("example.com" to "Send"), gateway.sendApprovalCalls)
+        assertTrue(gateway.sensitiveCalls.isEmpty())
+        assertEquals(listOf(1), gateway.clickCalls)
+
+        val denied = FakeGateway(
+            refs = listOf(refEntry(1, role = "button", label = "Send")),
+        )
+        denied.sendApprovalAnswer = false
+        val result = WebTools.executeClick(denied, 1)
+        assertTrue(result.contains("did not approve"))
+        assertTrue(denied.clickCalls.isEmpty())
+    }
+
+    @Test
     fun ordinaryClickDoesNotAsk() = runBlocking {
         val gateway = FakeGateway(refs = listOf(refEntry(1, role = "button", label = "Search")))
         WebTools.executeClick(gateway, 1)
@@ -615,16 +641,20 @@ class WebToolsTest {
             sensitiveAnswer = false,
         )
         val result = WebTools.executeKey(gateway, "Enter")
-        assertEquals(listOf("Press Enter"), gateway.sensitiveCalls)
+        assertEquals(listOf("Press Enter to submit on example.com"), gateway.sensitiveCalls)
         assertTrue(result.contains("did not approve"))
         assertTrue(gateway.keyCalls.isEmpty())
     }
 
     @Test
-    fun enterOnOrdinaryPageDoesNotAsk() = runBlocking {
+    fun enterOnOrdinaryPageUsesSendPermission() = runBlocking {
         val gateway = FakeGateway()
         WebTools.executeKey(gateway, "Enter")
         assertTrue(gateway.sensitiveCalls.isEmpty())
+        assertEquals(
+            listOf("example.com" to "Press Enter to submit on example.com"),
+            gateway.sendApprovalCalls,
+        )
         assertEquals(listOf("Enter"), gateway.keyCalls)
     }
 

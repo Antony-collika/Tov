@@ -248,12 +248,18 @@ fun BrowserApprovalHost() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(req.actionLabel)
-                    if (req.fillHost != null) {
+                    if (req.fillHost != null || req.sendHost != null) {
                         Text(
-                            "Always allow covers ordinary fields on ${req.fillHost} only. " +
-                                "Password, one-time-code and payment fields stay locked, " +
-                                "personal fields still ask, and submitting still asks " +
-                                "separately. You can undo it in Browser settings.",
+                            if (req.fillHost != null) {
+                                "Always allow covers ordinary fields on ${req.fillHost} only. " +
+                                    "Password, one-time-code and payment fields stay locked, " +
+                                    "personal fields still ask, and submitting still asks " +
+                                    "separately. You can undo it in Browser settings."
+                            } else {
+                                "Always allow covers sending and submitting on ${req.sendHost} only. " +
+                                    "Payment, delete and other sensitive actions still ask " +
+                                    "every time. You can undo it in Browser settings."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -298,14 +304,14 @@ fun BrowserApprovalHost() {
                 }
             },
             confirmButton = {
-                if (req.fillHost == null) {
+                if (req.fillHost == null && req.sendHost == null) {
                     Button(onClick = { session.resolveSensitiveApproval(true) }) {
                         Text("Allow")
                     }
                 }
             },
             dismissButton = {
-                if (req.fillHost == null) {
+                if (req.fillHost == null && req.sendHost == null) {
                     TextButton(onClick = { session.resolveSensitiveApproval(false) }) {
                         Text("Don't allow")
                     }

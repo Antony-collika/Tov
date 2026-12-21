@@ -98,7 +98,7 @@ object TypingPlanner {
     const val PASTE_CAP_CHARS = 300
 
     /** Speed choices offered in Browser settings (Duy, 21/12/2026). */
-    val SPEED_MULTIPLIERS = listOf(0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
+    val SPEED_MULTIPLIERS = listOf(0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0, 12.0, 20.0)
 
     /** Nearest offered choice, so a stored value always lands on the list. */
     fun normalizeSpeedMultiplier(value: Double): Double =
@@ -132,7 +132,7 @@ object TypingPlanner {
                 burstLeft = random.nextInt(5, 16)
             }
             val delay: Double = if (index == 0) {
-                random.nextLong(120, 380).toDouble()
+                random.nextLong(120, 380).toDouble() / speed
             } else {
                 gapMs(random, prev, unit) * fillFactor * burstFactor / speed
             }

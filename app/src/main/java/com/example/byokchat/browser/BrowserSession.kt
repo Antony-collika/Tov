@@ -234,6 +234,8 @@ data class SensitiveApprovalRequest(
     val result: CompletableDeferred<Boolean> = CompletableDeferred(),
     /** Ordinary-field fill on this host: the dialog may offer Always allow. */
     val fillHost: String? = null,
+    /** Send/submit on this host: the dialog may offer Always allow. */
+    val sendHost: String? = null,
     @Volatile var approvedAlways: Boolean = false,
     @Volatile var includeSubdomains: Boolean = false,
 )
@@ -2097,6 +2099,16 @@ class BrowserSession(
         store?.setFillGrantSubdomains(host, false)
     }
 
+    /** Sites where sending/submitting is always allowed (hosts to subdomain roots). */
+    fun sendGrants(): Pair<Set<String>, Set<String>> =
+        (store?.sendGrantHosts() ?: emptySet()) to
+            (store?.sendGrantSubdomainRoots() ?: emptySet())
+
+    fun revokeSendGrant(host: String) {
+        store?.setSendGrantHost(host, false)
+        store?.setSendGrantSubdomains(host, false)
+    }
+
     private fun beginDownload(tab: TabState, event: DriverEvent.Download, fileName: String) {
         val entry = DownloadEntry(
             id = UUID.randomUUID().toString().take(8),
@@ -3933,7 +3945,35 @@ class BrowserSession(
         )
     }
 
-    private suspend fun requestApproval(actionLabel: String, fillHost: String?): Boolean {
+    /**
+     * Send/submit permission (Duy, 21/12/2026): first send or submit
+     * on a site asks Allow once / Always allow on this site / Don't
+     * allow, like fill; the grant is revocable in Browser settings.
+     * Truly sensitive actions never reach here — they ask every time
+     * through [requestSensitiveApproval].
+     */
+    suspend fun requestSendApproval(host: String, actionLabel: String): Boolean {
+        val norm = normalizeBrowserHost(host)
+        if (norm.isNotBlank() && HostFamily.matches(
+                norm,
+                store?.sendGrantHosts() ?: emptySet(),
+                store?.sendGrantSubdomainRoots() ?: emptySet(),
+            )
+        ) {
+            return true
+        }
+        return requestApproval(
+            actionLabel,
+            fillHost = null,
+            sendHost = norm.ifBlank { null },
+        )
+    }
+
+    private suspend fun requestApproval(
+        actionLabel: String,
+        fillHost: String?,
+        sendHost: String? = null,
+    ): Boolean {
         // A08: queued with its own label; approving one action never
         // approves a different action waiting behind it.
         val generation = taskGeneration
@@ -3943,7 +3983,7 @@ class BrowserSession(
         val approved = withTimeoutOrNull(approvalTimeoutMs) {
             approvalMutex.withLock {
                 if (generation != taskGeneration) return@withLock false
-                val req = SensitiveApprovalRequest(actionLabel, fillHost = fillHost)
+                val req = SensitiveApprovalRequest(actionLabel, fillHost = fillHost, sendHost = sendHost)
                 _pendingSensitiveApproval.value = req
                 auditLog.log(sessionId, "sensitive_approval_requested", mapOf("label" to actionLabel))
                 try {
@@ -3962,6 +4002,14 @@ class BrowserSession(
             auditLog.log(
                 sessionId, "fill_grant_saved",
                 mapOf("host" to fillHost, "subdomains" to includeSubdomains.toString()),
+            )
+        }
+        if (approved == true && approvedAlways && sendHost != null) {
+            store?.setSendGrantHost(sendHost, true)
+            if (includeSubdomains) store?.setSendGrantSubdomains(sendHost, true)
+            auditLog.log(
+                sessionId, "send_grant_saved",
+                mapOf("host" to sendHost, "subdomains" to includeSubdomains.toString()),
             )
         }
         auditLog.log(sessionId, "sensitive_approval_answered", mapOf("approved" to (approved == true).toString()))

@@ -592,19 +592,39 @@ object FillFieldClassifier {
 }
 
 object SensitiveAction {
-    private val KEYWORDS = listOf(
+    enum class Kind { NONE, SEND_SUBMIT, SENSITIVE }
+
+    private val SENSITIVE_KEYWORDS = listOf(
         // English
         "pay", "payment", "checkout", "place order", "buy now", "purchase",
-        "delete", "remove account", "send", "publish", "post", "transfer",
+        "delete", "remove account", "transfer",
         "confirm order", "subscribe", "book now", "reserve",
         // Vietnamese
-        "thanh toán", "đặt hàng", "mua ngay", "xóa", "xoá", "gửi",
-        "đăng bài", "chuyển tiền", "xác nhận đơn", "đăng ký trả phí", "đặt vé",
+        "thanh toán", "đặt hàng", "mua ngay", "xóa", "xoá",
+        "chuyển tiền", "xác nhận đơn", "đăng ký trả phí", "đặt vé",
     )
+
+    private val SEND_SUBMIT_KEYWORDS = listOf(
+        "send", "submit", "publish", "post", "gửi", "đăng bài",
+    )
+
+    /**
+     * Send/submit may be always-allowed per site; truly sensitive
+     * actions (pay, delete, transfer, checkout, ...) still ask every
+     * time, even when the label also says send/submit.
+     */
+    fun classify(label: String, contextText: String = "", url: String = ""): Kind {
+        if (isSensitive(label, contextText, url)) return Kind.SENSITIVE
+        val l = label.lowercase().trim()
+        if (l.isNotBlank() && SEND_SUBMIT_KEYWORDS.any { kw -> containsWord(l, kw) }) {
+            return Kind.SEND_SUBMIT
+        }
+        return Kind.NONE
+    }
 
     fun isSensitive(label: String, contextText: String = "", url: String = ""): Boolean {
         val l = label.lowercase().trim()
-        if (l.isNotBlank() && KEYWORDS.any { kw -> containsWord(l, kw) }) return true
+        if (l.isNotBlank() && SENSITIVE_KEYWORDS.any { kw -> containsWord(l, kw) }) return true
         val u = url.lowercase()
         if (listOf("/checkout", "/payment", "/pay/", "/order/confirm").any { it in u }) {
             // On a payment page, a submit-like button is sensitive even

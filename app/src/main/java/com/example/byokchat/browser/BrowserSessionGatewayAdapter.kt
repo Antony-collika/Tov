@@ -90,6 +90,9 @@ class BrowserSessionGatewayAdapter(
         allowAlways: Boolean,
     ): Boolean = session.requestFillApproval(host, actionLabel, allowAlways)
 
+    override suspend fun requestSendApproval(host: String, actionLabel: String): Boolean =
+        session.requestSendApproval(host, actionLabel)
+
     override suspend fun readPage(): Snapshot =
         toSnapshot(session.readPage())
 

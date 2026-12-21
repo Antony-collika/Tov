@@ -188,6 +188,13 @@ interface BrowserSessionGateway {
         allowAlways: Boolean,
     ): Boolean = false
 
+    /**
+     * Send/submit permission for [host]: first time per site asks
+     * Allow once / Always allow / Don't allow. Truly sensitive
+     * actions use [requestSensitiveApproval] and ask every time.
+     */
+    suspend fun requestSendApproval(host: String, actionLabel: String): Boolean = false
+
     suspend fun readPage(): Snapshot
     suspend fun find(query: String): Snapshot
     suspend fun getText(ref: Int?): String
@@ -1016,12 +1023,33 @@ object WebTools {
     private suspend fun sensitiveCheckpoint(session: BrowserSessionGateway, ref: Int): String? {
         val entry = session.currentRefs().firstOrNull { it.ref == ref } ?: return null
         val label = entry.element.label
-        if (!SensitiveAction.isSensitive(label, url = session.currentUrl())) return null
         // A blank label can still be sensitive on a payment page
         // ("Continue"-style submit); show the role rather than "".
         val actionLabel = label.ifBlank { describeElement(entry.element) }
-        return if (session.requestSensitiveApproval(actionLabel)) null
-        else sensitiveRefusalMessage(actionLabel)
+        return approvalCheckpoint(session, label, actionLabel)
+    }
+
+    /**
+     * Send/submit asks once per site with Always allow (revocable in
+     * Browser settings); truly sensitive actions ask every time and
+     * a send grant never covers them. Returns the refusal text when
+     * the user says no, null when the action may proceed.
+     */
+    private suspend fun approvalCheckpoint(
+        session: BrowserSessionGateway,
+        label: String,
+        actionLabel: String,
+    ): String? = when (SensitiveAction.classify(label, url = session.currentUrl())) {
+        SensitiveAction.Kind.NONE -> null
+        SensitiveAction.Kind.SENSITIVE ->
+            if (session.requestSensitiveApproval(actionLabel)) null
+            else sensitiveRefusalMessage(actionLabel)
+        SensitiveAction.Kind.SEND_SUBMIT -> {
+            val host = runCatching { URI(session.currentUrl()).host?.lowercase() }
+                .getOrNull().orEmpty()
+            if (session.requestSendApproval(host, actionLabel)) null
+            else sensitiveRefusalMessage(actionLabel)
+        }
     }
 
     /**
@@ -1092,12 +1120,9 @@ object WebTools {
                     "Locked fields cannot be tapped — ask the user to type it.",
             )
         }
-        if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
-            val actionLabel = target.label.ifBlank { cellEcho ?: "Tap on the page" }
-            if (!session.requestSensitiveApproval(actionLabel)) {
-                return sensitiveRefusalMessage(actionLabel)
-            }
-        }
+        approvalCheckpoint(
+            session, target.label, target.label.ifBlank { cellEcho ?: "Tap on the page" },
+        )?.let { return it }
         val echo = listOfNotNull(
             cellEcho,
             target.label.takeIf { it.isNotBlank() }?.let { "\"${it.take(120)}\"" },
@@ -1115,16 +1140,20 @@ object WebTools {
     }
 
     /**
-     * Enter can submit a form, so on a payment-looking page it goes
-     * through the same checkpoint as a sensitive click. Other keys
-     * (Tab, Escape, …) never ask.
+     * Enter submits: on a payment-looking page it is sensitive and
+     * asks every time; elsewhere it is a send/submit, asked once per
+     * site with Always allow. Other keys (Tab, Escape, …) never ask.
      */
     internal suspend fun executeKey(session: BrowserSessionGateway, keys: String): String {
-        if (keys.trim().equals("Enter", ignoreCase = true) &&
-            SensitiveAction.isSensitive("", url = session.currentUrl())
-        ) {
-            val actionLabel = "Press Enter"
-            if (!session.requestSensitiveApproval(actionLabel)) {
+        if (keys.trim().equals("Enter", ignoreCase = true)) {
+            val host = runCatching { URI(session.currentUrl()).host?.lowercase() }
+                .getOrNull().orEmpty()
+            val actionLabel = "Press Enter to submit on ${host.ifBlank { "this site" }}"
+            if (SensitiveAction.isSensitive("", url = session.currentUrl())) {
+                if (!session.requestSensitiveApproval(actionLabel)) {
+                    return sensitiveRefusalMessage(actionLabel)
+                }
+            } else if (!session.requestSendApproval(host, actionLabel)) {
                 return sensitiveRefusalMessage(actionLabel)
             }
         }
@@ -1230,10 +1259,10 @@ object WebTools {
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { return webError("Could not drag from $from: ${e.message ?: e.javaClass.simpleName}") }
         if (target.locked) return webError("That drag starts on a locked field (password, one-time code or payment), so it was not performed.")
-        if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
-            val label = target.label.ifBlank { "Drag from $from ${CellGrid.quadrantName(fromQuadrant)} to $to ${CellGrid.quadrantName(toQuadrant)}" }
-            if (!session.requestSensitiveApproval(label)) return sensitiveRefusalMessage(label)
-        }
+        approvalCheckpoint(
+            session, target.label,
+            target.label.ifBlank { "Drag from $from ${CellGrid.quadrantName(fromQuadrant)} to $to ${CellGrid.quadrantName(toQuadrant)}" },
+        )?.let { return it }
         return renderSnapshot(session.dragPoint(start.centreX, start.centreY, end.centreX, end.centreY, "from ${from.uppercase().replace(" ", "")} ${CellGrid.quadrantName(fromQuadrant)} to ${to.uppercase().replace(" ", "")} ${CellGrid.quadrantName(toQuadrant)}"))
     }
 
@@ -1255,10 +1284,10 @@ object WebTools {
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { return webError("Could not swipe from $from: ${e.message ?: e.javaClass.simpleName}") }
         if (target.locked) return webError("That swipe starts on a locked field (password, one-time code or payment), so it was not performed.")
-        if (SensitiveAction.isSensitive(target.label, url = session.currentUrl())) {
-            val label = target.label.ifBlank { "Swipe $dir from $from ${CellGrid.quadrantName(fromQuadrant)}" }
-            if (!session.requestSensitiveApproval(label)) return sensitiveRefusalMessage(label)
-        }
+        approvalCheckpoint(
+            session, target.label,
+            target.label.ifBlank { "Swipe $dir from $from ${CellGrid.quadrantName(fromQuadrant)}" },
+        )?.let { return it }
         return renderSnapshot(session.swipePoint(start.centreX, start.centreY, dir, "${from.uppercase().replace(" ", "")} ${CellGrid.quadrantName(fromQuadrant)}"))
     }
 

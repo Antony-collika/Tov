@@ -4258,6 +4258,9 @@ fun BrowserScreen(
                 val fillGrants = remember(libraryTick) { session.fillGrants() }
                 val fillGrantHosts = fillGrants.first
                     .map { it.removePrefix("www.") }.toSortedSet()
+                val sendGrants = remember(libraryTick) { session.sendGrants() }
+                val sendGrantHosts = sendGrants.first
+                    .map { it.removePrefix("www.") }.toSortedSet()
                 var typingLogEnabled by remember {
                     mutableStateOf(TypingLog.isEnabled(context))
                 }
@@ -4483,6 +4486,44 @@ fun BrowserScreen(
                             }
                             TextButton(onClick = {
                                 session.revokeFillGrant(host)
+                                libraryTick++
+                            }) { Text("Remove") }
+                        }
+                    }
+                }
+
+                SectionTitle("Sites the web agent may send or submit on")
+                BrowserSettingsCard {
+                    BrowserSettingsFootnote(
+                        "Sending and submitting on these sites happens without " +
+                            "asking. Payment, delete and other sensitive actions " +
+                            "still ask every time.",
+                    )
+                    if (sendGrantHosts.isEmpty()) {
+                        BrowserSettingsFootnote(
+                            "No send sites approved yet. The agent asks before " +
+                                "sending or submitting, with an Always allow choice.",
+                        )
+                    }
+                    sendGrantHosts.forEachIndexed { index, host ->
+                        if (index > 0) SettingsRowDivider()
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(host, style = MaterialTheme.typography.bodyMedium)
+                                if (host in sendGrants.second) {
+                                    Text(
+                                        "Including subdomains",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            TextButton(onClick = {
+                                session.revokeSendGrant(host)
                                 libraryTick++
                             }) { Text("Remove") }
                         }
