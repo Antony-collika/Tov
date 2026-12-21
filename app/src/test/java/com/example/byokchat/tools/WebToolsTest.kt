@@ -570,7 +570,8 @@ class WebToolsTest {
         val neither = WebTools.executeClick(gateway, ref = null)
         assertTrue(neither.contains("Give ref"))
         val halfPoint = WebTools.executeClick(gateway, ref = null, x = 500)
-        assertTrue(halfPoint.contains("{\"cell\":\"E11\"}"))
+        // webError renders quotes as single quotes.
+        assertTrue(halfPoint.contains("{'cell':'E11'}"))
         val outside = WebTools.executeClick(gateway, ref = null, x = 1001, y = 0)
         assertTrue(outside.contains("0-1000"))
         assertTrue(gateway.clickCalls.isEmpty())
