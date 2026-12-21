@@ -3361,7 +3361,9 @@ class WebViewDriver(
                     val rawP = profile.progress(i.toDouble() / steps)
                     val p = if (i == steps) 1.0 else
                         (rawP + jitterRandom.nextDouble(-0.012, 0.012))
-                            .coerceIn(lastP + 0.001, 0.999)
+                            // lastP can already sit at the 0.999 cap
+                            // after jitter; never build an empty range.
+                            .coerceIn(minOf(lastP + 0.001, 0.999), 0.999)
                     lastP = p
                     val curve = profile.curveOffset(p).toFloat() +
                         if (i == steps) 0f else
