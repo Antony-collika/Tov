@@ -121,8 +121,8 @@ object TypingPlanner {
                 burstFactor = random.nextDouble(0.85, 1.18)
                 burstLeft = random.nextInt(5, 16)
             }
-            val delay = if (index == 0) {
-                random.nextLong(120, 380)
+            val delay: Double = if (index == 0) {
+                random.nextLong(120, 380).toDouble()
             } else {
                 gapMs(random, prev, unit) * fillFactor * burstFactor
             }
