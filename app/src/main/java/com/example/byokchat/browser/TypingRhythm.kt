@@ -138,7 +138,7 @@ object TypingPlanner {
             }
             val base = diacriticBase(unit)
             if (base != null && random.nextDouble() < 0.85) {
-                steps += TypingStep(base, delay.roundToLong().coerceAtLeast(30))
+                steps += TypingStep(base, delay.roundToLong().coerceAtLeast((30 / speed).roundToLong()))
                 val formDelay = logNormal(random, median = 174.0, sigma = 0.35)
                     .coerceIn(100.0, 300.0) / speed
                 steps += TypingStep(
@@ -148,7 +148,7 @@ object TypingPlanner {
                     replaces = base,
                 )
             } else {
-                steps += TypingStep(unit, delay.roundToLong().coerceAtLeast(30))
+                steps += TypingStep(unit, delay.roundToLong().coerceAtLeast((30 / speed).roundToLong()))
             }
             prev = unit
         }
