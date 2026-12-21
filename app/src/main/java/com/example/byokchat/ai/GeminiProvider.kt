@@ -126,9 +126,34 @@ class GeminiProvider(private val cfg: ProviderConfig, private val log: RequestLo
     }
 
     private fun sanitize(el: JsonElement): JsonElement = when (el) {
-        is JsonObject -> JsonObject(
-            el.filterKeys { it != "additionalProperties" && it != "\$schema" }.mapValues { sanitize(it.value) }
-        )
+        is JsonObject -> {
+            // Gemini's Schema.enum is a list of strings and is only
+            // valid for string properties. A numeric enum (for example
+            // zone 0..4 before it became a string enum) makes the whole
+            // request fail with 400, so drop it here and keep the range
+            // as minimum/maximum instead.
+            val type = (el["type"] as? JsonPrimitive)?.contentOrNull
+            val enumValues = (el["enum"] as? JsonArray)?.mapNotNull {
+                (it as? JsonPrimitive)?.doubleOrNull
+            }
+            val dropEnum = el.containsKey("enum") && type != "string"
+            val cleaned = el
+                .filterKeys {
+                    it != "additionalProperties" && it != "\$schema" &&
+                        !(dropEnum && it == "enum")
+                }
+                .mapValues { sanitize(it.value) }
+                .toMutableMap()
+            if (dropEnum && !enumValues.isNullOrEmpty()) {
+                if (!cleaned.containsKey("minimum")) {
+                    cleaned["minimum"] = JsonPrimitive(enumValues.min())
+                }
+                if (!cleaned.containsKey("maximum")) {
+                    cleaned["maximum"] = JsonPrimitive(enumValues.max())
+                }
+            }
+            JsonObject(cleaned)
+        }
         is JsonArray -> JsonArray(el.map { sanitize(it) })
         else -> el
     }

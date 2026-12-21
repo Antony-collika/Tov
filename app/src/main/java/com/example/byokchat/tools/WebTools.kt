@@ -552,7 +552,7 @@ object WebTools {
                 schema {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
                     str("cell", "Cell containing the target object's centre, for example E11 or zoomed sub-cell A4.D2. Give instead of ref, always with zone.")
-                    int("zone", "Required with cell: zone within the cell containing the target object's centre or nearest to it. 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right.", enum = listOf(0, 1, 2, 3, 4))
+                    str("zone", "Required with cell: zone within the cell containing the target object's centre or nearest to it. 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right.", enum = listOf("0", "1", "2", "3", "4"))
                 },
             ) { _, a -> executeClick(session, a.int("ref"), cell = a.str("cell"), zone = a.int("zone")) },
             webTool(
@@ -649,9 +649,9 @@ object WebTools {
                     ZONE_GUIDE,
                 schema {
                     str("from", "Cell containing the centre of the object or handle to drag, for example A4.D2", required = true)
-                    int("from_zone", "Required zone within from containing that centre or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right.", required = true, enum = listOf(0, 1, 2, 3, 4))
+                    str("from_zone", "Required zone within from containing that centre or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right.", required = true, enum = listOf("0", "1", "2", "3", "4"))
                     str("to", "Cell containing the intended drop point, for example D4.D2", required = true)
-                    int("to_zone", "Required zone within to containing the drop point or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right.", required = true, enum = listOf(0, 1, 2, 3, 4))
+                    str("to_zone", "Required zone within to containing the drop point or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right.", required = true, enum = listOf("0", "1", "2", "3", "4"))
                 },
             ) { _, a -> executeDrag(session, a.reqStr("from"), a.int("from_zone"), a.reqStr("to"), a.int("to_zone")) },
             webTool(
@@ -662,7 +662,7 @@ object WebTools {
                     ZONE_GUIDE,
                 schema {
                     str("from", "Cell containing the intended swipe start point, for example C10", required = true)
-                    int("from_zone", "Required zone within from containing the swipe start point or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right.", required = true, enum = listOf(0, 1, 2, 3, 4))
+                    str("from_zone", "Required zone within from containing the swipe start point or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right.", required = true, enum = listOf("0", "1", "2", "3", "4"))
                     str("direction", "Which way to swipe", required = true, enum = listOf("up", "down", "left", "right"))
                 },
             ) { _, a -> executeSwipe(session, a.reqStr("from"), a.int("from_zone"), a.reqStr("direction")) },
@@ -1291,7 +1291,7 @@ object WebTools {
                             name: String,
                             type: String,
                             desc: String,
-                            enum: List<Int>? = null,
+                            enum: List<String>? = null,
                         ) {
                             put(name, buildJsonObject {
                                 put("type", type)
@@ -1310,7 +1310,7 @@ object WebTools {
                         prop("query", "string", "find: word or phrase to look for")
                         prop("ref", "integer", "click/fill/select/get_text: reference number")
                         prop("cell", "string", "click: cell containing the target object's centre, for example E11; always with zone")
-                        prop("zone", "integer", "click: required with cell; zone within the cell containing the target object's centre or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right", enum = listOf(0, 1, 2, 3, 4))
+                        prop("zone", "string", "click: required with cell; zone within the cell containing the target object's centre or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right", enum = listOf("0", "1", "2", "3", "4"))
                         prop("text", "string", "fill: text to type")
                         put("values", buildJsonObject {
                             put("type", "array")
@@ -1322,9 +1322,9 @@ object WebTools {
                         prop("keys", "string", "key: keys to press, for example Enter")
                         prop("seconds", "integer", "wait: seconds to wait")
                         prop("from", "string", "drag: cell containing the centre of the object or handle; swipe: cell containing the swipe start point")
-                        prop("from_zone", "integer", "drag/swipe: required zone within from containing that point or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right", enum = listOf(0, 1, 2, 3, 4))
+                        prop("from_zone", "string", "drag/swipe: required zone within from containing that point or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right", enum = listOf("0", "1", "2", "3", "4"))
                         prop("to", "string", "drag: cell containing the intended drop point")
-                        prop("to_zone", "integer", "drag: required zone within to containing the drop point or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right", enum = listOf(0, 1, 2, 3, 4))
+                        prop("to_zone", "string", "drag: required zone within to containing the drop point or nearest to it: 0 = center; Cartesian quadrants 1 = upper-right, 2 = upper-left, 3 = lower-left, 4 = lower-right", enum = listOf("0", "1", "2", "3", "4"))
                     })
                     put("required", JsonArray(listOf(JsonPrimitive("action"))))
                 })

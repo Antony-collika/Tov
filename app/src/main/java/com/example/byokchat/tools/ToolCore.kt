@@ -146,7 +146,11 @@ class Tool(
 
 fun JsonObject.str(k: String): String? = (this[k] as? JsonPrimitive)?.contentOrNull
 fun JsonObject.reqStr(k: String): String = str(k) ?: throw ToolException("Missing parameter '$k'.")
-fun JsonObject.int(k: String): Int? = (this[k] as? JsonPrimitive)?.let { it.intOrNull ?: it.doubleOrNull?.toInt() }
+fun JsonObject.int(k: String): Int? = (this[k] as? JsonPrimitive)?.let {
+    it.intOrNull ?: it.doubleOrNull?.toInt()
+        ?: it.contentOrNull?.trim()?.toIntOrNull()
+        ?: it.contentOrNull?.trim()?.toDoubleOrNull()?.takeIf { d -> d % 1.0 == 0.0 }?.toInt()
+}
 fun JsonObject.bool(k: String): Boolean? = (this[k] as? JsonPrimitive)?.booleanOrNull
 fun JsonObject.strList(k: String): List<String>? =
     (this[k] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }

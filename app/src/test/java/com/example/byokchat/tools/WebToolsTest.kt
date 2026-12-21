@@ -594,6 +594,15 @@ class WebToolsTest {
         assertTrue(tool.defaultDescription.contains("Cartesian quadrants"))
         assertTrue(tool.defaultDescription.contains("Zone is required with every cell"))
         assertTrue(tool.schema.toString().contains("\"zone\""))
+        // Zone is a string enum ("0".."4"): Gemini rejects numeric enum
+        // values, and the argument parser accepts both forms.
+        assertTrue(tool.schema.toString().contains("\"enum\":[\"0\",\"1\",\"2\",\"3\",\"4\"]"))
+        assertEquals(2, kotlinx.serialization.json.buildJsonObject {
+            put("zone", kotlinx.serialization.json.JsonPrimitive("2"))
+        }.int("zone"))
+        assertEquals(2, kotlinx.serialization.json.buildJsonObject {
+            put("zone", kotlinx.serialization.json.JsonPrimitive(2))
+        }.int("zone"))
         assertTrue(tool.defaultDescription.contains("stop repeating clicks"))
         assertTrue(tool.defaultDescription.contains("use web_script to investigate"))
         assertTrue(tool.defaultDescription.contains("never guess a cell"))
