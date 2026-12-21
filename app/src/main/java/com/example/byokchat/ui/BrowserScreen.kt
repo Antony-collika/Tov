@@ -167,6 +167,8 @@ import com.example.byokchat.browser.BrowserScreenTransition
 import com.example.byokchat.browser.BrowserSettings
 import com.example.byokchat.ui.theme.TovShapes
 import com.example.byokchat.browser.DownloadFolder
+import com.example.byokchat.browser.ElementPickerText
+import com.example.byokchat.browser.PickedElement
 import com.example.byokchat.browser.DownloadFolderKind
 import com.example.byokchat.browser.DownloadOwner
 import com.example.byokchat.browser.HandbackState
@@ -214,13 +216,13 @@ import java.util.UUID
  * terms: no tool names, no ref numbers, no "snapshot". Colours come
  * from the theme tokens only.
  */
-private data class SelectedElement(val id: String, val tag: String, val label: String, val text: String)
-
 private data class BriefTarget(
     val preview: String,
     val imagePath: String?,
     val url: String,
     val tabIdentity: String = "",
+    /** Send text: preview is the full content, sent untrimmed. */
+    val fullContent: Boolean = false,
 )
 
 /** The selection overlay's own JS — the UI's code, never model code. Runs through [BrowserSession.evaluateForUi]. */
@@ -230,6 +232,46 @@ private const val SELECT_INSTALL_JS = """(function(){
   window.__tovSelect = true;
   window.__tovPicked = [];
   window.__tovPickSeq = 0;
+  function selPath(el) {
+    var parts = [], n = el;
+    while (n && n.nodeType === 1 && parts.length < 12) {
+      var tag = n.tagName.toLowerCase();
+      if (n.id) { parts.unshift(tag + '#' + n.id); break; }
+      var i = 1, sib = n.previousElementSibling;
+      while (sib) { if (sib.tagName === n.tagName) i++; sib = sib.previousElementSibling; }
+      parts.unshift(tag + ':nth-of-type(' + i + ')');
+      n = n.parentElement;
+    }
+    return parts.join(' > ');
+  }
+  function patternOf(el) {
+    var parts = [], n = el;
+    while (n && n.nodeType === 1 && parts.length < 8) {
+      var tag = n.tagName.toLowerCase();
+      var cls = (typeof n.className === 'string' ? n.className : '').split(/\s+/)
+        .filter(function(c){ return /^[A-Za-z_-][A-Za-z0-9_-]*$/.test(c); }).slice(0, 3);
+      parts.unshift(cls.length ? tag + '.' + cls.join('.') : tag);
+      n = n.parentElement;
+    }
+    return parts.join(' > ');
+  }
+  function roleOf(el) {
+    if (el.getAttribute('role')) return el.getAttribute('role').toLowerCase();
+    var tag = el.tagName.toLowerCase();
+    if (tag === 'a') return 'link';
+    if (tag === 'button') return 'button';
+    if (tag === 'select') return 'combobox';
+    if (tag === 'textarea' || el.isContentEditable) return 'textbox';
+    if (tag === 'input') {
+      var t = (el.getAttribute('type') || 'text').toLowerCase();
+      if (t === 'checkbox' || t === 'radio') return t;
+      if (t === 'submit' || t === 'button') return 'button';
+      return 'textbox';
+    }
+    if (/^h[1-6]$/.test(tag)) return 'heading';
+    if (tag === 'img') return 'img';
+    return '';
+  }
   document.addEventListener('click', function(e){
     if (!window.__tovSelect) return;
     e.preventDefault(); e.stopPropagation();
@@ -246,9 +288,18 @@ private const val SELECT_INSTALL_JS = """(function(){
     id = 'p' + window.__tovPickSeq;
     el.setAttribute('data-tov-pick-id', id);
     el.style.outline = '3px solid #1a73e8';
-    var label = el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('title') || (el.innerText || '').trim().slice(0, 80);
-    var text = (el.innerText || '').trim().slice(0, 500);
-    window.__tovPicked.push({id: id, tag: el.tagName.toLowerCase(), label: label, text: text});
+    var label = el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('title') || '';
+    var text = el.innerText || '';
+    var selector = selPath(el);
+    var occurrence = 0;
+    try {
+      var same = document.querySelectorAll(selector);
+      for (var k = 0; k < same.length; k++) { if (same[k] === el) { occurrence = k; break; } }
+    } catch (err) {}
+    var link = el.closest ? el.closest('a[href]') : null;
+    window.__tovPicked.push({id: id, tag: el.tagName.toLowerCase(), role: roleOf(el),
+      label: label, text: text, selector: selector, occurrence: occurrence,
+      pattern: patternOf(el), href: link ? link.href : ''});
   }, true);
   return 'ok';
 })()"""
@@ -311,16 +362,21 @@ private fun parseFocusedField(json: String): Boolean = runCatching {
     JSONObject(json).optBoolean("focused")
 }.getOrDefault(false)
 
-private fun parseSelected(json: String): List<SelectedElement> {
+private fun parseSelected(json: String): List<PickedElement> {
     return runCatching {
         val arr = JSONArray(json)
         (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            SelectedElement(
+            PickedElement(
                 id = o.optString("id"),
                 tag = o.optString("tag"),
+                role = o.optString("role"),
                 label = o.optString("label"),
                 text = o.optString("text"),
+                selector = o.optString("selector"),
+                occurrence = o.optInt("occurrence", 0),
+                pattern = o.optString("pattern"),
+                href = o.optString("href"),
             )
         }
     }.getOrDefault(emptyList())
@@ -783,7 +839,7 @@ fun BrowserScreen(
     var handbackNote by rememberSaveable { mutableStateOf("") }
     var handbackState by remember { mutableStateOf<HandbackState?>(null) }
     var selecting by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf<List<SelectedElement>>(emptyList()) }
+    var selected by remember { mutableStateOf<List<PickedElement>>(emptyList()) }
     var capturing by remember { mutableStateOf(false) }
     var dragStart by remember { mutableStateOf<Offset?>(null) }
     var dragEnd by remember { mutableStateOf<Offset?>(null) }
@@ -1826,43 +1882,71 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Selection bar (count + send), only while picking.
+                // Selection bar (Duy, 21/12/2026): x picked |
+                // Send text | Send elements. The user chooses the
+                // send type before sending: full text content, or
+                // element identity resolved to scan refs.
                 if (selecting) {
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val labels = ElementPickerText.pickedBarLabels(selected.size)
                             Text(
-                                if (selected.isEmpty()) "Tap items on the page" else "${selected.size} picked",
+                                if (selected.isEmpty()) "Tap items on the page" else labels[0],
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.weight(1f),
                             )
                             if (selected.isNotEmpty()) {
+                                TextButton(
+                                    modifier = Modifier.height(36.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 8.dp, vertical = 0.dp,
+                                    ),
+                                    onClick = {
+                                        briefTarget = BriefTarget(
+                                            preview = ElementPickerText.contentText(selected),
+                                            imagePath = null, url = currentUrl,
+                                            tabIdentity = BrowserUiText.briefTabIdentity(
+                                                currentTitle, currentUrl, activeMode,
+                                            ),
+                                            fullContent = true,
+                                        )
+                                        briefInput = ""
+                                    },
+                                ) { Text(labels[1], fontSize = 13.sp, maxLines = 1) }
                                 Button(
                                     modifier = Modifier.height(36.dp),
                                     contentPadding = PaddingValues(
                                         horizontal = 12.dp, vertical = 0.dp,
                                     ),
                                     onClick = {
-                                    val preview = selected.joinToString("\n\n") { el ->
-                                        val label = el.label.ifBlank { el.tag }
-                                        if (el.text.isNotBlank() && el.text != el.label) "$label\n${el.text}" else label
-                                    }
-                                    briefTarget = BriefTarget(
-                                        preview = preview, imagePath = null, url = currentUrl,
-                                        tabIdentity = BrowserUiText.briefTabIdentity(currentTitle, currentUrl, activeMode),
-                                    )
-                                    briefInput = ""
+                                        val picked = selected
+                                        val url = currentUrl
+                                        val identity = BrowserUiText.briefTabIdentity(
+                                            currentTitle, currentUrl, activeMode,
+                                        )
+                                        scope.launch {
+                                            val refs = session.resolvePickedRefs(picked)
+                                            briefTarget = BriefTarget(
+                                                preview = ElementPickerText.identityText(
+                                                    picked, url, refs,
+                                                ),
+                                                imagePath = null, url = url,
+                                                tabIdentity = identity,
+                                            )
+                                            briefInput = ""
+                                        }
                                     },
-                                ) { Text("Send ${selected.size} to Main", fontSize = 13.sp) }
-                                Spacer(Modifier.width(8.dp))
+                                ) { Text(labels[2], fontSize = 13.sp, maxLines = 1) }
+                            } else {
+                                TextButton(onClick = {
+                                    selecting = false
+                                    clearSelection()
+                                    scope.launch { session.evaluateForUi(SELECT_STOP_JS) }
+                                }) { Text("Done") }
                             }
-                            TextButton(onClick = {
-                                selecting = false
-                                clearSelection()
-                                scope.launch { session.evaluateForUi(SELECT_STOP_JS) }
-                            }) { Text("Done") }
                         }
                     }
                 }
@@ -3644,7 +3728,10 @@ fun BrowserScreen(
                     TextButton(onClick = { briefTarget = null }) { Text("Back") }
                     Spacer(Modifier.weight(1f))
                     Button(onClick = {
-                        val text = BrowserUiText.briefMessage(briefInput, target.preview, target.url, target.tabIdentity)
+                        val text = BrowserUiText.briefMessage(
+                            briefInput, target.preview, target.url, target.tabIdentity,
+                            fullContent = target.fullContent,
+                        )
                         val imagePaths = target.imagePath?.let { listOf(it) } ?: emptyList()
                         briefTarget = null
                         selecting = false

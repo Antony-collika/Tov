@@ -6075,6 +6075,25 @@ class BrowserSession(
     /** Ref entries of the latest agent snapshot. Empty when no AI tab of this chat is open. */
     fun currentRefs(): List<RefEntry> = agentTab()?.lastEntries ?: emptyList()
 
+    /**
+     * Resolve elements the user picked on the viewed tab to scan
+     * refs (Duy, 21/12/2026), for Send elements. Only a viewed
+     * AI-collab tab is scanned — the user's own or incognito tab is
+     * never read for this; its picked identity still sends, with
+     * refs unresolved. A fresh scan runs first so refs match the
+     * page as picked.
+     */
+    suspend fun resolvePickedRefs(picked: List<PickedElement>): Map<String, Int> {
+        val viewed = viewedTab() ?: return emptyMap()
+        if (viewed.mode != TabMode.AI_COLLAB || agentTab()?.id != viewed.id) {
+            return emptyMap()
+        }
+        val scanned = runCatching { scanEntries() }.getOrNull() ?: return emptyMap()
+        return picked.mapNotNull { el ->
+            ElementPickerText.resolveRef(el, scanned.allEntries)?.let { el.id to it }
+        }.toMap()
+    }
+
     // ---------- Task lifecycle / takeover ----------
 
     /**

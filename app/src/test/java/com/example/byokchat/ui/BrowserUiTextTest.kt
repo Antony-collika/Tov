@@ -117,6 +117,18 @@ class BrowserUiTextTest {
     }
 
     @Test
+    fun briefMessageFullContentIsUntrimmedAndUncapped() {
+        val content = "  lead\n" + "x".repeat(5000) + "\ntail  "
+        val msg = BrowserUiText.briefMessage(
+            "", content, "https://example.com/x", fullContent = true,
+        )
+        assertTrue(msg.endsWith(content))
+        // The default brief path still trims and caps.
+        val capped = BrowserUiText.briefMessage("", content, "https://example.com/x")
+        assertTrue(capped.length < msg.length)
+    }
+
+    @Test
     fun cropRectScalesDragToBitmapSize() {
         // View 1000x2000, bitmap 500x1000 (half scale).
         assertEquals(
