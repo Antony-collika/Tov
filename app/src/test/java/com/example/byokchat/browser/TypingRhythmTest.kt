@@ -64,6 +64,28 @@ class TypingRhythmTest {
     }
 
     @Test
+    fun plannerSpeedMultiplierDividesGaps() {
+        val text = "hello world, this is a sentence to type."
+        val normal = TypingPlanner.plan(text, Random(7), speedMultiplier = 1.0)
+        val double = TypingPlanner.plan(text, Random(7), speedMultiplier = 2.0)
+        assertEquals(normal.size, double.size)
+        // First release delay is not a gap; every later gap halves.
+        assertEquals(normal[0].delayBeforeMs, double[0].delayBeforeMs)
+        for (i in 1 until normal.size) {
+            assertTrue(
+                "step $i ${normal[i].delayBeforeMs} vs ${double[i].delayBeforeMs}",
+                kotlin.math.abs(normal[i].delayBeforeMs - 2 * double[i].delayBeforeMs) <= 1,
+            )
+        }
+        assertEquals(
+            listOf(0.5, 1.0, 1.5, 2.0, 2.5, 3.0),
+            TypingPlanner.SPEED_MULTIPLIERS,
+        )
+        assertEquals(2.5, TypingPlanner.normalizeSpeedMultiplier(2.4), 0.0)
+        assertEquals(3.0, TypingPlanner.normalizeSpeedMultiplier(9.0), 0.0)
+    }
+
+    @Test
     fun plannerWordStartsRunSlower() {
         var wordStart = 0L
         var wordCount = 0

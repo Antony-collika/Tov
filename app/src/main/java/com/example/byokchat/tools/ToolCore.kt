@@ -171,7 +171,14 @@ class SchemaBuilder {
             if (enum != null) put("enum", JsonArray(enum.map { JsonPrimitive(it) }))
         }
 
-    fun int(name: String, desc: String, required: Boolean = false) = add(name, "integer", desc, required)
+    fun int(
+        name: String,
+        desc: String,
+        required: Boolean = false,
+        enum: List<Int>? = null,
+    ) = add(name, "integer", desc, required) {
+        if (enum != null) put("enum", JsonArray(enum.map { JsonPrimitive(it) }))
+    }
     fun bool(name: String, desc: String, required: Boolean = false) = add(name, "boolean", desc, required)
     fun strArray(name: String, desc: String, required: Boolean = false) = add(name, "array", desc, required) {
         put("items", buildJsonObject { put("type", "string") })

@@ -181,6 +181,7 @@ import com.example.byokchat.browser.SiteApproval
 import com.example.byokchat.browser.SitePermissionKind
 import com.example.byokchat.browser.TabMode
 import com.example.byokchat.browser.TouchLockPolicy
+import com.example.byokchat.browser.TypingPlanner
 import com.example.byokchat.chat.TypingLog
 import com.example.byokchat.browser.restoreWebViewFullFrame
 import com.example.byokchat.browser.UserAgentChoice
@@ -477,6 +478,9 @@ private suspend fun sendToMain(
  * outline border. No card transparency/background here.
  */
 @Composable
+private fun formatTypingSpeed(value: Double): String =
+    if (value % 1.0 == 0.0) value.toInt().toString() else value.toString()
+
 private fun BrowserSettingsCard(content: @Composable () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -4311,8 +4315,17 @@ fun BrowserScreen(
                 }
 
 
-                SectionTitle("Typing log")
+                SectionTitle("Typing")
                 BrowserSettingsCard {
+                    SettingsRow(
+                        "Auto-typing speed",
+                        "x${formatTypingSpeed(draft.autoTypingSpeedMultiplier)}",
+                    ) { settingsChoice = "typingSpeed" }
+                    BrowserSettingsFootnote(
+                        "How fast the agent releases characters when filling a field. " +
+                            "x2 halves the gap between characters.",
+                    )
+                    SettingsRowDivider()
                     BrowserToggleRow(
                         "Typing log",
                         "Record your typing rhythm in the chat input, " +
@@ -4595,6 +4608,22 @@ fun BrowserScreen(
                 onSelect = { label ->
                     ScriptScopeLevel.entries.firstOrNull { it.label == label }?.let {
                         saveSettings(draft.copy(scriptScope = it))
+                    }
+                    settingsChoice = null
+                },
+                onDismiss = { settingsChoice = null },
+            )
+            "typingSpeed" -> SettingsChoiceSheet(
+                title = "Auto-typing speed",
+                options = TypingPlanner.SPEED_MULTIPLIERS.map {
+                    "x${formatTypingSpeed(it)}"
+                },
+                selected = "x${formatTypingSpeed(draft.autoTypingSpeedMultiplier)}",
+                onSelect = { label ->
+                    TypingPlanner.SPEED_MULTIPLIERS.firstOrNull {
+                        "x${formatTypingSpeed(it)}" == label
+                    }?.let {
+                        saveSettings(draft.copy(autoTypingSpeedMultiplier = it))
                     }
                     settingsChoice = null
                 },

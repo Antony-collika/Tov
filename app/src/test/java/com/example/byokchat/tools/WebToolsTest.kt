@@ -527,12 +527,20 @@ class WebToolsTest {
     fun clickCellEchoesCellName() = runBlocking {
         val gateway = FakeGateway()
         gateway.tapTarget = com.example.byokchat.browser.TapTarget("Play", locked = false)
-        WebTools.executeClick(gateway, ref = null, cell = "A12+B12")
+        WebTools.executeClick(gateway, ref = null, cell = "E11", zone = 2)
         assertEquals(1, gateway.clickPointCalls.size)
-        assertEquals("cell A12+B12 \"Play\"", gateway.clickPointTargets.single())
-        // Sub-cell cluster inside one parent parses with the 6x9 zoom grid.
-        WebTools.executeClick(gateway, ref = null, cell = "A4.D2")
-        assertEquals("cell A4.D2 \"Play\"", gateway.clickPointTargets.last())
+        assertEquals("cell E11 zone 2 \"Play\"", gateway.clickPointTargets.single())
+        // A zoomed sub-cell takes a zone the same way.
+        WebTools.executeClick(gateway, ref = null, cell = "A4.D2", zone = 1)
+        assertEquals("cell A4.D2 zone 1 \"Play\"", gateway.clickPointTargets.last())
+        // Missing zone and old cluster syntax fail with the cause.
+        val missing = WebTools.executeClick(gateway, ref = null, cell = "E11")
+        assertTrue(missing.contains("without a zone"))
+        val cluster = WebTools.executeClick(
+            gateway, ref = null, cell = "A12+B12", zone = 0,
+        )
+        assertTrue(cluster.contains("Cluster syntax"))
+        assertTrue(cluster.contains("no longer used"))
     }
 
     @Test
@@ -586,9 +594,11 @@ class WebToolsTest {
     fun clickDescriptionExplainsRefDefaultAndPointFallback() {
         val tool = tools().first { it.uid == "web.click" }
         assertTrue(
-            tool.defaultDescription.contains("Tap a cell or adjacent cluster"),
+            tool.defaultDescription.contains("cell containing that point"),
         )
-        assertTrue(tool.defaultDescription.contains("A12+B12"))
+        assertTrue(tool.defaultDescription.contains("Cartesian quadrants"))
+        assertTrue(tool.defaultDescription.contains("Zone is required with every cell"))
+        assertTrue(tool.schema.toString().contains("\"zone\""))
         assertTrue(tool.defaultDescription.contains("stop repeating clicks"))
         assertTrue(tool.defaultDescription.contains("use web_script to investigate"))
         assertTrue(tool.defaultDescription.contains("never guess a cell"))
@@ -788,7 +798,7 @@ class WebToolsTest {
     fun clickDescriptionCarriesRefFailureGuidance() {
         val tool = tools().first { it.uid == "web.click" }
         assertTrue(
-            tool.defaultDescription.contains("Tap a cell or adjacent cluster"),
+            tool.defaultDescription.contains("cell containing that point"),
         )
         assertFalse(tool.defaultDescription.contains("mode="))
         assertFalse(tool.defaultDescription.contains("wireframe"))
@@ -806,6 +816,13 @@ class WebToolsTest {
             gateway, saveImage = { "/tmp/v.jpg" }, attach = { true },
         )
         assertTrue(result.startsWith("Screenshot attached. Columns A-J"))
+        assertTrue(result.contains("First locate the target object's centre point."))
+        assertTrue(result.contains("Select the grid cell containing that point."))
+        assertTrue(result.contains("Cartesian quadrants 1 = upper-right"))
+        assertTrue(result.contains("2 | 1\n--+--\n3 | 4"))
+        assertTrue(result.contains("0 is at the centre"))
+        assertTrue(result.contains("(E11, 2)"))
+        assertTrue(result.contains("Zone is required with every cell."))
         assertTrue(result.endsWith("1 sensitive field(s) were covered before capture."))
         assertFalse(result.contains("[ref="))
         assertFalse(result.contains("wireframe"))

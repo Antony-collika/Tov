@@ -97,10 +97,20 @@ object TypingPlanner {
     /** Above this many characters the text is pasted whole. */
     const val PASTE_CAP_CHARS = 300
 
+    /** Speed choices offered in Browser settings (Duy, 21/12/2026). */
+    val SPEED_MULTIPLIERS = listOf(0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
+
+    /** Nearest offered choice, so a stored value always lands on the list. */
+    fun normalizeSpeedMultiplier(value: Double): Double =
+        SPEED_MULTIPLIERS.minByOrNull { kotlin.math.abs(it - value) } ?: 1.0
+
     fun plan(
         text: String,
         random: Random = Random.Default,
+        speedMultiplier: Double = 1.0,
     ): List<TypingStep> {
+        // x2 means half the gap between character releases.
+        val speed = normalizeSpeedMultiplier(speedMultiplier)
         val units = graphemes(text)
         if (units.isEmpty()) return emptyList()
         if (units.size > PASTE_CAP_CHARS) {
@@ -124,13 +134,13 @@ object TypingPlanner {
             val delay: Double = if (index == 0) {
                 random.nextLong(120, 380).toDouble()
             } else {
-                gapMs(random, prev, unit) * fillFactor * burstFactor
+                gapMs(random, prev, unit) * fillFactor * burstFactor / speed
             }
             val base = diacriticBase(unit)
             if (base != null && random.nextDouble() < 0.85) {
                 steps += TypingStep(base, delay.roundToLong().coerceAtLeast(30))
                 val formDelay = logNormal(random, median = 174.0, sigma = 0.35)
-                    .coerceIn(100.0, 300.0)
+                    .coerceIn(100.0, 300.0) / speed
                 steps += TypingStep(
                     unit,
                     formDelay.roundToLong(),

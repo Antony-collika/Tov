@@ -346,6 +346,8 @@ data class BrowserSettings(
      * enforces it; script code carries no scope of its own.
      */
     val scriptScope: ScriptScopeLevel = ScriptScopeLevel.CURRENT_PAGE,
+    /** Auto-typing speed: x2 halves the gap between character releases. */
+    val autoTypingSpeedMultiplier: Double = 1.0,
 )
 
 data class PersistedTab(

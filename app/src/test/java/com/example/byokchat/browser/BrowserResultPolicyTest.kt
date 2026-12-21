@@ -233,33 +233,47 @@ class BrowserResultPolicyTest {
     @Test
     fun cellGridParse() {
         assertEquals("C10", CellGrid.name(2, 9))
-        val single = CellGrid.parse("C10") as CellGrid.Parsed.Ok
-        assertEquals(250, single.centreX)
-        val cluster = CellGrid.parse("A12+B12") as CellGrid.Parsed.Ok
-        assertEquals(100, cluster.centreX)
+        // Zone 0 is the cell centre; zones 1-4 are the Cartesian
+        // quadrants at 750/250 within the cell (Duy, 21/12/2026).
+        val centre = CellGrid.parse("C10", 0) as CellGrid.Parsed.Ok
+        assertEquals(250, centre.centreX)
+        assertEquals(527, centre.centreY)
+        val e11q2 = CellGrid.parse("E11", 2) as CellGrid.Parsed.Ok
+        assertEquals(425, e11q2.centreX)
+        assertEquals(569, e11q2.centreY)
+        assertEquals(475, (CellGrid.parse("E11", 1) as CellGrid.Parsed.Ok).centreX)
+        assertEquals(597, (CellGrid.parse("E11", 4) as CellGrid.Parsed.Ok).centreY)
+        assertEquals(425, (CellGrid.parse("E11", 3) as CellGrid.Parsed.Ok).centreX)
+        // Zone is required, and the old cluster syntax is refused
+        // with its specific cause and the replacement form.
+        val missing = CellGrid.parse("E11", null) as CellGrid.Parsed.Error
+        assertTrue(missing.cause.contains("without a zone"))
+        assertTrue(missing.cause.contains("Zone is required"))
+        val cluster = CellGrid.parse("A12+B12", 0) as CellGrid.Parsed.Error
+        assertTrue(cluster.cause.contains("Cluster syntax"))
+        assertTrue(cluster.cause.contains("no longer used"))
+        assertTrue(cluster.cause.contains("(E11, 2)"))
+        assertTrue(CellGrid.parse("E11", 5) is CellGrid.Parsed.Error)
         // Zoom sub-grid is sparse 6x9 (A-F, 1-9), same in drawing
-        // and tap parsing: A4.D2 centre is parent A4 + sub D2.
-        val sub = CellGrid.parse("A4.D2") as CellGrid.Parsed.Ok
+        // and tap parsing; the zone applies inside the sub-cell.
+        val sub = CellGrid.parse("A4.D2", 0) as CellGrid.Parsed.Ok
         assertEquals(58, sub.centreX)
         assertEquals(175, sub.centreY)
-        assertTrue(CellGrid.parse("A4.G2") is CellGrid.Parsed.Error)
-        assertTrue(CellGrid.parse("A4.D10") is CellGrid.Parsed.Error)
-        assertTrue(CellGrid.parse("A4.D2+A4.E2") is CellGrid.Parsed.Ok)
-        assertTrue(CellGrid.parse("A4.D2+B4.D2") is CellGrid.Parsed.Error)
-        assertTrue(CellGrid.parse("A4.D2+B4") is CellGrid.Parsed.Error)
-        assertTrue(CellGrid.parse("A1+A1") is CellGrid.Parsed.Error)
-        assertTrue(CellGrid.parse("Z99") is CellGrid.Parsed.Error)
-        assertTrue(CellGrid.parse("A1+C1") is CellGrid.Parsed.Error)
-        assertTrue(CellGrid.parse("A1+B1+A2+B2+C1") is CellGrid.Parsed.Error)
+        val subQ1 = CellGrid.parse("A4.D2", 1) as CellGrid.Parsed.Ok
+        assertTrue(subQ1.centreX > sub.centreX)
+        assertTrue(subQ1.centreY < sub.centreY)
+        assertTrue(CellGrid.parse("A4.G2", 0) is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A4.D10", 0) is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A4.D2+A4.E2", 0) is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("Z99", 0) is CellGrid.Parsed.Error)
         // Spreadsheet header: ~30px at 1011px wide, scaled by width.
         val region = CellGrid.parseZoom("A1:F5")!!
         assertEquals(6, region.cols); assertEquals(5, region.rows)
         assertEquals("A1:F5", CellGrid.parseZoom("F5:A1")!!.label)
         assertEquals("A4", CellGrid.parseZoom("A4")!!.label)
         assertEquals(null, CellGrid.parseZoom("A1:K5"))
-        assertTrue(CellGrid.parse("A1:F5.D2") is CellGrid.Parsed.Ok)
-        assertTrue(CellGrid.parse("A1:F5.D2+A1:F5.E2") is CellGrid.Parsed.Ok)
-        assertTrue(CellGrid.parse("A1:F5.D2+B2:F5.D2") is CellGrid.Parsed.Error)
+        assertTrue(CellGrid.parse("A1:F5.D2", 2) is CellGrid.Parsed.Ok)
+        assertTrue(CellGrid.parse("A1:F5.D2+A1:F5.E2", 2) is CellGrid.Parsed.Error)
         assertEquals(30f, CellGrid.headerTextPx(1011), 0.01f)
         assertTrue(CellGrid.headerTextPx(588) in 17f..18f)
         assertTrue(CellGrid.gutterPx(588) > CellGrid.headerTextPx(588))

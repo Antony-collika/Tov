@@ -685,6 +685,9 @@ class BrowserStore(context: Context) : UserScriptStore {
             videoAutoplay = o.optBoolean("videoAutoplay", defaults.videoAutoplay),
             scriptScope = ScriptScopeLevel.fromName(o.optString("scriptScope")),
             userAgent = UserAgentChoice.fromName(o.optString("userAgent")),
+            autoTypingSpeedMultiplier = TypingPlanner.normalizeSpeedMultiplier(
+                o.optDouble("autoTypingSpeedMultiplier", defaults.autoTypingSpeedMultiplier),
+            ),
         )
     }
 
@@ -705,6 +708,10 @@ class BrowserStore(context: Context) : UserScriptStore {
             .put("videoAutoplay", s.videoAutoplay)
             .put("scriptScope", s.scriptScope.name)
             .put("userAgent", s.userAgent.name)
+            .put(
+                "autoTypingSpeedMultiplier",
+                TypingPlanner.normalizeSpeedMultiplier(s.autoTypingSpeedMultiplier),
+            )
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }
 

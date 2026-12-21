@@ -293,8 +293,8 @@ object PresentationClassifier {
  * crosshairs. The gutters sit OUTSIDE the page image; cell mapping
  * stays page-only, so a tap centre is computed from the page area
  * alone and the gutter is never part of a cell. The model chooses
- * cells/clusters by name; the app computes the centre. No
- * coordinate parameters.
+ * a cell plus a required zone (0 centre, 1-4 Cartesian quadrants);
+ * the app computes that zone's point. No coordinate parameters.
  *
  * Zoom sub-grid: a sparse 6x9 inside one parent cell (A4.D2),
  * drawn with the same spreadsheet headers — never the whole 10x18
@@ -330,48 +330,86 @@ object CellGrid {
         val m = Regex("^([A-F])([1-9])$").matchEntire(text.trim().uppercase()) ?: return null
         return Cell(m.groupValues[1][0] - 'A', m.groupValues[2].toInt() - 1)
     }
-    /** Centre in 0-1000 page units for a cell/cluster/sub-cell name. */
-    fun parse(spec: String): Parsed {
-        val parts = spec.split('+').map { it.trim() }.filter { it.isNotEmpty() }
-        if (parts.isEmpty()) return Parsed.Error("No cell was named. Name a cell like C10, a cluster like A12+B12, or a zoomed sub-cell like A4.D2.")
-        if (parts.size > 4) return Parsed.Error("Cluster \"$spec\" has ${parts.size} cells; clusters are at most 2 by 2 (four cells).")
-        val centres = mutableListOf<Pair<Double, Double>>()
-        // Grid coordinates for adjacency: plain cells, or sub-cells
-        // inside one shared parent. Mixing the two is not a cluster.
-        val coords = mutableListOf<Cell>()
-        var parent: Cell? = null
-        var sawPlain = false
-        var sawSub = false
-        for (part in parts) {
-            if ('.' in part) {
-                sawSub = true
-                val (parentText, subText) = part.split('.', limit = 2)
-                val region = parseZoom(parentText) ?: return Parsed.Error("Cell \"$parentText\" is outside the grid (columns A-J, rows 1-18).")
-                val sub = parseSubCell(subText) ?: return Parsed.Error("Sub-cell \"$subText\" is outside the zoom grid (columns A-F, rows 1-9). Name a sub-cell like A4.D2 or A1:F5.D2.")
-                if (parent == null) parent = Cell(region.col0 * 100 + region.col1, region.row0 * 100 + region.row1)
-                else if (parent != Cell(region.col0 * 100 + region.col1, region.row0 * 100 + region.row1))
-                    return Parsed.Error("Cluster \"$spec\" mixes sub-cells of different zoom areas; a sub-cell cluster stays inside one zoom, for example A4.D2+A4.E2.")
-                coords += sub
-                centres += ((region.col0 + (sub.col + 0.5) / SUB_COLS * region.cols) / COLS * 1000) to
-                    ((region.row0 + (sub.row + 0.5) / SUB_ROWS * region.rows) / ROWS * 1000)
-            } else {
-                sawPlain = true
-                val cell = parseCell(part) ?: return Parsed.Error("Cell \"$part\" is outside the grid (columns A-J, rows 1-18). Name a cell like C10.")
-                coords += cell
-                centres += ((cell.col + 0.5) / COLS * 1000) to ((cell.row + 0.5) / ROWS * 1000)
-            }
+    /**
+     * Point in 0-1000 page units for a cell/sub-cell plus its
+     * required zone (Duy, 21/12/2026). Zone 0 is the cell centre
+     * (500,500 within the cell); zones 1-4 are the Cartesian
+     * quadrants: 1 upper-right (750,250), 2 upper-left (250,250),
+     * 3 lower-left (250,750), 4 lower-right (750,750). The old
+     * cluster syntax (A12+B12) is refused with the specific cause
+     * and the replacement form, never silently reinterpreted.
+     */
+    fun parse(spec: String, zone: Int?): Parsed {
+        val name = spec.trim().uppercase().replace(" ", "")
+        if (name.isEmpty()) {
+            return Parsed.Error(
+                "No cell was named. Name the cell containing the target " +
+                    "object's centre, like E11, plus its required zone " +
+                    "(0 centre, 1-4 Cartesian quadrants), for example (E11, 2).",
+            )
         }
-        if (sawPlain && sawSub)
-            return Parsed.Error("Cluster \"$spec\" mixes cells and zoomed sub-cells; name either cells like A12+B12 or sub-cells inside one cell like A4.D2+A4.E2.")
-        if (coords.distinct().size != coords.size)
-            return Parsed.Error("Cluster \"$spec\" names the same cell twice.")
-        val cols = coords.map { it.col }; val rows = coords.map { it.row }
-        if (cols.max() - cols.min() > 1 || rows.max() - rows.min() > 1)
-            return Parsed.Error("Cluster \"$spec\" is not adjacent cells in at most a 2 by 2 block.")
-        return Parsed.Ok(
-            centres.map { it.first }.average().toInt().coerceIn(0, 1000),
-            centres.map { it.second }.average().toInt().coerceIn(0, 1000),
-        )
+        if ('+' in name) {
+            return Parsed.Error(
+                "Cluster syntax \"$spec\" is no longer used. Give one " +
+                    "cell containing the target object's centre plus a " +
+                    "required zone instead: 0 centre, or Cartesian " +
+                    "quadrants 1 upper-right, 2 upper-left, 3 lower-left, " +
+                    "4 lower-right, for example (E11, 2).",
+            )
+        }
+        if (zone == null) {
+            return Parsed.Error(
+                "Cell $name was given without a zone. Zone is required " +
+                    "with every cell: 0 centre, or Cartesian quadrants " +
+                    "1 upper-right, 2 upper-left, 3 lower-left, " +
+                    "4 lower-right, for example ($name, 2).",
+            )
+        }
+        val (zoneX, zoneY) = when (zone) {
+            0 -> 500 to 500
+            1 -> 750 to 250
+            2 -> 250 to 250
+            3 -> 250 to 750
+            4 -> 750 to 750
+            else -> return Parsed.Error(
+                "Zone $zone is outside 0-4. Zone is required with every " +
+                    "cell: 0 centre, or Cartesian quadrants 1 upper-right, " +
+                    "2 upper-left, 3 lower-left, 4 lower-right.",
+            )
+        }
+        val fractionX = zoneX / 1000.0
+        val fractionY = zoneY / 1000.0
+        return if ('.' in name) {
+            val (parentText, subText) = name.split('.', limit = 2)
+            val region = parseZoom(parentText)
+                ?: return Parsed.Error(
+                    "Cell \"$parentText\" is outside the grid " +
+                        "(columns A-J, rows 1-18).",
+                )
+            val sub = parseSubCell(subText)
+                ?: return Parsed.Error(
+                    "Sub-cell \"$subText\" is outside the zoom grid " +
+                        "(columns A-F, rows 1-9). Name a sub-cell like " +
+                        "A4.D2 or A1:F5.D2, plus a required zone 0-4.",
+                )
+            Parsed.Ok(
+                ((region.col0 + (sub.col + fractionX) / SUB_COLS * region.cols) /
+                    COLS * 1000).toInt().coerceIn(0, 1000),
+                ((region.row0 + (sub.row + fractionY) / SUB_ROWS * region.rows) /
+                    ROWS * 1000).toInt().coerceIn(0, 1000),
+            )
+        } else {
+            val cell = parseCell(name)
+                ?: return Parsed.Error(
+                    "Cell \"$name\" is outside the grid (columns A-J, " +
+                        "rows 1-18). Name a cell like E11 plus a required " +
+                        "zone 0-4, for example (E11, 2).",
+                )
+            Parsed.Ok(
+                ((cell.col + fractionX) / COLS * 1000).toInt().coerceIn(0, 1000),
+                ((cell.row + fractionY) / ROWS * 1000).toInt().coerceIn(0, 1000),
+            )
+        }
     }
     /** One parent cell for zoom; null when invalid. */
     fun parseParent(spec: String): Cell? = parseCell(spec)

@@ -1347,6 +1347,7 @@ class BrowserSession(
             d.adBlockEnabled = settings.adBlock
             d.hideNotices = settings.hideNotices
             d.browserLogEnabled = settings.browserLog
+            d.autoTypingSpeedMultiplier = settings.autoTypingSpeedMultiplier
             d.applyBrowserLog()
             d.applyDisplaySettings()
             d.applyYouTubeAdBlock()
@@ -1401,6 +1402,7 @@ class BrowserSession(
                 driver.adBlockEnabled = settings.adBlock
                 driver.hideNotices = settings.hideNotices
                 driver.browserLogEnabled = settings.browserLog
+                driver.autoTypingSpeedMultiplier = settings.autoTypingSpeedMultiplier
                 driver.onAgentTap = { x, y ->
                     _agentTapIndicator.value =
                         AgentTapIndicator(tab.id, x, y, ++agentTapSeq, System.currentTimeMillis())

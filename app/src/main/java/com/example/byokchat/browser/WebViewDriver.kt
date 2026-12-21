@@ -786,6 +786,7 @@ class WebViewDriver(
      * instrumentation is injected while off.
      */
     var browserLogEnabled: Boolean = false
+    var autoTypingSpeedMultiplier: Double = 1.0
 
     /** One recorded interaction block (who, android lines, page lines). */
     var onBrowserLogInteraction: ((who: String, block: String) -> Unit)? = null
@@ -2871,7 +2872,10 @@ class WebViewDriver(
                     "Could not fill the field on the page (${prepared.removePrefix("error:")}).",
                 )
         }
-        val steps = TypingPlanner.plan(value)
+        val steps = TypingPlanner.plan(
+            value,
+            speedMultiplier = autoTypingSpeedMultiplier,
+        )
         for (step in steps) {
             beginAgentInput()
             if (step.delayBeforeMs > 0) delay(step.delayBeforeMs)
