@@ -384,11 +384,11 @@ class ProviderBodyTest {
         val schema = buildJsonObject {
             put("type", "object")
             putJsonObject("properties") {
-                putJsonObject("quadrant") {
+                putJsonObject("position") {
                     put("type", "string")
-                    putJsonArray("enum") { listOf("center", "quadrant1", "quadrant2", "quadrant3", "quadrant4").forEach { add(JsonPrimitive(it)) } }
+                    putJsonArray("enum") { listOf("center", "top-right", "top-left", "bottom-left", "bottom-right").forEach { add(JsonPrimitive(it)) } }
                 }
-                putJsonObject("legacy_quadrant") {
+                putJsonObject("legacy_position") {
                     put("type", "integer")
                     put("enum", JsonArray(listOf(0, 1, 2, 3, 4).map { JsonPrimitive(it) }))
                 }
@@ -400,10 +400,10 @@ class ProviderBodyTest {
         val props = body["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!
             .jsonArray[0].jsonObject["parameters"]!!.jsonObject["properties"]!!.jsonObject
         assertEquals(
-            listOf("center", "quadrant1", "quadrant2", "quadrant3", "quadrant4"),
-            props["quadrant"]!!.jsonObject["enum"]!!.jsonArray.map { it.jsonPrimitive.content },
+            listOf("center", "top-right", "top-left", "bottom-left", "bottom-right"),
+            props["position"]!!.jsonObject["enum"]!!.jsonArray.map { it.jsonPrimitive.content },
         )
-        val legacy = props["legacy_quadrant"]!!.jsonObject
+        val legacy = props["legacy_position"]!!.jsonObject
         assertNull(legacy["enum"])
         assertEquals("0.0", legacy["minimum"]?.jsonPrimitive?.content)
         assertEquals("4.0", legacy["maximum"]?.jsonPrimitive?.content)

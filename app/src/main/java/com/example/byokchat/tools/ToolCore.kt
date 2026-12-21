@@ -219,15 +219,24 @@ fun previewText(s: String, maxLines: Int = 12, maxChars: Int = 800): String {
     return if (out.length > maxChars) out.take(maxChars) + "…" else out
 }
 
-/** Quadrant parameter: center/quadrant1..4, legacy 0..4 also accepted. */
-fun JsonObject.quadrant(k: String): Int? {
-    val raw = (this[k] as? JsonPrimitive) ?: return null
-    return when (raw.contentOrNull?.trim()?.lowercase()) {
-        "center", "centre" -> 0
-        "quadrant1" -> 1
-        "quadrant2" -> 2
-        "quadrant3" -> 3
-        "quadrant4" -> 4
-        else -> int(k)
+/**
+ * Position parameter: center/top-right/top-left/bottom-left/
+ * bottom-right. Legacy quadrant/zone names and values (quadrant1..4,
+ * 0..4) are still accepted for robustness, but are never shown to
+ * the model. Keys are tried in order, so callers pass the new name
+ * first, then the legacy names.
+ */
+fun JsonObject.position(vararg keys: String): Int? {
+    for (k in keys) {
+        val raw = (this[k] as? JsonPrimitive) ?: continue
+        return when (raw.contentOrNull?.trim()?.lowercase()?.replace('_', '-')) {
+            "center", "centre" -> 0
+            "top-right", "quadrant1" -> 1
+            "top-left", "quadrant2" -> 2
+            "bottom-left", "quadrant3" -> 3
+            "bottom-right", "quadrant4" -> 4
+            else -> int(k)
+        }
     }
+    return null
 }
