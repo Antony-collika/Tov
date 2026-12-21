@@ -11,7 +11,9 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Bundle
 import android.os.Message
+import android.os.Parcel
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -173,7 +175,10 @@ class FileChooserAsk(
     val acceptTypes: List<String>,
     val allowMultiple: Boolean,
     val result: (Array<Uri>?) -> Unit,
-)
+) {
+    /** Tab that asked; set by the session before publishing. */
+    var tabId: String? = null
+}
 
 class JsDialogAsk(
     val kind: String, // alert | confirm | prompt | beforeunload
@@ -181,7 +186,10 @@ class JsDialogAsk(
     val defaultValue: String?,
     val confirm: (String?) -> Unit,
     val cancel: () -> Unit,
-)
+) {
+    /** Tab that asked; set by the session before publishing. */
+    var tabId: String? = null
+}
 
 /** Incognito profile support (AndroidX WebKit multi-profile). */
 object IncognitoProfiles {
@@ -194,6 +202,22 @@ object IncognitoProfiles {
         if (!supported()) return false
         return runCatching { ProfileStore.getInstance().deleteProfile(name) }.getOrDefault(false)
     }
+
+    /**
+     * The cookie manager of one profile: null name = the normal
+     * profile, a name = that incognito session profile. Null
+     * when the platform cannot provide it — callers must then
+     * send no cookies rather than fall back to another profile.
+     */
+    fun cookieManager(profileName: String?): CookieManager? = runCatching {
+        if (profileName == null) {
+            CookieManager.getInstance()
+        } else if (supported()) {
+            ProfileStore.getInstance().getOrCreateProfile(profileName).cookieManager
+        } else {
+            null
+        }
+    }.getOrNull()
 }
 
 interface BrowserDriver {
@@ -364,6 +388,42 @@ interface BrowserDriver {
      */
     fun setBackgroundPlaybackKeepVisible(keep: Boolean) {}
 
+    /** True while this driver holds a live WebView (discard policy). */
+    val hasLiveWebView: Boolean get() = true
+
+    /** Media keep-alive armed (playing / parked): never discard. */
+    val mediaKeepAlive: Boolean get() = false
+
+    /**
+     * Bounded saved state for discarding this tab (history
+     * state bytes, scroll, and ordinary form values when
+     * [includeForm]). Null when there is no live page to save.
+     */
+    suspend fun saveTabState(includeForm: Boolean): SavedTabState? = null
+
+    /**
+     * Restore saved history state into a fresh WebView. The
+     * restored current entry loads like a reload (auto-run
+     * fires once for that load, exactly as on reload — restore
+     * itself never fires scripts a second time). Failure names
+     * the cause; the caller then loads the tab's URL fresh.
+     */
+    suspend fun restoreTabState(state: SavedTabState): TabRestoreOutcome =
+        TabRestoreOutcome(false, "saved tab state is not available in this session")
+
+    /** Reapply scroll/form after a fresh load of the tab's URL. */
+    fun applyRestoredScrollAndForm(state: SavedTabState) {}
+
+    /**
+     * Cookie header for a download from this tab, from THIS
+     * tab's profile. Null = no cookies for that URL (or the
+     * profile is unavailable — never another profile's).
+     */
+    fun downloadCookieHeader(url: String): String? = null
+
+    /** Store a download response's cookies in this tab's profile. */
+    fun storeDownloadCookies(url: String, setCookies: List<String>) {}
+
     // Basic-browser additions; defaults keep test fakes compiling.
     suspend fun reloadPage(): Boolean = false
     suspend fun stopLoading() {}
@@ -386,6 +446,37 @@ internal fun jsString(value: String): String {
         }
     }
     return sb.append('"').toString()
+}
+
+/**
+ * Parse the scroll/form capture: (scrollX, scrollY, fieldsJson).
+ * Anything unreadable yields zeroes and no form — restore then
+ * simply loads the page as-is.
+ */
+internal fun parseScrollAndForm(raw: String): Triple<Int, Int, String?> {
+    val obj = runCatching {
+        Json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject
+    }.getOrNull() ?: return Triple(0, 0, null)
+    fun intOf(key: String): Int =
+        (obj[key] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0
+    val fields = obj["fields"]?.toString()?.takeIf { it != "[]" }
+    return Triple(intOf("x"), intOf("y"), fields)
+}
+
+/** JS putting scroll + ordinary form values back after a restore. */
+internal fun restoredScrollAndFormJs(state: SavedTabState): String {
+    val fields = state.formJson
+        ?.takeIf { it.startsWith("[") && it.endsWith("]") } ?: "[]"
+    return "(function(){try{var items=" + fields + ";" +
+        "for(var k=0;k<items.length;k++){var item=items[k];" +
+        "var el=null;try{el=document.querySelector(item.s);}catch(e){}" +
+        "if(!el)continue;" +
+        "if('c' in item){el.checked=!!item.c;}" +
+        "else if('v' in item){el.value=item.v;}" +
+        "el.dispatchEvent(new Event('input',{bubbles:true}));" +
+        "el.dispatchEvent(new Event('change',{bubbles:true}));}" +
+        "window.scrollTo(" + state.scrollX + "," + state.scrollY + ");" +
+        "return 'ok';}catch(e){return 'error';}})()"
 }
 
 internal fun unquoteJsResult(result: String?): String {
@@ -1484,6 +1575,33 @@ class WebViewDriver(
 
     private var webView: WebView? = null
 
+    override val hasLiveWebView: Boolean get() = webView != null
+
+    override val mediaKeepAlive: Boolean
+        get() = backgroundKeepVisible || parkedForPlayback
+
+    /** Scroll/form waiting for the restored page's first finish. */
+    @Volatile
+    private var pendingRestoredState: SavedTabState? = null
+
+    /**
+     * First finished load after a restore: put scroll and
+     * ordinary form values back. Applied once, only on the
+     * same host the state was saved from, then dropped — a
+     * later navigation must never inherit stale form values.
+     */
+    private fun applyPendingRestoredState(view: WebView, url: String) {
+        val state = pendingRestoredState ?: return
+        if (url.isBlank() || url == "about:blank") return
+        pendingRestoredState = null
+        val savedHost = AddressInput.hostOf(state.url)
+        if (savedHost.isNotBlank() && savedHost != AddressInput.hostOf(url)) return
+        if (state.scrollX == 0 && state.scrollY == 0 && state.formJson == null) return
+        runCatching {
+            view.evaluateJavascript(restoredScrollAndFormJs(state), null)
+        }
+    }
+
     /**
      * Kept full-resolution original of the latest AGENT screenshot
      * (sensitive fields already masked, no grid drawn), for zoom
@@ -1645,7 +1763,8 @@ class WebViewDriver(
             runCatching { wv.evaluateJavascript(BrowserLogProbe.INSTALL_JS, null) }
         }
         runCatching {
-            CookieManager.getInstance().setAcceptThirdPartyCookies(wv, thirdPartyCookies)
+            IncognitoProfiles.cookieManager(profileName)
+                ?.setAcceptThirdPartyCookies(wv, thirdPartyCookies)
         }
         wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
             emit(DriverEvent.Download(url ?: "", userAgent ?: "", contentDisposition ?: "", mimeType ?: "", contentLength))
@@ -1742,6 +1861,7 @@ class WebViewDriver(
                     runCatching { view.evaluateJavascript(BrowserLogProbe.INSTALL_JS, null) }
                 }
                 runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
+                applyPendingRestoredState(view, url)
                 emit(DriverEvent.Finished(url, view.title ?: ""))
                 pendingLoad.getAndSet(null)?.complete(LoadResult(url, view.title ?: "", true, null))
             }
@@ -4473,6 +4593,7 @@ class WebViewDriver(
         runCatching { getOrCreate() }.getOrNull()
 
     override suspend fun destroy() {
+        pendingRestoredState = null
         discardKeptScreenshot()
         releaseVirtualScreen()
         withContext(Dispatchers.Main) {
@@ -4483,6 +4604,167 @@ class WebViewDriver(
             autoRunBridgeInstalled = false
             runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
             runCatching { wv.stopLoading(); wv.destroy() }
+        }
+    }
+
+    override fun downloadCookieHeader(url: String): String? =
+        runCatching {
+            IncognitoProfiles.cookieManager(profileName)?.getCookie(url)
+        }.getOrNull()
+
+    override fun storeDownloadCookies(url: String, setCookies: List<String>) {
+        val manager = IncognitoProfiles.cookieManager(profileName) ?: return
+        setCookies.forEach { header ->
+            runCatching { manager.setCookie(url, header) }
+        }
+        runCatching { manager.flush() }
+    }
+
+    override fun applyRestoredScrollAndForm(state: SavedTabState) {
+        pendingRestoredState = state
+    }
+
+    /**
+     * Save bounded tab state before discard (or for process
+     * restart). Bounded saving first: WebViewCompat.saveState
+     * with a size limit drops the history entries furthest
+     * from the current one until the state fits. That API is
+     * newer than the bundled androidx.webkit, so it is reached
+     * reflectively and only when the platform reports the
+     * SAVE_STATE feature; otherwise plain WebView.saveState
+     * is size-checked after the fact and dropped whole when
+     * over the cap. Either way the result is bounded, and a
+     * tab whose state cannot be kept still restores from its
+     * URL + scroll.
+     */
+    override suspend fun saveTabState(includeForm: Boolean): SavedTabState? {
+        val wv = webView ?: return null
+        val pageUrl = runCatching { currentUrl() }.getOrDefault("")
+        if (pageUrl.isBlank() || pageUrl == "about:blank") return null
+        var scrollX = 0
+        var scrollY = 0
+        var formJson: String? = null
+        if (pageUrl.startsWith("http://") || pageUrl.startsWith("https://")) {
+            val raw = runCatching {
+                unquoteJsResult(
+                    evaluateJs(
+                        if (includeForm) FORM_AND_SCROLL_CAPTURE_JS else SCROLL_CAPTURE_JS,
+                        3_000,
+                    ),
+                )
+            }.getOrNull()
+            if (raw != null) {
+                val parsed = parseScrollAndForm(raw)
+                scrollX = parsed.first
+                scrollY = parsed.second
+                formJson = TabStateBounds.boundFormJson(parsed.third)
+            }
+        }
+        val stateBytes = withContext(Dispatchers.Main) {
+            if (webView !== wv) return@withContext null
+            val bundle = Bundle()
+            val bounded = runCatching { saveStateBounded(wv, bundle) }
+                .getOrDefault(false)
+            if (!bounded) {
+                val entries = runCatching { wv.copyBackForwardList().size }
+                    .getOrDefault(0)
+                if (!TabStateBounds.shouldAttemptPlainSave(entries)) {
+                    return@withContext null
+                }
+                runCatching { wv.saveState(bundle) }
+            }
+            if (bundle.isEmpty) return@withContext null
+            TabStateBounds.acceptStateBytes(marshalBundle(bundle))
+        }
+        return SavedTabState(stateBytes, scrollX, scrollY, formJson, pageUrl)
+    }
+
+    override suspend fun restoreTabState(state: SavedTabState): TabRestoreOutcome {
+        when (TabStateBounds.restorePlan(state.stateBytes)) {
+            TabStateBounds.RestorePlan.LOAD_URL_NO_STATE ->
+                return TabRestoreOutcome(false, "no saved history state was kept for this tab")
+            TabStateBounds.RestorePlan.LOAD_URL_STATE_TOO_LARGE ->
+                return TabRestoreOutcome(
+                    false,
+                    "the saved history state was larger than " +
+                        "${TabStateBounds.MAX_STATE_BYTES / 1024} KB and was dropped",
+                )
+            TabStateBounds.RestorePlan.RESTORE_STATE -> Unit
+        }
+        val bundle = unmarshalBundle(state.stateBytes!!)
+            ?: return TabRestoreOutcome(
+                false,
+                "the saved history state could not be read (it was corrupt)",
+            )
+        val deferred = CompletableDeferred<LoadResult>()
+        val restored = withContext(Dispatchers.Main) {
+            val wv = getOrCreate()
+            pendingRestoredState = state
+            pendingLoad.set(deferred)
+            wv.settings.mediaPlaybackRequiresUserGesture = false
+            val list = runCatching { wv.restoreState(bundle) }.getOrNull()
+            if (list == null) {
+                pendingLoad.compareAndSet(deferred, null)
+                pendingRestoredState = null
+            }
+            list != null
+        }
+        if (!restored) {
+            return TabRestoreOutcome(
+                false,
+                "the saved history state held no page to restore",
+            )
+        }
+        // History is back; the current entry loads like a reload.
+        // A load error here is the page's own error, reported in
+        // place — never a reason to load the URL a second time.
+        val load = awaitLoad(deferred, state.url)
+        return TabRestoreOutcome(true, load.error)
+    }
+
+    /** Reflective WebViewCompat.saveState(wv, bundle, maxBytes, includeForward). */
+    private fun saveStateBounded(wv: WebView, bundle: Bundle): Boolean {
+        val feature = WebViewFeature::class.java
+            .getField("SAVE_STATE").get(null) as? String ?: return false
+        if (!WebViewFeature.isFeatureSupported(feature)) return false
+        val method = WebViewCompat::class.java.getMethod(
+            "saveState",
+            WebView::class.java,
+            Bundle::class.java,
+            Int::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType,
+        )
+        method.invoke(
+            null, wv, bundle,
+            TabStateBounds.MAX_STATE_BYTES, true,
+        )
+        return !bundle.isEmpty
+    }
+
+    private fun marshalBundle(bundle: Bundle): ByteArray? {
+        val parcel = Parcel.obtain()
+        return try {
+            bundle.writeToParcel(parcel, 0)
+            parcel.marshall()
+        } catch (e: Exception) {
+            null
+        } finally {
+            parcel.recycle()
+        }
+    }
+
+    private fun unmarshalBundle(bytes: ByteArray): Bundle? {
+        val parcel = Parcel.obtain()
+        return try {
+            parcel.unmarshall(bytes, 0, bytes.size)
+            parcel.setDataPosition(0)
+            Bundle.CREATOR.createFromParcel(parcel)?.apply {
+                classLoader = WebView::class.java.classLoader
+            }
+        } catch (e: Exception) {
+            null
+        } finally {
+            parcel.recycle()
         }
     }
 
@@ -4759,6 +5041,49 @@ class WebViewDriver(
             "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
             android.util.Base64.DEFAULT,
         )
+
+        const val SCROLL_CAPTURE_JS =
+            "(function(){return JSON.stringify({x:Math.round(window.scrollX||0)," +
+                "y:Math.round(window.scrollY||0),fields:[]});})()"
+
+        /**
+         * Ordinary form values for discard/restore. Password,
+         * hidden, file and payment/one-time-code fields are
+         * never captured; values are capped per field and in
+         * count, and the whole JSON is size-bounded again in
+         * Kotlin. In-memory only — never written to disk.
+         */
+        const val FORM_AND_SCROLL_CAPTURE_JS = """
+            (function(){try{
+              function esc(id){return (window.CSS&&CSS.escape)?CSS.escape(id):id.replace(/[^a-zA-Z0-9_-]/g,'\\$&');}
+              function path(el){var parts=[];var n=el;
+                while(n&&n.nodeType===1&&parts.length<8){
+                  var tag=n.tagName.toLowerCase();
+                  if(n.id){parts.unshift(tag+'#'+esc(n.id));break;}
+                  var p=n.parentElement;
+                  if(!p){parts.unshift(tag);break;}
+                  var i=1,s=n;
+                  while((s=s.previousElementSibling)!=null){if(s.tagName===n.tagName)i++;}
+                  parts.unshift(tag+':nth-of-type('+i+')');n=p;}
+                return parts.join('>');}
+              var out=[];var els=document.querySelectorAll('input,textarea,select');
+              for(var k=0;k<els.length&&out.length<100;k++){
+                var el=els[k];var type=(el.type||'').toLowerCase();
+                if(type==='password'||type==='hidden'||type==='file'||
+                   type==='submit'||type==='button'||type==='reset'||
+                   type==='image')continue;
+                var ac=(el.getAttribute('autocomplete')||'').toLowerCase();
+                if(ac.indexOf('cc-')===0||ac==='one-time-code'||
+                   ac==='current-password'||ac==='new-password')continue;
+                var item={s:path(el)};
+                if(type==='checkbox'||type==='radio'){item.c=!!el.checked;}
+                else if(el.tagName==='SELECT'){item.v=el.value;}
+                else{if(!el.value)continue;item.v=String(el.value).slice(0,2000);}
+                out.push(item);}
+              return JSON.stringify({x:Math.round(window.scrollX||0),
+                y:Math.round(window.scrollY||0),fields:out});
+            }catch(e){return JSON.stringify({x:0,y:0,fields:[]});}})()
+        """
 
         val REAL_KEYS = mapOf(
             "enter" to KeyEvent.KEYCODE_ENTER,

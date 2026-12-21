@@ -368,6 +368,16 @@ data class PersistedTab(
     val isActive: Boolean = false,
     /** Chat that owns this AI-collab tab; null for user tabs / unclaimed AI tabs. */
     val ownerConversationId: String? = null,
+    /**
+     * Bounded WebView history state (base64) so back/forward
+     * survives process restart. Normal tabs only — incognito
+     * state is never persisted, and the store strips it
+     * defensively. Form values are never persisted.
+     */
+    val stateBase64: String? = null,
+    /** Page scroll (CSS px) at save time. */
+    val scrollX: Int = 0,
+    val scrollY: Int = 0,
 )
 
 data class HistoryEntry(val url: String, val title: String, val visitedAt: Long)

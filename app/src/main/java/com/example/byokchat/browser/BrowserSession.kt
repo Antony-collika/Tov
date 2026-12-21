@@ -184,6 +184,9 @@ const val STOPPED_MESSAGE: String =
 
 /** How long a popup background tab is watched for an ad redirect chain. */
 const val POPUP_WATCH_MS = 60_000L
+
+/** Throttle for persisting a live tab's history state after loads. */
+const val STATE_CAPTURE_MIN_INTERVAL_MS = 5_000L
 const val POPUP_WATCH_POLL_MS = 2_000L
 
 /** Beat for Compose to drop page overlays from the frame before PixelCopy. */
@@ -224,6 +227,11 @@ data class TabInfo(
     val desktopSite: Boolean = false,
     /** True for the tab the AI is working in, independent of the viewed tab. */
     val isAgentActive: Boolean = false,
+    /**
+     * WebView released to bound memory; metadata kept and the
+     * page restores on switch/agent use. Never the viewed tab.
+     */
+    val discarded: Boolean = false,
     /** Friendly display name: title, else host, else "New tab". Never a machine id. */
     val name: String = title.ifBlank { AddressInput.hostOf(url).ifBlank { "New tab" } },
 )
@@ -378,6 +386,28 @@ private class TabState(val id: String, var mode: TabMode = TabMode.USER) {
     var lastUsedAt: Long = System.currentTimeMillis()
     /** Restored tab not loaded yet (lazy restore); load on first activation. */
     var pendingRestoreUrl: String? = null
+    /** WebView destroyed to bound memory; restore on switch/agent use. */
+    var discarded: Boolean = false
+    /**
+     * Bounded saved state for restore. Incognito state lives
+     * here in memory only and is never persisted; normal-tab
+     * state bytes (never form values) also persist in the store.
+     */
+    var savedState: SavedTabState? = null
+    /** A state capture for persistence is already in flight. */
+    var stateCaptureInFlight: Boolean = false
+    /** Base64 cache keyed by state-bytes identity (persist is frequent). */
+    var lastStateCaptureAt: Long = 0L
+    var cachedEncodedFor: ByteArray? = null
+    var cachedEncodedState: String? = null
+
+    fun encodedSavedState(): String? {
+        val bytes = savedState?.stateBytes
+        if (bytes === cachedEncodedFor) return cachedEncodedState
+        cachedEncodedFor = bytes
+        cachedEncodedState = TabStateBounds.encodeStateBytes(bytes)
+        return cachedEncodedState
+    }
     val refMap = RefMap()
     var lastEntries: List<RefEntry> = emptyList()
     var lastSnapshotText: String? = null
@@ -704,6 +734,12 @@ class BrowserSession(
 
     /** Running download jobs and their in-flight HTTP calls, for Cancel. */
     private val downloadJobs = ConcurrentHashMap<String, Job>()
+
+    /** Download id -> source tab id (in memory only; discard protection). */
+    private val downloadTabIds = ConcurrentHashMap<String, String>()
+
+    /** Serializes discard passes so two triggers cannot race a restore. */
+    private val discardMutex = Mutex()
     private val downloadCalls = ConcurrentHashMap<String, Call>()
     private val _waitingForUser = MutableStateFlow<BrowserWaiting?>(null)
     /** Non-null while the agent waits for the user; the chat screen shows this as a banner. */
@@ -855,6 +891,12 @@ class BrowserSession(
                 tab.ownerConversationId = p.ownerConversationId
                 tab.lastUsedAt = p.lastUsedAt
                 tab.pendingRestoreUrl = p.url.takeIf { it.isNotBlank() && it != "about:blank" }
+                val stateBytes = TabStateBounds.decodeStateBytes(p.stateBase64)
+                if (stateBytes != null || p.scrollX != 0 || p.scrollY != 0) {
+                    tab.savedState = SavedTabState(
+                        stateBytes, p.scrollX, p.scrollY, formJson = null, url = p.url,
+                    )
+                }
                 tabsMap[tab.id] = tab
             }
             viewedTabIdInternal = restored.firstOrNull { it.isActive }?.id ?: tabsMap.keys.first()
@@ -1303,6 +1345,7 @@ class BrowserSession(
         if (!backgroundPlaybackEnabled) return
         if (playing) drivers[tab.id]?.setBackgroundPlaybackKeepVisible(true)
         backgroundMedia?.onPlaybackSignal(tab.id, playing)
+        if (!playing) scheduleDiscardPass()
     }
 
     /** Notification / lock-screen control into the page. */
@@ -1373,6 +1416,14 @@ class BrowserSession(
                     order = index, lastUsedAt = tab.lastUsedAt,
                     desktopSite = tab.desktopSite, isActive = tab.id == viewedTabIdInternal,
                     ownerConversationId = tab.ownerConversationId,
+                    // State bytes persist for normal tabs only;
+                    // incognito state and form values never do.
+                    stateBase64 = if (tab.mode == TabMode.INCOGNITO) null
+                        else tab.encodedSavedState(),
+                    scrollX = if (tab.mode == TabMode.INCOGNITO) 0
+                        else tab.savedState?.scrollX ?: 0,
+                    scrollY = if (tab.mode == TabMode.INCOGNITO) 0
+                        else tab.savedState?.scrollY ?: 0,
                 )
             },
         )
@@ -1432,6 +1483,7 @@ class BrowserSession(
                 driver.onPermissionAsk = { ask -> onPermissionAsk(tab, ask) }
                 driver.onGeolocationAsk = { ask -> onGeolocationAsk(tab, ask) }
                 driver.onFileChooserAsk = { ask ->
+                    ask.tabId = tab.id
                     if (tab.mode == TabMode.AI_COLLAB) {
                         // Agent uploads come only from its playground
                         // (Duy, 20/12/2026): never the system picker.
@@ -1445,7 +1497,7 @@ class BrowserSession(
                         enqueueFileChooserAsk(ask)
                     }
                 }
-                driver.onJsDialogAsk = { ask -> enqueueJsDialogAsk(ask) }
+                driver.onJsDialogAsk = { ask -> ask.tabId = tab.id; enqueueJsDialogAsk(ask) }
                 driver.onConsoleMessage = { level, message, source, line ->
                     onPageConsole(tab, level, message, source, line)
                 }
@@ -1462,6 +1514,269 @@ class BrowserSession(
                 driver.applyAutoRunScripts()
             }
         }
+
+
+    // ---------- Tab discard / restore (bounded live WebViews) ----------
+    // Only TabDiscardPolicy.MAX_LIVE_WEBVIEWS tabs keep a live
+    // WebView. Least-recently-used inactive tabs are discarded:
+    // bounded state saved (history bytes, scroll, ordinary form
+    // values), WebView destroyed, metadata kept. Switching to a
+    // discarded tab or the agent using it restores it
+    // transparently. Protected tabs (viewed, agent task, media
+    // playing, recording, pending ask, download/upload, virtual
+    // screen, fullscreen, loading, popup watch) are never
+    // discarded, even if protection alone exceeds the limit.
+    // Incognito tabs discard like others but restore inside the
+    // same incognito profile; their state is memory-only, and
+    // the profile is wiped only when no incognito tab remains
+    // (wipeIncognitoIfUnused, unchanged).
+
+    /** Why [tab] must not be discarded now, or null when it may be. */
+    private fun tabProtectReason(tab: TabState): TabProtectReason? {
+        val driver = drivers[tab.id]
+        return when {
+            tab.id == viewedTabIdInternal -> TabProtectReason.VIEWED
+            tab.id == fullscreenTabId -> TabProtectReason.FULLSCREEN
+            _motionRecording.value?.tabId == tab.id -> TabProtectReason.RECORDING
+            driver?.mediaKeepAlive == true ||
+                backgroundMedia?.playingTabIds()?.contains(tab.id) == true ->
+                TabProtectReason.MEDIA_PLAYING
+            tab.id == agentTabIdInternal && (
+                _taskBrief.value != null ||
+                    _ownership.value == BrowserOwnership.AgentDriving ||
+                    _ownership.value == BrowserOwnership.CheckingChanges ||
+                    _loginNeeded.value != null ||
+                    _pendingScriptApproval.value != null ||
+                    _pendingSiteApproval.value != null ||
+                    _pendingSensitiveApproval.value != null ||
+                    _pendingUserScriptApproval.value != null ||
+                    _pendingDownloadApproval.value != null
+                ) -> TabProtectReason.AGENT_TASK
+            jsDialogQueue.any { it.tabId == tab.id } ||
+                permissionQueue.any { it.tabId == tab.id } ||
+                geolocationQueue.any { it.tabId == tab.id } ||
+                fileChooserQueue.any { it.tabId == tab.id } ->
+                TabProtectReason.PENDING_ASK
+            downloadTabIds.values.contains(tab.id) -> TabProtectReason.TRANSFER
+            driver?.virtualHostedNow == true -> TabProtectReason.VIRTUAL_SCREEN
+            tab.loading -> TabProtectReason.LOADING
+            tab.popupOpenedAtMs != null -> TabProtectReason.POPUP_WATCH
+            else -> null
+        }
+    }
+
+    /** Run one discard pass soon (tab opened/switched/closed, task ended…). */
+    private fun scheduleDiscardPass() {
+        scope.launch {
+            discardMutex.withLock { discardTabsOverLimit() }
+        }
+    }
+
+    private suspend fun discardTabsOverLimit() {
+        val candidates = tabsMap.values.map { tab ->
+            TabDiscardCandidate(
+                id = tab.id,
+                lastUsedAt = tab.lastUsedAt,
+                hasLiveWebView = !tab.discarded &&
+                    drivers[tab.id]?.hasLiveWebView == true,
+                protectReason = tabProtectReason(tab),
+            )
+        }
+        for (id in TabDiscardPolicy.selectToDiscard(candidates)) {
+            val tab = tabsMap[id] ?: continue
+            // Re-check at the moment of discarding: a tab may
+            // have become viewed/playing/asked since selection.
+            if (tabProtectReason(tab) != null) continue
+            discardTab(tab)
+        }
+    }
+
+    /** Save bounded state and destroy [tab]'s WebView, keeping metadata. */
+    private suspend fun discardTab(tab: TabState) {
+        val driver = drivers[tab.id] ?: return
+        val saved = runCatching { driver.saveTabState(includeForm = true) }
+            .getOrNull()
+        if (saved != null) {
+            val previous = tab.savedState
+            tab.savedState = if (saved.stateBytes == null &&
+                previous?.stateBytes != null && previous.url == saved.url
+            ) {
+                // A failed/oversized re-save must not lose the
+                // history state already kept for this page.
+                SavedTabState(
+                    previous.stateBytes, saved.scrollX, saved.scrollY,
+                    saved.formJson, saved.url,
+                )
+            } else {
+                saved
+            }
+        }
+        drivers.remove(tab.id)
+        backgroundMedia?.onTabClosed(tab.id)
+        runCatching { driver.destroy() }
+        tab.discarded = true
+        tab.loading = false
+        tab.refMap.reset()
+        tab.lastEntries = emptyList()
+        tab.lastSnapshotText = null
+        tab.lastDeliveredSnapshotText = null
+        auditLog.log(
+            sessionId, "tab_discarded",
+            mapOf(
+                "mode" to tab.mode.name,
+                "host" to AddressInput.hostOf(tab.url),
+                "stateBytes" to (tab.savedState?.stateBytes?.size ?: 0).toString(),
+            ),
+        )
+        updateTabsFlow()
+        persistSession()
+    }
+
+    /**
+     * The tab's driver, restoring the page first when the tab
+     * was discarded or not yet loaded after process restart.
+     * Restore is one fresh document load (saved history when
+     * usable, else the current URL with scroll/form reapplied):
+     * auto-run scripts fire once for that load, exactly as on
+     * reload — restore never fires them a second time, and a
+     * failed history restore falls back to one URL load with
+     * the specific cause reported, never a double load.
+     * Callers must not nest this (discardMutex is not reentrant).
+     */
+    private suspend fun ensureTabLive(
+        tab: TabState,
+        agentDriven: Boolean,
+        timeoutMs: Long = ACTION_TIMEOUT_MS,
+    ): BrowserDriver {
+        if (!tab.discarded && tab.pendingRestoreUrl == null) return driverFor(tab)
+        return discardMutex.withLock {
+            // Another caller may have restored it while we waited.
+            if (!tab.discarded && tab.pendingRestoreUrl == null) {
+                return@withLock driverFor(tab)
+            }
+            val wasDiscarded = tab.discarded
+            val url = tab.pendingRestoreUrl ?: tab.url
+            val state = tab.savedState
+            tab.discarded = false
+            tab.pendingRestoreUrl = null
+            val driver = driverFor(tab)
+            if (url.isBlank() || url == "about:blank") {
+                updateTabsFlow()
+                return@withLock driver
+            }
+            tab.loading = true
+            updateTabsFlow()
+            var fallbackCause: String? = null
+            val stateUsable = state != null && state.hasStateBytes &&
+                (state.url.isBlank() ||
+                    AddressInput.hostOf(state.url) == AddressInput.hostOf(url))
+            if (stateUsable) {
+                val outcome = withTimeoutOrNull(timeoutMs) {
+                    runCatching { driver.restoreTabState(state!!) }
+                        .getOrElse {
+                            TabRestoreOutcome(
+                                false,
+                                it.message ?: it.javaClass.simpleName,
+                            )
+                        }
+                }
+                if (outcome?.restored == true) {
+                    tab.url = runCatching { driver.currentUrl() }
+                        .getOrDefault(tab.url)
+                    tab.title = runCatching { driver.currentTitle() }
+                        .getOrDefault(tab.title)
+                    tab.loading = false
+                    auditLog.log(
+                        sessionId, "tab_restored",
+                        mapOf(
+                            "mode" to tab.mode.name,
+                            "host" to AddressInput.hostOf(tab.url),
+                            "discarded" to wasDiscarded.toString(),
+                        ),
+                    )
+                    updateTabsFlow()
+                    persistSession()
+                    return@withLock driver
+                }
+                fallbackCause = outcome?.cause
+                    ?: "the saved history state did not finish restoring in time"
+            } else if (state != null && state.hasStateBytes) {
+                fallbackCause = "the saved history state belonged to a different site"
+            }
+            // Fresh load of the current URL, scroll/form reapplied
+            // on finish. One load only.
+            if (state != null) driver.applyRestoredScrollAndForm(state)
+            val loaded = withTimeoutOrNull(timeoutMs) {
+                runCatching { driver.loadUrl(url) }.getOrNull()
+            }
+            tab.loading = loaded == null
+            tab.url = runCatching { driver.currentUrl() }.getOrDefault(tab.url)
+            tab.title = runCatching { driver.currentTitle() }.getOrDefault(tab.title)
+            if (fallbackCause != null) {
+                auditLog.log(
+                    sessionId, "tab_restore_fallback",
+                    mapOf(
+                        "mode" to tab.mode.name,
+                        "host" to AddressInput.hostOf(url),
+                        "cause" to fallbackCause,
+                    ),
+                )
+                val message = "The tab's saved history could not be restored " +
+                    "($fallbackCause), so the page was loaded fresh."
+                if (agentDriven) appendNotice(message)
+                else _notice.value = BrowserNotice(message)
+            }
+            updateTabsFlow()
+            persistSession()
+            driver
+        }
+    }
+
+    /**
+     * Keep a normal tab's bounded history state in the store so
+     * back/forward survives process restart, refreshed after
+     * page loads (throttled) and on switch-away. Incognito
+     * state is never persisted; form values never are either.
+     */
+    private fun captureStateForPersistence(tab: TabState, force: Boolean = false) {
+        if (tab.mode == TabMode.INCOGNITO || tab.discarded) return
+        if (!tab.url.startsWith("http://") && !tab.url.startsWith("https://")) return
+        val driver = drivers[tab.id] ?: return
+        if (!driver.hasLiveWebView || tab.stateCaptureInFlight) return
+        val now = System.currentTimeMillis()
+        if (!force && now - tab.lastStateCaptureAt < STATE_CAPTURE_MIN_INTERVAL_MS) {
+            return
+        }
+        tab.stateCaptureInFlight = true
+        tab.lastStateCaptureAt = now
+        val urlAtCapture = tab.url
+        scope.launch {
+            try {
+                val saved = runCatching { driver.saveTabState(includeForm = false) }
+                    .getOrNull() ?: return@launch
+                // The tab may have navigated/closed/discarded
+                // while saving; stale state must not overwrite.
+                if (tabsMap[tab.id] !== tab || tab.discarded) return@launch
+                if (AddressInput.hostOf(tab.url) != AddressInput.hostOf(urlAtCapture)) {
+                    return@launch
+                }
+                val previous = tab.savedState
+                tab.savedState = SavedTabState(
+                    stateBytes = saved.stateBytes ?: previous?.stateBytes
+                        ?.takeIf { previous.url == saved.url },
+                    scrollX = saved.scrollX,
+                    scrollY = saved.scrollY,
+                    // Form values are discard-time, in-memory only;
+                    // a persistence refresh keeps them untouched.
+                    formJson = previous?.formJson?.takeIf { previous.url == saved.url },
+                    url = saved.url,
+                )
+                persistSession()
+            } finally {
+                tab.stateCaptureInFlight = false
+            }
+        }
+    }
 
     private fun incognitoProfile(): String =
         incognitoProfileName ?: ("tov_incognito_" + UUID.randomUUID().toString().take(12)).also {
@@ -1694,6 +2009,8 @@ class BrowserSession(
                 if (event.title.isNotBlank()) tab.title = event.title
                 recordHistory(tab)
                 refreshNavState(tab)
+                captureStateForPersistence(tab)
+                scheduleDiscardPass()
                 if (event.url.isNotBlank()) {
                     val page = ScriptLifetime.pageOf(event.url)
                     if (tab.autoRunPage != null && tab.autoRunPage != page) {
@@ -2762,6 +3079,7 @@ class BrowserSession(
         canGoBack = canGoBack, canGoForward = canGoForward, error = error,
         desktopSite = desktopSite,
         isAgentActive = id == agentTabIdInternal,
+        discarded = discarded,
     )
 
     private fun updateTabsFlow() {
@@ -2892,10 +3210,13 @@ class BrowserSession(
         reclaimViewedWebView()
         val driver = driverFor(tab)
         val wv = if (driver is WebViewDriver) driver.ensureCreated() else null
-        val pending = tab.pendingRestoreUrl
-        if (pending != null) {
-            tab.pendingRestoreUrl = null
-            scope.launch { runCatching { driver.loadUrl(pending) } }
+        if (tab.discarded || tab.pendingRestoreUrl != null) {
+            // Viewed tab restoring (process restart): hand the
+            // WebView to the UI now, load its saved state/URL
+            // into it without blocking composition.
+            scope.launch {
+                runCatching { ensureTabLive(tab, agentDriven = false) }
+            }
         }
         return wv
     }
@@ -3025,6 +3346,7 @@ class BrowserSession(
         if (profile == null) return "Motion \"${script.name}\" cannot run: $decodeError"
         val (plan, planError) = MotionScripts.plan(profile, values)
         if (plan == null) return "Motion \"${script.name}\" was not run: $planError"
+        ensureTabLive(tab, agentDriven = true, timeoutMs = settleTimeoutMs)
         signalActionExecuted()
         val scopeLevel = lifetimeLevel ?: browserSettings().scriptScope
         val startUrl = lifetimeStartUrl ?: tab.url
@@ -3174,7 +3496,9 @@ class BrowserSession(
         // AI-collab tab of this chat. If the active tab is the user's
         // own, there is nothing to scan — never fall through to it.
         val tab = agentTab() ?: return null
-        val driver = driverFor(tab)
+        // A discarded agent tab restores before any scan; when
+        // already live this is a plain driver hand-out.
+        val driver = ensureTabLive(tab, agentDriven = true, timeoutMs = settleTimeoutMs)
         // Agent tab driven from chat has no window: give it a real
         // viewport before scanning, or the scan sees nothing.
         runCatching { driver.ensureViewport() }
@@ -3348,25 +3672,18 @@ class BrowserSession(
         if (tab.url.isBlank() || tab.url == "about:blank") {
             if (tab.pendingRestoreUrl == null) return null
         }
-        val deadline = System.currentTimeMillis() + settleTimeoutMs
-        val pending = tab.pendingRestoreUrl
-        if (pending != null) {
-            tab.pendingRestoreUrl = null
-            tab.loading = true
-            updateTabsFlow()
-            val loaded = runCatching {
-                withTimeoutOrNull(settleTimeoutMs) { driverFor(tab).loadUrl(pending) }
-            }.getOrNull()
-            if (loaded == null) {
-                val outcome = SettleOutcome(false, settleTimeoutMs, probePageState(tab), reason = "restored page did not finish loading")
+        if (tab.discarded || tab.pendingRestoreUrl != null) {
+            ensureTabLive(tab, agentDriven = true, timeoutMs = settleTimeoutMs)
+            if (tab.loading) {
+                val outcome = SettleOutcome(
+                    false, settleTimeoutMs, probePageState(tab),
+                    reason = "restored page did not finish loading",
+                )
                 handleUnsettled(tab, outcome)
                 return outcome
             }
-            tab.url = runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url)
-            tab.title = runCatching { driverFor(tab).currentTitle() }.getOrDefault(tab.title)
-            updateTabsFlow()
-            persistSession()
         }
+        val deadline = System.currentTimeMillis() + settleTimeoutMs
         // Quiet is measured by the probe itself for reads, so the
         // action clock starts already satisfied: a settled page
         // returns immediately, a mutating one waits for quiet.
@@ -4226,6 +4543,7 @@ class BrowserSession(
         agentBlockedReason()?.let { return errorSnapshot(it) }
         val tab = agentTab()
             ?: return noAiTabSnapshot()
+        ensureTabLive(tab, agentDriven = true, timeoutMs = settleTimeoutMs)
         val failureKey = "$action:${ref ?: ""}:$actionParams:${tab.url}"
         if (tab.failureKey == failureKey &&
             BrowserCircuitBreaker.shouldRefuse(tab.failureCount)
@@ -4411,7 +4729,6 @@ class BrowserSession(
         } else {
             viewedTab() ?: return errorSnapshot("No tab is open.")
         }
-        val driver = driverFor(tab)
         if (raw.equals("back", ignoreCase = true)) return back(agentDriven)
         if (raw.equals("forward", ignoreCase = true)) return forward(agentDriven)
         val full = when {
@@ -4439,6 +4756,14 @@ class BrowserSession(
                 else -> Unit
             }
         }
+        // A discarded tab restores its history first, so the new
+        // page pushes onto the real back stack instead of
+        // replacing it. Approval above already decided this
+        // navigation may happen.
+        val driver = ensureTabLive(
+            tab, agentDriven = agentDriven,
+            timeoutMs = if (agentDriven) settleTimeoutMs else ACTION_TIMEOUT_MS,
+        )
         val previousUrl = tab.url
         tab.redirects.reset()
         tab.redirects.record(previousUrl)
@@ -4536,7 +4861,10 @@ class BrowserSession(
         }
         val tab = (if (agentDriven) agentTab() else viewedTab())
             ?: return if (agentDriven) noAiTabSnapshot() else errorSnapshot("No tab is open.")
-        val driver = driverFor(tab)
+        val driver = ensureTabLive(
+            tab, agentDriven = agentDriven,
+            timeoutMs = if (agentDriven) settleTimeoutMs else ACTION_TIMEOUT_MS,
+        )
         if (!driverCanGoBack(driver)) {
             // No history is a normal state, not an error
             // (Duy, 20/12/2026): page unchanged.
@@ -4560,7 +4888,10 @@ class BrowserSession(
         }
         val tab = (if (agentDriven) agentTab() else viewedTab())
             ?: return if (agentDriven) noAiTabSnapshot() else errorSnapshot("No tab is open.")
-        val driver = driverFor(tab)
+        val driver = ensureTabLive(
+            tab, agentDriven = agentDriven,
+            timeoutMs = if (agentDriven) settleTimeoutMs else ACTION_TIMEOUT_MS,
+        )
         if (!driverCanGoForward(driver)) {
             return if (agentDriven) {
                 scanCurrentTab(
@@ -4582,8 +4913,11 @@ class BrowserSession(
         }
         val tab = (if (agentDriven) agentTab() else viewedTab())
             ?: return if (agentDriven) noAiTabSnapshot() else errorSnapshot("No tab is open.")
-        val driver = driverFor(tab)
-        val pending = tab.pendingRestoreUrl
+        val wasDiscardedOrPending = tab.discarded || tab.pendingRestoreUrl != null
+        val driver = ensureTabLive(
+            tab, agentDriven = agentDriven,
+            timeoutMs = if (agentDriven) settleTimeoutMs else ACTION_TIMEOUT_MS,
+        )
         tab.redirects.reset()
         tab.redirects.record(tab.url)
         tab.loading = true
@@ -4592,20 +4926,19 @@ class BrowserSession(
         val settleDeadline = System.currentTimeMillis() + settleTimeoutMs
         var stillLoading = false
         val ok = try {
-            if (agentDriven) {
+            if (wasDiscardedOrPending) {
+                // ensureTabLive already loaded the page fresh;
+                // reloading again would load it twice.
+                signalActionExecuted()
+                !tab.loading
+            } else if (agentDriven) {
                 signalActionExecuted()
                 withTimeoutOrNull(settleTimeoutMs) {
-                    if (pending != null) {
-                        tab.pendingRestoreUrl = null
-                        driver.loadUrl(pending).ok
-                    } else driver.reloadPage()
+                    driver.reloadPage()
                 } ?: run { stillLoading = true; true }
             } else {
                 withTimeout(ACTION_TIMEOUT_MS) {
-                    if (pending != null) {
-                        tab.pendingRestoreUrl = null
-                        driver.loadUrl(pending).ok
-                    } else driver.reloadPage()
+                    driver.reloadPage()
                 }
             }
         } catch (e: TimeoutCancellationException) {
@@ -5160,7 +5493,8 @@ class BrowserSession(
         if (tab.url.isBlank() || tab.url == "about:blank") {
             throw IllegalStateException("This tab is blank, so there is nothing to screenshot yet. Open a page first.")
         }
-        return withPageOverlaysHidden { driverFor(tab).screenshotChecked().bytes }
+        val driver = ensureTabLive(tab, agentDriven = false)
+        return withPageOverlaysHidden { driver.screenshotChecked().bytes }
     }
 
     /**
@@ -5190,7 +5524,7 @@ class BrowserSession(
         val tab = viewedTab()
             ?: throw IllegalStateException("No tab is open, so there is no page text to send.")
         return try {
-            driverFor(tab).getPageText()
+            ensureTabLive(tab, agentDriven = false).getPageText()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -5282,6 +5616,12 @@ class BrowserSession(
         val tab = agentTab() ?: throw IllegalStateException(
             "No AI tab is open, so there is no page to zoom. Next step: web_url (action 'current_tab' or 'new_tab') to open an AI tab.",
         )
+        if (tab.discarded) {
+            throw IllegalStateException(
+                "The kept screenshot was released when this tab's page was " +
+                    "discarded to save memory. Call web_screenshot again, then zoom.",
+            )
+        }
         // Crop of the kept screenshot only — no recapture, so no
         // overlay hiding and no virtual screen here.
         return driverFor(tab).screenshotZoomRegion(col0, row0, col1, row1)
@@ -5461,6 +5801,7 @@ class BrowserSession(
         }
         updateTabsFlow()
         persistSession()
+        scheduleDiscardPass()
         auditLog.log(sessionId, "new_tab", mapOf("mode" to mode.name))
         if (url.isNullOrBlank()) {
             val home = if (!agentDriven) browserSettings().homePage else ""
@@ -5531,34 +5872,32 @@ class BrowserSession(
         // no longer applies to this tab, ever.
         tab.popupOpenedAtMs = null
         tab.redirects.reset()
+        // The tab being left keeps its history state in the
+        // store, so a process restart restores it too.
+        val leaving = if (agentDriven) agentTab() else viewedTab()
+        if (leaving != null && leaving.id != tab.id) {
+            captureStateForPersistence(leaving, force = true)
+        }
         if (agentDriven) setAgentTab(tab) else viewedTabIdInternal = tab.id
         tab.lastUsedAt = System.currentTimeMillis()
         updateTabsFlow()
         persistSession()
         auditLog.log(sessionId, "switch_tab", mapOf("tab" to tab.id))
-        val pending = tab.pendingRestoreUrl
         val settleDeadline = System.currentTimeMillis() + settleTimeoutMs
         var stillLoading = false
-        if (pending != null) {
-            tab.pendingRestoreUrl = null
-            val driver = driverFor(tab)
-            tab.loading = true
-            updateTabsFlow()
-            if (agentDriven) {
-                val loaded = runCatching {
-                    withTimeoutOrNull(settleTimeoutMs) { driver.loadUrl(pending) }
-                }.getOrNull()
-                stillLoading = loaded == null
-            } else {
-                runCatching { withTimeout(ACTION_TIMEOUT_MS) { driver.loadUrl(pending) } }
-            }
-            tab.loading = stillLoading
-            tab.url = runCatching { driver.currentUrl() }.getOrDefault(tab.url)
-            tab.title = runCatching { driver.currentTitle() }.getOrDefault(tab.title)
+        if (tab.discarded || tab.pendingRestoreUrl != null) {
+            // Transparent restore on switch: saved history when
+            // usable, else the URL with scroll/form reapplied.
+            ensureTabLive(
+                tab, agentDriven = agentDriven,
+                timeoutMs = if (agentDriven) settleTimeoutMs else ACTION_TIMEOUT_MS,
+            )
+            stillLoading = tab.loading
             recordHistory(tab)
             updateTabsFlow()
             persistSession()
         }
+        scheduleDiscardPass()
         if (!agentDriven) {
             return BrowserSnapshot(tab.url, tab.title, "", false, tab.error, tabs.value)
         }
@@ -5619,9 +5958,11 @@ class BrowserSession(
             agentTabIdInternal = tabsMap.values.filter { isAgentVisible(it) }
                 .maxByOrNull { it.lastUsedAt }?.id
         }
+        tab.savedState = null
         wipeIncognitoIfUnused()
         updateTabsFlow()
         persistSession()
+        scheduleDiscardPass()
         auditLog.log(sessionId, "close_tab", mapOf("tab" to id))
         if (agentDriven) {
             // A13: after closing, the agent may only land on another
@@ -5694,6 +6035,10 @@ class BrowserSession(
         )
         if (profileChanges) {
             val url = tab.url
+            // Saved state belongs to the old profile; it must
+            // never restore into the other one.
+            tab.savedState = null
+            tab.discarded = false
             backgroundMedia?.onTabClosed(id)
             runCatching { drivers.remove(id)?.destroy() }
             // Same tab id, new WebView in the other profile: the UI
@@ -5877,6 +6222,7 @@ class BrowserSession(
         }
         // Script about to run in the page: narration shows now, not
         // after the settle below.
+        ensureTabLive(tab, agentDriven = true, timeoutMs = settleTimeoutMs)
         signalActionExecuted()
         val driver = driverFor(tab)
         val deadlineMs = System.currentTimeMillis() + ACTION_TIMEOUT_MS
@@ -6106,11 +6452,15 @@ class BrowserSession(
 
     suspend fun currentUrl(): String {
         val tab = agentTab() ?: return ""
+        // Discarded/pending tabs answer from metadata; reading
+        // the address must not resurrect a WebView.
+        if (tab.discarded || tab.pendingRestoreUrl != null) return tab.url
         return runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url)
     }
 
     suspend fun currentTitle(): String {
         val tab = agentTab() ?: return ""
+        if (tab.discarded || tab.pendingRestoreUrl != null) return tab.title
         return runCatching { driverFor(tab).currentTitle() }.getOrDefault(tab.title)
     }
 
@@ -6295,6 +6645,8 @@ class BrowserSession(
         // intent — explicit user media pause, background service
         // and park state are untouched by run end.
         auditLog.log(sessionId, "task_end", mapOf("kind" to kind.name))
+        agentTab()?.let { captureStateForPersistence(it, force = true) }
+        scheduleDiscardPass()
     }
 
     /**

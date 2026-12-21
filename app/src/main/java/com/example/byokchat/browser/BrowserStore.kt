@@ -506,6 +506,12 @@ class BrowserStore(context: Context) : UserScriptStore {
                     desktopSite = o.optBoolean("desktopSite", false),
                     isActive = o.optBoolean("isActive", false),
                     ownerConversationId = o.optString("ownerConversationId").ifBlank { null },
+                    // Corrupt/oversized stored state is dropped
+                    // here; the tab then loads its URL fresh.
+                    stateBase64 = o.optString("stateBase64")
+                        .takeIf { TabStateBounds.decodeStateBytes(it) != null },
+                    scrollX = o.optInt("scrollX", 0),
+                    scrollY = o.optInt("scrollY", 0),
                 )
             }.getOrNull() ?: continue
             result.add(tab)
@@ -528,6 +534,9 @@ class BrowserStore(context: Context) : UserScriptStore {
                     .put("desktopSite", tab.desktopSite)
                     .put("isActive", tab.isActive)
                     .put("ownerConversationId", tab.ownerConversationId ?: "")
+                    .put("stateBase64", tab.stateBase64 ?: "")
+                    .put("scrollX", tab.scrollX)
+                    .put("scrollY", tab.scrollY)
             )
         }
         writeArray(KEY_SESSION_TABS, array)
@@ -799,9 +808,25 @@ class BrowserStore(context: Context) : UserScriptStore {
         // ------------------------------------------------ pure list logic
         // Kept free of Android/org.json so unit tests can cover it on the JVM.
 
-        /** Tabs that may be written to disk: everything except incognito. */
+        /**
+         * Tabs that may be written to disk: everything except
+         * incognito. Saved history state is kept only when it
+         * decodes within the bound — corrupt or oversized state
+         * from an older build never reaches disk again.
+         */
         internal fun persistableTabs(tabs: List<PersistedTab>): List<PersistedTab> =
-            tabs.filter { it.mode != TabMode.INCOGNITO }
+            // Length check only here: this runs on every persist,
+            // and full decode validation happens once at read.
+            tabs.filter { it.mode != TabMode.INCOGNITO }.map { tab ->
+                if (tab.stateBase64 != null &&
+                    tab.stateBase64.length >
+                    TabStateBounds.MAX_STATE_BYTES.toLong() * 4 / 3 + 8
+                ) {
+                    tab.copy(stateBase64 = null, scrollX = 0, scrollY = 0)
+                } else {
+                    tab
+                }
+            }
 
         /**
          * New history after a visit, newest first. A repeat of the newest URL
