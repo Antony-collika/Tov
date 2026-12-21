@@ -9,8 +9,9 @@ enum class TabMode { USER, INCOGNITO, AI_COLLAB }
 /**
  * How an agent run ended (Duy, 12/12/2026): ONE run-end event from
  * the runner closes the browser task, whatever the path — normal
- * finish, user stop, round/token cap, timeout, or error. web_done
- * is an optional report, never the only way a task closes.
+ * finish, user stop, round/token cap, timeout, or error. The
+ * model's final report is ordinary streamed text; no tool call
+ * is needed to finish.
  */
 enum class AgentRunEnd { NORMAL, USER_STOP, CAP, TIMEOUT, ERROR, SUPERSEDED }
 

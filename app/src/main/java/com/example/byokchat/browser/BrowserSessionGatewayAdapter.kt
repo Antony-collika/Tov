@@ -90,12 +90,6 @@ class BrowserSessionGatewayAdapter(
         allowAlways: Boolean,
     ): Boolean = session.requestFillApproval(host, actionLabel, allowAlways)
 
-    override suspend fun endTask(): String {
-        val note = session.doneLoadingNote() ?: ""
-        session.endTask()
-        return note
-    }
-
     override suspend fun readPage(): Snapshot =
         toSnapshot(session.readPage())
 

@@ -66,7 +66,9 @@ class SubAgentStore(private val file: File) {
         }
         return try {
             val parsed = json.decodeFromString<SubAgentTeam>(file.readText()).sanitized()
-            val migrated = migrateSeedWebAgent(migrateAddSendMessage(migrateDropResearch(parsed)))
+            val migrated = migrateRemoveWebDone(
+                migrateSeedWebAgent(migrateAddSendMessage(migrateDropResearch(parsed))),
+            )
             if (migrated != parsed) runCatching { writeFile(migrated) }
             snapshot = migrated
             migrated
@@ -133,6 +135,29 @@ class SubAgentStore(private val file: File) {
         return seeded.copy(version = 3)
     }
 
+    /**
+     * Remove web.done (Duy, 21/12/2026): the browser task closes
+     * on normal run end and the final report streams as ordinary
+     * text, so stored agents drop the tool and the seeded
+     * instruction to call it. Runs once: version moves to 4.
+     */
+    private fun migrateRemoveWebDone(team: SubAgentTeam): SubAgentTeam {
+        if (team.version >= 4) return team
+        return team.copy(
+            version = 4,
+            agents = team.agents.map { agent ->
+                agent.copy(
+                    toolUids = agent.toolUids - "web.done",
+                    systemPrompt = agent.systemPrompt.replace(
+                        "Use web.done to finish and report the result.",
+                        "When you are finished, stop calling tools and " +
+                            "report the result in your final message.",
+                    ),
+                )
+            },
+        )
+    }
+
     /** The default web agent: editable/dismissible like any agent. */
     private fun defaultWebAgent(): SubAgentConfig = SubAgentConfig(
         id = WebTools.WEB_AGENT_ID,
@@ -140,7 +165,7 @@ class SubAgentStore(private val file: File) {
         role = "Web browsing",
         description = "Browses the web and reports back what it finds.",
         systemPrompt = "Browse the web with the web.* tools. Work in a loop: read the page, do one action, read the page again. " +
-            "Use web.done to finish and report the result. If you are blocked — a login, a CAPTCHA, a site that will not load — " +
+            "When you are finished, stop calling tools and report the result in your final message. If you are blocked — a login, a CAPTCHA, a site that will not load — " +
             "stop and report what happened to Main, with the page you were on. Never ask the user anything directly; " +
             "Main is the only one who talks to the user. Report results plainly, with the key facts and the page they came from.",
         toolUids = WebTools.WEB_TOOL_UIDS + SubAgentRunner.SEND_TOOL_UID,

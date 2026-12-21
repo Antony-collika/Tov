@@ -362,6 +362,33 @@ class SubAgentStoreTest {
         assertFalse(file.readText().contains("research"))
     }
 
+    @Test fun storedWebDoneToolAndInstructionAreRemovedOnLoad() {
+        val file = tempFile()
+        file.parentFile?.mkdirs()
+        val web = JsonObject(
+            mapOf(
+                "id" to JsonPrimitive("web-agent"),
+                "name" to JsonPrimitive("Web"),
+                "role" to JsonPrimitive("Web browsing"),
+                "description" to JsonPrimitive("Browses."),
+                "systemPrompt" to JsonPrimitive(
+                    "Browse. Use web.done to finish and report the result. Report plainly.",
+                ),
+                "toolUids" to JsonArray(
+                    listOf(JsonPrimitive("web.navigate"), JsonPrimitive("web.done")),
+                ),
+                "workspaceFolder" to JsonPrimitive(""),
+            ),
+        )
+        file.writeText(teamJson(web))
+        val store = SubAgentStore(file)
+        val agent = store.team.value.byId("web-agent")!!
+        assertEquals(listOf("web.navigate", "sub.send"), agent.toolUids)
+        assertFalse(agent.systemPrompt.contains("web.done"))
+        assertTrue(agent.systemPrompt.contains("final message"))
+        assertFalse(file.readText().contains("web.done"))
+    }
+
     @Test fun updateAgentRejectsUnknownIdAndInvalidAgent() {
         val file = tempFile()
         val store = SubAgentStore(file)

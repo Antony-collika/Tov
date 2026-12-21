@@ -188,14 +188,6 @@ interface BrowserSessionGateway {
         allowAlways: Boolean,
     ): Boolean = false
 
-    /**
-     * Ends the current browser task (web.done). The session starts a
-     * task implicitly on the agent's first action, so there is no
-     * matching start call here. Default no-op for test fakes.
-     */
-    /** Ends the task; returns a note when the page was still loading. */
-    suspend fun endTask(): String = ""
-
     suspend fun readPage(): Snapshot
     suspend fun find(query: String): Snapshot
     suspend fun getText(ref: Int?): String
@@ -335,7 +327,7 @@ object WebTools {
         "web.click", "web.fill", "web.upload", "web.select", "web.scroll", "web.key",
         "web.wait", "web.screenshot", "web.zoom", "web.drag", "web.swipe", "web.new_tab", "web.list_tabs",
         "web.switch_tab", "web.close_tab", "web.script",
-        "web.create_script", "web.run_script", "web.batch", "web.done",
+        "web.create_script", "web.run_script", "web.batch",
     )
 
     /**
@@ -801,17 +793,9 @@ object WebTools {
                     "swipe(from + from_zone, direction). " + ZONE_GUIDE + " " +
                     "The result reports every step, then the final page. " +
                     "Use separate calls for screenshot, zoom, upload, tabs, " +
-                    "scripts and finishing.",
+                    "scripts.",
                 batchSchema(),
             ) { _, a -> executeBatch(session, a) },
-            webTool(
-                "web.done", Risk.READ,
-                "Finish the task and report the result. Give the result text and whether the task succeeded.",
-                schema {
-                    str("text", "The result to report", required = true)
-                    bool("success", "Whether the task succeeded", required = true)
-                },
-            ) { _, a -> executeDone(session, a.reqStr("text"), a.bool("success") ?: true) },
         )
     }
 
@@ -1423,7 +1407,7 @@ object WebTools {
         if (action !in BATCH_ACTIONS) {
             return "\"$action\" cannot run in a batch. Batch actions are: " +
                 BATCH_ACTIONS.joinToString(", ") +
-                ". Use its own tool for screenshot, zoom, upload, tabs, scripts and finishing."
+                ". Use its own tool for screenshot, zoom, upload, tabs and scripts."
         }
         fun missing(name: String) = "$action needs '$name'."
         return when (action) {
@@ -1570,29 +1554,6 @@ object WebTools {
         val match = Regex("""error="([^"]*)"""").find(result)
         return match?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
             ?: result.lines().firstOrNull().orEmpty().take(300)
-    }
-
-    // ---------- web.done ----------
-
-    /**
-     * No "done" precedent exists in the engine — the runner treats a
-     * tool result as the turn's text and the model stops calling tools
-     * after this one. web.done ends the browser task in the session
-     * (real task lifecycle; the session started it implicitly on the
-     * agent's first action), then returns its text.
-     */
-    internal suspend fun executeDone(
-        session: BrowserSessionGateway,
-        text: String,
-        success: Boolean,
-    ): String {
-        val note = session.endTask()
-        val result = if (success) {
-            "Task completed successfully. $text"
-        } else {
-            "Task ended without success. $text"
-        }
-        return if (note.isBlank()) result else "$result\n$note"
     }
 
     // ---------- web.script: the §4 gate, in order ----------

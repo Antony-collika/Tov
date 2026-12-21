@@ -57,7 +57,6 @@ class WebToolsTest {
         val fillApprovalCalls = mutableListOf<Triple<String, String, Boolean>>()
         var fillApprovalAnswer: Boolean = true
         var clickErrorRef: Int? = null
-        var endTaskCalls = 0
         val fillCalls = mutableListOf<Pair<Int, String>>()
         val scriptCalls = mutableListOf<String>()
         val motionCalls = mutableListOf<String>()
@@ -116,10 +115,6 @@ class WebToolsTest {
             return fillApprovalAnswer
         }
 
-        override suspend fun endTask(): String {
-            endTaskCalls++
-            return ""
-        }
         override suspend fun fill(ref: Int, text: String): Snapshot {
             fillCalls += ref to text
             return snap(changed = true)
@@ -246,7 +241,7 @@ class WebToolsTest {
         assertEquals(ToolMode.AUTO, byUid.getValue("web.stop").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.read_page").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.click").defaultMode)
-        assertEquals(ToolMode.AUTO, byUid.getValue("web.done").defaultMode)
+        assertTrue("web.done" !in byUid)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.fill").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.script").defaultMode)
         assertEquals(ToolMode.ASK, byUid.getValue("web.close_tab").defaultMode)
@@ -827,16 +822,6 @@ class WebToolsTest {
         assertTrue(result.endsWith("1 sensitive field(s) were covered before capture."))
         assertFalse(result.contains("[ref="))
         assertFalse(result.contains("wireframe"))
-    }
-
-    // ---------- web.done ----------
-
-    @Test
-    fun doneEndsTaskAndReturnsText() = runBlocking {
-        val gateway = FakeGateway()
-        assertEquals("Task completed successfully. The price is \$12.", WebTools.executeDone(gateway, "The price is \$12.", true))
-        assertEquals("Task ended without success. Could not find the price.", WebTools.executeDone(gateway, "Could not find the price.", false))
-        assertEquals(2, gateway.endTaskCalls)
     }
 
     // ---------- State line, click note, active tab (Duy, 12/12/2026) ----------

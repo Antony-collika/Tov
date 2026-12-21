@@ -377,12 +377,12 @@ class BrowserSessionTest {
     }
 
     @Test
-    fun `startTask then endTask returns to idle with tabs kept`() = runBlocking {
+    fun `normal run end returns to idle with tabs kept`() = runBlocking {
         val session = newSession()
         approveExample(session)
         session.startTask("browse")
         session.navigate("https://example.com")
-        session.endTask()
+        session.endAgentRun(null, com.example.byokchat.browser.AgentRunEnd.NORMAL)
         assertEquals(BrowserOwnership.Paused, session.ownership.value)
         assertNull(session.taskBrief.value)
         // Continuity: the chat keeps its AI tab for the next turn.
@@ -432,7 +432,7 @@ class BrowserSessionTest {
         assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
         assertTrue(session.takeoverActiveFlow.value)
 
-        session.endTask()
+        session.endAgentRun(null, com.example.byokchat.browser.AgentRunEnd.NORMAL)
         assertNull(session.taskBrief.value)
         assertFalse(session.taskActive.value)
         assertFalse(session.takeoverActiveFlow.value)
@@ -842,7 +842,7 @@ class BrowserSessionTest {
         approveExample(session)
         session.navigate("https://example.com")
         session.screenshotForAgent()
-        session.endTask()
+        session.endAgentRun(null, com.example.byokchat.browser.AgentRunEnd.NORMAL)
         assertTrue(fakeDriver.virtualReleased)
     }
 

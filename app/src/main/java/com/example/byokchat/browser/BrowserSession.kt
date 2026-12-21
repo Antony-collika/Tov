@@ -6157,20 +6157,6 @@ class BrowserSession(
         auditLog.log(sessionId, "task_start", mapOf("keep_login" to keepLogin.toString()))
     }
 
-    /** Note for web_done when the page is still loading (batch 3):
-     *  done is never blocked, but the result says so. */
-    fun doneLoadingNote(): String? {
-        val tab = agentTab() ?: return null
-        return if (tab.loading || tab.pendingRestoreUrl != null) {
-            "Note: the AI tab's page was still loading when done was called, " +
-                "so its final state was not verified."
-        } else null
-    }
-
-    /** web_done: optional report that also closes the task. The
-     *  run-end event closes it too — whichever comes first. */
-    suspend fun endTask() = closeBrowserTask(AgentRunEnd.NORMAL)
-
     /**
      * THE run-end event (Duy, 12/12/2026): the runner reports every
      * run end here — normal, user stop, cap, timeout, error — and
@@ -6191,7 +6177,7 @@ class BrowserSession(
         if (_taskBrief.value == null && _ownership.value != BrowserOwnership.AgentDriving &&
             _ownership.value != BrowserOwnership.Stopped
         ) {
-            // Nothing of this run's to close (web_done already did).
+            // Nothing of this run's to close.
             if (runKey == lastAgentRunKey) lastAgentRunKey = null
             return
         }
