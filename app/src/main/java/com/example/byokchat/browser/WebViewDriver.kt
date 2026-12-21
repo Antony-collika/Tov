@@ -209,6 +209,24 @@ object IncognitoProfiles {
      * when the platform cannot provide it — callers must then
      * send no cookies rather than fall back to another profile.
      */
+    /** Clear one profile's cookies and web storage (clear browsing data). */
+    fun clearProfileData(profileName: String?) {
+        runCatching {
+            cookieManager(profileName)?.apply {
+                removeAllCookies(null)
+                flush()
+            }
+        }
+        runCatching {
+            if (profileName == null) {
+                android.webkit.WebStorage.getInstance().deleteAllData()
+            } else if (supported()) {
+                ProfileStore.getInstance().getOrCreateProfile(profileName)
+                    .webStorage.deleteAllData()
+            }
+        }
+    }
+
     fun cookieManager(profileName: String?): CookieManager? = runCatching {
         if (profileName == null) {
             CookieManager.getInstance()
@@ -4653,6 +4671,12 @@ class WebViewDriver(
                     ),
                 )
             }.getOrNull()
+            if (webView !== wv) {
+                // Destroyed while capturing: evaluateJs may have
+                // recreated a zombie WebView in this dead driver.
+                runCatching { destroy() }
+                return null
+            }
             if (raw != null) {
                 val parsed = parseScrollAndForm(raw)
                 scrollX = parsed.first

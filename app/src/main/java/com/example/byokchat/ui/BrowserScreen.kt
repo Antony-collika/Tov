@@ -3594,6 +3594,10 @@ fun BrowserScreen(
                                     } else {
                                         "New tab"
                                     }
+                                } + if (tab.discarded) {
+                                    " · Paused to save memory"
+                                } else {
+                                    ""
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,

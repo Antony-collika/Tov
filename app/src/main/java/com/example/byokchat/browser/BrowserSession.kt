@@ -5910,6 +5910,7 @@ class BrowserSession(
         }
         updateTabsFlow()
         persistSession()
+        scheduleDiscardPass()
         auditLog.log(sessionId, "new_tab", mapOf("mode" to tab.mode.name, "popup" to "true"))
         return driverFor(tab).popupWebView()
     }
@@ -6289,7 +6290,13 @@ class BrowserSession(
         sitePermissions: Boolean,
         downloadsList: Boolean,
     ) {
-        if (history) store?.clearHistory(0)
+        if (history) {
+            store?.clearHistory(0)
+            // Saved history state is history too: dropping it
+            // stops a discarded tab restoring cleared pages.
+            tabsMap.values.forEach { it.savedState = null }
+            persistSession()
+        }
         if (downloadsList) {
             store?.clearDownloadsList()
             _downloads.value = emptyList()
@@ -6298,9 +6305,11 @@ class BrowserSession(
         if (sitePermissions) store?.clearSitePermissions()
         if (cookiesAndSiteData) {
             runCatching {
-                CookieManager.getInstance().removeAllCookies(null)
-                CookieManager.getInstance().flush()
-                WebStorage.getInstance().deleteAllData()
+                // Both profiles: incognito cookies/storage must
+                // not survive a clear just because they live in
+                // the incognito profile.
+                IncognitoProfiles.clearProfileData(null)
+                incognitoProfileName?.let { IncognitoProfiles.clearProfileData(it) }
                 appContext?.let { WebViewDatabase.getInstance(it).clearFormData() }
             }
             store?.clearLoginSkipKeys()
