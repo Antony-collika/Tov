@@ -5014,6 +5014,12 @@ class BrowserSession(
             LoadResult(full, "", false, "Could not load the page: ${e.message ?: e.javaClass.simpleName}")
         }
         tab.loading = stillLoading
+        // This load may have created or restored a live WebView
+        // (openTab schedules its discard pass before navigating,
+        // when the new tab has no driver yet, so that pass cannot
+        // see it). Re-check the live limit now that the driver
+        // exists, or opening tabs one by one stays one over.
+        scheduleDiscardPass()
         if (!result.ok) {
             tab.loading = false
             tab.error = result.error

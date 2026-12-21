@@ -725,7 +725,10 @@ class WebEngineTest {
             BrowserGlance.line("t2", "https://example.com", "", false),
         )
         assertTrue(BrowserGlance.line("t3", "", "", false).contains("Blank AI tab"))
-        assertTrue(BrowserGlance.render(emptyList(), null).contains("web_navigate"))
+        assertTrue(
+            BrowserGlance.render(emptyList(), null)
+                .contains("web_url (action 'current_tab' or 'new_tab')"),
+        )
     }
 
     @Test

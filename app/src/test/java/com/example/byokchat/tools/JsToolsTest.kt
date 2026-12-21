@@ -76,14 +76,14 @@ class JsToolsTest {
             data.map { it.uid }.toSet(),
         )
         val text = TextTools.build()
-        assertEquals(8, text.size)
+        assertEquals(9, text.size)
         assertTrue(text.all { it.group == ToolGroup.TEXT })
         assertEquals(
             setOf(
                 "txt.read_set", "txt.create", "txt.write", "txt.append",
                 "txt.replace", "txt.replace_many", "txt.edit_lines",
                 "txt.count", "txt.diff",
-            ) - "txt.diff" + "txt.diff",
+            ),
             text.map { it.uid }.toSet(),
         )
         assertEquals(ToolGroup.DATA, JsTools.build().single().group)

@@ -1176,10 +1176,12 @@ class BrowserSessionTest {
         session.navigate("https://example.com")
         val badSwitch = session.switchTab("nope")
         assertFalse(badSwitch.ok)
-        assertTrue(badSwitch.error!!.contains("web_list_tabs"))
+        assertTrue(badSwitch.error!!.contains("No AI tab with id nope"))
+        assertTrue(badSwitch.error!!.contains("web_tab action 'list'"))
         val badClose = session.closeTab("nope")
         assertFalse(badClose.ok)
-        assertTrue(badClose.error!!.contains("web_list_tabs"))
+        assertTrue(badClose.error!!.contains("No AI tab with id nope"))
+        assertTrue(badClose.error!!.contains("web_tab action 'list'"))
     }
 
     // ---------- Unified run lifecycle (12/12/2026) ----------
@@ -1458,7 +1460,7 @@ class BrowserSessionTest {
         assertFalse(read.ok)
         assertTrue(read.error!!.contains("private tab"))
         assertTrue(read.error!!.contains("was not read"))
-        assertTrue(read.error!!.contains("web_navigate"))
+        assertTrue(read.error!!.contains("web_url (action 'current_tab' or 'new_tab')"))
         assertEquals(tabsBefore, session.tabs.value.size)
         assertTrue(session.agentTabs().isEmpty())
         // list_tabs is a glance: no AI tabs, no private tab leaked.
@@ -1488,7 +1490,7 @@ class BrowserSessionTest {
         val snap = session.newTab(null)
         assertTrue(snap.ok)
         assertTrue(snap.stateLine.contains("blank"))
-        assertTrue((snap.note ?: "").contains("web_navigate"))
+        assertTrue((snap.note ?: "").contains("web_url action 'current_tab'"))
     }
 
     @Test

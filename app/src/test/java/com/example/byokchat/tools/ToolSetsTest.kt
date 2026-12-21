@@ -67,8 +67,11 @@ class ToolSetsTest {
     fun missingActionNamesTheClosedList() {
         val note = groupedTools().first { it.uid == "note" }
         val cause = note.validateArgs!!.invoke(args("""{"title":"x"}"""))!!
-        assertTrue(cause.contains("note needs an \"action\""))
-        assertTrue(cause.contains("save, list, read, update, delete"))
+        assertTrue(
+            cause.contains(
+                "note needs an 'action'. Actions are: save, list, read, update, delete.",
+            ),
+        )
     }
 
     @Test
@@ -86,8 +89,11 @@ class ToolSetsTest {
         val cause = manage.validateArgs!!.invoke(
             args("""{"action":"delete","path":"folder_01/a.txt","new_name":"b.txt"}"""),
         )!!
-        assertTrue(cause.contains("\"new_name\" does not belong to file_manage action \"delete\""))
-        assertTrue(cause.contains("takes: path"))
+        assertTrue(
+            cause.contains(
+                "file_manage action \"delete\" does not take 'new_name'; it takes only: path.",
+            ),
+        )
     }
 
     @Test
@@ -96,7 +102,7 @@ class ToolSetsTest {
         val cause = manage.validateArgs!!.invoke(
             args("""{"action":"copy","source":"folder_01/a.txt"}"""),
         )!!
-        assertTrue(cause.contains("file_manage action \"copy\" needs: dest"))
+        assertTrue(cause.contains("file_manage action \"copy\" needs 'dest'."))
     }
 
     @Test
