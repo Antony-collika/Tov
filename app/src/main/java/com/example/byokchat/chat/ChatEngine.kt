@@ -85,8 +85,8 @@ class ChatEngine(
     /** Đồng bộ hai chiều history.md (Đợt E); null = chỉ xuất một chiều như Đợt D. */
     private val historySync: HistorySync? = null,
     /**
-     * Browser narration pop timing (17/12/2026): round text is held
-     * pending, hidden before each tool, shown after the action.
+     * Browser heads-up timing (21/12/2026): round text shows as
+     * it streams, before the tool/action it announces.
      * Null = no Browser pop (tests). Chat streaming is unaffected.
      */
     private val browserNarration: BrowserNarrationGate? = null,
@@ -545,8 +545,8 @@ class ChatEngine(
                             val now = System.currentTimeMillis()
                             if (now - lastLive >= LIVE_INTERVAL_MS) {
                                 _live.update { it + (assistantId to text.toString()) }
-                                // Held pending for the Browser pop; the
-                                // previous round's pop stays up meanwhile.
+                                // Speak before acting: the heads-up shows this
+                                // round's text as it streams.
                                 browserNarration?.roundText(
                                     conversationId, "main", assistantId, text.toString(),
                                 )
@@ -755,10 +755,8 @@ class ChatEngine(
             }
             for (call in calls) {
                 val toolUid = call.uid ?: tools.uidForName(call.name, exposed) ?: call.name
-                // Pop down immediately before the tool runs; the
-                // current round's text shows when the action is
-                // executed (BrowserSession signal, before the settle)
-                // or when the tool finishes, whichever comes first.
+                // Speech already showed before this tool; starting
+                // it only refreshes the heads-up dismiss clock.
                 browserNarration?.toolStarting(conversationId)
                 val outcome = try {
                     errorBlocker.refusalFor(toolUid, call.name)?.let { refusal ->

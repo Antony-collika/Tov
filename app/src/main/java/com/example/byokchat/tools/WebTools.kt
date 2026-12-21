@@ -550,14 +550,14 @@ object WebTools {
                 "Click by ref when the element is in the snapshot. " +
                     "To touch something you can see, first locate the target object's centre point, " +
                     "select the grid cell containing that point, then give that cell, " +
-                    "for example {\"cell\":\"E11\"}, or a zoomed sub-cell A4.D2. " + CELL_GUIDE + " " +
+                    "for example {\"cell\":\"E11\"}. " + CELL_GUIDE + " " +
                     "If you have not seen the target, call web_screenshot first; never guess a cell. " +
                     "A delivered click whose page did not change is a normal result, not a failure. " +
                     "If clicking truly fails about twice, stop repeating clicks and use web_script to investigate; script approval still applies. " +
                     POPUP_LINE,
                 schema {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
-                    str("cell", "Cell containing the target object's centre, for example E11 or zoomed sub-cell A4.D2. Give instead of ref.")
+                    str("cell", "Cell containing the target object's centre, for example E11. Give instead of ref.")
                 },
             ) { _, a -> executeClick(session, a.int("ref"), cell = a.str("cell")) },
             webTool(
@@ -636,7 +636,7 @@ object WebTools {
             },
             webTool(
                 "web.zoom", Risk.READ,
-                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. Pass a cell like A4, or an area like A1:F5 (start and end cells, any size). Screenshot first if you have not seen the page yet. After zooming, point with the sub-cell containing the target object's centre, like a normal cell. " + CELL_GUIDE,
+                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. Pass a cell like A4, or an area like A1:F5 (start and end cells, any size). Screenshot first if you have not seen the page yet. " + CELL_GUIDE,
                 schema { str("cell", "Cell or area to zoom into, for example A4 or A1:F5", required = true) },
             ) { env, a ->
                 executeZoom(
@@ -650,10 +650,10 @@ object WebTools {
                 "Drag from one point to another when you need to move something you can see. " +
                     "For from, select the cell containing the centre of the object or handle. " +
                     "For to, select the cell containing the intended drop point. " +
-                    "For example from A4.D2 to D4.D2. " + CELL_GUIDE,
+                    "For example from A4 to D4. " + CELL_GUIDE,
                 schema {
-                    str("from", "Cell containing the centre of the object or handle to drag, for example A4.D2", required = true)
-                    str("to", "Cell containing the intended drop point, for example D4.D2", required = true)
+                    str("from", "Cell containing the centre of the object or handle to drag, for example A4", required = true)
+                    str("to", "Cell containing the intended drop point, for example D4", required = true)
                 },
             ) { _, a -> executeDrag(session, a.reqStr("from"), a.reqStr("to")) },
             webTool(

@@ -48,8 +48,18 @@ class BrowserNarrationGate(
     fun roundFinished(conversationId: String, owner: String, key: String, text: String) =
         roundText(conversationId, owner, key, text)
 
-    /** Speak-before-action: tool lifecycle never hides the heads-up. */
-    fun toolStarting(conversationId: String) = Unit
+    /**
+     * Speak-before-action: tool lifecycle never hides the heads-up.
+     * Starting a tool refreshes the auto-dismiss clock, so speech
+     * streamed before a long model round is still up when the
+     * action it announced actually happens.
+     */
+    fun toolStarting(conversationId: String) {
+        synchronized(lock) {
+            val current = _visible.value[conversationId] ?: return
+            _visible.update { it + (conversationId to current.copy(at = nowMs())) }
+        }
+    }
 
     /** Kept for existing signal sites; visibility no longer depends on it. */
     fun actionExecuted(conversationId: String) = Unit

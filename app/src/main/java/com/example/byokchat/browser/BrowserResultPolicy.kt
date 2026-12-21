@@ -357,14 +357,26 @@ object CellGrid {
             val (parentText, subText) = name.split('.', limit = 2)
             val region = parseZoom(parentText)
                 ?: return Parsed.Error(
-                    "Cell \"$parentText\" is outside the grid " +
-                        "(columns A-O, rows 1-27).",
+                    "The dotted form \"$spec\" is only for pointing " +
+                        "inside a zoomed image, after web_zoom, and " +
+                        "\"$parentText\" is outside the grid (columns " +
+                        "A-O, rows 1-27). On a normal screenshot give " +
+                        "one plain cell instead, for example E11.",
                 )
             val sub = parseSubCell(subText)
                 ?: return Parsed.Error(
-                    "Sub-cell \"$subText\" is outside the zoom grid " +
-                        "(columns A-F, rows 1-9). Name a sub-cell like " +
-                        "A4.D2 or A1:F5.D2.",
+                    "The dotted form \"$spec\" is only for pointing " +
+                        "inside a zoomed image, after web_zoom. " +
+                        "\"$subText\" is not a zoom sub-cell (columns " +
+                        "A-F, rows 1-9). On a normal screenshot give " +
+                        "one plain cell instead" +
+                        (if (parseCell(parentText) != null)
+                            ", for example \"$parentText\" if that is " +
+                                "the cell containing the target " +
+                                "object's centre."
+                        else
+                            ", the cell containing the target " +
+                                "object's centre, for example E11."),
                 )
             Parsed.Ok(
                 ((region.col0 + (sub.col + 0.5) / SUB_COLS * region.cols) /

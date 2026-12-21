@@ -19,8 +19,12 @@ class BrowserNarrationTest {
         assertEquals("Opening the page.", pop()?.text)
         assertEquals(1_000L, pop()?.at)
         assertEquals("main", pop()?.owner)
+        now = 4_500L
         gate.toolStarting(cid)
         assertEquals("Opening the page.", pop()?.text)
+        // Dismiss clock refreshes at tool start, so speech made
+        // before the action is still up when it happens.
+        assertEquals(4_500L, pop()?.at)
         gate.actionExecuted(cid)
         gate.toolFinished(cid, "main", completed = true)
         assertEquals("Opening the page.", pop()?.text)

@@ -798,14 +798,17 @@ fun BrowserScreen(
     // It temporarily covers the URL topbar + status row inside that
     // safezone only — never below the status row's bottom edge, so
     // it cannot enter the page viewport or a screenshot crop. The
-    // overlay-hide during PixelCopy stays as a safety net.
+    // Because it never reaches the viewport, the screenshot
+    // overlay-hide does not hide it either: speech stays up before
+    // and during the action it announces (Duy, 21/12/2026).
     val narrationPops by container.browserNarration.visible.collectAsState()
     var dismissedNarrationId by remember { mutableStateOf<String?>(null) }
     val narrationPop = resolvedCid?.let { narrationPops[it] }
     val narrationText = narrationPop?.text
     val narrationKey = narrationPop?.key
-    val showNarration = !overlaysHiddenForScreenshot && narrationText != null &&
-        narrationKey != dismissedNarrationId &&
+    val narrationDismissId = narrationPop?.let { "${it.key}@${it.at}" }
+    val showNarration = narrationText != null &&
+        narrationDismissId != dismissedNarrationId &&
         (taskActive || agentDriving || mainGenerating || subWorking ||
             (lastSentAt > 0L && (narrationPop?.at ?: 0L) >= lastSentAt))
     // Heads-up auto-dismiss ~5s from first shown (streaming updates
@@ -814,7 +817,7 @@ fun BrowserScreen(
         val pop = narrationPop ?: return@LaunchedEffect
         val remaining = 5_000L - (System.currentTimeMillis() - pop.at)
         if (remaining > 0) delay(remaining)
-        dismissedNarrationId = pop.key
+        dismissedNarrationId = "${pop.key}@${pop.at}"
     }
     // Notices are small toasts now: auto-dismiss, never a row that
     // pushes the status strip and shrinks the viewport.
@@ -2012,7 +2015,7 @@ fun BrowserScreen(
                         .fillMaxWidth()
                         .heightIn(max = 80.dp)
                         .clickable {
-                            dismissedNarrationId = narrationKey
+                            dismissedNarrationId = narrationDismissId
                             onOpenChat()
                         },
                 ) {

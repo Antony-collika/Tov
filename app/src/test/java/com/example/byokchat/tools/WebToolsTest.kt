@@ -261,6 +261,14 @@ class WebToolsTest {
         assertEquals(ToolMode.AUTO, byUid.getValue("web.run_script").defaultMode)
         assertEquals(Risk.READ, byUid.getValue("web.create_script").risk)
         assertEquals(Risk.READ, byUid.getValue("web.run_script").risk)
+        // Sub-cell syntax is taught only in the zoom result, never in
+        // tool descriptions/schemas: examples there made the model
+        // join two plain cells with a dot (K10.L10, 21/12/2026).
+        for (tool in built) {
+            val modelFacing = tool.defaultDescription + tool.schema.toString()
+            assertTrue(tool.uid, "sub-cell" !in modelFacing)
+            assertTrue(tool.uid, ".D2" !in modelFacing)
+        }
     }
 
     // ---------- Snapshot result shape ----------

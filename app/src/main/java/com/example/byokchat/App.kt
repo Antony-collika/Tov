@@ -204,8 +204,8 @@ class AppContainer(val context: Context) {
         engine.onTurnEnded = { turnId, kind ->
             browserSession.endAgentRun("main:$turnId", kind)
         }
-        // Navigate/action executed (before the page settles): the
-        // current round's narration pop shows now.
+        // Action-executed signal kept for compatibility; speech
+        // already showed before the action (heads-up safezone).
         browserSession.onAgentActionExecuted = { conversationId ->
             if (conversationId != null) browserNarration.actionExecuted(conversationId)
         }

@@ -259,6 +259,12 @@ class BrowserResultPolicyTest {
         assertEquals(38, sub.centreX)
         assertEquals(117, sub.centreY)
         assertTrue(CellGrid.parse("A4.G2") is CellGrid.Parsed.Error)
+        // Two plain cells joined by a dot: error says dotted form is
+        // only after zoom and suggests the plain cell (21/12/2026).
+        val dotted = CellGrid.parse("K10.L10") as CellGrid.Parsed.Error
+        assertTrue(dotted.cause.contains("only for pointing"))
+        assertTrue(dotted.cause.contains("after web_zoom"))
+        assertTrue(dotted.cause.contains("\"K10\""))
         assertTrue(CellGrid.parse("A4.D10") is CellGrid.Parsed.Error)
         assertTrue(CellGrid.parse("A4.D2+A4.E2") is CellGrid.Parsed.Error)
         assertTrue(CellGrid.parse("Z99") is CellGrid.Parsed.Error)
