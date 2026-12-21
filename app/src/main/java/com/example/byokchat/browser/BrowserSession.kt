@@ -738,6 +738,10 @@ class BrowserSession(
     /** Download id -> source tab id (in memory only; discard protection). */
     private val downloadTabIds = ConcurrentHashMap<String, String>()
 
+    /** Download id -> cookie profile (incognito wipe waits for these). */
+    private val downloadCookieProfiles =
+        ConcurrentHashMap<String, DownloadCookieProfile>()
+
     /** Serializes discard passes so two triggers cannot race a restore. */
     private val discardMutex = Mutex()
     private val downloadCalls = ConcurrentHashMap<String, Call>()
@@ -1787,6 +1791,12 @@ class BrowserSession(
     /** Wipe the incognito profile once no incognito tab remains. Fresh name next session: old cookies are never reused. */
     private fun wipeIncognitoIfUnused() {
         if (tabsMap.values.any { it.mode == TabMode.INCOGNITO }) return
+        // A download from a just-closed incognito tab still
+        // needs the profile's cookies; wipe waits for it and
+        // runs again when that download ends.
+        if (downloadCookieProfiles.values.contains(DownloadCookieProfile.INCOGNITO)) {
+            return
+        }
         val name = incognitoProfileName ?: return
         incognitoProfileName = null
         if (IncognitoProfiles.deleteProfile(name)) {
@@ -2466,6 +2476,8 @@ class BrowserSession(
         _downloadProgress.update {
             it + (entry.id to DownloadProgress(entry.id, 0L, entry.totalBytes))
         }
+        if (tab != null) downloadTabIds[entry.id] = tab.id
+        downloadCookieProfiles[entry.id] = DownloadCookiePolicy.profileFor(tab?.mode)
         val job = scope.launch(Dispatchers.IO) { runDownload(tab, event, entry) }
         downloadJobs[entry.id] = job
         job.invokeOnCompletion {
@@ -2474,7 +2486,11 @@ class BrowserSession(
             val wasCurrent = downloadJobs.remove(entry.id, job)
             if (wasCurrent || downloadJobs[entry.id] == null) {
                 downloadCalls.remove(entry.id)
+                downloadTabIds.remove(entry.id)
+                downloadCookieProfiles.remove(entry.id)
                 _downloadProgress.update { it - entry.id }
+                wipeIncognitoIfUnused()
+                scheduleDiscardPass()
             }
         }
     }
@@ -2520,59 +2536,220 @@ class BrowserSession(
                 event.url.startsWith("blob:", ignoreCase = true) -> {
                     // Page-generated file (e.g. an image converter's
                     // SVG/PNG export): only the page can read its own
-                    // blob, so fetch it in-page as a data URL.
-                    // evaluateJavascript does not await promises:
-                    // start the read, stash the result on window,
-                    // then poll for it with a real deadline.
-                    val key = "__tovBlob_" + entry.id
-                    val script = "(function(){window[${jsString(key)}]='';" +
-                        "fetch(${jsString(event.url)}).then(function(r){return r.blob()})" +
-                        ".then(function(b){var fr=new FileReader();" +
-                        "fr.onload=function(){window[${jsString(key)}]=fr.result};" +
-                        "fr.onerror=function(){window[${jsString(key)}]='error'};" +
-                        "fr.readAsDataURL(b);})" +
-                        ".catch(function(){window[${jsString(key)}]='error'});" +
-                        "return 'started'})()"
+                    // blob. It is streamed out in bounded chunks and
+                    // written as they arrive, so a large blob never
+                    // sits whole in memory as a data URL or byte
+                    // array. evaluateJavascript does not await
+                    // promises: start each read, stash the result on
+                    // window, then poll with a real deadline.
                     val blobTab = tab ?: throw IllegalStateException(
                         "The page-generated file can only be downloaded " +
                             "while its page is open. Download it again from the page.",
                     )
-                    val driver = driverFor(blobTab)
-                    driver.evaluateJs(script, 10_000)
-                    var dataUrl = ""
-                    val deadline = System.currentTimeMillis() + 60_000
-                    while (System.currentTimeMillis() < deadline) {
-                        delay(200)
-                        val raw = driver.evaluateJs(
-                            "(function(){return window[${jsString(key)}]||''})()",
-                            10_000,
-                        )
-                        val value = unquoteJsResult(raw)
-                        if (value == "error") break
-                        if (value.startsWith("data:")) {
-                            dataUrl = value
-                            break
+                    if (blobTab.discarded) throw IllegalStateException(
+                        "The page that generated this file was discarded to " +
+                            "save memory, so the file no longer exists. " +
+                            "Open the tab and download it again from the page.",
+                    )
+                    val driver = drivers[blobTab.id] ?: throw IllegalStateException(
+                        "The page that generated this file is no longer open. " +
+                            "Download it again from the page.",
+                    )
+                    val key = "__tovBlob_" + entry.id
+                    val chunkKey = key + "_chunk"
+                    suspend fun cleanupBlob() {
+                        runCatching {
+                            driver.evaluateJs(
+                                "(function(){delete window[${jsString(key)}];" +
+                                    "delete window[${jsString(key + "_blob")}];" +
+                                    "delete window[${jsString(chunkKey)}];return ''})()",
+                                5_000,
+                            )
                         }
                     }
-                    runCatching {
-                        driver.evaluateJs(
-                            "(function(){delete window[${jsString(key)}];return ''})()",
-                            5_000,
+                    val startScript = "(function(){window[${jsString(key)}]=" +
+                        "{state:'loading',size:-1,type:'',error:''};" +
+                        "fetch(${jsString(event.url)}).then(function(r){return r.blob()})" +
+                        ".then(function(b){window[${jsString(key + "_blob")}]=b;" +
+                        "window[${jsString(key)}]={state:'ready',size:b.size," +
+                        "type:b.type||'',error:''};})" +
+                        ".catch(function(e){window[${jsString(key)}]=" +
+                        "{state:'error',size:-1,type:''," +
+                        "error:String(e&&e.message||e||'read failed')};});" +
+                        "return 'started'})()"
+                    driver.evaluateJs(startScript, 10_000)
+                    var blobSize = -1L
+                    var blobMime = ""
+                    var blobError: String? = null
+                    val metaDeadline = System.currentTimeMillis() + 60_000
+                    while (System.currentTimeMillis() < metaDeadline) {
+                        delay(200)
+                        val raw = unquoteJsResult(
+                            driver.evaluateJs(
+                                "(function(){return JSON.stringify(" +
+                                    "window[${jsString(key)}]||{state:'missing'})})()",
+                                10_000,
+                            ),
+                        )
+                        val meta = runCatching {
+                            kotlinx.serialization.json.Json.parseToJsonElement(raw)
+                                as? kotlinx.serialization.json.JsonObject
+                        }.getOrNull() ?: continue
+                        fun metaText(field: String): String =
+                            (meta[field] as? kotlinx.serialization.json.JsonPrimitive)
+                                ?.content ?: ""
+                        when (metaText("state")) {
+                            "ready" -> {
+                                blobSize = metaText("size").toLongOrNull() ?: -1L
+                                blobMime = metaText("type")
+                                break
+                            }
+                            "error" -> {
+                                blobError = metaText("error")
+                                    .ifBlank { "the page could not read its own file" }
+                                break
+                            }
+                        }
+                    }
+                    if (blobSize < 0L) {
+                        cleanupBlob()
+                        throw IllegalStateException(
+                            "The page-generated file could not be read from the page" +
+                                (blobError?.let { ": $it" } ?: " in time") +
+                                ". Try the download again while the page is open.",
                         )
                     }
-                    val (bytes, blobMime) = DownloadNames.decodeDataUrl(dataUrl)
-                        ?: throw IllegalStateException(
-                            "The page-generated file could not be read from the page. " +
-                                "Try the download again while the page is open.",
-                        )
                     if (mime.isBlank()) mime = blobMime
                     fileName = DownloadNames.safeFileName(fileName, mime)
-                    total = bytes.size.toLong()
+                    total = blobSize
+                    val downloadJob =
+                        kotlinx.coroutines.currentCoroutineContext()[Job]
                     writeBytes = {
                         val t = DownloadWriter.create(ctx, folder, fileName, mime)
                             .also { target = it }
-                        t.output.use { it.write(bytes) }
-                        t to bytes.size.toLong()
+                        val speed = DownloadSpeedTracker()
+                        var lastProgressEmitMs = 0L
+                        var written = 0L
+                        try {
+                            t.output.use { out ->
+                                while (true) {
+                                    if (downloadJob?.isCancelled == true) {
+                                        throw CancellationException(
+                                            "Download cancelled.",
+                                        )
+                                    }
+                                    val range = BlobDownloadChunks.chunkRange(
+                                        written, blobSize,
+                                    ) ?: break
+                                    val (offset, end) = range
+                                    val chunkScript = "(function(){" +
+                                        "window[${jsString(chunkKey)}]='';" +
+                                        "var b=window[${jsString(key + "_blob")}];" +
+                                        "if(!b){window[${jsString(chunkKey)}]=" +
+                                        "'error:the page no longer holds the file';" +
+                                        "return 'started';}" +
+                                        "b.slice($offset,$end).arrayBuffer()" +
+                                        ".then(function(buf){var bytes=new Uint8Array(buf);" +
+                                        "var bin='';var step=32768;" +
+                                        "for(var i=0;i<bytes.length;i+=step){" +
+                                        "bin+=String.fromCharCode.apply(null," +
+                                        "bytes.subarray(i,Math.min(i+step,bytes.length)));}" +
+                                        "window[${jsString(chunkKey)}]=btoa(bin);})" +
+                                        ".catch(function(e){window[${jsString(chunkKey)}]=" +
+                                        "'error:'+String(e&&e.message||e||'read failed');});" +
+                                        "return 'started'})()"
+                                    driver.evaluateJs(chunkScript, 10_000)
+                                    var chunkText = ""
+                                    val chunkDeadline =
+                                        System.currentTimeMillis() + 60_000
+                                    while (System.currentTimeMillis() < chunkDeadline) {
+                                        if (downloadJob?.isCancelled == true) {
+                                            throw CancellationException(
+                                                "Download cancelled.",
+                                            )
+                                        }
+                                        delay(100)
+                                        val value = unquoteJsResult(
+                                            driver.evaluateJs(
+                                                "(function(){return window[" +
+                                                    "${jsString(chunkKey)}]||''})()",
+                                                10_000,
+                                            ),
+                                        )
+                                        if (value.isNotEmpty()) {
+                                            chunkText = value
+                                            break
+                                        }
+                                    }
+                                    if (chunkText.startsWith("error:")) {
+                                        throw IllegalStateException(
+                                            "The page-generated file could not be " +
+                                                "read from the page: " +
+                                                chunkText.removePrefix("error:") +
+                                                ". Try the download again while " +
+                                                "the page is open.",
+                                        )
+                                    }
+                                    val bytes = BlobDownloadChunks.decodeChunk(chunkText)
+                                        ?: throw IllegalStateException(
+                                            "A part of the page-generated file " +
+                                                "arrived unreadable at byte $offset. " +
+                                                "Try the download again while " +
+                                                "the page is open.",
+                                        )
+                                    if (bytes.size.toLong() != end - offset) {
+                                        throw IllegalStateException(
+                                            "A part of the page-generated file " +
+                                                "arrived incomplete at byte $offset " +
+                                                "(${bytes.size} of ${end - offset} " +
+                                                "bytes). Try the download again " +
+                                                "while the page is open.",
+                                        )
+                                    }
+                                    try {
+                                        out.write(bytes)
+                                    } catch (e: java.io.IOException) {
+                                        throw IllegalStateException(
+                                            "Could not write the file to " +
+                                                "\"${folder.label}\": " +
+                                                (e.message ?: "storage error"),
+                                        )
+                                    }
+                                    written += bytes.size
+                                    val nowMs = System.currentTimeMillis()
+                                    if (nowMs - lastProgressEmitMs >= 400L ||
+                                        BlobDownloadChunks.isComplete(written, blobSize)
+                                    ) {
+                                        lastProgressEmitMs = nowMs
+                                        val sample = speed.sample(
+                                            entry.id, written, blobSize, nowMs,
+                                        )
+                                        _downloadProgress.update {
+                                            it + (entry.id to sample)
+                                        }
+                                        upsertDownloadRecord(
+                                            entry.copy(
+                                                fileName = t.displayName,
+                                                path = t.location,
+                                                totalBytes = blobSize,
+                                                downloadedBytes = written,
+                                                mimeType = mime,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        } finally {
+                            cleanupBlob()
+                        }
+                        if (!BlobDownloadChunks.isComplete(written, blobSize)) {
+                            throw IllegalStateException(
+                                "The page-generated file arrived incomplete " +
+                                    "($written of $blobSize bytes). Try the " +
+                                    "download again while the page is open.",
+                            )
+                        }
+                        t to written
                     }
                 }
                 event.url.startsWith("http://", true) ||
@@ -2581,11 +2758,50 @@ class BrowserSession(
                         kotlinx.coroutines.currentCoroutineContext()[Job]
                     val speed = DownloadSpeedTracker()
                     var lastProgressEmitMs = 0L
+                    // Cookies belong to the source tab's profile:
+                    // an incognito download sends the incognito
+                    // profile's cookies and stores response
+                    // cookies back there — never the normal
+                    // profile's, in either direction.
+                    val cookieProfile = DownloadCookiePolicy.profileFor(tab?.mode)
+                    val cookieDriver = tab?.let { drivers[it.id] }
                     writeBytes = {
                         downloadHttp(
                             event, entry, ctx, folder,
                             pageUrl = tab?.url ?: "",
-                            storeResponseCookies = tab?.mode != TabMode.INCOGNITO,
+                            cookieProvider = { url ->
+                                when (cookieProfile) {
+                                    DownloadCookieProfile.INCOGNITO ->
+                                        cookieDriver?.downloadCookieHeader(url)
+                                    DownloadCookieProfile.NORMAL ->
+                                        cookieDriver?.downloadCookieHeader(url)
+                                            ?: runCatching {
+                                                CookieManager.getInstance()
+                                                    .getCookie(url)
+                                            }.getOrNull()
+                                }
+                            },
+                            storeCookies = { url, setCookies ->
+                                when (cookieProfile) {
+                                    DownloadCookieProfile.INCOGNITO ->
+                                        cookieDriver?.storeDownloadCookies(
+                                            url, setCookies,
+                                        )
+                                    DownloadCookieProfile.NORMAL ->
+                                        if (cookieDriver != null) {
+                                            cookieDriver.storeDownloadCookies(
+                                                url, setCookies,
+                                            )
+                                        } else {
+                                            setCookies.forEach { header ->
+                                                runCatching {
+                                                    CookieManager.getInstance()
+                                                        .setCookie(url, header)
+                                                }
+                                            }
+                                        }
+                                }
+                            },
                             isCancelled = { downloadJob?.isCancelled == true },
                             onProgress = { writtenNow, totalNow ->
                                 // Sample at most ~2-3x a second: the
@@ -2712,7 +2928,8 @@ class BrowserSession(
         ctx: Context,
         folder: DownloadFolder,
         pageUrl: String,
-        storeResponseCookies: Boolean,
+        cookieProvider: (String) -> String?,
+        storeCookies: (String, List<String>) -> Unit,
         isCancelled: () -> Boolean = { false },
         onProgress: (written: Long, total: Long) -> Unit = { _, _ -> },
         onHeaders: (String, String, Long) -> Unit,
@@ -2813,25 +3030,15 @@ class BrowserSession(
                         .addNetworkInterceptor(
                             DownloadHopHeadersInterceptor(
                                 pageUrl = pageUrl,
-                                cookieProvider = { url ->
-                                    runCatching {
-                                        CookieManager.getInstance().getCookie(url)
-                                    }.getOrNull()
-                                },
-                                storeCookies = { url, setCookies ->
-                                    // A redirect may plant the session
-                                    // cookie the next hop needs. Never
-                                    // write an incognito download's
-                                    // cookies into the normal profile.
-                                    if (storeResponseCookies) {
-                                        setCookies.forEach { header ->
-                                            runCatching {
-                                                CookieManager.getInstance()
-                                                    .setCookie(url, header)
-                                            }
-                                        }
-                                    }
-                                },
+                                // Per-hop cookies from the source
+                                // tab's own profile (incognito
+                                // downloads included); response
+                                // cookies return to that profile,
+                                // so a redirect's session cookie is
+                                // honoured on the next hop without
+                                // ever crossing profiles.
+                                cookieProvider = cookieProvider,
+                                storeCookies = storeCookies,
                                 onHost = { host -> attemptHosts += host },
                             ),
                         )
