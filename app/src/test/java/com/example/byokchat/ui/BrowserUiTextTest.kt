@@ -65,9 +65,6 @@ class BrowserUiTextTest {
     }
 
     @Test
-
-
-    @Test
     fun normalizeAddressInputAddsHttps() {
         assertEquals("https://example.com", BrowserUiText.normalizeAddressInput("example.com"))
         assertEquals("https://example.com/x", BrowserUiText.normalizeAddressInput("  example.com/x  "))
