@@ -20,6 +20,11 @@ class BrowserViewportTest {
         assertTrue(js.contains("maximum-scale"))
         assertTrue(js.contains("user-scalable=yes"))
         assertTrue(BrowserSettings().forceEnableZoom)
+        // Exactly one meta viewport, ours, marked: a page meta
+        // parsed after document-start must not win.
+        assertTrue(js.contains("data-tov-viewport"))
+        assertTrue(js.contains("m.remove()"))
+        assertTrue(js.contains("pinch-zoom"))
     }
 
     @Test
@@ -54,6 +59,10 @@ class BrowserViewportTest {
         assertFalse(PageDownload.sameOrigin(
             "https://example.com/", "https://cdn.example.net/f.zip"))
         assertTrue(PageDownload.pollJs("__k").contains("splice(0"))
+        val push = PageDownload.pushStartJs("tok123", "https://e.com/f")
+        assertTrue(push.contains("tovDownload.postMessage"))
+        assertTrue(push.contains("credentials:'include'"))
+        assertTrue(push.contains("ack"))
         assertTrue(PageDownload.startJs("__k", "https://e.com/f")
             .contains("pending"))
     }

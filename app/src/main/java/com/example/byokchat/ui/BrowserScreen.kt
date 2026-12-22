@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.NorthWest
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
@@ -2667,8 +2668,9 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Popup-blocked card (Soul-style): + opens in the
-                // foreground, x ignores it.
+                // Popup ask card (Soul-style): page loads in a
+                // background tab, + foregrounds it once laid
+                // out, x ignores it and closes that tab.
                 if (!overlaysHiddenForScreenshot) {
                     popupBlockedCard?.let { card ->
                         Surface(
@@ -2691,12 +2693,16 @@ fun BrowserScreen(
                                     )
                                     Spacer(Modifier.width(12.dp))
                                     Text(
-                                        "Popup blocked",
+                                        if (card.tabId != null) {
+                                            "Open in new tab?"
+                                        } else {
+                                            "Popup blocked"
+                                        },
                                         style = MaterialTheme.typography.titleMedium,
                                         modifier = Modifier.weight(1f),
                                     )
                                     IconButton(
-                                        onClick = { session.clearPopupBlockedCard() },
+                                        onClick = { session.ignorePopupCard() },
                                     ) {
                                         Icon(
                                             Icons.Default.Close,
@@ -2723,21 +2729,32 @@ fun BrowserScreen(
                                         )
                                     }
                                     Spacer(Modifier.width(12.dp))
-                                    Text(
-                                        card.host.ifBlank { "This site" },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    IconButton(onClick = {
-                                        session.clearPopupBlockedCard()
-                                        scope.launch {
-                                            session.openUserTab(
-                                                card.mode,
-                                                card.url.takeIf { it.isNotBlank() },
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            card.host.ifBlank { "This site" },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (card.loading) {
+                                            Text(
+                                                if (card.waitingForeground) {
+                                                    "Loading… opens when ready"
+                                                } else {
+                                                    "Loading in background…"
+                                                },
+                                                style = MaterialTheme
+                                                    .typography.bodySmall,
+                                                color = MaterialTheme
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
                                             )
                                         }
-                                    }) {
+                                    }
+                                    IconButton(
+                                        onClick = { session.openPopupCard() },
+                                        enabled = card.tabId != null ||
+                                            card.url.isNotBlank(),
+                                    ) {
                                         Icon(
                                             Icons.Default.Add,
                                             contentDescription = "Open in foreground",
@@ -2846,8 +2863,12 @@ fun BrowserScreen(
                                 mutableStateOf(false)
                             }
                             if (copied != null) {
+                                // Soul-style: the whole row is the
+                                // paste + enter target; only the eye
+                                // is its own button (show/hide).
                                 Row(
                                     Modifier.fillMaxWidth()
+                                        .clickable { goTo(copied) }
                                         .padding(horizontal = 16.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -2867,16 +2888,23 @@ fun BrowserScreen(
                                         onClick = { copiedRevealed = !copiedRevealed },
                                     ) {
                                         Icon(
-                                            Icons.Default.Visibility,
-                                            contentDescription = "Show copied text",
+                                            if (copiedRevealed) {
+                                                Icons.Default.VisibilityOff
+                                            } else {
+                                                Icons.Default.Visibility
+                                            },
+                                            contentDescription = if (copiedRevealed) {
+                                                "Hide copied text"
+                                            } else {
+                                                "Show copied text"
+                                            },
                                         )
                                     }
-                                    IconButton(onClick = { goTo(copied) }) {
-                                        Icon(
-                                            Icons.Default.NorthWest,
-                                            contentDescription = "Paste and go",
-                                        )
-                                    }
+                                    Icon(
+                                        Icons.Default.NorthWest,
+                                        contentDescription = "Paste and go",
+                                        modifier = Modifier.size(20.dp),
+                                    )
                                 }
                                 HorizontalDivider()
                             }

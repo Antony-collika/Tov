@@ -721,6 +721,24 @@ class DownloadTarget(
  */
 object DownloadWriter {
 
+    /** Names already in public Downloads, for unique naming. */
+    fun existingDeviceDownloadNames(context: Context): Set<String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptySet()
+        val existing = mutableSetOf<String>()
+        runCatching {
+            context.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Downloads.DISPLAY_NAME),
+                null, null, null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    cursor.getString(0)?.let { existing += it }
+                }
+            }
+        }
+        return existing
+    }
+
     fun create(
         context: Context,
         folder: DownloadFolder,

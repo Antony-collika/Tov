@@ -6,11 +6,16 @@ package com.example.byokchat.browser
  * carries the browser's own connection, cookies and headers;
  * re-requesting the file outside the WebView with a separate
  * HTTP client is recognisable to sites and gets blocked or
- * stalled. The body is streamed through a bounded queue of
- * base64 chunks that the app polls and writes as they arrive,
- * so a large file never sits whole in memory. The separate
- * HTTP client remains only as a fallback when the page cannot
- * fetch the file at all (cross-origin without CORS, page gone).
+ * stalled. The body streams back over Android's recommended
+ * WebView bridge (WebViewCompat.addWebMessageListener): the
+ * page pushes each block and waits for the app's ack before
+ * reading more, so there is no polling round-trip per block
+ * and no unbounded queue. Polling remains only as a fallback
+ * for WebViews without the message-listener bridge. The
+ * separate HTTP client remains only as a fallback when the
+ * page cannot fetch the file at all (cross-origin without
+ * CORS, page gone); cross-origin device-Downloads files go
+ * through the system DownloadManager instead (see session).
  */
 object PageDownload {
 
@@ -100,7 +105,87 @@ object PageDownload {
             "state.done=true;});" +
             "return 'started'})()"
 
-    /** Poll: metadata plus every queued block, drained at once. */
+
+    /**
+     * Push transport over the tovDownload web-message bridge.
+     * [token] is a per-download secret only this script knows;
+     * the app ignores bridge messages without it. Each chunk
+     * waits for an ack ("ack:<token>:<seq>") so the page never
+     * runs ahead of the file writer.
+     */
+    fun pushStartJs(token: String, url: String): String =
+        "(function(){" +
+            "if(!window.tovDownload||!window.tovDownload.postMessage)" +
+            "return 'no-bridge';" +
+            "var token=${jsString(token)};" +
+            "var state={cancelled:false,reader:null,seq:0};" +
+            "window.__tovDownloads=window.__tovDownloads||{};" +
+            "window.__tovDownloads[token]=state;" +
+            "window.__tovDownloadAcks=window.__tovDownloadAcks||{};" +
+            "window.tovDownload.onmessage=function(e){" +
+            "var parts=String(e.data||'').split(':');" +
+            "if(parts[0]==='ack'){" +
+            "var resolve=window.__tovDownloadAcks[parts[1]+':'+parts[2]];" +
+            "if(resolve){delete window.__tovDownloadAcks[parts[1]+':'+parts[2]];" +
+            "resolve();}}};" +
+            "function send(obj){obj.token=token;" +
+            "window.tovDownload.postMessage(JSON.stringify(obj));}" +
+            "function b64(bytes){var bin='';var step=32768;" +
+            "for(var i=0;i<bytes.length;i+=step){" +
+            "bin+=String.fromCharCode.apply(null," +
+            "bytes.subarray(i,Math.min(i+step,bytes.length)));}" +
+            "return btoa(bin);}" +
+            "async function sendChunk(bytes){" +
+            "var seq=state.seq++;" +
+            "var ack=new Promise(function(res){" +
+            "window.__tovDownloadAcks[token+':'+seq]=res;" +
+            "setTimeout(res,30000);});" +
+            "send({kind:'chunk',seq:seq,chunk:b64(bytes)});" +
+            "await ack;}" +
+            "fetch(${jsString(url)},{credentials:'include'," +
+            "redirect:'follow'}).then(async function(r){" +
+            "if(!r.ok){send({kind:'error',status:r.status," +
+            "error:'The site answered HTTP '+r.status+' for the download.'});" +
+            "return;}" +
+            "send({kind:'headers',status:r.status," +
+            "total:parseInt(r.headers.get('content-length')||'-1',10)," +
+            "type:r.headers.get('content-type')||''," +
+            "disposition:r.headers.get('content-disposition')||''});" +
+            "if(!r.body||!r.body.getReader){" +
+            "var buf=new Uint8Array(await r.arrayBuffer());" +
+            "for(var off=0;off<buf.length&&!state.cancelled;off+=196608){" +
+            "await sendChunk(buf.subarray(off," +
+            "Math.min(off+196608,buf.length)));}" +
+            "if(!state.cancelled)send({kind:'done'});return;}" +
+            "var reader=r.body.getReader();state.reader=reader;" +
+            "var pending=new Uint8Array(0);" +
+            "while(true){" +
+            "if(state.cancelled){try{await reader.cancel();}catch(e){}break;}" +
+            "var part=await reader.read();" +
+            "if(part.done)break;" +
+            "var merged=new Uint8Array(pending.length+part.value.length);" +
+            "merged.set(pending);merged.set(part.value,pending.length);" +
+            "pending=merged;" +
+            "while(pending.length>=196608&&!state.cancelled){" +
+            "await sendChunk(pending.subarray(0,196608));" +
+            "pending=pending.slice(196608);}}" +
+            "if(pending.length&&!state.cancelled)" +
+            "await sendChunk(pending);" +
+            "if(!state.cancelled)send({kind:'done'});" +
+            "}).catch(function(e){" +
+            "send({kind:'error'," +
+            "error:String(e&&e.message||e||'fetch failed')});});" +
+            "return 'started'})()"
+
+    fun pushCancelJs(token: String): String =
+        "(function(){var all=window.__tovDownloads||{};" +
+            "var s=all[${jsString(token)}];" +
+            "if(s){s.cancelled=true;" +
+            "if(s.reader){try{s.reader.cancel();}catch(e){}}" +
+            "delete all[${jsString(token)}];}" +
+            "return ''})()"
+
+    /** Poll fallback: metadata plus every queued block, drained at once. */
     fun pollJs(key: String): String =
         "(function(){var s=window[${jsString(key)}];" +
             "if(!s)return JSON.stringify({state:'missing'});" +

@@ -250,6 +250,18 @@ interface BrowserDriver {
     /** Runs JS in the page; throws with the cause when the page does
      *  not answer within [timeoutMs] (A04: no unbounded waits). */
     suspend fun evaluateJs(script: String, timeoutMs: Long = 10_000): String
+
+    /**
+     * Page-download push bridge (Android's recommended
+     * addWebMessageListener): the page posts download blocks,
+     * the handler replies with acks. False on WebViews without
+     * the bridge; the session then polls as a fallback.
+     */
+    val pageDownloadBridgeSupported: Boolean get() = false
+    fun setPageDownloadHandler(
+        handler: ((data: String, reply: (String) -> Unit) -> Unit)?,
+    ) {}
+
     suspend fun scanPage(): DistilledPage
 
     suspend fun getPageText(): String
@@ -1230,6 +1242,43 @@ class WebViewDriver(
         }.getOrDefault(false)
     }
 
+    @Volatile
+    private var pageDownloadHandler:
+        ((data: String, reply: (String) -> Unit) -> Unit)? = null
+    private var pageDownloadBridgeInstalled: Boolean = false
+
+    override val pageDownloadBridgeSupported: Boolean
+        get() = webMessageListenerSupported
+
+    override fun setPageDownloadHandler(
+        handler: ((data: String, reply: (String) -> Unit) -> Unit)?,
+    ) {
+        pageDownloadHandler = handler
+    }
+
+    /**
+     * Install the tovDownload bridge once per WebView, before
+     * any load (the listener object must exist when the page
+     * starts). Main frame only, bounded message size; the
+     * session validates the per-download token inside.
+     */
+    private fun applyPageDownloadBridge(wv: WebView) {
+        if (pageDownloadBridgeInstalled || !webMessageListenerSupported) return
+        pageDownloadBridgeInstalled = runCatching {
+            WebViewCompat.addWebMessageListener(
+                wv, "tovDownload", setOf("*"),
+            ) { _, message, _, isMainFrame, replyProxy ->
+                if (!isMainFrame) return@addWebMessageListener
+                val data = message.data ?: return@addWebMessageListener
+                if (data.length > 400 * 1024) return@addWebMessageListener
+                pageDownloadHandler?.invoke(data) { reply ->
+                    runCatching { replyProxy.postMessage(reply) }
+                }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     private fun applyAdBlock(wv: WebView) {
         if (adBlockEnabled || hideNotices) {
             AdBlockManager.init(context)
@@ -1762,6 +1811,7 @@ class WebViewDriver(
             mediaPlaybackRequiresUserGesture = false
         }
         defaultUserAgent = wv.settings.userAgentString
+        applyPageDownloadBridge(wv)
         applyDisplaySettings(wv)
         applyYouTubeAdBlock(wv)
         applyAdBlock(wv)

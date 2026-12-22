@@ -265,12 +265,21 @@ data class DownloadPromptRequest(
     val result: CompletableDeferred<DownloadPromptChoice?> = CompletableDeferred(),
 )
 
-/** Popup-blocked card: + opens in the foreground, x ignores. */
+/**
+ * Popup ask card (Soul-style): the new page loads in a
+ * background tab, + brings it to the foreground once it has a
+ * layout, x ignores it and closes that tab. [tabId] is null
+ * only for a non-gesture pop-up the engine blocked before any
+ * URL was known.
+ */
 data class PopupBlockedCard(
     val host: String,
     val url: String,
     val mode: TabMode,
     val at: Long = System.currentTimeMillis(),
+    val tabId: String? = null,
+    val loading: Boolean = false,
+    val waitingForeground: Boolean = false,
 )
 
 /** First-download folder ask (Duy, 13/12/2026): shown in Browser,
@@ -452,6 +461,12 @@ private class TabState(val id: String, var mode: TabMode = TabMode.USER) {
     var popupOpenedAtMs: Long? = null
     /** Tab that opened this popup (window.opener); closing returns there. */
     var openerTabId: String? = null
+    /** Soul-style ask: loaded in background, card offers foreground. */
+    var popupAsk: Boolean = false
+    /** User pressed + : foreground as soon as layout is ready. */
+    var foregroundAfterLoad: Boolean = false
+    /** Page has a layout worth showing (progress/finish reached). */
+    var layoutReady: Boolean = false
     /** Renderer-crash auto-reloads since last successful finish (crash-loop guard). */
     var renderGoneReloads: Int = 0
     /** Redirect chain of the current action / this tab's lifetime (popup tabs). */
@@ -737,6 +752,81 @@ class BrowserSession(
     private val _popupBlockedCard = MutableStateFlow<PopupBlockedCard?>(null)
     val popupBlockedCard: StateFlow<PopupBlockedCard?> = _popupBlockedCard.asStateFlow()
     fun clearPopupBlockedCard() { _popupBlockedCard.value = null }
+
+    /** Card x: ignore the pop-up; its background tab closes too. */
+    fun ignorePopupCard() {
+        val card = _popupBlockedCard.value ?: return
+        _popupBlockedCard.value = null
+        val tabId = card.tabId ?: return
+        tabsMap[tabId]?.let {
+            it.popupAsk = false
+            it.foregroundAfterLoad = false
+        }
+        scope.launch { closeTabInternal(tabId, agentDriven = false) }
+    }
+
+    /**
+     * Card +: open in the foreground — but only once the page
+     * has a layout, so the user never lands on a blank tab that
+     * then jumps. Until then the card stays, showing loading,
+     * and the current tab stays in front (Soul-style).
+     */
+    fun openPopupCard() {
+        val card = _popupBlockedCard.value ?: return
+        val tabId = card.tabId
+        if (tabId == null) {
+            // Blocked before any URL was known: only a real URL
+            // can open; never a blank tab.
+            if (card.url.isBlank()) return
+            _popupBlockedCard.value = null
+            scope.launch { openUserTab(card.mode, card.url) }
+            return
+        }
+        val tab = tabsMap[tabId] ?: run {
+            _popupBlockedCard.value = null
+            return
+        }
+        tab.foregroundAfterLoad = true
+        if (tab.layoutReady || (!tab.loading && tab.url.isNotBlank())) {
+            foregroundPopupTab(tab)
+        } else {
+            _popupBlockedCard.value = card.copy(
+                loading = true, waitingForeground = true,
+            )
+            // A fallback tab may not have started loading yet.
+            if (tab.pendingRestoreUrl != null) {
+                scope.launch {
+                    runCatching { ensureTabLive(tab, agentDriven = false) }
+                }
+            }
+        }
+    }
+
+    /** Bring an ask-card tab in front and retire the card. */
+    private fun foregroundPopupTab(tab: TabState) {
+        tab.popupAsk = false
+        tab.foregroundAfterLoad = false
+        tab.popupOpenedAtMs = null
+        if (_popupBlockedCard.value?.tabId == tab.id) {
+            _popupBlockedCard.value = null
+        }
+        scope.launch { activateTab(tab, agentDriven = false) }
+        _webViewGeneration.value++
+    }
+
+    /** Keep the ask card truthful as its background tab loads. */
+    private fun refreshPopupCard(tab: TabState) {
+        val card = _popupBlockedCard.value ?: return
+        if (card.tabId != tab.id) return
+        _popupBlockedCard.value = card.copy(
+            host = AddressInput.hostOf(tab.url).ifBlank { card.host },
+            url = tab.url.ifBlank { card.url },
+            loading = tab.loading,
+        )
+        if (tab.foregroundAfterLoad && tab.layoutReady) {
+            foregroundPopupTab(tab)
+        }
+    }
     fun resolveDownloadPrompt(choice: DownloadPromptChoice?) {
         val req = _downloadPrompt.value ?: return
         if (choice != null) store?.setDownloadFolder(choice.folder, DownloadOwner.USER)
@@ -2059,6 +2149,7 @@ class BrowserSession(
                 // Full navigation: the old document's media is gone.
                 backgroundMedia?.onTabNavigated(tabId)
                 tab.loading = true; tab.progress = 0; tab.error = null
+                tab.layoutReady = false
                 if (event.url.isNotBlank()) {
                     tab.redirects.record(event.url)
                     tab.url = event.url
@@ -2079,6 +2170,7 @@ class BrowserSession(
             }
             is DriverEvent.Finished -> {
                 tab.loading = false; tab.progress = 100
+                tab.layoutReady = true
                 tab.renderGoneReloads = 0
                 if (event.url.isNotBlank()) {
                     tab.url = event.url
@@ -2125,6 +2217,10 @@ class BrowserSession(
             is DriverEvent.Progress -> {
                 tab.progress = event.percent
                 tab.loading = event.percent in 1..99
+                // Layout worth showing: most of the page is in.
+                // Waiting for 100% would strand SPA/long-poll
+                // pages behind the card.
+                if (event.percent >= 80) tab.layoutReady = true
             }
             is DriverEvent.PageError -> {
                 tab.loading = false; tab.error = event.message
@@ -2190,14 +2286,25 @@ class BrowserSession(
                     val foreground = BrowserViewport.popupForeground(event.userGesture, event.agentGesture)
                     val newTabId = createBackgroundTab(tab.mode, event.url, tab.ownerConversationId)
                     if (foreground) {
-                        // Duy tapped a new-tab link: it opens in front
-                        // of him, like Chrome — never silently behind.
+                        // Soul-style: load in the background and
+                        // ask; + foregrounds it once laid out,
+                        // never a blank tab jumping in front.
                         tabsMap[newTabId]?.let { newTab ->
-                            newTab.popupOpenedAtMs = null
-                            viewedTabIdInternal = newTab.id
-                            newTab.lastUsedAt = System.currentTimeMillis()
-                            _webViewGeneration.value++
-                            scope.launch { activateTab(newTab, agentDriven = false) }
+                            newTab.popupAsk = true
+                            newTab.loading = true
+                            _popupBlockedCard.value = PopupBlockedCard(
+                                host = AddressInput.hostOf(event.url)
+                                    .ifBlank { AddressInput.hostOf(tab.url) },
+                                url = event.url,
+                                mode = tab.mode,
+                                tabId = newTab.id,
+                                loading = true,
+                            )
+                            scope.launch {
+                                runCatching {
+                                    ensureTabLive(newTab, agentDriven = false)
+                                }
+                            }
                         }
                     } else {
                         popupEvents.enqueue(
@@ -2243,6 +2350,7 @@ class BrowserSession(
                 fullscreenExit = null
             }
         }
+        if (tab.popupAsk) refreshPopupCard(tab)
         updateTabsFlow()
         persistSession()
     }
@@ -2914,6 +3022,45 @@ class BrowserSession(
                                     fileName = name; mime = m; total = tot
                                 }.also { target = it.first }
                             }
+                        } else if (
+                            folder.kind == DownloadFolderKind.DEVICE_DOWNLOADS &&
+                            tab?.mode != TabMode.INCOGNITO &&
+                            android.os.Build.VERSION.SDK_INT >=
+                                android.os.Build.VERSION_CODES.Q
+                        ) {
+                            // Standard Android path: system
+                            // DownloadManager owns the transfer.
+                            downloadWithSystemManager(
+                                event, entry, ctx,
+                                pageUrl = tab?.url ?: "",
+                                cookieHeader = cookieDriver
+                                    ?.downloadCookieHeader(event.url)
+                                    ?: runCatching {
+                                        CookieManager.getInstance()
+                                            .getCookie(event.url)
+                                    }.getOrNull(),
+                                deadlineMs = deadlineMs,
+                                isCancelled = {
+                                    downloadJob?.isCancelled == true
+                                },
+                                onProgress = { writtenNow, totalNow ->
+                                    val nowMs = System.currentTimeMillis()
+                                    if (nowMs - lastProgressEmitMs >= 400L) {
+                                        lastProgressEmitMs = nowMs
+                                        val sample = speed.sample(
+                                            entry.id, writtenNow, totalNow, nowMs,
+                                        ).copy(phase = currentPhase)
+                                        _downloadProgress.update {
+                                            it + (entry.id to sample)
+                                        }
+                                    }
+                                },
+                                onPhase = { phase(it) },
+                                onHeaders = { name, m, tot ->
+                                    fileName = name; mime = m; total = tot
+                                },
+                                onTarget = { target = it },
+                            )
                         } else {
                         downloadHttp(
                             event, entry, ctx, folder,
@@ -3144,6 +3291,353 @@ class BrowserSession(
     /** The page could not fetch the file at all; caller falls back. */
     private class PageDownloadUnavailable(message: String) : Exception(message)
 
+
+    /** One pushed page-download bridge message plus its ack path. */
+    private class PageDownloadMessage(
+        val json: kotlinx.serialization.json.JsonObject,
+        val reply: (String) -> Unit,
+    )
+
+    private val pageDownloadRoutes =
+        ConcurrentHashMap<String, kotlinx.coroutines.channels.Channel<PageDownloadMessage>>()
+
+    /**
+     * Primary same-origin transport over Android's recommended
+     * addWebMessageListener bridge: the page fetches with its
+     * own cookies/connection and pushes blocks, acked one by
+     * one. No polling round-trip, no queue to drain.
+     */
+    private suspend fun downloadInPagePush(
+        driver: BrowserDriver,
+        event: DriverEvent.Download,
+        entry: DownloadEntry,
+        ctx: Context,
+        folder: DownloadFolder,
+        deadlineMs: Long,
+        isCancelled: () -> Boolean,
+        onProgress: (written: Long, total: Long) -> Unit,
+        onPhase: (String) -> Unit,
+        onHeaders: (String, String, Long) -> Unit,
+        onTarget: (DownloadTarget) -> Unit,
+    ): Pair<DownloadTarget, Long> {
+        val token = UUID.randomUUID().toString().replace("-", "")
+        val channel =
+            kotlinx.coroutines.channels.Channel<PageDownloadMessage>(16)
+        pageDownloadRoutes[token] = channel
+        driver.setPageDownloadHandler { data, reply ->
+            val json = runCatching {
+                kotlinx.serialization.json.Json.parseToJsonElement(data)
+                    as? kotlinx.serialization.json.JsonObject
+            }.getOrNull() ?: return@setPageDownloadHandler
+            val msgToken = (json["token"] as?
+                kotlinx.serialization.json.JsonPrimitive)?.content
+            val route = msgToken?.let { pageDownloadRoutes[it] }
+                ?: return@setPageDownloadHandler
+            route.trySend(PageDownloadMessage(json, reply))
+        }
+        var target: DownloadTarget? = null
+        var written = 0L
+        var total = event.contentLength
+        var mime = event.mimeType
+        var headersSeen = false
+        try {
+            onPhase("Connecting")
+            val started = unquoteJsResult(
+                driver.evaluateJs(PageDownload.pushStartJs(token, event.url), 10_000),
+            )
+            if (started == "no-bridge") {
+                throw PageDownloadUnavailable(
+                    "The page download bridge is not available.",
+                )
+            }
+            onPhase("Waiting for site")
+            val startedMs = System.currentTimeMillis()
+            var lastChunkMs = startedMs
+            while (true) {
+                if (isCancelled()) {
+                    runCatching {
+                        driver.evaluateJs(PageDownload.pushCancelJs(token), 5_000)
+                    }
+                    throw CancellationException("Download cancelled.")
+                }
+                val now = System.currentTimeMillis()
+                val waitMs = minOf(
+                    deadlineMs - now,
+                    if (!headersSeen) {
+                        startedMs + PageDownload.FIRST_RESPONSE_MS - now
+                    } else {
+                        lastChunkMs + PageDownload.INACTIVITY_MS - now
+                    },
+                )
+                if (waitMs <= 0) {
+                    runCatching {
+                        driver.evaluateJs(PageDownload.pushCancelJs(token), 5_000)
+                    }
+                    if (!headersSeen) {
+                        throw PageDownloadUnavailable(
+                            "The page did not answer the download in time.",
+                        )
+                    }
+                    throw IllegalStateException(
+                        if (now > deadlineMs) {
+                            "The download took too long and was stopped. " +
+                                "Check the connection and try again."
+                        } else {
+                            "The site stopped sending the file " +
+                                "($written bytes received). Try the download again."
+                        },
+                    )
+                }
+                val message = withTimeoutOrNull(waitMs) { channel.receive() }
+                    ?: continue
+                val json = message.json
+                fun text(field: String): String =
+                    (json[field] as? kotlinx.serialization.json.JsonPrimitive)
+                        ?.content ?: ""
+                when (text("kind")) {
+                    "headers" -> {
+                        headersSeen = true
+                        lastChunkMs = System.currentTimeMillis()
+                        val headerTotal = text("total").toLongOrNull() ?: -1L
+                        if (headerTotal > 0) total = headerTotal
+                        if (text("type").isNotBlank()) mime = text("type")
+                        val fromHeader = DownloadNames
+                            .fromContentDisposition(text("disposition"))
+                        val fileName = DownloadNames.safeFileName(
+                            fromHeader ?: entry.fileName, mime,
+                        )
+                        onHeaders(fileName, mime, total)
+                        target = DownloadWriter.create(ctx, folder, fileName, mime)
+                            .also(onTarget)
+                        onPhase("Downloading")
+                    }
+                    "chunk" -> {
+                        val bytes = runCatching {
+                            java.util.Base64.getDecoder().decode(text("chunk"))
+                        }.getOrNull() ?: throw IllegalStateException(
+                            "A part of the file arrived unreadable at byte " +
+                                "$written. Try the download again.",
+                        )
+                        val out = target?.output
+                            ?: throw PageDownloadUnavailable(
+                                "The page sent the file before its headers.",
+                            )
+                        try {
+                            out.write(bytes)
+                        } catch (e: java.io.IOException) {
+                            throw IllegalStateException(
+                                "Could not write the file to " +
+                                    "\"${folder.label}\": " +
+                                    (e.message ?: "storage error"),
+                            )
+                        }
+                        written += bytes.size
+                        lastChunkMs = System.currentTimeMillis()
+                        onProgress(written, total)
+                        message.reply("ack:$token:${text("seq")}")
+                    }
+                    "done" -> {
+                        val doneTarget = target
+                            ?: throw PageDownloadUnavailable(
+                                "The page finished without sending the file.",
+                            )
+                        if (total > 0 && written < total) {
+                            throw IllegalStateException(
+                                "The file arrived incomplete " +
+                                    "($written of $total bytes). " +
+                                    "Try the download again.",
+                            )
+                        }
+                        runCatching { doneTarget.output.close() }
+                        return doneTarget to written
+                    }
+                    "error" -> {
+                        val cause = text("error")
+                            .ifBlank { "the page could not fetch the file" }
+                        if (written == 0L && target == null) {
+                            throw PageDownloadUnavailable(cause)
+                        }
+                        throw IllegalStateException(
+                            "The download failed after $written bytes: $cause",
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            if (e !is PageDownloadUnavailable) {
+                target?.let { runCatching { it.output.close() }; it.abort() }
+            }
+            throw e
+        } finally {
+            pageDownloadRoutes.remove(token)
+            channel.close()
+            if (pageDownloadRoutes.isEmpty()) {
+                driver.setPageDownloadHandler(null)
+            }
+            runCatching {
+                driver.evaluateJs(PageDownload.pushCancelJs(token), 5_000)
+            }
+        }
+    }
+
+    /**
+     * Standard Android transport: the system DownloadManager
+     * service owns the HTTP download (background, retries,
+     * connectivity changes, system notification). Used where
+     * Android supports it safely: a public Downloads
+     * destination outside incognito. It cannot write a SAF
+     * chosen folder (destination must be a file URI in
+     * app-owned or top-level Downloads storage) and it persists
+     * request headers, so incognito/chosen-folder downloads
+     * keep the streaming writer instead of leaking cookies
+     * into the system download database.
+     */
+    private suspend fun downloadWithSystemManager(
+        event: DriverEvent.Download,
+        entry: DownloadEntry,
+        ctx: Context,
+        pageUrl: String,
+        cookieHeader: String?,
+        deadlineMs: Long,
+        isCancelled: () -> Boolean,
+        onProgress: (written: Long, total: Long) -> Unit,
+        onPhase: (String) -> Unit,
+        onHeaders: (String, String, Long) -> Unit,
+        onTarget: (DownloadTarget) -> Unit,
+    ): Pair<DownloadTarget, Long> {
+        val manager = ctx.getSystemService(Context.DOWNLOAD_SERVICE)
+            as? android.app.DownloadManager
+            ?: throw IllegalStateException(
+                "The system download service is not available on this device.",
+            )
+        val fileName = DownloadNames.uniqueName(
+            entry.fileName,
+            DownloadWriter.existingDeviceDownloadNames(ctx),
+        )
+        var mime = event.mimeType
+        var total = event.contentLength
+        onHeaders(fileName, mime, total)
+        val request = android.app.DownloadManager.Request(Uri.parse(event.url))
+            .setTitle(fileName)
+            .setMimeType(mime.ifBlank { null })
+            .setNotificationVisibility(
+                android.app.DownloadManager.Request
+                    .VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
+            )
+            .setDestinationInExternalPublicDir(
+                android.os.Environment.DIRECTORY_DOWNLOADS, fileName,
+            )
+        if (event.userAgent.isNotBlank()) {
+            request.addRequestHeader("User-Agent", event.userAgent)
+        }
+        cookieHeader?.takeIf { it.isNotBlank() }?.let {
+            request.addRequestHeader("Cookie", it)
+        }
+        DownloadHttpPolicy.refererFor(pageUrl, event.url)?.let {
+            request.addRequestHeader("Referer", it)
+        }
+        onPhase("Connecting")
+        val systemId = manager.enqueue(request)
+        val target = DownloadTarget(
+            displayName = fileName,
+            location = "",
+            output = java.io.ByteArrayOutputStream(),
+            onFinish = {},
+            onAbort = { runCatching { manager.remove(systemId) } },
+        )
+        onTarget(target)
+        try {
+            while (true) {
+                if (isCancelled()) {
+                    runCatching { manager.remove(systemId) }
+                    throw CancellationException("Download cancelled.")
+                }
+                if (System.currentTimeMillis() > deadlineMs) {
+                    runCatching { manager.remove(systemId) }
+                    throw IllegalStateException(
+                        "The download took too long and was stopped. " +
+                            "Check the connection and try again.",
+                    )
+                }
+                val query = android.app.DownloadManager.Query()
+                    .setFilterById(systemId)
+                var status = -1
+                var reason = 0
+                var downloaded = 0L
+                var localUri = ""
+                manager.query(query)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        fun col(name: String): Int =
+                            cursor.getColumnIndex(name)
+                        status = col(android.app.DownloadManager.COLUMN_STATUS)
+                            .takeIf { it >= 0 }?.let { cursor.getInt(it) } ?: -1
+                        reason = col(android.app.DownloadManager.COLUMN_REASON)
+                            .takeIf { it >= 0 }?.let { cursor.getInt(it) } ?: 0
+                        downloaded = col(
+                            android.app.DownloadManager
+                                .COLUMN_BYTES_DOWNLOADED_SO_FAR,
+                        ).takeIf { it >= 0 }?.let { cursor.getLong(it) } ?: 0L
+                        val totalCol = col(
+                            android.app.DownloadManager.COLUMN_TOTAL_SIZE_BYTES,
+                        )
+                        if (totalCol >= 0 && cursor.getLong(totalCol) > 0) {
+                            total = cursor.getLong(totalCol)
+                        }
+                        val uriCol = col(
+                            android.app.DownloadManager.COLUMN_LOCAL_URI,
+                        )
+                        if (uriCol >= 0) {
+                            localUri = cursor.getString(uriCol) ?: ""
+                        }
+                        val typeCol = col(
+                            android.app.DownloadManager.COLUMN_MEDIA_TYPE,
+                        )
+                        if (typeCol >= 0) {
+                            cursor.getString(typeCol)
+                                ?.takeIf { it.isNotBlank() }?.let { mime = it }
+                        }
+                    }
+                }
+                when (status) {
+                    android.app.DownloadManager.STATUS_SUCCESSFUL -> {
+                        onHeaders(fileName, mime, total)
+                        onProgress(downloaded, total)
+                        val done = DownloadTarget(
+                            displayName = fileName,
+                            location = localUri,
+                            output = java.io.ByteArrayOutputStream(),
+                            onFinish = {},
+                            onAbort = {},
+                        )
+                        onTarget(done)
+                        return done to downloaded
+                    }
+                    android.app.DownloadManager.STATUS_FAILED -> {
+                        throw IllegalStateException(
+                            if (reason in 400..599) {
+                                "The site answered HTTP $reason for the download."
+                            } else {
+                                "The system download failed (reason $reason). " +
+                                    "Check the connection and try again."
+                            },
+                        )
+                    }
+                    android.app.DownloadManager.STATUS_PAUSED ->
+                        onPhase("Waiting for site")
+                    android.app.DownloadManager.STATUS_RUNNING -> {
+                        onPhase("Downloading")
+                        onProgress(downloaded, total)
+                    }
+                    else -> onPhase("Connecting")
+                }
+                delay(400)
+            }
+        } catch (e: CancellationException) {
+            runCatching { manager.remove(systemId) }
+            throw e
+        }
+    }
+
     /**
      * Primary transport: fetch in the page context and stream the
      * chunks to the target as they arrive. Throws
@@ -3164,6 +3658,12 @@ class BrowserSession(
         onHeaders: (String, String, Long) -> Unit,
         onTarget: (DownloadTarget) -> Unit,
     ): Pair<DownloadTarget, Long> {
+        if (driver.pageDownloadBridgeSupported) {
+            return downloadInPagePush(
+                driver, event, entry, ctx, folder, deadlineMs,
+                isCancelled, onProgress, onPhase, onHeaders, onTarget,
+            )
+        }
         val key = "__tovDownload_" + entry.id
         var target: DownloadTarget? = null
         var written = 0L
@@ -6332,10 +6832,18 @@ class BrowserSession(
         tabsMap[tab.id] = tab
         val foreground = BrowserViewport.popupForeground(userGesture, agentGesture)
         if (foreground) {
-            tab.popupOpenedAtMs = null
-            viewedTabIdInternal = tab.id
-            tab.lastUsedAt = System.currentTimeMillis()
-            _webViewGeneration.value++
+            // Soul-style: the page loads in this background tab
+            // while the current tab stays in front; the card
+            // asks, + foregrounds it once it has a layout, x
+            // closes it. No blank-tab jump.
+            tab.popupAsk = true
+            _popupBlockedCard.value = PopupBlockedCard(
+                host = AddressInput.hostOf(source.url),
+                url = "",
+                mode = source.mode,
+                tabId = tab.id,
+                loading = true,
+            )
         } else {
             popupEvents.enqueue(
                 PopupEvent(opened = true, url = "", tabId = tab.id),
