@@ -4122,9 +4122,7 @@ fun BrowserScreen(
                 }
             },
             onRetry = { entry ->
-                if (session.retryDownload(entry.id)) {
-                    toast(context, "Downloading ${entry.fileName} again.")
-                } else {
+                if (!session.retryDownload(entry.id)) {
                     toast(
                         context,
                         "This download cannot be retried here. " +
