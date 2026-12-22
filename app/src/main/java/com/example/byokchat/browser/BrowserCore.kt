@@ -407,8 +407,9 @@ data class BrowserSettings(
     /** Auto-typing hesitation speed: x2 halves hesitation pauses only. */
     val autoTypingHesitationSpeedMultiplier: Double = 1.0,
     /**
-     * Verification screenshot after a motion tool that immediately
-     * follows a screenshot or zoom. On by default for the trial;
+     * Verification screenshot after a motion tool whose previous
+     * result sent an image (screenshot, zoom, or the verification
+     * image of the motion before it). On by default for the trial;
      * the image rides in the motion result so the model does not
      * spend another tool round asking for one.
      */

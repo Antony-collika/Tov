@@ -103,6 +103,10 @@ suspend fun attachToolImage(path: String): Boolean {
     return true
 }
 
+/** Images attached to the running tool call's result so far. */
+suspend fun currentToolAttachedImageCount(): Int =
+    currentCoroutineContext()[ToolImageScope]?.imagePaths?.size ?: 0
+
 class ToolEnv(
     val app: Context,
     val fs: WorkspaceFs,

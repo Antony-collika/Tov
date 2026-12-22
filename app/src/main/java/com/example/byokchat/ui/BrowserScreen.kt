@@ -6052,7 +6052,7 @@ fun BrowserScreen(
                                 BrowserToggleRow(
                                     title = "Screenshot after motion",
                                     description = "When a cell click, drag, swipe or scroll " +
-                                        "immediately follows a screenshot or zoom, attach " +
+                                        "follows a result that included an image, attach " +
                                         "a verification screenshot to its result.",
                                     checked = draft.autoScreenshotAfterMotionEnabled,
                                 ) { enabled ->

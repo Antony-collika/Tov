@@ -914,6 +914,41 @@ class WebToolsTest {
     }
 
     @Test
+    fun verificationChainContinuesThroughMotionResultsWithImages() {
+        fun args(json: String) = kotlinx.serialization.json.Json
+            .parseToJsonElement(json) as kotlinx.serialization.json.JsonObject
+        val chain = WebTools.VerificationScreenshotChain()
+        val run = "run-1"
+        val cellClick = args("{\"cell\":\"E11\"}")
+
+        // No previous image yet: a motion alone does not start it.
+        assertFalse(chain.isEligible(run, "web.click", cellClick))
+
+        // Screenshot/zoom result sent an image: first motion qualifies.
+        chain.recordResult(run, sentImage = true)
+        assertTrue(chain.isEligible(run, "web.click", cellClick))
+
+        // That motion's result carried its verification image, so
+        // the next motion qualifies too — the chain does not break
+        // after the first motion.
+        chain.recordResult(run, sentImage = true)
+        assertTrue(chain.isEligible(run, "web.scroll", args("{}")))
+        chain.recordResult(run, sentImage = true)
+        assertTrue(chain.isEligible(run, "web.drag", args("{}")))
+
+        // A result without an image breaks the chain, and a
+        // non-motion never qualifies even right after an image.
+        chain.recordResult(run, sentImage = false)
+        assertFalse(chain.isEligible(run, "web.swipe", args("{}")))
+        chain.recordResult(run, sentImage = true)
+        assertFalse(chain.isEligible(run, "web.fill", args("{}")))
+        assertFalse(chain.isEligible(run, "web.click", args("{\"ref\":3}")))
+
+        // Runs are independent.
+        assertFalse(chain.isEligible("run-2", "web.click", cellClick))
+    }
+
+    @Test
     fun verificationWaitUsesIntervalRechecksPlusFinalThree() = runBlocking {
         val delays = mutableListOf<Double>()
         val answers = ArrayDeque(listOf(false, false, true))

@@ -382,7 +382,7 @@ object WebTools {
             "object's centre really belongs to the selected cell."
 
     const val VERIFICATION_SCREENSHOT_LINE: String =
-        "When this immediately follows a screenshot or zoom, the result may " +
+        "When the previous result included an image, the result may " +
             "already include a verification screenshot; use it to confirm the " +
             "outcome instead of calling web_screenshot again."
 
@@ -471,11 +471,13 @@ object WebTools {
         // Live provider, not a captured id: the session starts a new
         // audit file per task, so the id must be read at event time.
         val auditSessionId: () -> String = { session.auditSessionId() }
-        // Verification screenshot (Duy, 22/12/2026): only a motion
-        // tool immediately after a successful screenshot/zoom in the
-        // same run gets one, so the model need not spend a round
-        // asking for confirmation it was going to ask for anyway.
-        val lastToolWasVisualByRun = mutableMapOf<String, Boolean>()
+        // Verification screenshot (Duy, 22/12/2026): a motion tool
+        // gets one when the previous result in the same run sent an
+        // image. Screenshot/zoom are only the first link; a motion
+        // result carrying its verification image keeps the chain
+        // alive for the next motion, so the model need not spend a
+        // round asking for confirmation it was going to ask for.
+        val verificationChain = VerificationScreenshotChain()
         fun webTool(
             uid: String,
             risk: Risk,
@@ -500,11 +502,9 @@ object WebTools {
                     ?: currentTurnId()?.let { "main:$it" }
                     ?: currentConversationId()
                     ?: "default"
-                val followsVisual = synchronized(lastToolWasVisualByRun) {
-                    lastToolWasVisualByRun[runKey] == true
-                }
-                val verificationEligible = followsVisual &&
-                    isVerificationMotion(uid, args)
+                val verificationEligible =
+                    verificationChain.isEligible(runKey, uid, args)
+                val attachedImagesBefore = currentToolAttachedImageCount()
                 try {
                     session.withBrowserOperation {
                         val blocked = session.beginAgentRun(
@@ -516,16 +516,11 @@ object WebTools {
                         } else {
                             run(env, args)
                         }
-                        synchronized(lastToolWasVisualByRun) {
-                            lastToolWasVisualByRun[runKey] =
-                                uid in setOf("web.screenshot", "web.zoom") &&
-                                    !result.startsWith("ok=false")
-                        }
                         // Inside the operation lock: the wait and the
                         // capture belong to this motion, so no other
                         // agent action can slip in between and make
                         // the verification image show something else.
-                        if (verificationEligible) {
+                        val finalResult = if (verificationEligible) {
                             appendVerificationScreenshot(
                                 session = session,
                                 result = result,
@@ -537,12 +532,24 @@ object WebTools {
                         } else {
                             result
                         }
+                        // Record what this result actually sent, after
+                        // any verification image was attached: that is
+                        // the whole condition for the next motion.
+                        verificationChain.recordResult(
+                            runKey,
+                            sentImage = currentToolAttachedImageCount() >
+                                attachedImagesBefore,
+                        )
+                        finalResult
                     }
                 } catch (e: IllegalStateException) {
-                    synchronized(lastToolWasVisualByRun) {
-                        lastToolWasVisualByRun[runKey] = false
-                    }
+                    verificationChain.recordResult(runKey, sentImage = false)
                     webError(e.message ?: "The browser is busy with another agent task.")
+                } catch (e: Exception) {
+                    // The registry turns this into an error result
+                    // with no image, so the chain ends here.
+                    verificationChain.recordResult(runKey, sentImage = false)
+                    throw e
                 }
             },
         )
@@ -1434,6 +1441,29 @@ object WebTools {
             "web.drag", "web.swipe", "web.scroll" -> true
             else -> false
         }
+
+    /**
+     * The chain condition, per run: the previous result sent an
+     * image, and the current tool is a motion. Screenshot/zoom are
+     * just one way the previous result sent an image; a motion
+     * result carrying its verification screenshot is another, so a
+     * screenshot -> click -> click chain keeps receiving images
+     * instead of breaking after the first motion.
+     */
+    internal class VerificationScreenshotChain {
+        private val previousResultSentImageByRun = mutableMapOf<String, Boolean>()
+
+        fun isEligible(runKey: String, uid: String, args: JsonObject): Boolean =
+            synchronized(previousResultSentImageByRun) {
+                previousResultSentImageByRun[runKey] == true
+            } && isVerificationMotion(uid, args)
+
+        fun recordResult(runKey: String, sentImage: Boolean) {
+            synchronized(previousResultSentImageByRun) {
+                previousResultSentImageByRun[runKey] = sentImage
+            }
+        }
+    }
 
     internal data class VerificationWaitOutcome(
         val quiet: Boolean,
