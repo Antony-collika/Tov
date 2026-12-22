@@ -889,6 +889,75 @@ private fun androidx.compose.foundation.layout.RowScope.BrowserMenuToggleCard(
     }
 }
 
+/** One selectable option row on a settings sub-screen. */
+@Composable
+private fun BrowserChoiceRow(
+    title: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Icon(
+                Icons.Default.Check,
+                contentDescription = "Selected",
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
+
+/** One agent site-list card: footnote, hosts, per-site Remove. */
+@Composable
+private fun AgentSiteListCard(
+    footnote: String,
+    emptyText: String,
+    hosts: Collection<String>,
+    subdomainHosts: Set<String>,
+    onRemove: (String) -> Unit,
+) {
+    BrowserSettingsCard {
+        BrowserSettingsFootnote(footnote)
+        if (hosts.isEmpty()) {
+            BrowserSettingsFootnote(emptyText)
+        }
+        hosts.forEachIndexed { index, host ->
+            if (index > 0) SettingsRowDivider()
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(host, style = MaterialTheme.typography.bodyMedium)
+                    if (host in subdomainHosts) {
+                        Text(
+                            "Including subdomains",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                TextButton(onClick = { onRemove(host) }) { Text("Remove") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun BrowserScreen(
     conversationId: String?,
