@@ -2,6 +2,8 @@ package com.example.byokchat.tools
 
 import com.example.byokchat.ai.AiToolCall
 import com.example.byokchat.ai.ToolDef
+import com.example.byokchat.chat.ActiveToolPhase
+import com.example.byokchat.chat.AgentActivityStatus
 import com.example.byokchat.chat.ModelFacingText
 import com.example.byokchat.chat.TokenEstimator
 import com.example.byokchat.chat.ToolOutcome
@@ -53,6 +55,8 @@ class ToolRegistry(
      * BrowserVault.create(context), BrowserAuditLog.create(context)).
      */
     private val browserDeps: BrowserDeps? = null,
+    /** Live per-tool status phrases, shared by chat and browser. */
+    private val activityStatus: AgentActivityStatus = AgentActivityStatus(),
 ) : ToolRuntime {
     /** Set by AppContainer after the sub-agent runner is built (it needs this registry for the sub's own tools). */
     var subRunner: com.example.byokchat.chat.SubAgentRunner? = null
@@ -431,6 +435,16 @@ class ToolRegistry(
         // user để không hỏi về một lần ghi vốn đã bị chặn.
         aiWriteViolation(tool, args, jailScope)?.let { return ToolOutcome(tool.uid, it, true) }
 
+        // Live status (Duy, 22/12/2026): one of this tool's two
+        // phrases is chosen now and held for the whole call, approval
+        // waiting included; the finally below always clears it.
+        val statusId = activityStatus.begin(
+            callId = call.id,
+            conversationId = conversationId,
+            agentId = currentCallerAgentId(),
+            toolName = tool.defaultName,
+        )
+        try {
         // Hỏi user trước khi chạy tool ở mode ASK (quyết định Ask).
         // Grouped sets: the action's own mode decides, so a delete
         // action asks even when the set is Auto, and a read action
@@ -454,9 +468,11 @@ class ToolRegistry(
                 teamProvider().firstOrNull { it.id == id }?.name ?: id
             } ?: "Main"
             val roundId = currentRunKey() ?: "main:$turnId"
+            activityStatus.setPhase(statusId, ActiveToolPhase.WAITING_APPROVAL)
             val allowed = confirmations.ask(
                 ConfirmRequest(displayName, tool.uid, tool.riskFor(args), detail, turnId, agentName = agentName, roundId = roundId),
             )
+            activityStatus.setPhase(statusId, ActiveToolPhase.RUNNING)
             if (!allowed) return ToolOutcome(tool.uid, ModelFacingText.DENIED_ACTION, true)
         }
 
@@ -489,6 +505,9 @@ class ToolRegistry(
         } finally {
             // The call ended: its progress must not linger on the card.
             env.progress.clear(call.id)
+        }
+        } finally {
+            activityStatus.finish(statusId)
         }
     }
 }

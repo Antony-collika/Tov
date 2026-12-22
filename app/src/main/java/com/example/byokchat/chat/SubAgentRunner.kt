@@ -131,6 +131,8 @@ class SubAgentRunner(
      * Null = no Browser pop (tests).
      */
     private val browserNarration: BrowserNarrationGate? = null,
+    /** Live per-tool status phrases, shared by chat and browser. */
+    private val activityStatus: AgentActivityStatus? = null,
 ) {
     companion object {
         /** Uid + model-facing name of the sub's send tool (Phase 3).
@@ -658,7 +660,16 @@ class SubAgentRunner(
                         browserNarration?.toolStarting(conversationId)
                         val outcome = try {
                             if (call.name == SEND_TOOL_NAME || callUid == SEND_TOOL_UID) {
-                                handleSend(call, agent, key, title, conversationId, turnId, turnNo, mainOutbox, sentToUser, runReasoningEpoch)
+                                // send_message bypasses tools.execute, so
+                                // its live status phrase is recorded here.
+                                val statusId = activityStatus?.begin(
+                                    call.id, conversationId, agent.id, SEND_TOOL_NAME,
+                                )
+                                try {
+                                    handleSend(call, agent, key, title, conversationId, turnId, turnNo, mainOutbox, sentToUser, runReasoningEpoch)
+                                } finally {
+                                    statusId?.let { activityStatus?.finish(it) }
+                                }
                             } else {
                                 workCallRecords += SubRunToolCall(call.name, call.argsJson)
                                 // Written lazily at the first work call, not

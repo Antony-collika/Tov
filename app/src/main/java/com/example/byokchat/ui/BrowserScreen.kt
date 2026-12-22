@@ -96,6 +96,28 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.DesktopWindows
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.AddBox
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -153,6 +175,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -722,31 +745,56 @@ private fun Modifier.browserSwipe(
     }
 }
 
-/** One cell of the merged bottom menu grid: icon + small title. */
+/** Group heading in the merged menu, exactly as the mockup. */
+@Composable
+private fun BrowserMenuGroupTitle(title: String) {
+    Text(
+        title,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.8.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 8.dp, top = 14.dp, bottom = 8.dp),
+    )
+}
+
+/**
+ * One cell of the merged bottom menu grid: icon in a circle + small
+ * title below. Frequently-used cells are prominent (filled circle);
+ * Clear browsing data is destructive (red).
+ */
 @Composable
 private fun androidx.compose.foundation.layout.RowScope.BrowserMenuCell(
     title: String,
     enabled: Boolean = true,
+    prominent: Boolean = false,
+    destructive: Boolean = false,
     subtitle: String? = null,
     onClick: () -> Unit,
     icon: @Composable () -> Unit,
 ) {
+    val contentColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+        destructive -> MaterialTheme.colorScheme.error
+        prominent -> MaterialTheme.colorScheme.onPrimary
+        else -> MaterialTheme.colorScheme.primary
+    }
     Column(
         Modifier.weight(1f)
             .clickable(enabled = enabled) { onClick() }
-            .padding(vertical = 8.dp, horizontal = 2.dp),
+            .padding(vertical = 6.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Surface(
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = if (enabled) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+            color = when {
+                destructive -> MaterialTheme.colorScheme.errorContainer
+                prominent -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.surfaceContainerLow
             },
-            modifier = Modifier.size(48.dp),
+            contentColor = contentColor,
+            modifier = Modifier.size(if (prominent) 64.dp else 56.dp),
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 icon()
@@ -754,11 +802,14 @@ private fun androidx.compose.foundation.layout.RowScope.BrowserMenuCell(
         }
         Text(
             title,
-            fontSize = 11.sp,
-            lineHeight = 13.sp,
+            fontSize = 12.sp,
+            lineHeight = 14.sp,
+            fontWeight = if (prominent) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 2,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            color = if (enabled) {
+            color = if (destructive && enabled) {
+                MaterialTheme.colorScheme.error
+            } else if (enabled) {
                 MaterialTheme.colorScheme.onSurface
             } else {
                 MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
@@ -777,121 +828,67 @@ private fun androidx.compose.foundation.layout.RowScope.BrowserMenuCell(
     }
 }
 
-/** A per-site toggle cell in the merged menu grid. */
+/**
+ * A per-site toggle card in the FOR THIS SITE group, arranged as the
+ * mockup: icon left + switch right on the top row, bold title and a
+ * small description below — never a loose icon and switch in a grid
+ * cell.
+ */
 @Composable
-private fun androidx.compose.foundation.layout.RowScope.BrowserMenuToggleCell(
+private fun androidx.compose.foundation.layout.RowScope.BrowserMenuToggleCard(
     title: String,
+    description: String,
     checked: Boolean,
-    subtitle: String? = null,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
     icon: @Composable () -> Unit,
 ) {
-    Column(
-        Modifier.weight(1f)
-            .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 8.dp, horizontal = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.weight(1f)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) },
     ) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.size(48.dp),
+        Column(
+            Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                icon()
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(28.dp), contentAlignment = Alignment.CenterStart) {
+                    icon()
+                }
+                Spacer(Modifier.weight(1f))
+                Switch(
+                    checked = checked,
+                    onCheckedChange = if (enabled) onCheckedChange else null,
+                    enabled = enabled,
+                )
             }
-        }
-        Text(
-            title,
-            fontSize = 11.sp,
-            lineHeight = 13.sp,
-            maxLines = 2,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-        if (subtitle != null) {
             Text(
-                subtitle,
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
-                maxLines = 2,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                title,
+                fontSize = 15.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                },
+            )
+            Text(
+                description,
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
-/** One selectable option row on a settings sub-screen. */
-@Composable
-private fun BrowserChoiceRow(
-    title: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            modifier = Modifier.weight(1f),
-        )
-        if (selected) {
-            Icon(
-                Icons.Default.Check,
-                contentDescription = "Selected",
-                tint = MaterialTheme.colorScheme.primary,
-            )
-        }
-    }
-}
-
-
-/** One agent site-list card: footnote, hosts, per-site Remove. */
-@Composable
-private fun AgentSiteListCard(
-    footnote: String,
-    emptyText: String,
-    hosts: Collection<String>,
-    subdomainHosts: Set<String>,
-    onRemove: (String) -> Unit,
-) {
-    BrowserSettingsCard {
-        BrowserSettingsFootnote(footnote)
-        if (hosts.isEmpty()) {
-            BrowserSettingsFootnote(emptyText)
-        }
-        hosts.forEachIndexed { index, host ->
-            if (index > 0) SettingsRowDivider()
-            Row(
-                Modifier.fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(host, style = MaterialTheme.typography.bodyMedium)
-                    if (host in subdomainHosts) {
-                        Text(
-                            "Including subdomains",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                TextButton(onClick = { onRemove(host) }) { Text("Remove") }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun BrowserScreen(
     conversationId: String?,
@@ -1069,11 +1066,29 @@ fun BrowserScreen(
         ownership = ownership,
         takeoverActive = takeoverActive,
     )
-    var statusWordTick by remember { mutableStateOf(0) }
+    // Live tool status, shared with chat: a running tool shows its
+    // own held phrase; only non-tool thinking phrases rotate, on a
+    // shared time bucket so both screens agree. Sleeping shows the
+    // one idle phrase chosen for this idle stretch — no rotation.
+    val activeTools by container.agentActivity.activeTools.collectAsState()
+    val idlePhrase by container.agentActivity.idlePhrase.collectAsState()
+    val activeTool = com.example.byokchat.chat.AgentActivityStatus.latest(activeTools)
+    var statusWordTick by remember {
+        mutableStateOf(AgentStatus.tickAt(System.currentTimeMillis()))
+    }
+    var previousStatusMode by remember { mutableStateOf(agentStatusMode) }
     LaunchedEffect(agentStatusMode) {
-        while (true) {
+        if (agentStatusMode == AgentStatusMode.SLEEPING &&
+            previousStatusMode != AgentStatusMode.SLEEPING
+        ) {
+            container.agentActivity.refreshIdlePhrase()
+        }
+        previousStatusMode = agentStatusMode
+        while (agentStatusMode == AgentStatusMode.WORKING ||
+            agentStatusMode == AgentStatusMode.WORKING_WEB
+        ) {
+            statusWordTick = AgentStatus.tickAt(System.currentTimeMillis())
             delay(2800)
-            statusWordTick++
         }
     }
     var lastSentAt by remember { mutableStateOf(0L) }
@@ -2093,7 +2108,9 @@ fun BrowserScreen(
                             when {
                                 ownership == BrowserOwnership.Stopped ->
                                     "Task stopped"
-                                agentDriving && anyApprovalWaiting ->
+                                anyApprovalWaiting ||
+                                    activeTool?.phase ==
+                                    com.example.byokchat.chat.ActiveToolPhase.WAITING_APPROVAL ->
                                     "Waiting for your approval"
                                 ownership ==
                                     BrowserOwnership.CheckingChanges ->
@@ -2108,6 +2125,9 @@ fun BrowserScreen(
                                             takeoverRemaining,
                                         )
                                     }
+                                activeTool != null -> activeTool.phrase
+                                agentStatusMode == AgentStatusMode.SLEEPING ->
+                                    idlePhrase
                                 else -> AgentStatus.wordAt(
                                     agentStatusMode, statusWordTick,
                                 )
@@ -3665,239 +3685,350 @@ fun BrowserScreen(
     }
 
     // ---------- Merged menu sheet (bottom hamburger) ----------
-    // One menu for everything (Duy, 22/12/2026): the old top
-    // overflow and the old AI-features sheet merged into a bottom
-    // grid, icon + small title per function. First row History /
-    // Bookmarks / Downloads / New tab, then current-page functions,
-    // the Desktop site + Block ads per-site toggles, AI features,
-    // and finally page log / settings / clear data. Back, Forward
-    // stay on the bottom bar; Reload is also the top-bar icon.
-    if (showMenuSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showMenuSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    // One menu for everything (Duy, 22/12/2026), presented exactly as
+    // the approved mockup, in English: FREQUENTLY USED, THIS PAGE,
+    // FOR THIS SITE (two toggle cards), AI FEATURES, OTHER. The sheet
+    // is PREBUILT: it is composed once and kept composed off-screen,
+    // so tapping the hamburger only slides it up — it never rebuilds
+    // all 22 cells on every open (the hitch Duy felt).
+    val menuProgress by animateFloatAsState(
+        targetValue = if (showMenuSheet) 1f else 0f,
+        animationSpec = tween(220),
+        label = "browserMenuProgress",
+    )
+    var menuHeightPx by remember { mutableStateOf(0) }
+    var menuDragY by remember { mutableStateOf(0f) }
+    BackHandler(enabled = showMenuSheet) { showMenuSheet = false }
+    Box(
+        Modifier.fillMaxSize()
+            .then(
+                if (!showMenuSheet && menuProgress == 0f) {
+                    Modifier.clearAndSetSemantics { }
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        // Scrim, stopping above the bottom bar as in the mockup. It
+        // is only clickable while the menu is open: a disabled
+        // clickable would still swallow touches meant for the page.
+        Box(
+            Modifier.fillMaxSize()
+                .padding(bottom = 52.dp)
+                .navigationBarsPadding()
+                .background(Color.Black.copy(alpha = 0.32f * menuProgress))
+                .then(
+                    if (showMenuSheet) {
+                        Modifier.clickable { showMenuSheet = false }
+                    } else {
+                        Modifier
+                    },
+                ),
+        )
+        Surface(
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 8.dp,
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = 52.dp)
+                .navigationBarsPadding()
+                .fillMaxWidth()
+                .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.88f).dp)
+                .onSizeChanged { menuHeightPx = it.height }
+                .offset {
+                    IntOffset(
+                        0,
+                        ((1f - menuProgress) * menuHeightPx + menuDragY)
+                            .toInt().coerceAtLeast(0),
+                    )
+                }
+                .graphicsLayer { alpha = if (menuHeightPx == 0) 0f else 1f },
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
-                    .navigationBarsPadding().imePadding()
-                    .verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().imePadding(),
             ) {
-                if (taskBrief != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            taskBrief ?: "",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
-                }
-                Row(Modifier.fillMaxWidth()) {
-                    BrowserMenuCell(
-                        title = "History",
-                        onClick = {
-                            showMenuSheet = false
-                            showHistorySheet = true
-                        },
-                    ) {
-                        Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(24.dp))
-                    }
-                    BrowserMenuCell(
-                        title = "Bookmarks",
-                        onClick = {
-                            showMenuSheet = false
-                            showBookmarksSheet = true
-                        },
-                    ) {
-                        Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(24.dp))
-                    }
-                    BrowserMenuCell(
-                        title = "Downloads",
-                        onClick = {
-                            showMenuSheet = false
-                            showDownloadsSheet = true
-                        },
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(24.dp))
-                    }
-                    BrowserMenuCell(
-                        title = "New tab",
-                        onClick = {
-                            showMenuSheet = false
-                            scope.launch { session.openUserTab(TabMode.USER) }
-                        },
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(24.dp))
-                    }
-                }
-                Row(Modifier.fillMaxWidth()) {
-                    BrowserMenuCell(
-                        title = "New incognito tab",
-                        enabled = session.incognitoSupported,
-                        onClick = {
-                            showMenuSheet = false
-                            scope.launch { session.openUserTab(TabMode.INCOGNITO) }
-                        },
-                    ) {
-                        Icon(
-                            painterResource(R.drawable.ic_incognito),
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                    BrowserMenuCell(
-                        title = if (isBookmarked) "Remove bookmark" else "Bookmark this page",
-                        enabled = currentUrl.isNotBlank() && currentUrl != "about:blank",
-                        onClick = {
-                            val store = session.store
-                            if (store != null && currentUrl.isNotBlank()) {
-                                if (isBookmarked) {
-                                    store.removeBookmark(currentUrl)
-                                    toast(context, "Bookmark removed")
-                                } else {
-                                    store.addBookmark(
-                                        currentUrl,
-                                        currentTitle ?: currentUrl,
-                                    )
-                                    toast(context, "Bookmarked")
-                                }
-                                bookmarkTick++
-                                libraryTick++
+                // Drag handle: pull down to dismiss.
+                Box(
+                    Modifier.fillMaxWidth().height(28.dp)
+                        .pointerInput(showMenuSheet) {
+                            if (!showMenuSheet) return@pointerInput
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    if (menuDragY > 96.dp.toPx()) {
+                                        showMenuSheet = false
+                                    }
+                                    menuDragY = 0f
+                                },
+                                onDragCancel = { menuDragY = 0f },
+                            ) { _, dragAmount ->
+                                menuDragY = (menuDragY + dragAmount).coerceAtLeast(0f)
                             }
-                            showMenuSheet = false
                         },
-                    ) {
-                        Icon(
-                            if (isBookmarked) Icons.Default.Star else Icons.Default.BookmarkBorder,
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                    BrowserMenuCell(
-                        title = "Share link",
-                        enabled = currentUrl.isNotBlank(),
-                        onClick = {
-                            showMenuSheet = false
-                            shareLink(context, currentUrl, currentTitle)
-                        },
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(24.dp))
-                    }
-                    BrowserMenuCell(
-                        title = "Copy link",
-                        enabled = currentUrl.isNotBlank(),
-                        onClick = {
-                            clipboard.setText(AnnotatedString(currentUrl))
-                            toast(context, "Link copied")
-                            showMenuSheet = false
-                        },
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(24.dp))
-                    }
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(width = 36.dp, height = 4.dp)
+                            .background(
+                                MaterialTheme.colorScheme.outlineVariant,
+                                RoundedCornerShape(2.dp),
+                            ),
+                    )
                 }
-                Row(Modifier.fillMaxWidth()) {
-                    BrowserMenuCell(
-                        title = "Open in other browser",
-                        enabled = currentUrl.isNotBlank(),
-                        onClick = {
-                            showMenuSheet = false
-                            openExternally(context, currentUrl)
-                        },
-                    ) {
-                        Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(24.dp))
+                Column(
+                    Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    if (taskBrief != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                taskBrief ?: "",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
                     }
-                    BrowserMenuCell(
-                        title = "Find in page",
-                        onClick = {
-                            showMenuSheet = false
-                            showFindBar = true
-                        },
-                    ) {
-                        Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(24.dp))
+                    BrowserMenuGroupTitle("FREQUENTLY USED")
+                    Row(Modifier.fillMaxWidth()) {
+                        BrowserMenuCell(
+                            title = "History",
+                            prominent = true,
+                            onClick = {
+                                showMenuSheet = false
+                                showHistorySheet = true
+                            },
+                        ) {
+                            Icon(Icons.Outlined.History, contentDescription = null, modifier = Modifier.size(28.dp))
+                        }
+                        BrowserMenuCell(
+                            title = "Bookmarks",
+                            prominent = true,
+                            onClick = {
+                                showMenuSheet = false
+                                showBookmarksSheet = true
+                            },
+                        ) {
+                            Icon(Icons.Outlined.StarBorder, contentDescription = null, modifier = Modifier.size(28.dp))
+                        }
+                        BrowserMenuCell(
+                            title = "Downloads",
+                            prominent = true,
+                            onClick = {
+                                showMenuSheet = false
+                                showDownloadsSheet = true
+                            },
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(28.dp))
+                        }
+                        BrowserMenuCell(
+                            title = "New tab",
+                            prominent = true,
+                            onClick = {
+                                showMenuSheet = false
+                                scope.launch { session.openUserTab(TabMode.USER) }
+                            },
+                        ) {
+                            Icon(Icons.Outlined.AddBox, contentDescription = null, modifier = Modifier.size(28.dp))
+                        }
                     }
-                    BrowserMenuCell(
-                        title = if (motionRecording != null) "Stop recording" else "Record script",
-                        subtitle = if (motionRecording != null) {
-                            motionRecording?.profile?.let {
-                                "${it.effectiveSegments().size} segment(s) captured"
-                            } ?: "Tap to stop"
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            showMenuSheet = false
-                            if (motionRecording != null) {
-                                pendingRecording = session.stopMotionRecording()
+                    BrowserMenuGroupTitle("THIS PAGE")
+                    Row(Modifier.fillMaxWidth()) {
+                        BrowserMenuCell(
+                            title = if (isBookmarked) "Remove bookmark" else "Bookmark page",
+                            enabled = currentUrl.isNotBlank() && currentUrl != "about:blank",
+                            onClick = {
+                                val store = session.store
+                                if (store != null && currentUrl.isNotBlank()) {
+                                    if (isBookmarked) {
+                                        store.removeBookmark(currentUrl)
+                                        toast(context, "Bookmark removed")
+                                    } else {
+                                        store.addBookmark(
+                                            currentUrl,
+                                            currentTitle ?: currentUrl,
+                                        )
+                                        toast(context, "Bookmarked")
+                                    }
+                                    bookmarkTick++
+                                    libraryTick++
+                                }
+                                showMenuSheet = false
+                            },
+                        ) {
+                            Icon(
+                                if (isBookmarked) Icons.Default.Star else Icons.Outlined.BookmarkBorder,
+                                contentDescription = null,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                        BrowserMenuCell(
+                            title = if (activeTab?.loading == true) "Stop loading" else "Reload",
+                            onClick = {
+                                showMenuSheet = false
+                                reloadOrStop()
+                            },
+                        ) {
+                            Icon(
+                                if (activeTab?.loading == true) {
+                                    Icons.Default.Stop
+                                } else {
+                                    Icons.Outlined.Refresh
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                        BrowserMenuCell(
+                            title = "New incognito tab",
+                            enabled = session.incognitoSupported,
+                            onClick = {
+                                showMenuSheet = false
+                                scope.launch { session.openUserTab(TabMode.INCOGNITO) }
+                            },
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_incognito),
+                                contentDescription = null,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                        BrowserMenuCell(
+                            title = "Find in page",
+                            onClick = {
+                                showMenuSheet = false
+                                showFindBar = true
+                            },
+                        ) {
+                            Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(26.dp))
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth()) {
+                        BrowserMenuCell(
+                            title = "Share link",
+                            enabled = currentUrl.isNotBlank(),
+                            onClick = {
+                                showMenuSheet = false
+                                shareLink(context, currentUrl, currentTitle)
+                            },
+                        ) {
+                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(26.dp))
+                        }
+                        BrowserMenuCell(
+                            title = "Copy link",
+                            enabled = currentUrl.isNotBlank(),
+                            onClick = {
+                                clipboard.setText(AnnotatedString(currentUrl))
+                                toast(context, "Link copied")
+                                showMenuSheet = false
+                            },
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(26.dp))
+                        }
+                        BrowserMenuCell(
+                            title = "Open in other browser",
+                            enabled = currentUrl.isNotBlank(),
+                            onClick = {
+                                showMenuSheet = false
+                                openExternally(context, currentUrl)
+                            },
+                        ) {
+                            Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(26.dp))
+                        }
+                        BrowserMenuCell(
+                            title = if (motionRecording != null) "Stop recording" else "Record script",
+                            subtitle = if (motionRecording != null) {
+                                motionRecording?.profile?.let {
+                                    "${it.effectiveSegments().size} segment(s) captured"
+                                } ?: "Tap to stop"
                             } else {
-                                session.startMotionRecording()?.let { cause ->
-                                    toast(context, cause)
-                                } ?: toast(
-                                    context,
-                                    "Recording. Do the whole manipulation, then tap Stop.",
+                                null
+                            },
+                            onClick = {
+                                showMenuSheet = false
+                                if (motionRecording != null) {
+                                    pendingRecording = session.stopMotionRecording()
+                                } else {
+                                    session.startMotionRecording()?.let { cause ->
+                                        toast(context, cause)
+                                    } ?: toast(
+                                        context,
+                                        "Recording. Do the whole manipulation, then tap Stop.",
+                                    )
+                                }
+                            },
+                        ) {
+                            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                                Box(
+                                    Modifier.size(24.dp)
+                                        .border(
+                                            2.dp,
+                                            MaterialTheme.colorScheme.primary,
+                                            CircleShape,
+                                        ),
+                                )
+                                Box(
+                                    Modifier.size(8.dp)
+                                        .background(
+                                            MaterialTheme.colorScheme.primary,
+                                            CircleShape,
+                                        ),
+                                )
+                                Box(
+                                    Modifier.size(9.dp)
+                                        .align(Alignment.TopEnd)
+                                        .background(
+                                            MaterialTheme.colorScheme.error,
+                                            CircleShape,
+                                        ),
                                 )
                             }
-                        },
-                    ) {
-                        Box(
-                            Modifier.size(14.dp).background(
-                                MaterialTheme.colorScheme.error,
-                                CircleShape,
-                            ),
-                        )
+                        }
                     }
-                    BrowserMenuCell(
-                        title = if (activeTab?.loading == true) "Stop loading" else "Reload",
-                        onClick = {
-                            showMenuSheet = false
-                            reloadOrStop()
-                        },
+                    BrowserMenuGroupTitle("FOR THIS SITE")
+                    val adBlockHost = AddressInput.hostOf(currentUrl)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(
-                            if (activeTab?.loading == true) {
-                                Icons.Default.Stop
-                            } else {
-                                Icons.Default.Refresh
+                        BrowserMenuToggleCard(
+                            title = "Desktop site",
+                            description = "Overrides the user agent setting while on",
+                            checked = activeTab?.desktopSite == true,
+                            onCheckedChange = { enabled ->
+                                val tabId = activeTab?.id
+                                if (tabId != null) {
+                                    scope.launch { session.setDesktopSite(tabId, enabled) }
+                                }
                             },
-                            contentDescription = null,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                }
-                // Per-site toggles: Desktop site overrides the user
-                // agent setting; Block ads off is a per-site
-                // exception that reloads the page, as before.
-                val adBlockHost = AddressInput.hostOf(currentUrl)
-                Row(Modifier.fillMaxWidth()) {
-                    BrowserMenuToggleCell(
-                        title = "Desktop site",
-                        checked = activeTab?.desktopSite == true,
-                        onCheckedChange = { enabled ->
-                            val tabId = activeTab?.id
-                            if (tabId != null) {
-                                scope.launch { session.setDesktopSite(tabId, enabled) }
-                            }
-                        },
-                    ) {
-                        Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(24.dp))
-                    }
-                    if (adBlockHost.isNotBlank()) {
+                        ) {
+                            Icon(
+                                Icons.Outlined.DesktopWindows,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
                         val siteAllowlisted = remember(adBlockHost, adBlockTick) {
-                            session.isAdBlockAllowlisted(adBlockHost)
+                            adBlockHost.isNotBlank() &&
+                                session.isAdBlockAllowlisted(adBlockHost)
                         }
                         val blockedCount = remember(adBlockHost, adBlockTick) {
-                            session.blockedCountOnActivePage()
+                            if (adBlockHost.isBlank()) 0
+                            else session.blockedCountOnActivePage()
                         }
-                        BrowserMenuToggleCell(
+                        BrowserMenuToggleCard(
                             title = "Block ads on this site",
-                            checked = !siteAllowlisted,
-                            subtitle = when {
+                            description = when {
+                                adBlockHost.isBlank() -> "Open a page first"
                                 siteAllowlisted -> "Off for $adBlockHost"
-                                blockedCount > 0 -> "$blockedCount blocked on this page"
-                                else -> "On for $adBlockHost"
+                                else -> "$blockedCount blocked on this page"
                             },
+                            checked = adBlockHost.isNotBlank() && !siteAllowlisted,
+                            enabled = adBlockHost.isNotBlank(),
                             onCheckedChange = { enabled ->
                                 session.setAdBlockAllowlisted(adBlockHost, !enabled)
                                 adBlockTick++
@@ -3905,156 +4036,154 @@ fun BrowserScreen(
                                 reloadOrStop()
                             },
                         ) {
-                            Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(24.dp))
+                            Icon(
+                                Icons.Outlined.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(26.dp),
+                            )
                         }
-                    } else {
-                        Spacer(Modifier.weight(1f))
                     }
-                    Spacer(Modifier.weight(1f))
-                    Spacer(Modifier.weight(1f))
-                }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                Text(
-                    "AI features",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
-                Row(Modifier.fillMaxWidth()) {
-                    BrowserMenuCell(
-                        title = "Select elements",
-                        onClick = {
-                            showMenuSheet = false
-                            selecting = true
-                            scope.launch { session.evaluateForUi(SELECT_INSTALL_JS) }
-                        },
-                    ) {
-                        Icon(Icons.Default.SelectAll, contentDescription = null, modifier = Modifier.size(24.dp))
-                    }
-                    BrowserMenuCell(
-                        title = "Screenshot to Main",
-                        onClick = {
-                            showMenuSheet = false
-                            scope.launch {
-                                // Let the sheet leave the composited
-                                // frame before PixelCopy captures.
-                                delay(400)
-                                val bytes = runCatching { session.screenshotForUser() }.getOrElse { e ->
-                                    toast(context, e.message ?: "Could not take a picture of the page.")
-                                    return@launch
+                    HorizontalDivider(Modifier.padding(top = 16.dp))
+                    BrowserMenuGroupTitle("AI FEATURES")
+                    Row(Modifier.fillMaxWidth()) {
+                        BrowserMenuCell(
+                            title = "Select elements",
+                            onClick = {
+                                showMenuSheet = false
+                                selecting = true
+                                scope.launch { session.evaluateForUi(SELECT_INSTALL_JS) }
+                            },
+                        ) {
+                            Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(26.dp))
+                        }
+                        BrowserMenuCell(
+                            title = "Screenshot to Main",
+                            onClick = {
+                                showMenuSheet = false
+                                scope.launch {
+                                    // Let the sheet leave the composited
+                                    // frame before PixelCopy captures.
+                                    delay(400)
+                                    val bytes = runCatching { session.screenshotForUser() }.getOrElse { e ->
+                                        toast(context, e.message ?: "Could not take a picture of the page.")
+                                        return@launch
+                                    }
+                                    val file = File(context.cacheDir, "browser-shot-${System.currentTimeMillis()}.png")
+                                    runCatching { file.writeBytes(bytes) }
+                                    val path = runCatching {
+                                        ImageStore.import(context, Uri.fromFile(file))
+                                    }.getOrNull()
+                                    briefTarget = BriefTarget(
+                                        preview = "Screenshot of ${currentTitle ?: currentUrl}",
+                                        imagePath = path,
+                                        url = currentUrl,
+                                        tabIdentity = BrowserUiText.briefTabIdentity(
+                                            currentTitle, currentUrl, activeMode,
+                                        ),
+                                    )
+                                    briefInput = ""
                                 }
-                                val file = File(context.cacheDir, "browser-shot-${System.currentTimeMillis()}.png")
-                                runCatching { file.writeBytes(bytes) }
-                                val path = runCatching {
-                                    ImageStore.import(context, Uri.fromFile(file))
-                                }.getOrNull()
-                                briefTarget = BriefTarget(
-                                    preview = "Screenshot of ${currentTitle ?: currentUrl}",
-                                    imagePath = path,
-                                    url = currentUrl,
-                                    tabIdentity = BrowserUiText.briefTabIdentity(
-                                        currentTitle, currentUrl, activeMode,
-                                    ),
-                                )
-                                briefInput = ""
-                            }
-                        },
-                    ) {
-                        Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(24.dp))
+                            },
+                        ) {
+                            Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(26.dp))
+                        }
+                        BrowserMenuCell(
+                            title = "Screenshot part of the page",
+                            onClick = {
+                                showMenuSheet = false
+                                // Capturing a region is a brief to Main,
+                                // not driving, so it never takes over.
+                                dragStart = null
+                                dragEnd = null
+                                capturing = true
+                            },
+                        ) {
+                            Icon(Icons.Default.SelectAll, contentDescription = null, modifier = Modifier.size(26.dp))
+                        }
+                        BrowserMenuCell(
+                            title = "Brief for Main",
+                            onClick = {
+                                showMenuSheet = false
+                                scope.launch {
+                                    // Plain page text for the preview —
+                                    // never the ref-numbered snapshot.
+                                    val pageText = runCatching { session.pageTextForUser() }
+                                        .getOrElse { e ->
+                                            toast(context, e.message ?: "Could not read this page.")
+                                            ""
+                                        }.take(2000)
+                                    val preview = buildString {
+                                        if (currentTitle != null) append(currentTitle).append("\n")
+                                        if (pageText.isNotBlank()) append(pageText)
+                                    }.ifBlank { currentUrl }
+                                    briefTarget = BriefTarget(
+                                        preview = preview, imagePath = null, url = currentUrl,
+                                        tabIdentity = BrowserUiText.briefTabIdentity(currentTitle, currentUrl, activeMode),
+                                    )
+                                    briefInput = ""
+                                }
+                            },
+                        ) {
+                            Icon(Icons.Outlined.EditNote, contentDescription = null, modifier = Modifier.size(26.dp))
+                        }
                     }
-                    BrowserMenuCell(
-                        title = "Screenshot part of page",
-                        onClick = {
-                            showMenuSheet = false
-                            // Capturing a region is a brief to Main,
-                            // not driving, so it never takes over.
-                            dragStart = null
-                            dragEnd = null
-                            capturing = true
-                        },
-                    ) {
-                        Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(24.dp))
+                    HorizontalDivider(Modifier.padding(top = 8.dp))
+                    BrowserMenuGroupTitle("OTHER")
+                    Row(Modifier.fillMaxWidth()) {
+                        BrowserMenuCell(
+                            title = "Copy page log",
+                            onClick = {
+                                val log = session.pageLogText()
+                                if (log.isBlank()) {
+                                    toast(context, "No page log yet")
+                                } else {
+                                    clipboard.setText(AnnotatedString(log))
+                                    toast(context, "Page log copied")
+                                }
+                                showMenuSheet = false
+                            },
+                        ) {
+                            Icon(Icons.Outlined.Description, contentDescription = null, modifier = Modifier.size(26.dp))
+                        }
+                        BrowserMenuCell(
+                            title = "Export page log",
+                            onClick = {
+                                val log = session.pageLogText()
+                                if (log.isBlank()) {
+                                    toast(context, "No page log yet")
+                                } else {
+                                    exportPageLog(context, log)
+                                }
+                                showMenuSheet = false
+                            },
+                        ) {
+                            Icon(Icons.Outlined.FileUpload, contentDescription = null, modifier = Modifier.size(26.dp))
+                        }
+                        BrowserMenuCell(
+                            title = "Browser settings",
+                            onClick = {
+                                showMenuSheet = false
+                                browserSettings = session.browserSettings()
+                                settingsPage = BrowserSettingsPage.ROOT
+                                showBrowserSettings = true
+                            },
+                        ) {
+                            Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(26.dp))
+                        }
+                        BrowserMenuCell(
+                            title = "Clear browsing data",
+                            destructive = true,
+                            onClick = {
+                                showMenuSheet = false
+                                showClearDataDialog = true
+                            },
+                        ) {
+                            Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(26.dp))
+                        }
                     }
-                    BrowserMenuCell(
-                        title = "Brief for Main",
-                        onClick = {
-                            showMenuSheet = false
-                            scope.launch {
-                                // Plain page text for the preview —
-                                // never the ref-numbered snapshot.
-                                val pageText = runCatching { session.pageTextForUser() }
-                                    .getOrElse { e ->
-                                        toast(context, e.message ?: "Could not read this page.")
-                                        ""
-                                    }.take(2000)
-                                val preview = buildString {
-                                    if (currentTitle != null) append(currentTitle).append("\n")
-                                    if (pageText.isNotBlank()) append(pageText)
-                                }.ifBlank { currentUrl }
-                                briefTarget = BriefTarget(
-                                    preview = preview, imagePath = null, url = currentUrl,
-                                    tabIdentity = BrowserUiText.briefTabIdentity(currentTitle, currentUrl, activeMode),
-                                )
-                                briefInput = ""
-                            }
-                        },
-                    ) {
-                        Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(24.dp))
-                    }
+                    Spacer(Modifier.height(20.dp))
                 }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                Row(Modifier.fillMaxWidth()) {
-                    BrowserMenuCell(
-                        title = "Copy page log",
-                        onClick = {
-                            val log = session.pageLogText()
-                            if (log.isBlank()) {
-                                toast(context, "No page log yet")
-                            } else {
-                                clipboard.setText(AnnotatedString(log))
-                                toast(context, "Page log copied")
-                            }
-                            showMenuSheet = false
-                        },
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(24.dp))
-                    }
-                    BrowserMenuCell(
-                        title = "Export page log",
-                        onClick = {
-                            val log = session.pageLogText()
-                            if (log.isBlank()) {
-                                toast(context, "No page log yet")
-                            } else {
-                                exportPageLog(context, log)
-                            }
-                            showMenuSheet = false
-                        },
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(24.dp))
-                    }
-                    BrowserMenuCell(
-                        title = "Browser settings",
-                        onClick = {
-                            showMenuSheet = false
-                            browserSettings = session.browserSettings()
-                            settingsPage = BrowserSettingsPage.ROOT
-                            showBrowserSettings = true
-                        },
-                    ) {
-                        Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(24.dp))
-                    }
-                    BrowserMenuCell(
-                        title = "Clear browsing data",
-                        onClick = {
-                            showMenuSheet = false
-                            showClearDataDialog = true
-                        },
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(24.dp))
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
             }
         }
     }

@@ -282,17 +282,30 @@ class BrowserUiTextTest {
             items.take(4),
         )
         for (item in listOf(
-            "New incognito tab", "Bookmark this page", "Share link",
+            "New incognito tab", "Bookmark page", "Share link",
             "Copy link", "Open in other browser", "Find in page",
             "Record script", "Reload", "Desktop site", "Block ads on this site",
             "Select elements", "Screenshot to Main",
-            "Screenshot part of page", "Brief for Main",
+            "Screenshot part of the page", "Brief for Main",
             "Copy page log", "Export page log", "Browser settings",
             "Clear browsing data",
         )) {
             assertEquals(true, item in items)
         }
         assertEquals(items.size, items.toSet().size)
+        // Approved mockup groups, in English, in order.
+        assertEquals(
+            listOf(
+                "FREQUENTLY USED", "THIS PAGE", "FOR THIS SITE",
+                "AI FEATURES", "OTHER",
+            ),
+            BrowserMenuItems.groups.map { it.title },
+        )
+        assertEquals(
+            listOf("Desktop site", "Block ads on this site"),
+            BrowserMenuItems.groups[2].items,
+        )
+        assertEquals("Clear browsing data", items.last())
     }
 
     @Test

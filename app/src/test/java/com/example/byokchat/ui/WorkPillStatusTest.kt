@@ -87,6 +87,45 @@ class WorkPillStatusTest {
         assertEquals(StepStatus.DONE, computeSegmentStatus(emptyList(), generating = false))
     }
 
+    @Test fun liveSegmentStaysRunningUntilTurnEnds() {
+        // Tools done but the final answer still streams: not yet
+        // "Worked for …".
+        assertEquals(
+            StepStatus.RUNNING,
+            computeSegmentStatus(
+                listOf(StepStatus.DONE), generating = true, liveSegment = true,
+            ),
+        )
+        assertEquals(
+            StepStatus.RUNNING,
+            computeSegmentStatus(
+                listOf(StepStatus.FAILED), generating = true, liveSegment = true,
+            ),
+        )
+        // An old segment in the same chat keeps its frozen outcome.
+        assertEquals(
+            StepStatus.DONE,
+            computeSegmentStatus(
+                listOf(StepStatus.DONE), generating = true, liveSegment = false,
+            ),
+        )
+        // Interrupted is terminal even while generating.
+        assertEquals(
+            StepStatus.INTERRUPTED,
+            computeSegmentStatus(
+                listOf(StepStatus.INTERRUPTED),
+                generating = true, liveSegment = true,
+            ),
+        )
+        // Turn over: the live segment collapses as before.
+        assertEquals(
+            StepStatus.DONE,
+            computeSegmentStatus(
+                listOf(StepStatus.DONE), generating = false, liveSegment = true,
+            ),
+        )
+    }
+
     @Test fun failedLabelNamesTheFailedStepNotTheLastStep() {
         // Linda's list step failed, the later steps succeeded: the label
         // must name the list step, never the successful last step.

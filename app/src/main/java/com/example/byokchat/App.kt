@@ -11,6 +11,7 @@ import com.example.byokchat.browser.BrowserSession
 import com.example.byokchat.browser.BrowserSessionGatewayAdapter
 import com.example.byokchat.chat.AppVisibility
 import com.example.byokchat.ai.RequestLog
+import com.example.byokchat.chat.AgentActivityStatus
 import com.example.byokchat.chat.ChatEngine
 import com.example.byokchat.chat.ChatNotifier
 import com.example.byokchat.chat.HistorySync
@@ -126,6 +127,8 @@ class AppContainer(val context: Context) {
     val fs = WorkspaceFs(context, settings)
     val permissions = PermissionBroker(context)
     val confirmations = ConfirmationBroker()
+    /** Shared live agent status: chat work line + browser strip read the same phrases. */
+    val agentActivity = AgentActivityStatus()
     /** Ask-the-user broker (human-in-the-loop, 08/12/2026): the ask_user tool suspends on it until the user answers or skips. */
     val askUser = AskUserBroker()
     /** Live progress of running tool calls (download %, shown in the tool card). */
@@ -151,7 +154,7 @@ class AppContainer(val context: Context) {
     val browserSession = BrowserSession(context, settings, browserVault, browserAuditLog)
     /** Nhật ký request/response (Đợt B): ghi ra file trong bộ nhớ riêng của app. Moved above the registry (11/12/2026): the script interpreter deps need it at registry construction time. */
     val requestLog = RequestLog(java.io.File(context.filesDir, "request-log"), enabled = { settings.requestLogEnabled.value })
-    val registry = ToolRegistry(env, toolPrefs, confirmations, { agentStore.team.value.agents }, agentStore = { agentStore }, askUserBroker = askUser, browserDeps = BrowserDeps(
+    val registry = ToolRegistry(env, toolPrefs, confirmations, { agentStore.team.value.agents }, agentStore = { agentStore }, askUserBroker = askUser, activityStatus = agentActivity, browserDeps = BrowserDeps(
             BrowserSessionGatewayAdapter(browserSession),
             WebTools.interpreterDeps(settings, requestLog),
             browserVault,
@@ -170,7 +173,7 @@ class AppContainer(val context: Context) {
     /** Đồng bộ hai chiều history.md (Đợt E): hash + parse khi mở chat + ghi ra ngay khi sửa trong app. */
     val historySync = HistorySync(context, db, fs)
     /** Sub-agent runner (Phase 2): runs a sub synchronously inside Main's turn; the delegate tool calls it through the registry. Declared after historySync because it takes historySync as a constructor argument (Phase 4 fix, 18/11/2026). */
-    val subRunner = SubAgentRunner(settings, db, registry, fs, requestLog, historySync, browserNarration = browserNarration)
+    val subRunner = SubAgentRunner(settings, db, registry, fs, requestLog, historySync, browserNarration = browserNarration, activityStatus = agentActivity)
     val engine = ChatEngine(db, settings, registry, notifier, requestLog, layoutStore, fs, historySync, browserNarration = browserNarration)
 
     /** Mở cuộc trò chuyện được yêu cầu từ thông báo (MainActivity ghi vào, AppNav đọc rồi xóa). */

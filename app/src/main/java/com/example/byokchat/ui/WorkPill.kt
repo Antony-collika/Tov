@@ -30,6 +30,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,7 +49,10 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.byokchat.ai.AiToolCall
 import com.example.byokchat.chat.ModelFacingText
+import com.example.byokchat.chat.ActiveToolPhase
+import com.example.byokchat.chat.AgentActivityStatus
 import com.example.byokchat.container
+import kotlinx.coroutines.delay
 import com.example.byokchat.data.images
 import com.example.byokchat.util.workedElapsedMs
 import java.io.File
@@ -67,13 +71,23 @@ internal enum class StepStatus { RUNNING, WAITING, DONE, FAILED, INTERRUPTED }
  * Live states still outrank finished ones. Pure, so it can be
  * unit-tested without Android.
  */
-internal fun computeSegmentStatus(toolStatuses: List<StepStatus>, generating: Boolean): StepStatus {
+internal fun computeSegmentStatus(
+    toolStatuses: List<StepStatus>,
+    generating: Boolean,
+    liveSegment: Boolean = false,
+): StepStatus {
     // A reasoning-only segment has no tool steps: it is running while the
     // chat is still generating, done once the turn is over.
     if (toolStatuses.isEmpty()) return if (generating) StepStatus.RUNNING else StepStatus.DONE
     return when {
         toolStatuses.contains(StepStatus.WAITING) -> StepStatus.WAITING
         toolStatuses.contains(StepStatus.RUNNING) -> StepStatus.RUNNING
+        // The live segment stays live until the whole agent turn ends:
+        // tools finishing while the final answer still streams must not
+        // collapse the line into "Worked for …" early (Duy, 22/12/2026).
+        // An interrupted marker is terminal even then.
+        generating && liveSegment &&
+            toolStatuses.last() != StepStatus.INTERRUPTED -> StepStatus.RUNNING
         // Finished: the burst's outcome is its last tool step's status.
         else -> toolStatuses.last()
     }
@@ -124,6 +138,9 @@ internal fun failedStepLabel(
 internal fun WorkStream(
     segment: WorkSegment,
     generating: Boolean,
+    conversationId: String? = null,
+    liveSegment: Boolean = false,
+    finalTextStreaming: Boolean = false,
     /** Phase 4: a finished sub waiting for its turn to speak — the name of the agent currently speaking (null = not waiting). */
     waitingForName: String? = null,
     /** The sender's member (for the agent colour); null falls back to the colour derived from the segment's sender id. */
@@ -158,7 +175,7 @@ internal fun WorkStream(
     // The collapsed line's status: FAILED only when the burst's last
     // tool step failed — an early failed round the agent recovered
     // from leaves the line DONE (#6, Duy 06–07/12/2026).
-    val segmentStatus = computeSegmentStatus(toolStatuses, generating)
+    val segmentStatus = computeSegmentStatus(toolStatuses, generating, liveSegment)
     // The step the stream follows while the agent works: the latest one with
     // no result yet.
     val runningStep = segment.toolSteps.lastOrNull { statusOf(it) == StepStatus.RUNNING }
@@ -167,6 +184,30 @@ internal fun WorkStream(
     // sub waiting for its turn to speak is NOT live: it shows the single
     // collapsed line instead of the open rows.
     val isLive = segmentStatus == StepStatus.RUNNING || segmentStatus == StepStatus.WAITING
+    // Shared live status: the exact phrase chosen for the running tool
+    // call in this segment (same phrase the browser strip shows).
+    val activeTools by container.agentActivity.activeTools.collectAsState()
+    val segmentCallIds = segment.toolSteps.map { it.call.id }.toSet()
+    val activeTool = activeTools.lastOrNull { it.callId in segmentCallIds }
+        ?: if (liveSegment) {
+            AgentActivityStatus.latest(
+                activeTools,
+                conversationId = conversationId,
+                agentId = segment.sender,
+                filterAgent = true,
+            )
+        } else {
+            null
+        }
+    var statusTick by remember {
+        mutableStateOf(AgentStatus.tickAt(System.currentTimeMillis()))
+    }
+    LaunchedEffect(isLive, activeTool?.id) {
+        while (isLive && activeTool == null) {
+            statusTick = AgentStatus.tickAt(System.currentTimeMillis())
+            delay(2800)
+        }
+    }
 
     // One step's row: its display status and its label (present tense
     // while it runs, past tense once done, plain phrase while it has not
@@ -212,7 +253,16 @@ internal fun WorkStream(
         if (isLive && currentStep != null) {
             // Live = one line, the current step (28/11/2026 revision):
             // tapping it (or its chevron) opens all steps so far.
-            val (status, label) = stepLine(currentStep)
+            val (status, concreteLabel) = stepLine(currentStep)
+            val label = when {
+                segmentStatus == StepStatus.WAITING ||
+                    activeTool?.phase == ActiveToolPhase.WAITING_APPROVAL ->
+                    "Waiting for your approval"
+                activeTool != null -> activeTool.phrase + " · " + concreteLabel
+                finalTextStreaming -> "I'm writing ✍️ · " + concreteLabel
+                else -> AgentStatus.wordAt(AgentStatusMode.WORKING, statusTick) +
+                    " · " + concreteLabel
+            }
             Row(
                 Modifier.fillMaxWidth().clickable { userExpanded = !userExpanded },
                 verticalAlignment = Alignment.CenterVertically,
@@ -238,7 +288,7 @@ internal fun WorkStream(
                 )
                 Icon(
                     if (userExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                    contentDescription = if (userExpanded) "Thu lại các bước làm việc của $agentName" else "Xem các bước làm việc của $agentName",
+                    contentDescription = if (userExpanded) "Collapse $agentName work steps" else "Show $agentName work steps",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
                 )
@@ -247,24 +297,6 @@ internal fun WorkStream(
                 segment.steps.forEach { step ->
                     val (st, lb) = stepLine(step)
                     WorkStepLine(step, st, lb, agentColor) { detailStep = step }
-                }
-            }
-            // Waiting for approval (was the old pill's "Chờ bạn duyệt…"):
-            // the approval itself is asked by the ConfirmationHost dialog,
-            // but the chat must still say so in the stream.
-            if (segmentStatus == StepStatus.WAITING) {
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Text(
-                        "Chờ bạn duyệt…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = agentColor,
-                        modifier = Modifier.weight(1f),
-                    )
                 }
             }
         } else {
@@ -296,7 +328,7 @@ internal fun WorkStream(
                 )
                 Icon(
                     if (userExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                    contentDescription = if (userExpanded) "Thu lại các bước làm việc của $agentName" else "Xem các bước làm việc của $agentName",
+                    contentDescription = if (userExpanded) "Collapse $agentName work steps" else "Show $agentName work steps",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
                 )

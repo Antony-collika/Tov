@@ -115,31 +115,50 @@ fun sitePermissionsByKind(
 
 object BrowserMenuItems {
 
+    /** One titled group in the merged bottom menu, in display order. */
+    data class Group(val title: String, val items: List<String>)
+
     /**
-     * The one merged bottom menu (Duy, 22/12/2026): the old top
-     * overflow and the old bottom AI-features sheet in a single
-     * grid. First row History / Bookmarks / Downloads / New tab,
-     * then current-page functions, the two per-site toggles, the
-     * AI features, and finally page log / settings / clear data.
-     * Back, Forward and Reload are not repeated here: they stay on
-     * the bottom bar and the top bar (refresh icon).
+     * The one merged bottom menu (Duy, 22/12/2026), presented exactly
+     * as the approved mockup, in English: frequently used first, then
+     * this page, the two per-site toggle cards, AI features, and
+     * finally other. The sheet is built once and kept composed;
+     * tapping the hamburger only shows it.
      */
-    val merged: List<String> = listOf(
-        // First row.
-        "History", "Bookmarks", "Downloads", "New tab",
-        // Current page.
-        "New incognito tab", "Bookmark this page", "Share link",
-        "Copy link", "Open in other browser", "Find in page",
-        "Record script", "Reload",
-        // Per-site toggles.
-        "Desktop site", "Block ads on this site",
-        // AI features.
-        "Select elements", "Screenshot to Main",
-        "Screenshot part of page", "Brief for Main",
-        // Finally.
-        "Copy page log", "Export page log", "Browser settings",
-        "Clear browsing data",
+    val groups: List<Group> = listOf(
+        Group(
+            "FREQUENTLY USED",
+            listOf("History", "Bookmarks", "Downloads", "New tab"),
+        ),
+        Group(
+            "THIS PAGE",
+            listOf(
+                "Bookmark page", "Reload", "New incognito tab",
+                "Find in page", "Share link", "Copy link",
+                "Open in other browser", "Record script",
+            ),
+        ),
+        Group(
+            "FOR THIS SITE",
+            listOf("Desktop site", "Block ads on this site"),
+        ),
+        Group(
+            "AI FEATURES",
+            listOf(
+                "Select elements", "Screenshot to Main",
+                "Screenshot part of the page", "Brief for Main",
+            ),
+        ),
+        Group(
+            "OTHER",
+            listOf(
+                "Copy page log", "Export page log", "Browser settings",
+                "Clear browsing data",
+            ),
+        ),
     )
+
+    val merged: List<String> = groups.flatMap { it.items }
 }
 
 // ---------------------------------------------------------- gestures
@@ -301,13 +320,21 @@ object AgentStatus {
         "I'm watching 🎬",
     )
 
-    /** The word for [tick]; ticks advance on a timer in the UI. */
+    /**
+     * Non-tool phrase for [tick]. Only thinking/working phrases
+     * rotate: sleeping is one fixed phrase per idle stretch (owned by
+     * AgentActivityStatus), and a running tool always shows its own
+     * held phrase instead of anything from here.
+     */
     fun wordAt(mode: AgentStatusMode, tick: Int): String = when (mode) {
-        AgentStatusMode.SLEEPING -> sleepingWords.floorMod(tick, sleepingWords.size)
+        AgentStatusMode.SLEEPING -> sleepingWords.first()
         AgentStatusMode.WORKING -> workingWords.floorMod(tick, workingWords.size)
         AgentStatusMode.WORKING_WEB -> webWords.floorMod(tick, webWords.size)
         AgentStatusMode.PAUSING -> "I'm pausing ⏸️"
     }
+
+    /** Shared rotation bucket, so chat and browser agree on the word. */
+    fun tickAt(nowMs: Long): Int = (nowMs / 2800L).toInt()
 
     private fun List<String>.floorMod(tick: Int, size: Int): String =
         this[((tick % size) + size) % size]

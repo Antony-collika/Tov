@@ -52,6 +52,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,7 +81,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.byokchat.chat.extractFileBlocks
+import com.example.byokchat.chat.ActiveToolPhase
+import com.example.byokchat.chat.AgentActivityStatus
 import com.example.byokchat.container
+import kotlinx.coroutines.delay
 import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.images
 import com.example.byokchat.util.TextUtil
@@ -295,6 +300,8 @@ internal fun AssistantMessage(
      * bursts attached to it, in order; empty = no work here). A burst
      * with no following text renders on its own anchor row instead. */
     workSegments: List<WorkSegment> = emptyList(),
+    liveSegmentAnchors: Set<String> = emptySet(),
+    workingSenderIds: Set<String?> = emptySet(),
     /** Phase 4: the name of the agent this segment's sub is waiting for (null = not waiting) — the collapsed line says "đang chờ [tên] nói xong". */
     pillWaitingForName: String? = null,
     /** Files this turn created (txt.create / txt.write paths): one card per file, under the turn's last text message. */
@@ -404,7 +411,7 @@ internal fun AssistantMessage(
             // provider really returned readable text (never invented). A
             // turn with no tools and no reasoning has no segment, so no
             // line at all.
-            if (workSegments.isNotEmpty() || shownText.isNotEmpty()) {
+            if (workSegments.isNotEmpty() || shownText.isNotEmpty() || m.status == "streaming") {
                 // Header row (avatar + agent name + time) sits above
                 // both the work and the answer. A work-only row still
                 // gets its header, so the work is always under the
@@ -441,7 +448,26 @@ internal fun AssistantMessage(
                     )
                 }
                 workSegments.forEach { segment ->
-                    WorkStream(segment, generating, waitingForName = pillWaitingForName, senderMember = senderMember)
+                    WorkStream(
+                        segment,
+                        generating = segment.sender in workingSenderIds,
+                        conversationId = m.conversationId,
+                        liveSegment = segment.anchorId in liveSegmentAnchors,
+                        finalTextStreaming = m.status == "streaming" && shownText.isNotEmpty(),
+                        waitingForName = pillWaitingForName,
+                        senderMember = senderMember,
+                    )
+                }
+                // Plain-text answer, no work segment: still signal the
+                // agent is working while it loads/writes (Duy,
+                // 22/12/2026). The line vanishes when the turn ends;
+                // no fake "Worked for …" is created.
+                if (workSegments.isEmpty() && m.status == "streaming") {
+                    LiveAnswerStatusLine(
+                        conversationId = m.conversationId,
+                        sender = m.sender,
+                        writing = shownText.isNotEmpty(),
+                    )
                 }
             }
             if (shownText.isNotEmpty()) {
@@ -462,8 +488,6 @@ internal fun AssistantMessage(
                     onLongPress = openMenu, anchorCoordinates = boxCoords,
                     streaming = m.status == "streaming",
                 )
-            } else if (m.status == "streaming") {
-                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             }
             // Files this turn created: one card per file, right under the
             // answer (or under the work lines when there is no text), and
@@ -760,5 +784,50 @@ internal fun GhostTurnSheet(
                 TextButton(onClick = { onSave(state) }, enabled = canSave) { Text("Save", fontWeight = FontWeight.Bold) }
             }
         }
+    }
+}
+
+/** Temporary live status for a plain-text streaming answer. */
+@Composable
+private fun LiveAnswerStatusLine(
+    conversationId: String,
+    sender: String?,
+    writing: Boolean,
+) {
+    val container = LocalContext.current.container
+    val activeTools by container.agentActivity.activeTools.collectAsState()
+    val activeTool = AgentActivityStatus.latest(
+        activeTools,
+        conversationId = conversationId,
+        agentId = sender,
+        filterAgent = true,
+    )
+    var tick by remember { mutableStateOf(AgentStatus.tickAt(System.currentTimeMillis())) }
+    LaunchedEffect(activeTool?.id) {
+        while (activeTool == null) {
+            tick = AgentStatus.tickAt(System.currentTimeMillis())
+            delay(2800)
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+        Text(
+            when {
+                activeTool?.phase == ActiveToolPhase.WAITING_APPROVAL ->
+                    "Waiting for your approval"
+                activeTool != null -> activeTool.phrase
+                writing -> "I'm writing ✍️"
+                else -> AgentStatus.wordAt(AgentStatusMode.WORKING, tick)
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
     }
 }

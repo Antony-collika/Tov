@@ -469,6 +469,18 @@ fun ChatScreen(
     val segmentsByAnchor = remember(segments) {
         segments.associateBy { it.anchorId }
     }
+    // Live work segments: the newest segment per sender in the tail
+    // turn, only while that sender is actually working. Older segments
+    // keep their frozen "Worked for …" line.
+    val workingSenderIds: Set<String?> = buildSet {
+        if (generating) add(null)
+        members.filter { it.status == MemberStatus.WORKING && it.id != "main" }
+            .forEach { add(it.id) }
+    }
+    val liveSegmentAnchors: Set<String> = segments
+        .filter { it.turnId == tailTurnId && it.sender in workingSenderIds }
+        .groupBy { it.sender }
+        .values.mapNotNull { it.lastOrNull()?.anchorId }.toSet()
     // File cards (chat redesign 28/11/2026): files an agent created in a
     // turn (txt.create / txt.write) show as cards under the turn's last
     // text message — or under the segment's anchor message when the turn
@@ -912,6 +924,8 @@ fun ChatScreen(
                                 m, generating, historyEditingEnabled, m.turnId == tailTurnId, hl, actions,
                                 workSegments = (segmentsByHost[m.id].orEmpty() +
                                     if (m.id in standaloneAnchors) listOfNotNull(segmentsByAnchor[m.id]) else emptyList()),
+                                liveSegmentAnchors = liveSegmentAnchors,
+                                workingSenderIds = workingSenderIds,
                                 pillWaitingForName = (segmentsByHost[m.id].orEmpty() +
                                     if (m.id in standaloneAnchors) listOfNotNull(segmentsByAnchor[m.id]) else emptyList())
                                     .firstOrNull()?.sender?.let { waitingDeliveries[it] },

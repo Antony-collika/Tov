@@ -177,15 +177,22 @@ class BrowserChromeLogicTest {
 
     @Test
     fun statusWordsRotateAndWrap() {
+        // Sleeping never rotates on a timer: one fixed phrase per idle
+        // stretch (AgentActivityStatus owns the choice).
         assertEquals("I'm sleeping 😴", AgentStatus.wordAt(AgentStatusMode.SLEEPING, 0))
         assertEquals(
-            AgentStatus.sleepingWords[1],
-            AgentStatus.wordAt(AgentStatusMode.SLEEPING, 1),
+            AgentStatus.wordAt(AgentStatusMode.SLEEPING, 0),
+            AgentStatus.wordAt(AgentStatusMode.SLEEPING, 7),
+        )
+        // Thinking phrases still rotate and wrap.
+        assertEquals(
+            AgentStatus.workingWords[1],
+            AgentStatus.wordAt(AgentStatusMode.WORKING, 1),
         )
         assertEquals(
-            AgentStatus.sleepingWords[0],
+            AgentStatus.workingWords[0],
             AgentStatus.wordAt(
-                AgentStatusMode.SLEEPING, AgentStatus.sleepingWords.size,
+                AgentStatusMode.WORKING, AgentStatus.workingWords.size,
             ),
         )
         assertEquals("I'm pausing ⏸️", AgentStatus.wordAt(AgentStatusMode.PAUSING, 7))
