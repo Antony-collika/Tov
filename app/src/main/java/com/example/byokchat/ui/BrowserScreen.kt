@@ -6,6 +6,9 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -467,6 +470,8 @@ private fun modeLabel(mode: TabMode): String = when (mode) {
     TabMode.AI_COLLAB -> "With AI"
 }
 
+private data class LongPressTarget(val linkUrl: String?, val imageUrl: String?, val linkText: String = "")
+
 private data class AddressSuggestion(val title: String, val url: String, val kind: String)
 
 private fun shareLink(context: Context, url: String, title: String?) {
@@ -895,7 +900,7 @@ fun BrowserScreen(
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by rememberSaveable { mutableStateOf("") }
     var libraryTick by remember { mutableStateOf(0) }
-    var longPressLink by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var longPressLink by remember { mutableStateOf<LongPressTarget?>(null) }
 
     // Throttled hint shown when the user tries to drive while the
     // agent is driving. Only the Take over / Hand back buttons switch
@@ -1045,20 +1050,43 @@ fun BrowserScreen(
         val wv = webView ?: return@LaunchedEffect
         wv.setOnLongClickListener {
             val hit = runCatching { wv.hitTestResult }.getOrNull()
-            val extra = hit?.extra
-            val handled = when (hit?.type) {
-                WebView.HitTestResult.SRC_ANCHOR_TYPE,
-                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE,
-                -> !extra.isNullOrBlank()
-                WebView.HitTestResult.IMAGE_TYPE -> !extra.isNullOrBlank()
-                else -> false
+            val extra = hit?.extra?.takeIf { it.isNotBlank() }
+            val type = hit?.type
+            if (extra == null || type !in setOf(
+                    WebView.HitTestResult.SRC_ANCHOR_TYPE,
+                    WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE,
+                    WebView.HitTestResult.IMAGE_TYPE,
+                )
+            ) return@setOnLongClickListener false
+            // Linked image: HitTest extra is the anchor, so ask
+            // WebView for the image ref too (standard API) and
+            // offer both link and image actions like Chrome/Firefox.
+            fun show(imageUrl: String?) {
+                val target = LongPressTarget(
+                    linkUrl = if (type == WebView.HitTestResult.IMAGE_TYPE) null else extra,
+                    imageUrl = imageUrl ?: if (type == WebView.HitTestResult.IMAGE_TYPE) extra else null,
+                )
+                longPressLink = target
+                if (target.linkUrl != null) scope.launch {
+                    val js = "(function(){var u=" + org.json.JSONObject.quote(target.linkUrl) +
+                        ";var a=[].slice.call(document.querySelectorAll('a[href]'))" +
+                        ".filter(function(e){return e.href===u&&e.offsetParent!==null})[0];" +
+                        "return a?(a.innerText||a.textContent||'').trim().slice(0,300):''})()"
+                    val text = runCatching { session.evaluateForUi(js) }.getOrDefault("")
+                    if (text.isNotBlank() && longPressLink == target) {
+                        longPressLink = target.copy(linkText = text)
+                    }
+                }
             }
-            if (handled && extra != null) {
-                longPressLink = extra to (hit?.type == WebView.HitTestResult.IMAGE_TYPE)
-                true
-            } else {
-                false
-            }
+            if (type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
+                val handler = Handler(Looper.getMainLooper()) { msg: Message ->
+                    show(msg.data?.getString("src")?.takeIf { it.isNotBlank() })
+                    true
+                }
+                runCatching { wv.requestImageRef(handler.obtainMessage()) }
+                    .onFailure { show(null) }
+            } else show(null)
+            true
         }
     }
 
@@ -4765,57 +4793,78 @@ fun BrowserScreen(
     }
 
     // ---------- Long-press link / image menu ----------
-    longPressLink?.let { (link, isImage) ->
+    longPressLink?.let { target ->
+        val link = target.linkUrl
+        val image = target.imageUrl
         ModalBottomSheet(
             onDismissRequest = { longPressLink = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .navigationBarsPadding(),
+                    .navigationBarsPadding().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                @Composable
+                fun item(label: String, action: () -> Unit) {
+                    TextButton(
+                        onClick = { longPressLink = null; action() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(label, modifier = Modifier.fillMaxWidth()) }
+                }
                 Text(
-                    link,
+                    listOfNotNull(link, image).distinct().joinToString("\n"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
-                TextButton(
-                    onClick = {
-                        longPressLink = null
-                        goTo(link)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        if (isImage) "Open image" else "Open",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                TextButton(
-                    onClick = {
-                        longPressLink = null
+                if (link != null) {
+                    item("Open link") { goTo(link) }
+                    item("Open link in new tab") {
                         scope.launch { session.openUserTab(activeMode, link) }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Open in new tab", modifier = Modifier.fillMaxWidth()) }
-                TextButton(
-                    onClick = {
+                    }
+                    if (session.incognitoSupported && activeMode != TabMode.INCOGNITO) {
+                        item("Open link in incognito tab") {
+                            scope.launch { session.openUserTab(TabMode.INCOGNITO, link) }
+                        }
+                    }
+                    item("Download link") { session.downloadFromLongPress(link) }
+                    if (activeMode != TabMode.INCOGNITO) {
+                        item("Bookmark link") {
+                            session.store?.addBookmark(
+                                link,
+                                target.linkText.ifBlank { AddressInput.hostOf(link) },
+                            )
+                            bookmarkTick++
+                            toast(context, "Bookmark saved")
+                        }
+                    }
+                    item("Copy link address") {
                         clipboard.setText(AnnotatedString(link))
                         toast(context, "Link copied")
-                        longPressLink = null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Copy link", modifier = Modifier.fillMaxWidth()) }
-                TextButton(
-                    onClick = {
-                        longPressLink = null
-                        shareLink(context, link, null)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Share link", modifier = Modifier.fillMaxWidth()) }
+                    }
+                    if (target.linkText.isNotBlank()) {
+                        item("Copy link text") {
+                            clipboard.setText(AnnotatedString(target.linkText))
+                            toast(context, "Link text copied")
+                        }
+                    }
+                    item("Share link") { shareLink(context, link, target.linkText.ifBlank { null }) }
+                }
+                if (image != null) {
+                    if (link != null) HorizontalDivider()
+                    item("Open image") { goTo(image) }
+                    item("Open image in new tab") {
+                        scope.launch { session.openUserTab(activeMode, image) }
+                    }
+                    item("Download image") { session.downloadFromLongPress(image) }
+                    item("Copy image address") {
+                        clipboard.setText(AnnotatedString(image))
+                        toast(context, "Image address copied")
+                    }
+                    item("Share image") { shareLink(context, image, null) }
+                }
                 Spacer(Modifier.height(16.dp))
             }
         }

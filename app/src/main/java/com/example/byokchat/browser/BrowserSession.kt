@@ -2491,6 +2491,13 @@ class BrowserSession(
         }
     }
 
+    /** Long-press Download link/image: same user download flow (sheet, toast, notification). */
+    fun downloadFromLongPress(url: String) {
+        val tab = viewedTab() ?: return
+        if (url.isBlank()) return
+        startDownload(tab, DriverEvent.Download(url, "", "", "", -1L))
+    }
+
     private fun startDownload(tab: TabState, event: DriverEvent.Download) {
         val guessed = DownloadNames.fromContentDisposition(event.contentDisposition)
             ?: URLUtil.guessFileName(event.url, event.contentDisposition, event.mimeType)
