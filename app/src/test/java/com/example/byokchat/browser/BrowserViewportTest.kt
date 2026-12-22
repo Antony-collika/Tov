@@ -1,5 +1,6 @@
 package com.example.byokchat.browser
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,6 +42,21 @@ class BrowserViewportTest {
         assertTrue(BrowserViewport.popupForeground(userGesture = true, agentGesture = false))
         assertFalse(BrowserViewport.popupForeground(userGesture = true, agentGesture = true))
         assertFalse(BrowserViewport.popupForeground(userGesture = false, agentGesture = false))
+    }
+
+    @Test
+    fun popupAllowlistCoversWwwBarePairNotSubdomains() {
+        val allowed = setOf("fred.example", "www.fred.example")
+        assertTrue(PopupAllowlist.matches("fred.example", allowed))
+        assertTrue(PopupAllowlist.matches("www.fred.example", allowed))
+        assertTrue(PopupAllowlist.matches("FRED.example.", allowed))
+        assertFalse(PopupAllowlist.matches("api.fred.example", allowed))
+        assertFalse(PopupAllowlist.matches("evil-fred.example", allowed))
+        assertFalse(PopupAllowlist.matches("", allowed))
+        assertEquals(
+            listOf("fred.example"),
+            PopupAllowlist.displayHosts(allowed),
+        )
     }
 
     @Test

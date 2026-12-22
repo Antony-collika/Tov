@@ -544,6 +544,18 @@ object DownloadApprovalPolicy {
         HostFamily.matches(host, exactHosts, subdomainRoots)
 }
 
+/** Per-site pop-up exception (Chrome/Firefox site settings):
+ *  allowing a site covers its www + bare pair, never subdomains. */
+object PopupAllowlist {
+    fun matches(host: String, allowedHosts: Set<String>): Boolean =
+        HostFamily.matches(host, allowedHosts, emptySet())
+
+    /** One row per site for settings, www/bare collapsed. */
+    fun displayHosts(allowedHosts: Set<String>): List<String> =
+        allowedHosts.map { HostFamily.bare(it) }.filter { it.isNotBlank() }
+            .toSortedSet().toList()
+}
+
 object HostFamily {
     fun bare(host: String): String = host.lowercase().trimEnd('.').removePrefix("www.")
 

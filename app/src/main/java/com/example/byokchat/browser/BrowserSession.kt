@@ -276,6 +276,9 @@ data class PopupBlockedCard(
     val host: String,
     val url: String,
     val mode: TabMode,
+    /** Site that opened the pop-up; the always-allow exception
+     *  belongs to this site, not to the destination [host]. */
+    val sourceHost: String = host,
     val at: Long = System.currentTimeMillis(),
     val tabId: String? = null,
     val loading: Boolean = false,
@@ -752,6 +755,53 @@ class BrowserSession(
     private val _popupBlockedCard = MutableStateFlow<PopupBlockedCard?>(null)
     val popupBlockedCard: StateFlow<PopupBlockedCard?> = _popupBlockedCard.asStateFlow()
     fun clearPopupBlockedCard() { _popupBlockedCard.value = null }
+
+    /** Incognito pop-up exceptions live in memory only and are
+     *  never persisted or shown in settings. */
+    private val incognitoPopupAllowHosts = mutableSetOf<String>()
+
+    private fun popupAllowedHostsFor(mode: TabMode): Set<String> =
+        if (mode == TabMode.INCOGNITO) incognitoPopupAllowHosts.toSet()
+        else store?.popupAllowHosts() ?: emptySet()
+
+    fun isPopupAllowed(host: String, mode: TabMode): Boolean =
+        PopupAllowlist.matches(host, popupAllowedHostsFor(mode))
+
+    /** Persisted always-allow pop-up sites, one row per site. */
+    fun popupAllowSites(): List<String> =
+        PopupAllowlist.displayHosts(store?.popupAllowHosts() ?: emptySet())
+
+    fun revokePopupAllow(host: String) {
+        store?.setPopupAllowHost(host, false)
+    }
+
+    /**
+     * Card gear: always allow pop-ups from the source site
+     * (Chrome/Firefox per-site exception), then open this one
+     * the same way the + button would. Incognito keeps the
+     * exception in memory for this session only.
+     */
+    fun alwaysAllowPopupsFromCard() {
+        val card = _popupBlockedCard.value ?: return
+        val source = card.sourceHost.ifBlank { card.host }
+        if (source.isNotBlank()) {
+            if (card.mode == TabMode.INCOGNITO) {
+                incognitoPopupAllowHosts.addAll(HostFamily.variants(source))
+            } else {
+                store?.setPopupAllowHost(source, true)
+            }
+        }
+        if (card.tabId == null && card.url.isBlank()) {
+            // Blocked before any URL was known: nothing to open
+            // now; the exception covers the next pop-up.
+            _popupBlockedCard.value = null
+            _notice.value = BrowserNotice(
+                "Pop-ups from ${source.ifBlank { "this site" }} will always be allowed.",
+            )
+            return
+        }
+        openPopupCard()
+    }
 
     /** Card x: ignore the pop-up; its background tab closes too. */
     fun ignorePopupCard() {
@@ -1634,6 +1684,7 @@ class BrowserSession(
                     browserLog.add(header + "\n" + block)
                 }
                 driver.adBlockAllowlistProvider = { adBlockAllowlist() }
+                driver.popupAllowlistProvider = { popupAllowedHostsFor(tab.mode) }
                 driver.onCreatePopupTab = { userGesture, agentGesture ->
                     createPopupTab(tab, userGesture, agentGesture)
                 }
@@ -2284,8 +2335,26 @@ class BrowserSession(
                     // synchronously in createPopupTab). A popup
                     // inherits its SOURCE tab's mode (A17).
                     val foreground = BrowserViewport.popupForeground(event.userGesture, event.agentGesture)
-                    val newTabId = createBackgroundTab(tab.mode, event.url, tab.ownerConversationId)
-                    if (foreground) {
+                    val alwaysAllowed = !event.agentGesture &&
+                        isPopupAllowed(AddressInput.hostOf(tab.url), tab.mode)
+                    val newTabId = createBackgroundTab(
+                        tab.mode, event.url, tab.ownerConversationId,
+                        watchPopup = !alwaysAllowed && !foreground,
+                    )
+                    if (alwaysAllowed && event.userGesture) {
+                        // Always-allow site + the user's own tap:
+                        // no ask card; foreground once laid out.
+                        tabsMap[newTabId]?.let { newTab ->
+                            newTab.popupAsk = true
+                            newTab.foregroundAfterLoad = true
+                            newTab.loading = true
+                            scope.launch {
+                                runCatching {
+                                    ensureTabLive(newTab, agentDriven = false)
+                                }
+                            }
+                        }
+                    } else if (foreground) {
                         // Soul-style: load in the background and
                         // ask; + foregrounds it once laid out,
                         // never a blank tab jumping in front.
@@ -2297,6 +2366,7 @@ class BrowserSession(
                                     .ifBlank { AddressInput.hostOf(tab.url) },
                                 url = event.url,
                                 mode = tab.mode,
+                                sourceHost = AddressInput.hostOf(tab.url),
                                 tabId = newTab.id,
                                 loading = true,
                             )
@@ -2329,12 +2399,15 @@ class BrowserSession(
             }
             is DriverEvent.PopupBlocked -> {
                 popupEvents.enqueue(PopupEvent(opened = false, url = event.url))
-                _popupBlockedCard.value = PopupBlockedCard(
-                    host = AddressInput.hostOf(event.url)
-                        .ifBlank { AddressInput.hostOf(tab.url) },
-                    url = event.url,
-                    mode = tab.mode,
-                )
+                if (!isPopupAllowed(AddressInput.hostOf(tab.url), tab.mode)) {
+                    _popupBlockedCard.value = PopupBlockedCard(
+                        host = AddressInput.hostOf(event.url)
+                            .ifBlank { AddressInput.hostOf(tab.url) },
+                        url = event.url,
+                        mode = tab.mode,
+                        sourceHost = AddressInput.hostOf(tab.url),
+                    )
+                }
             }
             is DriverEvent.Download -> startDownload(tab, event)
             is DriverEvent.ExternalLink -> _externalLink.value = event.url
@@ -6853,7 +6926,15 @@ class BrowserSession(
         tab.popupOpenedAtMs = System.currentTimeMillis()
         tabsMap[tab.id] = tab
         val foreground = BrowserViewport.popupForeground(userGesture, agentGesture)
-        if (foreground) {
+        val alwaysAllowed = !agentGesture &&
+            isPopupAllowed(AddressInput.hostOf(source.url), source.mode)
+        if (alwaysAllowed && userGesture) {
+            // Always-allow site + the user's own tap: no ask
+            // card; the tab foregrounds once it has a layout,
+            // so there is still no blank-tab jump.
+            tab.popupAsk = true
+            tab.foregroundAfterLoad = true
+        } else if (foreground) {
             // Soul-style: the page loads in this background tab
             // while the current tab stays in front; the card
             // asks, + foregrounds it once it has a layout, x
@@ -6863,6 +6944,7 @@ class BrowserSession(
                 host = AddressInput.hostOf(source.url),
                 url = "",
                 mode = source.mode,
+                sourceHost = AddressInput.hostOf(source.url),
                 tabId = tab.id,
                 loading = true,
             )
@@ -6871,7 +6953,10 @@ class BrowserSession(
                 PopupEvent(opened = true, url = "", tabId = tab.id),
             )
             _notice.value = BrowserNotice("A new tab opened in the background.", actionLabel = "Open", tabId = tab.id)
-            watchPopupTab(tab.id)
+            // An always-allowed site's pop-up is the user's
+            // standing choice; the redirect watcher must not
+            // close it behind their back.
+            if (!alwaysAllowed) watchPopupTab(tab.id)
         }
         updateTabsFlow()
         persistSession()
@@ -6889,6 +6974,7 @@ class BrowserSession(
         mode: TabMode,
         url: String,
         ownerConversationId: String? = null,
+        watchPopup: Boolean = true,
     ): String {
         val tab = TabState(newTabId(), mode)
         tab.ownerConversationId = ownerConversationId
@@ -6901,7 +6987,7 @@ class BrowserSession(
         updateTabsFlow()
         persistSession()
         auditLog.log(sessionId, "new_tab", mapOf("mode" to mode.name))
-        watchPopupTab(tab.id)
+        if (watchPopup) watchPopupTab(tab.id)
         return tab.id
     }
 

@@ -897,6 +897,9 @@ class WebViewDriver(
     var thirdPartyCookies: Boolean = true
     var blockPopups: Boolean = true
 
+    /** Sites the user always allows to open pop-ups (www/bare). */
+    var popupAllowlistProvider: () -> Set<String> = { emptySet() }
+
     /**
      * B02: session creates the popup's real tab (same mode/profile
      * as this tab) and returns its WebView for the transport.
@@ -2079,7 +2082,12 @@ class WebViewDriver(
                 isUserGesture: Boolean,
                 resultMsg: Message,
             ): Boolean {
-                if (blockPopups && !isUserGesture) {
+                if (blockPopups && !isUserGesture &&
+                    !PopupAllowlist.matches(
+                        AddressInput.hostOf(view.url ?: ""),
+                        popupAllowlistProvider(),
+                    )
+                ) {
                     emit(DriverEvent.PopupBlocked(""))
                     return false
                 }

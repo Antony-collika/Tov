@@ -332,6 +332,23 @@ class BrowserStore(context: Context) : UserScriptStore {
         }
     }
 
+    // ------------------------------------------------- pop-up allowlist
+
+    /** Sites always allowed to open pop-ups (www/bare pair stored). */
+    fun popupAllowHosts(): Set<String> = synchronized(lock) {
+        readStringList(KEY_POPUP_ALLOW_HOSTS).toSet()
+    }
+
+    fun setPopupAllowHost(host: String, enabled: Boolean) {
+        val variants = HostFamily.variants(host.trim())
+        if (variants.isEmpty()) return
+        synchronized(lock) {
+            val current = readStringList(KEY_POPUP_ALLOW_HOSTS).toMutableSet()
+            if (enabled) current.addAll(variants) else current.removeAll(variants)
+            writeStringList(KEY_POPUP_ALLOW_HOSTS, current.toList())
+        }
+    }
+
     // --------------------------------------------------- ad-block allowlist
 
     /** Sites where the user turned ad blocking off (bare hosts). */
@@ -802,6 +819,7 @@ class BrowserStore(context: Context) : UserScriptStore {
         private const val KEY_FILL_GRANT_SUBDOMAINS = "v1_fill_grant_subdomains"
         private const val KEY_SEND_GRANT_HOSTS = "v1_send_grant_hosts"
         private const val KEY_SEND_GRANT_SUBDOMAINS = "v1_send_grant_subdomains"
+        private const val KEY_POPUP_ALLOW_HOSTS = "v1_popup_allow_hosts"
 
         const val HISTORY_CAP = 2000
         const val PROFILE_NORMAL = "normal"

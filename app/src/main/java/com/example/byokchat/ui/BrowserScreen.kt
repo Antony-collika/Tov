@@ -2783,13 +2783,56 @@ fun BrowserScreen(
                                             contentDescription = "Open in foreground",
                                         )
                                     }
-                                    IconButton(
-                                        onClick = { showOverflowSheet = true },
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Menu,
-                                            contentDescription = "More",
-                                        )
+                                    Box {
+                                        var showPopupGearMenu by remember(
+                                            card.at, card.sourceHost,
+                                        ) { mutableStateOf(false) }
+                                        IconButton(
+                                            onClick = {
+                                                showPopupGearMenu = true
+                                            },
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Settings,
+                                                contentDescription =
+                                                    "Pop-up settings",
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showPopupGearMenu,
+                                            onDismissRequest = {
+                                                showPopupGearMenu = false
+                                            },
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column {
+                                                        Text(
+                                                            "Always allow " +
+                                                                "pop-ups from " +
+                                                                "this site",
+                                                        )
+                                                        Text(
+                                                            card.sourceHost
+                                                                .ifBlank {
+                                                                    card.host
+                                                                },
+                                                            style = MaterialTheme
+                                                                .typography
+                                                                .bodySmall,
+                                                            color = MaterialTheme
+                                                                .colorScheme
+                                                                .onSurfaceVariant,
+                                                        )
+                                                    }
+                                                },
+                                                onClick = {
+                                                    showPopupGearMenu = false
+                                                    session
+                                                        .alwaysAllowPopupsFromCard()
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -5089,6 +5132,41 @@ fun BrowserScreen(
                             session.clearBrowserLog()
                             toast(context, "Browser log cleared")
                         }) { Text("Clear") }
+                    }
+                }
+
+                val popupAllowSites = remember(libraryTick) {
+                    session.popupAllowSites()
+                }
+                SectionTitle("Sites allowed to open pop-ups")
+                BrowserSettingsCard {
+                    BrowserSettingsFootnote(
+                        "Pop-ups from these sites open without asking. " +
+                            "Remove a site to be asked again.",
+                    )
+                    if (popupAllowSites.isEmpty()) {
+                        BrowserSettingsFootnote(
+                            "No sites allowed yet. Use the gear on the " +
+                                "pop-up card to always allow a site.",
+                        )
+                    }
+                    popupAllowSites.forEachIndexed { index, host ->
+                        if (index > 0) SettingsRowDivider()
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                host,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = {
+                                session.revokePopupAllow(host)
+                                libraryTick++
+                            }) { Text("Remove") }
+                        }
                     }
                 }
 
