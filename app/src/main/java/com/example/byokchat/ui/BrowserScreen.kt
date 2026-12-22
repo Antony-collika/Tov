@@ -147,6 +147,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -759,9 +760,10 @@ private fun BrowserMenuGroupTitle(title: String) {
 }
 
 /**
- * One cell of the merged bottom menu grid: icon in a circle + small
- * title below. Frequently-used cells are prominent (filled circle);
- * Clear browsing data is destructive (red).
+ * One cell of the merged bottom menu grid, kept light like Soul's
+ * menu: just an icon and a small title below, with no heavy circle
+ * surface per cell. Only the frequently-used row keeps its filled
+ * circle from the mockup; Clear browsing data is destructive (red).
  */
 @Composable
 private fun androidx.compose.foundation.layout.RowScope.BrowserMenuCell(
@@ -786,17 +788,24 @@ private fun androidx.compose.foundation.layout.RowScope.BrowserMenuCell(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Surface(
-            shape = CircleShape,
-            color = when {
-                destructive -> MaterialTheme.colorScheme.errorContainer
-                prominent -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.surfaceContainerLow
-            },
-            contentColor = contentColor,
-            modifier = Modifier.size(if (prominent) 64.dp else 56.dp),
+        Box(
+            Modifier.size(if (prominent) 64.dp else 48.dp)
+                .then(
+                    when {
+                        prominent -> Modifier.background(
+                            MaterialTheme.colorScheme.primary,
+                            CircleShape,
+                        )
+                        destructive -> Modifier.background(
+                            MaterialTheme.colorScheme.errorContainer,
+                            CircleShape,
+                        )
+                        else -> Modifier
+                    },
+                ),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CompositionLocalProvider(LocalContentColor provides contentColor) {
                 icon()
             }
         }
@@ -3783,7 +3792,7 @@ fun BrowserScreen(
         // clickable would still swallow touches meant for the page.
         Box(
             Modifier.fillMaxSize()
-                .padding(bottom = 52.dp)
+                .padding(bottom = BrowserMenuSheet.BOTTOM_BAR_DP.dp)
                 .navigationBarsPadding()
                 .background(Color.Black.copy(alpha = 0.32f * menuProgress))
                 .then(
@@ -3799,19 +3808,47 @@ fun BrowserScreen(
             color = MaterialTheme.colorScheme.surface,
             shadowElevation = 8.dp,
             modifier = Modifier.align(Alignment.BottomCenter)
-                .padding(bottom = 52.dp)
+                // Measure BEFORE the bottom padding: menuHeightPx is
+                // the whole footprint (sheet + bottom bar + nav-bar
+                // inset), so the closed offset travels all of it and
+                // no strip of the prebuilt sheet covers the bottom
+                // bar. Measuring after the padding was the bug that
+                // hid the bottom bar behind the sheet's top edge.
+                .onSizeChanged { menuHeightPx = it.height }
+                .padding(bottom = BrowserMenuSheet.BOTTOM_BAR_DP.dp)
                 .navigationBarsPadding()
                 .fillMaxWidth()
                 .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.88f).dp)
-                .onSizeChanged { menuHeightPx = it.height }
                 .offset {
                     IntOffset(
                         0,
-                        ((1f - menuProgress) * menuHeightPx + menuDragY)
-                            .toInt().coerceAtLeast(0),
+                        BrowserMenuSheet.offsetPx(
+                            progress = menuProgress,
+                            footprintPx = menuHeightPx,
+                            dragYPx = menuDragY,
+                            // Clear the sheet shadow too when closed.
+                            clearancePx = 16.dp.roundToPx(),
+                        ),
                     )
                 }
-                .graphicsLayer { alpha = if (menuHeightPx == 0) 0f else 1f },
+                .graphicsLayer { alpha = if (menuHeightPx == 0) 0f else 1f }
+                // Closed (or closing) sheet takes no touches at all:
+                // cells, scroll and switches must never swallow taps
+                // meant for the page or the bottom bar.
+                .then(
+                    if (BrowserMenuSheet.interactive(showMenuSheet)) {
+                        Modifier
+                    } else {
+                        Modifier.pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent(PointerEventPass.Initial)
+                                        .changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                    },
+                ),
         ) {
             Column(
                 Modifier.fillMaxWidth().imePadding(),

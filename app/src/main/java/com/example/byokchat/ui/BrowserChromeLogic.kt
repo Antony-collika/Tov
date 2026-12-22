@@ -161,6 +161,37 @@ object BrowserMenuItems {
     val merged: List<String> = groups.flatMap { it.items }
 }
 
+/**
+ * Geometry of the prebuilt merged-menu sheet.
+ *
+ * The sheet stays composed off-screen so opening it never rebuilds
+ * the cells. Its measured footprint includes the bottom-bar height
+ * and the navigation-bar inset it sits above when open, so closing
+ * must travel that whole footprint (plus a small shadow clearance):
+ * travelling only the sheet content height leaves its top strip
+ * over the bottom bar, hiding it.
+ */
+object BrowserMenuSheet {
+
+    /** Height of the browser bottom bar the open sheet sits above. */
+    const val BOTTOM_BAR_DP = 52
+
+    /** Downward offset for [progress] (1 = open, 0 = closed). */
+    fun offsetPx(
+        progress: Float,
+        footprintPx: Int,
+        dragYPx: Float = 0f,
+        clearancePx: Int = 0,
+    ): Int {
+        val travel = footprintPx + clearancePx
+        val closed = (1f - progress.coerceIn(0f, 1f)) * travel
+        return (closed + dragYPx).toInt().coerceAtLeast(0)
+    }
+
+    /** The sheet only takes touches while it is open. */
+    fun interactive(open: Boolean): Boolean = open
+}
+
 // ---------------------------------------------------------- gestures
 
 enum class BrowserSwipe { LEFT, RIGHT, DOWN, UP }

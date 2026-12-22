@@ -107,6 +107,31 @@ class BrowserChromeLogicTest {
     }
 
     @Test
+    fun closedMenuSheetTravelsWholeFootprintClearOfBottomBar() {
+        // Footprint = sheet content + 52dp bottom bar + nav inset,
+        // measured before the bottom padding. Closed offset must be
+        // the whole footprint (+ shadow clearance), never only the
+        // content height, or the sheet top strip hides the bar.
+        val footprint = 900 + 156 + 72
+        assertEquals(
+            footprint + 48,
+            BrowserMenuSheet.offsetPx(0f, footprint, clearancePx = 48),
+        )
+        assertEquals(0, BrowserMenuSheet.offsetPx(1f, footprint, clearancePx = 48))
+        assertEquals(
+            (footprint + 48) / 2,
+            BrowserMenuSheet.offsetPx(0.5f, footprint, clearancePx = 48),
+        )
+        // Dragging down while open adds to the offset; never negative.
+        assertEquals(120, BrowserMenuSheet.offsetPx(1f, footprint, dragYPx = 120f))
+        assertEquals(0, BrowserMenuSheet.offsetPx(1f, footprint, dragYPx = -50f))
+        assertEquals(52, BrowserMenuSheet.BOTTOM_BAR_DP)
+        // Closed sheet takes no touches; open sheet does.
+        assertEquals(false, BrowserMenuSheet.interactive(false))
+        assertEquals(true, BrowserMenuSheet.interactive(true))
+    }
+
+    @Test
     fun swipeNeedsThresholdAndDominantAxis() {
         val t = 100f
         assertNull(BrowserGestures.classify(50f, 0f, t))
