@@ -7,6 +7,8 @@ import com.example.byokchat.ai.MetadataParams
 import com.example.byokchat.ai.ProviderFactory
 import com.example.byokchat.ai.RequestLog
 import com.example.byokchat.ai.Role
+import com.example.byokchat.browser.AutoScreenshotAfterMotionConfig
+import com.example.byokchat.browser.AutoScreenshotAfterMotionPolicy
 import com.example.byokchat.browser.FillFieldClassifier
 import com.example.byokchat.browser.FillFieldKind
 import com.example.byokchat.browser.SensitiveAction
@@ -29,6 +31,7 @@ import com.example.byokchat.data.ProviderType
 import com.example.byokchat.data.SettingsRepository
 import com.example.byokchat.util.cap
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -228,6 +231,16 @@ interface BrowserSessionGateway {
     suspend fun wait(seconds: Int): Snapshot
 
     /**
+     * Verification-screenshot settings. Default off for test fakes;
+     * the real adapter reads Browser settings.
+     */
+    fun autoScreenshotAfterMotionConfig(): AutoScreenshotAfterMotionConfig =
+        AutoScreenshotAfterMotionConfig(enabled = false, checkIntervalSeconds = 2.0, rechecks = 1)
+
+    /** True when the page is loaded and its DOM has gone quiet. */
+    suspend fun verificationPageQuiet(): Boolean = true
+
+    /**
      * C2: capture the visible viewport for the model. Throws with a
      * plain-language cause when no image could be taken — never a
      * silent null the model cannot act on.
@@ -368,6 +381,11 @@ object WebTools {
             "Step 3: before calling the tool, check once more that the " +
             "object's centre really belongs to the selected cell."
 
+    const val VERIFICATION_SCREENSHOT_LINE: String =
+        "When this immediately follows a screenshot or zoom, the result may " +
+            "already include a verification screenshot; use it to confirm the " +
+            "outcome instead of calling web_screenshot again."
+
     const val POPUP_LINE: String =
         "If the page opens a popup, the result includes a \"popup:\" line with the new " +
             "tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it."
@@ -453,6 +471,11 @@ object WebTools {
         // Live provider, not a captured id: the session starts a new
         // audit file per task, so the id must be read at event time.
         val auditSessionId: () -> String = { session.auditSessionId() }
+        // Verification screenshot (Duy, 22/12/2026): only a motion
+        // tool immediately after a successful screenshot/zoom in the
+        // same run gets one, so the model need not spend a round
+        // asking for confirmation it was going to ask for anyway.
+        val lastToolWasVisualByRun = mutableMapOf<String, Boolean>()
         fun webTool(
             uid: String,
             risk: Risk,
@@ -473,15 +496,52 @@ object WebTools {
                 // New run, fresh session (12/12/2026): a Stopped
                 // session from an earlier run restarts here, on the
                 // first web tool call of this run.
+                val runKey = currentRunKey()
+                    ?: currentTurnId()?.let { "main:$it" }
+                    ?: currentConversationId()
+                    ?: "default"
+                val followsVisual = synchronized(lastToolWasVisualByRun) {
+                    lastToolWasVisualByRun[runKey] == true
+                }
+                val verificationEligible = followsVisual &&
+                    isVerificationMotion(uid, args)
                 try {
                     session.withBrowserOperation {
                         val blocked = session.beginAgentRun(
                             currentRunKey() ?: currentTurnId()?.let { "main:$it" },
                             currentConversationId(),
                         )
-                        if (blocked != null) webError(blocked) else run(env, args)
+                        val result = if (blocked != null) {
+                            webError(blocked)
+                        } else {
+                            run(env, args)
+                        }
+                        synchronized(lastToolWasVisualByRun) {
+                            lastToolWasVisualByRun[runKey] =
+                                uid in setOf("web.screenshot", "web.zoom") &&
+                                    !result.startsWith("ok=false")
+                        }
+                        // Inside the operation lock: the wait and the
+                        // capture belong to this motion, so no other
+                        // agent action can slip in between and make
+                        // the verification image show something else.
+                        if (verificationEligible) {
+                            appendVerificationScreenshot(
+                                session = session,
+                                result = result,
+                                saveImage = { bytes ->
+                                    com.example.byokchat.ai.ImageStore.importBytes(env.app, bytes)
+                                },
+                                attach = { path -> attachToolImage(path) },
+                            )
+                        } else {
+                            result
+                        }
                     }
                 } catch (e: IllegalStateException) {
+                    synchronized(lastToolWasVisualByRun) {
+                        lastToolWasVisualByRun[runKey] = false
+                    }
                     webError(e.message ?: "The browser is busy with another agent task.")
                 }
             },
@@ -553,7 +613,7 @@ object WebTools {
                     "If you have not seen the target, call web_screenshot first; never guess a cell. " +
                     "A delivered click whose page did not change is a normal result, not a failure. " +
                     "If clicking truly fails about twice, stop repeating clicks and use web_script to investigate; script approval still applies. " +
-                    POPUP_LINE,
+                    VERIFICATION_SCREENSHOT_LINE + " " + POPUP_LINE,
                 schema {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
                     str("cell", "Cell containing the target object's centre, for example E11. Give instead of ref.")
@@ -606,7 +666,8 @@ object WebTools {
             },
             webTool(
                 "web.scroll", Risk.READ,
-                "Scroll to see more of the page: down for content below, up for content above, left or right for content to that side. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
+                "Scroll to see more of the page: down for content below, up for content above, left or right for content to that side. " +
+                    VERIFICATION_SCREENSHOT_LINE + " If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {
                     str("direction", "Which way to scroll", required = true, enum = listOf("up", "down", "left", "right"))
                     int("amount", "How far to scroll, in pixels. Leave empty for one screen.")
@@ -649,7 +710,8 @@ object WebTools {
                 "Drag from one point to another when you need to move something you can see. " +
                     "For from, select the cell containing the centre of the object or handle. " +
                     "For to, select the cell containing the intended drop point. " +
-                    "For example from A4 to D4. " + CELL_GUIDE,
+                    "For example from A4 to D4. " + CELL_GUIDE + " " +
+                    VERIFICATION_SCREENSHOT_LINE,
                 schema {
                     str("from", "Cell containing the centre of the object or handle to drag, for example A4", required = true)
                     str("to", "Cell containing the intended drop point, for example D4", required = true)
@@ -659,7 +721,8 @@ object WebTools {
                 "web.swipe", Risk.READ,
                 "Swipe from a point in a direction when you need to flick content aside, " +
                     "for example swipe from C10 left for the next card. Select the cell " +
-                    "containing the intended swipe start point, plus the direction. " + CELL_GUIDE,
+                    "containing the intended swipe start point, plus the direction. " + CELL_GUIDE + " " +
+                    VERIFICATION_SCREENSHOT_LINE,
                 schema {
                     str("from", "Cell containing the intended swipe start point, for example C10", required = true)
                     str("direction", "Which way to swipe", required = true, enum = listOf("up", "down", "left", "right"))
@@ -1360,6 +1423,121 @@ object WebTools {
             target.label.ifBlank { "Swipe $dir from $from" },
         )?.let { return it }
         return renderSnapshot(session.swipePoint(start.centreX, start.centreY, dir, from.uppercase().replace(" ", "")))
+    }
+
+    // ---------- Verification screenshot after motion ----------
+
+    /** Motion tools in the narrow trial: cell click, drag, swipe, scroll. */
+    internal fun isVerificationMotion(uid: String, args: JsonObject): Boolean =
+        when (uid) {
+            "web.click" -> !args.str("cell").isNullOrBlank()
+            "web.drag", "web.swipe", "web.scroll" -> true
+            else -> false
+        }
+
+    internal data class VerificationWaitOutcome(
+        val quiet: Boolean,
+        val waitedSeconds: Double,
+        val checks: Int,
+    )
+
+    /**
+     * Wait/check rhythm (Duy, 22/12/2026): wait the chosen interval,
+     * check whether the page is quiet, repeat for the chosen number
+     * of rechecks; if it never goes quiet, wait a final 3 seconds
+     * and capture anyway, saying the page may still be changing.
+     * Longest wait = interval x rechecks + 3 seconds.
+     */
+    internal suspend fun awaitVerificationPageQuiet(
+        config: AutoScreenshotAfterMotionConfig,
+        isQuiet: suspend () -> Boolean,
+        delaySeconds: suspend (Double) -> Unit = { seconds ->
+            delay((seconds * 1000).toLong())
+        },
+    ): VerificationWaitOutcome {
+        val interval = AutoScreenshotAfterMotionPolicy.normalizeIntervalSeconds(
+            config.checkIntervalSeconds,
+        )
+        val rechecks = AutoScreenshotAfterMotionPolicy.normalizeRechecks(
+            config.rechecks,
+        )
+        var waited = 0.0
+        repeat(rechecks) { index ->
+            delaySeconds(interval)
+            waited += interval
+            if (isQuiet()) {
+                return VerificationWaitOutcome(true, waited, index + 1)
+            }
+        }
+        delaySeconds(AutoScreenshotAfterMotionPolicy.FINAL_AWAIT_SECONDS)
+        waited += AutoScreenshotAfterMotionPolicy.FINAL_AWAIT_SECONDS
+        return VerificationWaitOutcome(isQuiet(), waited, rechecks)
+    }
+
+    internal fun formatVerificationSeconds(seconds: Double): String =
+        if (seconds % 1.0 == 0.0) {
+            seconds.toInt().toString()
+        } else {
+            seconds.toString()
+        }
+
+    /**
+     * Attach the verification screenshot to a delivered motion
+     * result. A capture failure never turns the motion into an
+     * error: the result keeps its own outcome and gains the real
+     * cause, so the model can call web_screenshot itself.
+     */
+    internal suspend fun appendVerificationScreenshot(
+        session: BrowserSessionGateway,
+        result: String,
+        saveImage: suspend (ByteArray) -> String?,
+        attach: suspend (String) -> Boolean,
+        delaySeconds: suspend (Double) -> Unit = { seconds ->
+            delay((seconds * 1000).toLong())
+        },
+    ): String {
+        val config = session.autoScreenshotAfterMotionConfig()
+        if (!config.enabled || !result.startsWith("ok=true")) return result
+        val outcome = awaitVerificationPageQuiet(
+            config = config,
+            isQuiet = { session.verificationPageQuiet() },
+            delaySeconds = delaySeconds,
+        )
+        val waited = formatVerificationSeconds(outcome.waitedSeconds)
+        val capture = try {
+            session.screenshot()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return result + "\nVerification screenshot could not be taken after " +
+                "$waited seconds: ${e.message ?: e.javaClass.simpleName}. " +
+                "Call web_screenshot if you still need to verify."
+        }
+        if (capture.bytes.isEmpty()) {
+            return result + "\nVerification screenshot could not be taken after " +
+                "$waited seconds: the page view returned an empty image. " +
+                "Call web_screenshot if you still need to verify."
+        }
+        val path = saveImage(capture.bytes)
+            ?: return result + "\nVerification screenshot could not be saved after " +
+                "$waited seconds. Call web_screenshot if you still need to verify."
+        if (!attach(path)) {
+            return result + "\nVerification screenshot could not be attached after " +
+                "$waited seconds. Call web_screenshot if you still need to verify."
+        }
+        val quietLine = if (outcome.quiet) {
+            "page quiet after $waited seconds"
+        } else {
+            "page may still be changing after $waited seconds"
+        }
+        return result + "\nVerification screenshot attached ($quietLine; " +
+            "columns A-O, rows 1-27). Use it to verify this motion result " +
+            "instead of calling web_screenshot again." +
+            if (capture.maskedFieldCount > 0) {
+                " ${capture.maskedFieldCount} sensitive field(s) were covered before capture."
+            } else {
+                ""
+            }
     }
 
 

@@ -136,6 +136,18 @@ class WebToolsTest {
         var screenshotCapture: ScreenshotCapture =
             ScreenshotCapture(byteArrayOf(1, 2, 3), viewportCssWidth = 360, viewportCssHeight = 640, maskedFieldCount = 0)
         var screenshotError: Exception? = null
+        var autoScreenshotConfig =
+            com.example.byokchat.browser.AutoScreenshotAfterMotionConfig(
+                enabled = true, checkIntervalSeconds = 2.0, rechecks = 1,
+            )
+        var verificationQuietAnswers = ArrayDeque(listOf(true))
+        override fun autoScreenshotAfterMotionConfig() = autoScreenshotConfig
+        override suspend fun verificationPageQuiet(): Boolean =
+            if (verificationQuietAnswers.size > 1) {
+                verificationQuietAnswers.removeFirst()
+            } else {
+                verificationQuietAnswers.first()
+            }
         override suspend fun wait(seconds: Int): Snapshot = snap()
         override suspend fun screenshot(): ScreenshotCapture {
             screenshotError?.let { throw it }
@@ -884,6 +896,103 @@ class WebToolsTest {
         assertTrue(result.endsWith("1 sensitive field(s) were covered before capture."))
         assertFalse(result.contains("[ref="))
         assertFalse(result.contains("wireframe"))
+    }
+
+    // ---------- Verification screenshot after motion ----------
+
+    @Test
+    fun verificationMotionIsCellClickDragSwipeScrollOnly() {
+        fun args(json: String) = kotlinx.serialization.json.Json
+            .parseToJsonElement(json) as kotlinx.serialization.json.JsonObject
+        assertTrue(WebTools.isVerificationMotion("web.click", args("{\"cell\":\"E11\"}")))
+        assertFalse(WebTools.isVerificationMotion("web.click", args("{\"ref\":3}")))
+        assertTrue(WebTools.isVerificationMotion("web.drag", args("{}")))
+        assertTrue(WebTools.isVerificationMotion("web.swipe", args("{}")))
+        assertTrue(WebTools.isVerificationMotion("web.scroll", args("{}")))
+        assertFalse(WebTools.isVerificationMotion("web.fill", args("{}")))
+        assertFalse(WebTools.isVerificationMotion("web.batch", args("{}")))
+    }
+
+    @Test
+    fun verificationWaitUsesIntervalRechecksPlusFinalThree() = runBlocking {
+        val delays = mutableListOf<Double>()
+        val answers = ArrayDeque(listOf(false, false, true))
+        val outcome = WebTools.awaitVerificationPageQuiet(
+            config = com.example.byokchat.browser.AutoScreenshotAfterMotionConfig(
+                enabled = true, checkIntervalSeconds = 2.0, rechecks = 2,
+            ),
+            isQuiet = { answers.removeFirst() },
+            delaySeconds = { delays += it },
+        )
+        assertEquals(listOf(2.0, 2.0, 3.0), delays)
+        assertTrue(outcome.quiet)
+        assertEquals(7.0, outcome.waitedSeconds, 0.0)
+        assertEquals(2, outcome.checks)
+
+        val quietDelays = mutableListOf<Double>()
+        val quietOutcome = WebTools.awaitVerificationPageQuiet(
+            config = com.example.byokchat.browser.AutoScreenshotAfterMotionConfig(
+                enabled = true, checkIntervalSeconds = 2.0, rechecks = 2,
+            ),
+            isQuiet = { true },
+            delaySeconds = { quietDelays += it },
+        )
+        assertEquals(listOf(2.0), quietDelays)
+        assertTrue(quietOutcome.quiet)
+        assertEquals(2.0, quietOutcome.waitedSeconds, 0.0)
+    }
+
+    @Test
+    fun verificationScreenshotAttachesToDeliveredMotionResult() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.verificationQuietAnswers = ArrayDeque(listOf(false, true))
+        val delays = mutableListOf<Double>()
+        var attachedPath: String? = null
+        val result = WebTools.appendVerificationScreenshot(
+            session = gateway,
+            result = "ok=true effect=delivered",
+            saveImage = { "/tmp/verify.jpg" },
+            attach = { path -> attachedPath = path; true },
+            delaySeconds = { delays += it },
+        )
+        assertEquals(listOf(2.0, 3.0), delays)
+        assertEquals("/tmp/verify.jpg", attachedPath)
+        assertTrue(result.contains("Verification screenshot attached"))
+        assertTrue(result.contains("page quiet after 5 seconds"))
+        assertTrue(result.contains("instead of calling web_screenshot again"))
+    }
+
+    @Test
+    fun verificationScreenshotRespectsToggleAndMotionFailure() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.autoScreenshotConfig =
+            com.example.byokchat.browser.AutoScreenshotAfterMotionConfig(
+                enabled = false, checkIntervalSeconds = 2.0, rechecks = 1,
+            )
+        var saves = 0
+        val disabled = WebTools.appendVerificationScreenshot(
+            session = gateway,
+            result = "ok=true effect=delivered",
+            saveImage = { saves++; "/tmp/verify.jpg" },
+            attach = { true },
+            delaySeconds = { },
+        )
+        assertEquals("ok=true effect=delivered", disabled)
+        assertEquals(0, saves)
+
+        gateway.autoScreenshotConfig =
+            com.example.byokchat.browser.AutoScreenshotAfterMotionConfig(
+                enabled = true, checkIntervalSeconds = 2.0, rechecks = 1,
+            )
+        val failed = WebTools.appendVerificationScreenshot(
+            session = gateway,
+            result = "ok=false effect=refused error=\"no\"",
+            saveImage = { saves++; "/tmp/verify.jpg" },
+            attach = { true },
+            delaySeconds = { },
+        )
+        assertTrue(failed.startsWith("ok=false"))
+        assertEquals(0, saves)
     }
 
     // ---------- State line, click note, active tab (Duy, 12/12/2026) ----------

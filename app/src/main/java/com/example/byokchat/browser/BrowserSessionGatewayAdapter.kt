@@ -139,6 +139,12 @@ class BrowserSessionGatewayAdapter(
     override suspend fun wait(seconds: Int): Snapshot =
         toSnapshot(session.wait(seconds))
 
+    override fun autoScreenshotAfterMotionConfig(): AutoScreenshotAfterMotionConfig =
+        session.autoScreenshotAfterMotionConfig()
+
+    override suspend fun verificationPageQuiet(): Boolean =
+        session.verificationPageQuiet()
+
     override suspend fun screenshot(): ScreenshotCapture {
         val shot = session.screenshotForAgent()
         return ScreenshotCapture(

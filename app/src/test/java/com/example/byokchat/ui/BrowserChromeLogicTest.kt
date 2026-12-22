@@ -40,6 +40,7 @@ class BrowserChromeLogicTest {
                 BrowserSettingsPage.AGENT_DOWNLOADS,
                 BrowserSettingsPage.SAVED_SCRIPTS,
                 BrowserSettingsPage.TYPING,
+                BrowserSettingsPage.VERIFICATION_SCREENSHOT,
             ),
             groups[2].pages,
         )

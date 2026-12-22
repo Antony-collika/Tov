@@ -774,6 +774,24 @@ class BrowserStore(context: Context) : UserScriptStore {
                         defaults.autoTypingHesitationSpeedMultiplier,
                     ),
                 ),
+            autoScreenshotAfterMotionEnabled = o.optBoolean(
+                "autoScreenshotAfterMotionEnabled",
+                defaults.autoScreenshotAfterMotionEnabled,
+            ),
+            autoScreenshotCheckIntervalSeconds =
+                AutoScreenshotAfterMotionPolicy.normalizeIntervalSeconds(
+                    o.optDouble(
+                        "autoScreenshotCheckIntervalSeconds",
+                        defaults.autoScreenshotCheckIntervalSeconds,
+                    ),
+                ),
+            autoScreenshotRechecks =
+                AutoScreenshotAfterMotionPolicy.normalizeRechecks(
+                    o.optInt(
+                        "autoScreenshotRechecks",
+                        defaults.autoScreenshotRechecks,
+                    ),
+                ),
         )
     }
 
@@ -803,6 +821,22 @@ class BrowserStore(context: Context) : UserScriptStore {
                 "autoTypingHesitationSpeedMultiplier",
                 TypingPlanner.normalizeSpeedMultiplier(
                     s.autoTypingHesitationSpeedMultiplier,
+                ),
+            )
+            .put(
+                "autoScreenshotAfterMotionEnabled",
+                s.autoScreenshotAfterMotionEnabled,
+            )
+            .put(
+                "autoScreenshotCheckIntervalSeconds",
+                AutoScreenshotAfterMotionPolicy.normalizeIntervalSeconds(
+                    s.autoScreenshotCheckIntervalSeconds,
+                ),
+            )
+            .put(
+                "autoScreenshotRechecks",
+                AutoScreenshotAfterMotionPolicy.normalizeRechecks(
+                    s.autoScreenshotRechecks,
                 ),
             )
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()

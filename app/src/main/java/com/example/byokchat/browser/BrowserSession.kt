@@ -1221,6 +1221,23 @@ class BrowserSession(
 
     fun browserSettings(): BrowserSettings = store?.settings() ?: BrowserSettings()
 
+    fun autoScreenshotAfterMotionConfig(): AutoScreenshotAfterMotionConfig =
+        AutoScreenshotAfterMotionPolicy.config(browserSettings())
+
+    /**
+     * One page-quiet check for the verification screenshot: loaded,
+     * real viewport, DOM quiet for the usual settle window. An
+     * unreadable probe is not quiet — unknown never counts as settled.
+     */
+    suspend fun verificationPageQuiet(): Boolean {
+        val tab = agentTab() ?: return false
+        val state = probePageState(tab) ?: return false
+        return SnapshotReadiness.settled(
+            state.loaded, state.quietMs, settleQuietMs,
+            state.viewportWidth, state.viewportHeight,
+        )
+    }
+
     /** Where saved scripts live: the injected store, else the browser store. */
     private val scriptStore: UserScriptStore? get() = userScriptStore ?: store
 

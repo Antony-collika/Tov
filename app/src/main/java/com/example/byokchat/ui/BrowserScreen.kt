@@ -203,6 +203,7 @@ import com.example.byokchat.AppContainer
 import com.example.byokchat.R
 import com.example.byokchat.ai.ImageStore
 import com.example.byokchat.browser.AddressInput
+import com.example.byokchat.browser.AutoScreenshotAfterMotionPolicy
 import com.example.byokchat.browser.AgentRunEnd
 import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.browser.BrowserOwnership
@@ -645,6 +646,9 @@ private suspend fun sendToMain(
  * outline border. No card transparency/background here.
  */
 private fun formatTypingSpeed(value: Double): String =
+    if (value % 1.0 == 0.0) value.toInt().toString() else value.toString()
+
+private fun formatVerificationSecondsSetting(value: Double): String =
     if (value % 1.0 == 0.0) value.toInt().toString() else value.toString()
 
 @Composable
@@ -5589,6 +5593,13 @@ fun BrowserScreen(
                                                     } else {
                                                         "Off"
                                                     }
+                                                BrowserSettingsPage.VERIFICATION_SCREENSHOT ->
+                                                    if (draft.autoScreenshotAfterMotionEnabled) {
+                                                        "${formatVerificationSecondsSetting(draft.autoScreenshotCheckIntervalSeconds)}s" +
+                                                            " x ${draft.autoScreenshotRechecks}"
+                                                    } else {
+                                                        "Off"
+                                                    }
                                                 else -> ""
                                             },
                                         ) { settingsPage = page }
@@ -6034,6 +6045,103 @@ fun BrowserScreen(
                                         selected = draft.scriptScope == level,
                                     ) { saveSettings(draft.copy(scriptScope = level)) }
                                 }
+                            }
+                        }
+                        BrowserSettingsPage.VERIFICATION_SCREENSHOT -> {
+                            BrowserSettingsCard {
+                                BrowserToggleRow(
+                                    title = "Screenshot after motion",
+                                    description = "When a cell click, drag, swipe or scroll " +
+                                        "immediately follows a screenshot or zoom, attach " +
+                                        "a verification screenshot to its result.",
+                                    checked = draft.autoScreenshotAfterMotionEnabled,
+                                ) { enabled ->
+                                    saveSettings(
+                                        draft.copy(
+                                            autoScreenshotAfterMotionEnabled = enabled,
+                                        ),
+                                    )
+                                }
+                                SettingsRowDivider()
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                    Text(
+                                        "Check page every: " +
+                                            "${formatVerificationSecondsSetting(draft.autoScreenshotCheckIntervalSeconds)} seconds",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        "Wait this long after the motion, then check " +
+                                            "whether the page has gone quiet.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Slider(
+                                        value = draft.autoScreenshotCheckIntervalSeconds.toFloat(),
+                                        onValueChange = { value ->
+                                            draft = draft.copy(
+                                                autoScreenshotCheckIntervalSeconds =
+                                                    AutoScreenshotAfterMotionPolicy
+                                                        .normalizeIntervalSeconds(
+                                                            value.toDouble(),
+                                                        ),
+                                            )
+                                        },
+                                        onValueChangeFinished = { saveSettings(draft) },
+                                        valueRange = AutoScreenshotAfterMotionPolicy
+                                            .INTERVAL_MIN_SECONDS.toFloat()..
+                                            AutoScreenshotAfterMotionPolicy
+                                                .INTERVAL_MAX_SECONDS.toFloat(),
+                                        steps = 8,
+                                        enabled = draft.autoScreenshotAfterMotionEnabled,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                SettingsRowDivider()
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                    Text(
+                                        "Rechecks: ${draft.autoScreenshotRechecks}",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        "How many wait-and-check rounds before the " +
+                                            "final 3-second wait. Longest wait: " +
+                                            "${formatVerificationSecondsSetting(draft.autoScreenshotCheckIntervalSeconds)}" +
+                                            " x ${draft.autoScreenshotRechecks} + 3 = " +
+                                            "${formatVerificationSecondsSetting(AutoScreenshotAfterMotionPolicy.timeoutSeconds(draft.autoScreenshotCheckIntervalSeconds, draft.autoScreenshotRechecks))}" +
+                                            " seconds.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Slider(
+                                        value = draft.autoScreenshotRechecks.toFloat(),
+                                        onValueChange = { value ->
+                                            draft = draft.copy(
+                                                autoScreenshotRechecks =
+                                                    AutoScreenshotAfterMotionPolicy
+                                                        .normalizeRechecks(
+                                                            value.toInt(),
+                                                        ),
+                                            )
+                                        },
+                                        onValueChangeFinished = { saveSettings(draft) },
+                                        valueRange = AutoScreenshotAfterMotionPolicy
+                                            .RECHECKS_MIN.toFloat()..
+                                            AutoScreenshotAfterMotionPolicy
+                                                .RECHECKS_MAX.toFloat(),
+                                        steps = AutoScreenshotAfterMotionPolicy.RECHECKS_MAX -
+                                            AutoScreenshotAfterMotionPolicy.RECHECKS_MIN - 1,
+                                        enabled = draft.autoScreenshotAfterMotionEnabled,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                BrowserSettingsFootnote(
+                                    "If the page goes quiet at a check, the screenshot " +
+                                        "is taken then. If not, the app waits the final " +
+                                        "3 seconds and captures anyway, noting the page " +
+                                        "may still be changing.",
+                                )
                             }
                         }
                         BrowserSettingsPage.TYPING -> {

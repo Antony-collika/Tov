@@ -406,7 +406,65 @@ data class BrowserSettings(
     val autoTypingGapSpeedMultiplier: Double = 1.0,
     /** Auto-typing hesitation speed: x2 halves hesitation pauses only. */
     val autoTypingHesitationSpeedMultiplier: Double = 1.0,
+    /**
+     * Verification screenshot after a motion tool that immediately
+     * follows a screenshot or zoom. On by default for the trial;
+     * the image rides in the motion result so the model does not
+     * spend another tool round asking for one.
+     */
+    val autoScreenshotAfterMotionEnabled: Boolean = true,
+    /** Wait before each page-quiet check, in seconds (0.5 steps). */
+    val autoScreenshotCheckIntervalSeconds: Double = 2.0,
+    /** How many interval waits + quiet checks before the final wait. */
+    val autoScreenshotRechecks: Int = 1,
 )
+
+/** Normalized view of the verification-screenshot settings. */
+data class AutoScreenshotAfterMotionConfig(
+    val enabled: Boolean,
+    val checkIntervalSeconds: Double,
+    val rechecks: Int,
+) {
+    /** Longest wait before capture: interval x rechecks + final wait. */
+    val timeoutSeconds: Double
+        get() = AutoScreenshotAfterMotionPolicy.timeoutSeconds(
+            checkIntervalSeconds, rechecks,
+        )
+}
+
+object AutoScreenshotAfterMotionPolicy {
+    const val INTERVAL_MIN_SECONDS = 0.5
+    const val INTERVAL_MAX_SECONDS = 5.0
+    const val INTERVAL_STEP_SECONDS = 0.5
+    const val INTERVAL_DEFAULT_SECONDS = 2.0
+    const val RECHECKS_MIN = 0
+    const val RECHECKS_MAX = 5
+    const val RECHECKS_DEFAULT = 1
+    const val FINAL_AWAIT_SECONDS = 3.0
+
+    fun normalizeIntervalSeconds(value: Double): Double {
+        if (!value.isFinite()) return INTERVAL_DEFAULT_SECONDS
+        val steps = kotlin.math.round(value / INTERVAL_STEP_SECONDS)
+        return (steps * INTERVAL_STEP_SECONDS)
+            .coerceIn(INTERVAL_MIN_SECONDS, INTERVAL_MAX_SECONDS)
+    }
+
+    fun normalizeRechecks(value: Int): Int =
+        value.coerceIn(RECHECKS_MIN, RECHECKS_MAX)
+
+    fun timeoutSeconds(intervalSeconds: Double, rechecks: Int): Double =
+        normalizeIntervalSeconds(intervalSeconds) * normalizeRechecks(rechecks) +
+            FINAL_AWAIT_SECONDS
+
+    fun config(settings: BrowserSettings): AutoScreenshotAfterMotionConfig =
+        AutoScreenshotAfterMotionConfig(
+            enabled = settings.autoScreenshotAfterMotionEnabled,
+            checkIntervalSeconds = normalizeIntervalSeconds(
+                settings.autoScreenshotCheckIntervalSeconds,
+            ),
+            rechecks = normalizeRechecks(settings.autoScreenshotRechecks),
+        )
+}
 
 data class PersistedTab(
     val id: String,
