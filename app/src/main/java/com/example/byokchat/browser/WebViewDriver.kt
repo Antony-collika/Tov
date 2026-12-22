@@ -394,6 +394,13 @@ interface BrowserDriver {
     fun setMediaAutoplayPolicy(policy: MediaAutoplayPolicy) {}
 
     /**
+     * Keyboard state gate (Duy, 22/12/2026): while the agent
+     * drives, page focus must never raise the soft keyboard;
+     * user driving / Take over releases it. Default no-op.
+     */
+    fun setAgentDriving(agentDriving: Boolean) {}
+
+    /**
      * Give the page a real viewport size before scanning (12/12/2026):
      * an agent tab driven from chat is not attached to any window, so
      * its WebView measures 0x0 and the scanner sees nothing. The real
@@ -911,6 +918,23 @@ class WebViewDriver(
     private val keyboardGate = AgentKeyboardGate()
 
     private fun beginAgentInput() = keyboardGate.beginAgentAction()
+
+    override fun setAgentDriving(agentDriving: Boolean) {
+        keyboardGate.setAgentDriving(agentDriving)
+        if (agentDriving) {
+            // Also pull down a keyboard that is already up: the
+            // gate only stops new input connections, it cannot
+            // dismiss an IME the user (or a late focus) raised.
+            mainHandler.post {
+                runCatching {
+                    val wv = webView ?: return@post
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE)
+                        as? InputMethodManager
+                    imm?.hideSoftInputFromWindow(wv.windowToken, 0)
+                }
+            }
+        }
+    }
 
     /**
      * Page where the user explicitly paused/muted the player
@@ -3536,26 +3560,32 @@ class WebViewDriver(
 
     override suspend fun pressKeys(keys: String) {
         beginAgentInput()
-        // Enter inside a form field submits the form (implicit
-        // submission): a synthetic key event alone does not, and the
-        // focused element is the one fill/click last focused.
+        // Enter = Send (Duy, 22/12/2026): in a composer it must
+        // submit the form or click the composer's Send button —
+        // never merely insert a newline while reporting success
+        // (Qwen/Duck.ai textareas did exactly that and the agent
+        // believed the message was sent). If there is no form and
+        // no Send button, fail with the real cause and leave the
+        // text untouched.
         if (keys.trim().equals("enter", ignoreCase = true)) {
-            val submitted = runCatching {
-                unquoteJsResult(
-                    evaluateJs(
-                        "(function(){var t=document.activeElement;" +
-                            "if(!t||t===document.body) return 'no-focus';" +
-                            "if(t.isContentEditable||t.tagName==='TEXTAREA') return 'multiline';" +
-                            "var form=t.form||(t.closest?t.closest('form'):null);" +
-                            "if(!form) return 'no-form';" +
-                            "['keydown','keypress','keyup'].forEach(function(type){" +
-                            "t.dispatchEvent(new KeyboardEvent(type,{key:'Enter',bubbles:true,cancelable:true}));});" +
-                            "if(form.requestSubmit){form.requestSubmit();}else{form.submit();}" +
-                            "return 'submitted';})()",
-                    ),
-                )
+            val result = runCatching {
+                unquoteJsResult(evaluateJs(ENTER_SEND_JS))
             }.getOrNull()
-            if (submitted == "submitted") return
+            when (result) {
+                "submitted", "clicked-send", "sent-by-enter" -> return
+                "no-focus" -> throw IllegalStateException(
+                    "Enter did not send anything: no text field is focused. " +
+                        "Click or fill the message box first, then press Enter.",
+                )
+                "no-send" -> throw IllegalStateException(
+                    "Enter did not send: this field has no form and no enabled " +
+                        "Send button was found, so the text was left unchanged " +
+                        "(Enter here would only add a new line). Click the " +
+                        "page's Send button instead.",
+                )
+                // Unknown probe result: fall through to the raw key
+                // rather than claiming a send that may not happen.
+            }
         }
         val code = REAL_KEYS[keys.trim().lowercase()]
         if (code != null) {
@@ -4759,6 +4789,77 @@ class WebViewDriver(
     """.trimIndent()
 
     private companion object {
+        /**
+         * Enter = Send (Duy, 22/12/2026). Dispatches the Enter
+         * key events first (some composers send on keydown; a
+         * cleared field means they did), then submits the form,
+         * then clicks the composer's enabled Send button. Returns
+         * 'no-send' instead of inserting a newline when neither
+         * exists, so the caller can report the real cause.
+         */
+        const val ENTER_SEND_JS = """
+            (function(){
+              var t = document.activeElement;
+              if (!t || t === document.body) return 'no-focus';
+              var tag = (t.tagName || '').toLowerCase();
+              var editable = t.isContentEditable || tag === 'textarea' ||
+                (tag === 'input' && ['text','search','email','url','tel','password',''].indexOf((t.type||'').toLowerCase()) >= 0);
+              if (!editable) return 'no-focus';
+              function valueOf(el){
+                if (el.isContentEditable) return (el.innerText || el.textContent || '').trim();
+                return (el.value || '').trim();
+              }
+              var before = valueOf(t);
+              ['keydown','keypress','keyup'].forEach(function(type){
+                t.dispatchEvent(new KeyboardEvent(type,{
+                  key:'Enter', code:'Enter', keyCode:13, which:13,
+                  bubbles:true, cancelable:true
+                }));
+              });
+              if (before && !valueOf(t)) return 'sent-by-enter';
+              var form = t.form || (t.closest ? t.closest('form') : null);
+              if (form) {
+                if (form.requestSubmit) form.requestSubmit(); else form.submit();
+                return 'submitted';
+              }
+              function labelOf(el){
+                return ((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) ||
+                  el.innerText || el.textContent || el.value || '')
+                  .replace(/\s+/g,' ').trim().toLowerCase();
+              }
+              function isSend(el){
+                if (!el || el.disabled) return false;
+                if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') return false;
+                var r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) return false;
+                var st = window.getComputedStyle(el);
+                if (st.display === 'none' || st.visibility === 'hidden') return false;
+                if ((el.type || '').toLowerCase() === 'submit') return true;
+                var label = labelOf(el);
+                return label === 'send' || label === 'send message' ||
+                  label === 'submit' || label.indexOf('send ') === 0 ||
+                  label === 'gửi' || label === 'gửi tin nhắn';
+              }
+              var selector = 'button, [role="button"], input[type="submit"], input[type="button"]';
+              var node = t;
+              for (var depth = 0; depth < 8 && node; depth++) {
+                node = node.parentElement;
+                if (!node || !node.querySelectorAll) break;
+                var near = node.querySelectorAll(selector);
+                for (var i = 0; i < near.length; i++) {
+                  if (isSend(near[i])) { near[i].click(); return 'clicked-send'; }
+                }
+              }
+              var all = document.querySelectorAll(selector);
+              var found = null, count = 0;
+              for (var j = 0; j < all.length; j++) {
+                if (isSend(all[j])) { found = all[j]; count++; }
+              }
+              if (count === 1 && found) { found.click(); return 'clicked-send'; }
+              return 'no-send';
+            })()
+        """
+
         /**
          * Resolves a distiller selector: ' >>> ' segments cross open
          * shadow roots / same-origin iframes, a trailing

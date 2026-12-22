@@ -10,21 +10,23 @@ import kotlin.random.Random
 class TypingRhythmTest {
 
     @Test
-    fun keyboardGateSuppressesAgentFocusUntilUserTouchOrExpiry() {
-        var now = 1_000L
-        val gate = AgentKeyboardGate { now }
+    fun keyboardGateSuppressesForWholeAgentDrivingStateUntilUserTouch() {
+        val gate = AgentKeyboardGate()
         assertFalse(gate.isSuppressed())
-        gate.beginAgentAction(windowMs = 1_800)
+        gate.beginAgentAction()
         assertTrue(gate.isSuppressed())
-        now += 1_000
+        // No expiry: late focus and long typing hesitations stay
+        // suppressed for as long as the agent drives.
+        gate.setAgentDriving(true)
         assertTrue(gate.isSuppressed())
         // The user's own touch clears it at once.
         assertTrue(gate.onUserTouch())
         assertFalse(gate.isSuppressed())
         assertFalse(gate.onUserTouch())
-        // And it expires on its own after an agent action.
-        gate.beginAgentAction(windowMs = 1_800)
-        now += 1_801
+        // Take over / user driving releases; agent driving re-arms.
+        gate.setAgentDriving(true)
+        assertTrue(gate.isSuppressed())
+        gate.setAgentDriving(false)
         assertFalse(gate.isSuppressed())
     }
 

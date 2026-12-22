@@ -614,7 +614,7 @@ object WebTools {
             ) { _, a -> renderSnapshot(session.scroll(a.reqStr("direction"), a.int("amount"))) },
             webTool(
                 "web.key", Risk.READ,
-                "Press keys, for example Enter or Tab. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
+                "Press keys, for example Enter or Tab. Enter sends: it submits the focused form or clicks the composer's Send button, never just adds a new line; if no Send button exists it errors and leaves the text unchanged. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema { str("keys", "Keys to press, e.g. Enter, Tab, Escape", required = true) },
             ) { _, a -> executeKey(session, a.reqStr("keys")) },
             webTool(

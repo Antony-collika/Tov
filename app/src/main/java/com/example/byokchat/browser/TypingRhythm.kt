@@ -12,43 +12,44 @@ import kotlin.math.roundToLong
 import kotlin.random.Random
 
 /**
- * Origin gate for the soft keyboard (Duy, 20/12/2026).
+ * State gate for the soft keyboard (Duy, 22/12/2026).
  *
- * An agent click/fill that focuses a text field must not raise the
- * keyboard: the page reflows, then screenshot stops and asks the
- * user whether they are typing — automation broken by its own
- * action. A real user touch clears the gate before the WebView
- * handles it, so the user's own tap still opens the keyboard.
- * The gate also expires, so a focus change long after the agent
- * action is never suppressed.
+ * While the agent is driving, an agent click/fill that focuses a
+ * text field must not raise the keyboard: the page reflows, the
+ * composer can be rebuilt and the draft lost. This is a STATE,
+ * not a timed window — the old 1.8s gate expired during long
+ * typing hesitations or late focus and let the keyboard rise
+ * mid-action. Suppression lasts for the whole agent-driving
+ * state; a real user touch (or Take over, via the session)
+ * clears it, so the user's own tap opens the keyboard normally.
  */
-class AgentKeyboardGate(
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
-) {
+class AgentKeyboardGate {
     @Volatile
-    private var suppressUntilMs: Long = 0L
+    private var suppressed: Boolean = false
 
-    /** An agent-origin action is about to touch/focus the page. */
-    fun beginAgentAction(windowMs: Long = DEFAULT_WINDOW_MS) {
-        suppressUntilMs = nowMs() + windowMs.coerceAtLeast(0L)
+    /** The agent is driving / about to touch or focus the page. */
+    fun beginAgentAction() {
+        suppressed = true
+    }
+
+    /** Session ownership sync: agent driving suppresses, user driving releases. */
+    fun setAgentDriving(agentDriving: Boolean) {
+        suppressed = agentDriving
     }
 
     /** True while an agent-caused focus must not raise the keyboard. */
-    fun isSuppressed(): Boolean = nowMs() < suppressUntilMs
+    fun isSuppressed(): Boolean = suppressed
 
     /**
      * A real user touch is arriving. Returns true when it cleared
      * an active suppression (the caller may need to restore the
-     * input connection for an already-focused field).
+     * input connection for an already-focused field). The next
+     * agent action re-arms the gate via [beginAgentAction].
      */
     fun onUserTouch(): Boolean {
-        val was = isSuppressed()
-        suppressUntilMs = 0L
+        val was = suppressed
+        suppressed = false
         return was
-    }
-
-    companion object {
-        const val DEFAULT_WINDOW_MS = 1_800L
     }
 }
 

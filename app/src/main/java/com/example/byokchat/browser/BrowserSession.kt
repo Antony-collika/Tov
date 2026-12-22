@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -1125,6 +1126,12 @@ class BrowserSession(
                 .maxByOrNull { it.lastUsedAt }?.id
         }
         updateTabsFlow()
+        // Keyboard state gate follows ownership (Duy, 22/12/2026):
+        // agent driving suppresses the IME for the whole state,
+        // Take over / user driving releases it.
+        scope.launch {
+            _ownership.collect { syncKeyboardGate() }
+        }
         // One waiting signal for chat + browser: login, approvals and
         // page dialogs all mean "the agent needs the user" (A07).
         scope.launch {
@@ -1685,6 +1692,10 @@ class BrowserSession(
             // load (navigate/reload/restore all go through here).
             driver.setMediaAutoplayPolicy(
                 mediaAutoplayPolicy(tab.mode, browserSettings().videoAutoplay),
+            )
+            driver.setAgentDriving(
+                _ownership.value == BrowserOwnership.AgentDriving ||
+                    _ownership.value == BrowserOwnership.CheckingChanges,
             )
             if (driver is WebViewDriver) {
                 val settings = browserSettings()
@@ -4589,7 +4600,7 @@ class BrowserSession(
         lifetimeLevel: ScriptScopeLevel? = null,
         lifetimeStartUrl: String? = null,
     ): String {
-        agentBlockedReason()?.let { return "Could not run the motion: $it" }
+        awaitAgentDriving()?.let { return "Could not run the motion: $it" }
         ensureAgentTask(createTabIfMissing = false)
         if (!awaitLoginGateIfNeeded()) return "Could not run the motion: ${loginTimeoutMessage()}"
         val tab = agentTab()
@@ -5659,18 +5670,83 @@ class BrowserSession(
         stoppedForRunKey != null &&
             (stoppedForRunKey!!.isEmpty() || stoppedForRunKey == lastAgentRunKey)
 
-    /** Why an acting tool call must refuse right now, or null when the agent may act. */
-    private fun agentBlockedReason(): String? = when {
-        _ownership.value == BrowserOwnership.Stopped -> STOPPED_MESSAGE
-        stopGuardActive() -> STOPPED_MESSAGE
-        _ownership.value == BrowserOwnership.CheckingChanges ->
-            "The user just handed the browser back and the app is checking what changed " +
-                "on the page. Wait a moment, then read the page once."
-        _ownership.value == BrowserOwnership.UserDriving && (_taskBrief.value != null || takeoverActive) ->
-            "The user is driving the browser right now (they took over), so page actions " +
-                "are paused. Do not retry in a loop; wait for the user to hand back, " +
-                "or report that you are waiting and finish."
-        else -> null
+    /** Push the ownership state into every driver's keyboard gate. */
+    private fun syncKeyboardGate() {
+        val agentDriving = _ownership.value == BrowserOwnership.AgentDriving ||
+            _ownership.value == BrowserOwnership.CheckingChanges
+        drivers.values.forEach { it.setAgentDriving(agentDriving) }
+    }
+
+    /**
+     * Take over suspends the agent (Duy, 22/12/2026): a web tool
+     * that arrives while the user drives WAITS here until Hand
+     * back, instead of returning a fake tool error for the model
+     * to interpret. Returns null when the agent may act, or the
+     * real reason it must not (Stop, task ended, wait timed out).
+     * The wait is [awaitingUser], so it does not eat the tool
+     * round's model-time budget, like approval/login waits.
+     */
+    private suspend fun awaitAgentDriving(): String? {
+        var waited = false
+        while (true) {
+            when {
+                _ownership.value == BrowserOwnership.Stopped || stopGuardActive() ->
+                    return STOPPED_MESSAGE
+                _ownership.value == BrowserOwnership.CheckingChanges -> {
+                    waited = true
+                    awaitingUser {
+                        withTimeoutOrNull(approvalTimeoutMs) {
+                            _ownership.first {
+                                it != BrowserOwnership.CheckingChanges
+                            }
+                        }
+                    } ?: return "The browser was handed back but checking " +
+                        "what changed did not finish, so this step was not done."
+                }
+                _ownership.value == BrowserOwnership.UserDriving &&
+                    (_taskBrief.value != null || takeoverActive) -> {
+                    waited = true
+                    val generation = taskGeneration
+                    val next = awaitingUser {
+                        withTimeoutOrNull(approvalTimeoutMs) {
+                            _ownership.first {
+                                it != BrowserOwnership.UserDriving
+                            }
+                        }
+                    } ?: return "The agent waited ${approvalTimeoutMs / 60000} " +
+                        "minutes while you were driving and stopped waiting, " +
+                        "so this step was not done. Hand back or ask again."
+                    if (generation != taskGeneration || _taskBrief.value == null) {
+                        return STOPPED_MESSAGE
+                    }
+                    if (next == BrowserOwnership.Paused && takeoverActive &&
+                        _takeoverExpired.value
+                    ) {
+                        // Countdown expired: still suspended, Hand
+                        // back can still resume explicitly.
+                        val after = awaitingUser {
+                            withTimeoutOrNull(approvalTimeoutMs) {
+                                _ownership.first {
+                                    it != BrowserOwnership.Paused
+                                }
+                            }
+                        } ?: return "The takeover timed out and the agent " +
+                            "stopped waiting, so this step was not done. " +
+                            "Hand back or ask again."
+                        if (generation != taskGeneration ||
+                            _taskBrief.value == null
+                        ) {
+                            return STOPPED_MESSAGE
+                        }
+                        if (after == BrowserOwnership.Stopped) {
+                            return STOPPED_MESSAGE
+                        }
+                    }
+                }
+                waited && _taskBrief.value == null -> return STOPPED_MESSAGE
+                else -> return null
+            }
+        }
     }
 
     /**
@@ -5788,12 +5864,12 @@ class BrowserSession(
         targetNote: () -> String? = { null },
         block: suspend (TabState) -> Unit,
     ): BrowserSnapshot {
-        agentBlockedReason()?.let { return errorSnapshot(it) }
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
         if (!awaitLoginGateIfNeeded()) return errorSnapshot(loginTimeoutMessage())
         // Stop / takeover during the login wait must not unlock the
         // action (A14): re-check who drives before touching the page.
-        agentBlockedReason()?.let { return errorSnapshot(it) }
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
         val tab = agentTab()
             ?: return noAiTabSnapshot()
         ensureTabLive(tab, agentDriven = true, timeoutMs = settleTimeoutMs)
@@ -5967,14 +6043,14 @@ class BrowserSession(
         val raw = url.trim()
         if (raw.isEmpty()) return errorSnapshot("Give a web address to open.")
         if (_ownership.value == BrowserOwnership.Stopped) {
-            if (agentDriven) return errorSnapshot(agentBlockedReason() ?: STOPPED_MESSAGE)
+            if (agentDriven) return errorSnapshot(STOPPED_MESSAGE)
             _ownership.value = BrowserOwnership.UserDriving
         }
         if (agentDriven) {
-            agentBlockedReason()?.let { return errorSnapshot(it) }
+            awaitAgentDriving()?.let { return errorSnapshot(it) }
             ensureAgentTask()
             if (!awaitLoginGateIfNeeded()) return errorSnapshot(loginTimeoutMessage())
-            agentBlockedReason()?.let { return errorSnapshot(it) }
+            awaitAgentDriving()?.let { return errorSnapshot(it) }
         }
         val tab = if (agentDriven) {
             agentTab()
@@ -6115,7 +6191,7 @@ class BrowserSession(
 
     suspend fun back(agentDriven: Boolean = true): BrowserSnapshot {
         if (agentDriven) {
-            agentBlockedReason()?.let { return errorSnapshot(it) }
+            awaitAgentDriving()?.let { return errorSnapshot(it) }
             ensureAgentTask(createTabIfMissing = false)
         }
         val tab = (if (agentDriven) agentTab() else viewedTab())
@@ -6142,7 +6218,7 @@ class BrowserSession(
 
     suspend fun forward(agentDriven: Boolean = true): BrowserSnapshot {
         if (agentDriven) {
-            agentBlockedReason()?.let { return errorSnapshot(it) }
+            awaitAgentDriving()?.let { return errorSnapshot(it) }
             ensureAgentTask(createTabIfMissing = false)
         }
         val tab = (if (agentDriven) agentTab() else viewedTab())
@@ -6167,7 +6243,7 @@ class BrowserSession(
 
     suspend fun reload(agentDriven: Boolean = true): BrowserSnapshot {
         if (agentDriven) {
-            agentBlockedReason()?.let { return errorSnapshot(it) }
+            awaitAgentDriving()?.let { return errorSnapshot(it) }
             ensureAgentTask(createTabIfMissing = false)
         }
         val tab = (if (agentDriven) agentTab() else viewedTab())
@@ -6241,6 +6317,7 @@ class BrowserSession(
 
     suspend fun stopLoading(agentDriven: Boolean = true): BrowserSnapshot {
         if (agentDriven) {
+            awaitAgentDriving()?.let { return errorSnapshot(it) }
             // A14: the agent stops only its own AI tab's load and
             // never learns the user tab's address/title from here.
             val tab = agentTab()
@@ -6359,7 +6436,7 @@ class BrowserSession(
 
     /** Fresh snapshot of the current page (read-only: never gated by the login pause). */
     suspend fun readPage(): BrowserSnapshot {
-        agentBlockedReason()?.let { return errorSnapshot(it) }
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab() ?: return noAiTabSnapshot()
         val settle = settleForRead(tab)
@@ -6368,7 +6445,7 @@ class BrowserSession(
 
     /** Elements whose label matches the query (read-only). */
     suspend fun find(query: String): BrowserSnapshot {
-        agentBlockedReason()?.let { return errorSnapshot(it) }
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab() ?: return noAiTabSnapshot()
         val settle = settleForRead(tab)
@@ -6430,7 +6507,7 @@ class BrowserSession(
 
     /** Plain text of the whole page, or of one element (read-only, no refs). */
     suspend fun getText(ref: Int?): BrowserSnapshot {
-        agentBlockedReason()?.let { return errorSnapshot(it) }
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab()
             ?: return noAiTabSnapshot()
@@ -6560,7 +6637,7 @@ class BrowserSession(
      * the cause when the page cannot be checked.
      */
     suspend fun tapTargetAt(x: Int, y: Int): TapTarget {
-        agentBlockedReason()?.let { throw IllegalStateException(it) }
+        awaitAgentDriving()?.let { throw IllegalStateException(it) }
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab()
             ?: throw IllegalStateException(
@@ -6720,11 +6797,11 @@ class BrowserSession(
 
     /** Waits up to 30 seconds, then returns a fresh snapshot. */
     suspend fun wait(seconds: Int): BrowserSnapshot {
-        agentBlockedReason()?.let { return errorSnapshot(it) }
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab() ?: return noAiTabSnapshot()
         if (!awaitLoginGateIfNeeded()) return errorSnapshot(loginTimeoutMessage())
-        agentBlockedReason()?.let { return errorSnapshot(it) }
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
         val secs = seconds.coerceIn(0, 30)
         if (secs > 0) delay(secs * 1000L)
         stepCounter++
@@ -6803,7 +6880,7 @@ class BrowserSession(
      * keeps its existing path.
      */
     suspend fun screenshotForAgent(): DriverScreenshot {
-        agentBlockedReason()?.let { throw IllegalStateException(it) }
+        awaitAgentDriving()?.let { throw IllegalStateException(it) }
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab()
             ?: throw IllegalStateException(
@@ -6870,7 +6947,7 @@ class BrowserSession(
     suspend fun zoomForAgent(col: Int, row: Int): DriverScreenshot = zoomForAgentRegion(col, row, col, row)
 
     suspend fun zoomForAgentRegion(col0: Int, row0: Int, col1: Int, row1: Int): DriverScreenshot {
-        agentBlockedReason()?.let { throw IllegalStateException(it) }
+        awaitAgentDriving()?.let { throw IllegalStateException(it) }
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab() ?: throw IllegalStateException(
             "No AI tab is open, so there is no page to zoom. Next step: web_url (action 'current_tab' or 'new_tab') to open an AI tab.",
@@ -6915,7 +6992,7 @@ class BrowserSession(
 
     /** Agent opens a tab: always AI-collab. */
     suspend fun newTab(url: String? = null): BrowserSnapshot {
-        agentBlockedReason()?.let { return errorSnapshot(it) }
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
         return openTab(mode = TabMode.AI_COLLAB, url = url, agentDriven = true, activate = true)
     }
@@ -7113,7 +7190,7 @@ class BrowserSession(
     }
 
     suspend fun listTabs(): BrowserSnapshot {
-        agentBlockedReason()?.let { return errorSnapshot(it) }
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
         val active = agentTab()
         return BrowserSnapshot(
@@ -7127,7 +7204,7 @@ class BrowserSession(
     }
 
     suspend fun switchTab(id: String): BrowserSnapshot {
-        agentBlockedReason()?.let { return errorSnapshot(it) }
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
         // Agent path: AI-collab tabs only.
         val tab = tabsMap[id] ?: return errorSnapshot(
             "No AI tab with id $id. Call web_tab action 'list' to see the AI tabs and their ids.",
@@ -7194,7 +7271,7 @@ class BrowserSession(
 
     /** Agent closes a tab: AI-collab only. */
     suspend fun closeTab(id: String): BrowserSnapshot {
-        agentBlockedReason()?.let { return errorSnapshot(it) }
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
         val tab = tabsMap[id] ?: return errorSnapshot(
             "No AI tab with id $id. Call web_tab action 'list' to see the AI tabs and their ids.",
         )
@@ -7496,10 +7573,10 @@ class BrowserSession(
         continuationSites: List<String> = emptyList(),
         continuationAllSites: Boolean = false,
     ): String {
-        agentBlockedReason()?.let { return "Could not run the script: $it" }
+        awaitAgentDriving()?.let { return "Could not run the script: $it" }
         ensureAgentTask(createTabIfMissing = false)
         if (!awaitLoginGateIfNeeded()) return "Could not run the script: ${loginTimeoutMessage()}"
-        agentBlockedReason()?.let { return "Could not run the script: $it" }
+        awaitAgentDriving()?.let { return "Could not run the script: $it" }
         val tab = agentTab()
             ?: return "Could not run the script: no AI tab is open. " +
                 "Next step: web_url (action 'current_tab' or 'new_tab') to open an AI tab."

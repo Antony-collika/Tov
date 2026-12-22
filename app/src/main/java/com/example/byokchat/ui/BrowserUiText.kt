@@ -182,17 +182,13 @@ object BrowserUiText {
     const val STATUS_STRIP_HEIGHT_DP = 40
 
     /**
-     * Fixed slot widths (dp) for the status strip, anchored from
-     * the right (Duy, 14/12/2026): Paste at the right edge, Take
-     * over / Hand back in a fixed slot next to it, Stop (which
-     * appears and disappears with the agent awake/asleep) to their
-     * LEFT, so Stop coming and going never shifts Hand back or
-     * Paste. Slots stay reserved while their control is hidden;
-     * the status text flexes to absorb all change.
+     * Control widths (dp) for the status strip's right block
+     * (Duy, 22/12/2026): Stop | Take over/Hand back pushed to
+     * the right edge, no reserved slots, so the status phrase
+     * shows in full. Paste floats near the bottom instead.
      */
     const val STRIP_STOP_SLOT_DP = 56
     const val STRIP_DRIVE_SLOT_DP = 104
-    const val STRIP_PASTE_SLOT_DP = 60
 
     /** Which driving control the status strip shows, if any. */
     enum class StripDriveControl { NONE, TAKE_OVER, HAND_BACK, REOPEN }
@@ -235,13 +231,11 @@ object BrowserUiText {
     }
 
     /**
-     * Paste visibility (Duy, 14/12/2026): the TEXT 'Paste' lives in
-     * the status strip's fixed right slot — it used to float inside
-     * the focused page field and moved annoyingly with it. Same
-     * conditions as before: only while the user drives, the
-     * clipboard has text and a page field is focused. Password
-     * fields count as focused-editable upstream — paste is allowed;
-     * only the AI reading the value is blocked.
+     * Paste visibility (Duy, 22/12/2026): a floating Paste button
+     * near the bottom while the user drives, the clipboard has
+     * text and a page field is focused; unfocus hides it.
+     * Password fields count as focused-editable upstream — paste
+     * is allowed; only the AI reading the value is blocked.
      */
     fun pasteButtonVisible(
         userDriving: Boolean,

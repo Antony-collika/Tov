@@ -28,6 +28,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -153,6 +154,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -238,6 +240,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
@@ -420,6 +424,35 @@ private fun parseSelected(json: String): List<PickedElement> {
             )
         }
     }.getOrDefault(emptyList())
+}
+
+
+/**
+ * Swipe-to-dismiss for heads-up notifications (Duy, 22/12/2026):
+ * drag sideways past the threshold to dismiss at once; a short
+ * drag springs back. Tap handling on the card keeps working —
+ * the detector only claims the gesture after horizontal slop.
+ */
+@Composable
+private fun Modifier.swipeToDismissHeadsUp(
+    key: Any?,
+    onDismiss: () -> Unit,
+): Modifier {
+    var offsetX by remember(key) { mutableFloatStateOf(0f) }
+    val dismiss = rememberUpdatedState(onDismiss)
+    return this
+        .offset { IntOffset(offsetX.roundToInt(), 0) }
+        .pointerInput(key) {
+            detectHorizontalDragGestures(
+                onDragEnd = {
+                    if (abs(offsetX) > 120f) dismiss.value() else offsetX = 0f
+                },
+                onDragCancel = { offsetX = 0f },
+            ) { change, dragAmount ->
+                change.consume()
+                offsetX += dragAmount
+            }
+        }
 }
 
 private fun toast(context: Context, msg: String) {
@@ -2044,123 +2077,13 @@ fun BrowserScreen(
                 // Load failures show ONE friendly error page inside
                 // the WebView itself (Retry + Search, B07) — no
                 // banner stacked over it any more.
-                // Find-in-page bar.
-                if (showFindBar) {
-                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outlineVariant,
-                                ),
-                                modifier = Modifier.weight(1f).height(40.dp),
-                            ) {
-                                Box(
-                                    Modifier.fillMaxSize()
-                                        .padding(horizontal = 14.dp),
-                                    contentAlignment = Alignment.CenterStart,
-                                ) {
-                                    if (findQuery.isEmpty()) {
-                                        Text(
-                                            "Find on this page",
-                                            fontSize = 15.sp,
-                                            color = MaterialTheme.colorScheme
-                                                .onSurfaceVariant,
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = findQuery,
-                                        onValueChange = { value ->
-                                            findQuery = value
-                                            scope.launch {
-                                                if (value.isBlank()) {
-                                                    session.clearFind()
-                                                } else {
-                                                    session.findInPage(value)
-                                                }
-                                            }
-                                        },
-                                        singleLine = true,
-                                        textStyle = TextStyle(
-                                            color = MaterialTheme.colorScheme
-                                                .onSurface,
-                                            fontSize = 15.sp,
-                                        ),
-                                        cursorBrush = SolidColor(
-                                            MaterialTheme.colorScheme.primary,
-                                        ),
-                                        keyboardOptions = KeyboardOptions(
-                                            imeAction = ImeAction.Search,
-                                        ),
-                                        keyboardActions = KeyboardActions(
-                                            onSearch = {
-                                                scope.launch {
-                                                    session.findNext(true)
-                                                }
-                                            },
-                                        ),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                            }
-                            val matches = findResult
-                            Text(
-                                when {
-                                    findQuery.isBlank() -> ""
-                                    matches == null || matches.second == 0 -> "0 found"
-                                    else -> "${matches.first} of ${matches.second}"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                            )
-                            IconButton(
-                                onClick = { scope.launch { session.findNext(false) } },
-                                enabled = (findResult?.second ?: 0) > 0,
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.KeyboardArrowUp,
-                                    contentDescription = "Previous match",
-                                )
-                            }
-                            IconButton(
-                                onClick = { scope.launch { session.findNext(true) } },
-                                enabled = (findResult?.second ?: 0) > 0,
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "Next match",
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    showFindBar = false
-                                    findQuery = ""
-                                    scope.launch { session.clearFind() }
-                                },
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "Close find")
-                            }
-                        }
-                    }
-                }
                 // Status strip (Duy, 14/12/2026): FIXED 40dp in
                 // every tab and state, so the page viewport height
                 // never jumps when a task starts or stops. Layout
-                // left to right: who is driving | Stop | Take over
-                // or Hand back | Paste, anchored from the right with
-                // reserved slots — Stop appears/disappears with the
-                // agent awake/asleep and must never shift Hand back
-                // or Paste; the status text flexes to absorb change.
+                // left to right: status phrase | Stop | Take over
+                // or Hand back, the control block pushed to the
+                // right edge so the phrase shows in full (Duy,
+                // 22/12/2026); Paste floats near the bottom.
                 // Driving controls key on the active tab + ownership,
                 // not on an active task: an AI tab the user is
                 // driving always offers Hand back (the takeover lock
@@ -2221,241 +2144,65 @@ fun BrowserScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        // Stop slot (reserved while hidden): while
-                        // the agent works, web or not; never while
-                        // sleeping or pausing. Stop ends the run — a
-                        // different kind of action from Take over, so
-                        // it keeps its red text style.
-                        Box(
-                            Modifier.width(BrowserUiText.STRIP_STOP_SLOT_DP.dp)
-                                .height(32.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (AgentStatus.stopVisible(agentStatusMode)) {
-                                TextButton(
-                                    onClick = { showStopConfirm = true },
-                                    colors = ButtonDefaults.textButtonColors(
-                                        contentColor = MaterialTheme
-                                            .colorScheme.error,
-                                    ),
-                                    modifier = Modifier.fillMaxWidth().height(32.dp),
-                                    contentPadding = PaddingValues(
-                                        horizontal = 8.dp, vertical = 0.dp,
-                                    ),
-                                ) { Text("Stop", fontSize = 13.sp, maxLines = 1) }
-                            }
+                        // Stop | Take over/Hand back block pushed to
+                        // the right edge (Duy, 22/12/2026): no
+                        // reserved Paste slot any more — Paste floats
+                        // near the bottom — so the status phrase
+                        // gets the full remaining width.
+                        if (AgentStatus.stopVisible(agentStatusMode)) {
+                            TextButton(
+                                onClick = { showStopConfirm = true },
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = MaterialTheme
+                                        .colorScheme.error,
+                                ),
+                                modifier = Modifier
+                                    .width(BrowserUiText.STRIP_STOP_SLOT_DP.dp)
+                                    .height(32.dp),
+                                contentPadding = PaddingValues(
+                                    horizontal = 8.dp, vertical = 0.dp,
+                                ),
+                            ) { Text("Stop", fontSize = 13.sp, maxLines = 1) }
                         }
-                        // Take over / Hand back slot (reserved while
-                        // hidden), fixed next to Paste.
-                        Box(
-                            Modifier.width(BrowserUiText.STRIP_DRIVE_SLOT_DP.dp)
-                                .height(32.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            when (BrowserUiText.stripDriveControl(
-                                activeMode, ownership, takeoverExpired,
-                                taskActive, takeoverActive,
-                                activeTab?.isAgentActive == true,
-                            )) {
-                                BrowserUiText.StripDriveControl.TAKE_OVER -> {
-                                    Button(
-                                        onClick = { session.takeOver() },
-                                        modifier = Modifier.fillMaxWidth().height(32.dp),
-                                        contentPadding = PaddingValues(
-                                            horizontal = 12.dp, vertical = 0.dp,
-                                        ),
-                                    ) { Text("Take over", fontSize = 13.sp, maxLines = 1) }
-                                }
-                                BrowserUiText.StripDriveControl.HAND_BACK -> {
-                                    Button(
-                                        onClick = { showHandback = true },
-                                        modifier = Modifier.fillMaxWidth().height(32.dp),
-                                        contentPadding = PaddingValues(
-                                            horizontal = 12.dp, vertical = 0.dp,
-                                        ),
-                                    ) { Text("Hand back", fontSize = 13.sp, maxLines = 1) }
-                                }
-                                BrowserUiText.StripDriveControl.REOPEN -> {
-                                    Button(
-                                        onClick = { session.reopenAfterStop() },
-                                        modifier = Modifier.fillMaxWidth().height(32.dp),
-                                        contentPadding = PaddingValues(
-                                            horizontal = 4.dp, vertical = 0.dp,
-                                        ),
-                                    ) { Text("Reopen session", fontSize = 13.sp, maxLines = 1) }
-                                }
-                                BrowserUiText.StripDriveControl.NONE -> Unit
-                            }
-                        }
-                        // Paste slot (reserved while hidden): the
-                        // text 'Paste', its last character ending
-                        // where Stop's used to — same right inset
-                        // (row padding 8dp + 8dp here), never flush
-                        // to the screen edge.
-                        val pasteClip = clipboardText
-                        if (BrowserUiText.pasteButtonVisible(
-                                pasteUserDriving,
-                                pasteClip != null,
-                                focusedField,
-                            ) && pasteClip != null && !selecting && !capturing
-                        ) {
-                            Box(
-                                Modifier.width(BrowserUiText.STRIP_PASTE_SLOT_DP.dp)
-                                    .height(32.dp)
-                                    .clickable(role = Role.Button) {
-                                        focusedField = false
-                                        scope.launch {
-                                            session.evaluateForUi(
-                                                pasteInsertJs(pasteClip),
-                                            )
-                                        }
-                                    }
-                                    .padding(end = 8.dp),
-                                contentAlignment = Alignment.CenterEnd,
-                            ) {
-                                Text(
-                                    "Paste",
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    color = statusRowContent,
-                                )
-                            }
-                        } else {
-                            Spacer(
-                                Modifier.width(BrowserUiText.STRIP_PASTE_SLOT_DP.dp),
-                            )
-                        }
-                    }
-                }
-                if (loginManualTyping && loginNeeded != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "Finish signing in on the page, then tap Done. The agent is paused.",
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = {
-                                scope.launch { session.resolveLogin(LoginResolution.Skipped) }
-                            }) { Text("Skip") }
-                            Button(onClick = {
-                                scope.launch { session.resolveLogin(LoginResolution.Manual) }
-                            }) { Text("Done") }
-                        }
-                    }
-                }
-                // Selection bar (Duy, 21/12/2026): x picked |
-                // Send text | Send elements. The user chooses the
-                // send type before sending: full text content, or
-                // element identity resolved to scan refs.
-                if (selecting) {
-                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val labels = ElementPickerText.pickedBarLabels(selected.size)
-                            Text(
-                                if (selected.isEmpty()) "Tap items on the page" else labels[0],
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (selected.isNotEmpty()) {
-                                TextButton(
-                                    modifier = Modifier.height(36.dp),
-                                    contentPadding = PaddingValues(
-                                        horizontal = 8.dp, vertical = 0.dp,
-                                    ),
-                                    onClick = {
-                                        briefTarget = BriefTarget(
-                                            preview = ElementPickerText.contentText(selected),
-                                            imagePath = null, url = currentUrl,
-                                            tabIdentity = BrowserUiText.briefTabIdentity(
-                                                currentTitle, currentUrl, activeMode,
-                                            ),
-                                            fullContent = true,
-                                        )
-                                        briefInput = ""
-                                    },
-                                ) { Text(labels[1], fontSize = 13.sp, maxLines = 1) }
+                        when (BrowserUiText.stripDriveControl(
+                            activeMode, ownership, takeoverExpired,
+                            taskActive, takeoverActive,
+                            activeTab?.isAgentActive == true,
+                        )) {
+                            BrowserUiText.StripDriveControl.TAKE_OVER -> {
                                 Button(
-                                    modifier = Modifier.height(36.dp),
+                                    onClick = { session.takeOver() },
+                                    modifier = Modifier
+                                        .width(BrowserUiText.STRIP_DRIVE_SLOT_DP.dp)
+                                        .height(32.dp),
                                     contentPadding = PaddingValues(
                                         horizontal = 12.dp, vertical = 0.dp,
                                     ),
-                                    onClick = {
-                                        val picked = selected
-                                        val url = currentUrl
-                                        val identity = BrowserUiText.briefTabIdentity(
-                                            currentTitle, currentUrl, activeMode,
-                                        )
-                                        scope.launch {
-                                            val refs = session.resolvePickedRefs(picked)
-                                            briefTarget = BriefTarget(
-                                                preview = ElementPickerText.identityText(
-                                                    picked, url, refs,
-                                                ),
-                                                imagePath = null, url = url,
-                                                tabIdentity = identity,
-                                            )
-                                            briefInput = ""
-                                        }
-                                    },
-                                ) { Text(labels[2], fontSize = 13.sp, maxLines = 1) }
-                            } else {
-                                TextButton(onClick = {
-                                    selecting = false
-                                    clearSelection()
-                                    scope.launch { session.evaluateForUi(SELECT_STOP_JS) }
-                                }) { Text("Done") }
+                                ) { Text("Take over", fontSize = 13.sp, maxLines = 1) }
                             }
-                        }
-                    }
-                }
-                // Capture bar (drag a screenshot region), only while capturing.
-                if (capturing) {
-                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "Drag over the part of the page to send it",
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = {
-                                capturing = false
-                                dragStart = null
-                                dragEnd = null
-                            }) { Text("Cancel") }
-                        }
-                    }
-                }
-                // Hand-back comparison card, in plain words.
-                handbackState?.let { hb ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Row(
-                            Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                BrowserUiText.handbackLines(hb).forEach { line ->
-                                    Text(line, style = MaterialTheme.typography.bodySmall)
-                                }
+                            BrowserUiText.StripDriveControl.HAND_BACK -> {
+                                Button(
+                                    onClick = { showHandback = true },
+                                    modifier = Modifier
+                                        .width(BrowserUiText.STRIP_DRIVE_SLOT_DP.dp)
+                                        .height(32.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 12.dp, vertical = 0.dp,
+                                    ),
+                                ) { Text("Hand back", fontSize = 13.sp, maxLines = 1) }
                             }
-                            IconButton(onClick = { handbackState = null }) {
-                                Icon(Icons.Default.Close, contentDescription = "Dismiss")
+                            BrowserUiText.StripDriveControl.REOPEN -> {
+                                Button(
+                                    onClick = { session.reopenAfterStop() },
+                                    modifier = Modifier
+                                        .width(BrowserUiText.STRIP_DRIVE_SLOT_DP.dp)
+                                        .height(32.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 4.dp, vertical = 0.dp,
+                                    ),
+                                ) { Text("Reopen session", fontSize = 13.sp, maxLines = 1) }
                             }
+                            BrowserUiText.StripDriveControl.NONE -> Unit
                         }
                     }
                 }
@@ -2479,6 +2226,13 @@ fun BrowserScreen(
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                         .fillMaxWidth()
                         .heightIn(max = 80.dp)
+                        .swipeToDismissHeadsUp(narrationPop.key to narrationPop.at) {
+                            resolvedCid?.let { cid ->
+                                container.browserNarration.dismiss(
+                                    cid, narrationPop.key, narrationPop.at,
+                                )
+                            }
+                        }
                         .clickable {
                             resolvedCid?.let { cid ->
                                 container.browserNarration.dismiss(
@@ -3037,6 +2791,299 @@ fun BrowserScreen(
                         )
                     }
                 }
+
+                // Temporary bars are OVERLAYS over the page (Duy,
+                // 22/12/2026): only the address bar + status strip
+                // take fixed height, so Find / sign-in / selecting /
+                // capturing never shrink the viewport or reflow the
+                // page. They cover the top of the page briefly.
+                if (!overlaysHiddenForScreenshot) {
+                    Column(
+                        Modifier.align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                // Find-in-page bar.
+                if (showFindBar) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                                modifier = Modifier.weight(1f).height(40.dp),
+                            ) {
+                                Box(
+                                    Modifier.fillMaxSize()
+                                        .padding(horizontal = 14.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (findQuery.isEmpty()) {
+                                        Text(
+                                            "Find on this page",
+                                            fontSize = 15.sp,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = findQuery,
+                                        onValueChange = { value ->
+                                            findQuery = value
+                                            scope.launch {
+                                                if (value.isBlank()) {
+                                                    session.clearFind()
+                                                } else {
+                                                    session.findInPage(value)
+                                                }
+                                            }
+                                        },
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            color = MaterialTheme.colorScheme
+                                                .onSurface,
+                                            fontSize = 15.sp,
+                                        ),
+                                        cursorBrush = SolidColor(
+                                            MaterialTheme.colorScheme.primary,
+                                        ),
+                                        keyboardOptions = KeyboardOptions(
+                                            imeAction = ImeAction.Search,
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onSearch = {
+                                                scope.launch {
+                                                    session.findNext(true)
+                                                }
+                                            },
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                            val matches = findResult
+                            Text(
+                                when {
+                                    findQuery.isBlank() -> ""
+                                    matches == null || matches.second == 0 -> "0 found"
+                                    else -> "${matches.first} of ${matches.second}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                            IconButton(
+                                onClick = { scope.launch { session.findNext(false) } },
+                                enabled = (findResult?.second ?: 0) > 0,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.KeyboardArrowUp,
+                                    contentDescription = "Previous match",
+                                )
+                            }
+                            IconButton(
+                                onClick = { scope.launch { session.findNext(true) } },
+                                enabled = (findResult?.second ?: 0) > 0,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Next match",
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    showFindBar = false
+                                    findQuery = ""
+                                    scope.launch { session.clearFind() }
+                                },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Close find")
+                            }
+                        }
+                    }
+                }
+                if (loginManualTyping && loginNeeded != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Finish signing in on the page, then tap Done. The agent is paused.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = {
+                                scope.launch { session.resolveLogin(LoginResolution.Skipped) }
+                            }) { Text("Skip") }
+                            Button(onClick = {
+                                scope.launch { session.resolveLogin(LoginResolution.Manual) }
+                            }) { Text("Done") }
+                        }
+                    }
+                }
+                // Selection bar (Duy, 21/12/2026): x picked |
+                // Send text | Send elements. The user chooses the
+                // send type before sending: full text content, or
+                // element identity resolved to scan refs.
+                if (selecting) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val labels = ElementPickerText.pickedBarLabels(selected.size)
+                            Text(
+                                if (selected.isEmpty()) "Tap items on the page" else labels[0],
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (selected.isNotEmpty()) {
+                                TextButton(
+                                    modifier = Modifier.height(36.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 8.dp, vertical = 0.dp,
+                                    ),
+                                    onClick = {
+                                        briefTarget = BriefTarget(
+                                            preview = ElementPickerText.contentText(selected),
+                                            imagePath = null, url = currentUrl,
+                                            tabIdentity = BrowserUiText.briefTabIdentity(
+                                                currentTitle, currentUrl, activeMode,
+                                            ),
+                                            fullContent = true,
+                                        )
+                                        briefInput = ""
+                                    },
+                                ) { Text(labels[1], fontSize = 13.sp, maxLines = 1) }
+                                Button(
+                                    modifier = Modifier.height(36.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 12.dp, vertical = 0.dp,
+                                    ),
+                                    onClick = {
+                                        val picked = selected
+                                        val url = currentUrl
+                                        val identity = BrowserUiText.briefTabIdentity(
+                                            currentTitle, currentUrl, activeMode,
+                                        )
+                                        scope.launch {
+                                            val refs = session.resolvePickedRefs(picked)
+                                            briefTarget = BriefTarget(
+                                                preview = ElementPickerText.identityText(
+                                                    picked, url, refs,
+                                                ),
+                                                imagePath = null, url = url,
+                                                tabIdentity = identity,
+                                            )
+                                            briefInput = ""
+                                        }
+                                    },
+                                ) { Text(labels[2], fontSize = 13.sp, maxLines = 1) }
+                            } else {
+                                TextButton(onClick = {
+                                    selecting = false
+                                    clearSelection()
+                                    scope.launch { session.evaluateForUi(SELECT_STOP_JS) }
+                                }) { Text("Done") }
+                            }
+                        }
+                    }
+                }
+                // Capture bar (drag a screenshot region), only while capturing.
+                if (capturing) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Drag over the part of the page to send it",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = {
+                                capturing = false
+                                dragStart = null
+                                dragEnd = null
+                            }) { Text("Cancel") }
+                        }
+                    }
+                }
+                    }
+                }
+                // Hand-back result as a heads-up (Duy, 22/12/2026):
+                // overlay, auto-dismiss, swipe to dismiss — never a
+                // header card the user must X away.
+                LaunchedEffect(handbackState) {
+                    if (handbackState != null) {
+                        delay(6_000)
+                        handbackState = null
+                    }
+                }
+                if (!overlaysHiddenForScreenshot) {
+                    handbackState?.let { hb ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = MaterialTheme.shapes.medium,
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                                .fillMaxWidth()
+                                .swipeToDismissHeadsUp(hb) {
+                                    handbackState = null
+                                },
+                        ) {
+                            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                BrowserUiText.handbackLines(hb).forEach { line ->
+                                    Text(line, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+                // Floating Paste (Duy, 22/12/2026): near the bottom
+                // while the user drives and a text field is focused;
+                // unfocus and it disappears. No status-strip slot.
+                val pasteClip = clipboardText
+                if (!overlaysHiddenForScreenshot &&
+                    BrowserUiText.pasteButtonVisible(
+                        pasteUserDriving,
+                        pasteClip != null,
+                        focusedField,
+                    ) && pasteClip != null && !selecting && !capturing
+                ) {
+                    Button(
+                        onClick = {
+                            focusedField = false
+                            scope.launch {
+                                session.evaluateForUi(pasteInsertJs(pasteClip))
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.BottomEnd)
+                            .padding(
+                                end = 16.dp,
+                                bottom = if (notice != null) 84.dp else 16.dp,
+                            ),
+                        contentPadding = PaddingValues(
+                            horizontal = 20.dp, vertical = 10.dp,
+                        ),
+                    ) { Text("Paste", fontSize = 14.sp, maxLines = 1) }
+                }
                 // Bottom snackbar for downloads and background tabs:
                 // its own channel at the bottom with a real action,
                 // never competing with agent speech in the top
@@ -3050,7 +3097,10 @@ fun BrowserScreen(
                             shadowElevation = 6.dp,
                             modifier = Modifier.align(Alignment.BottomCenter)
                                 .padding(horizontal = 8.dp, vertical = 8.dp)
-                                .fillMaxWidth(),
+                                .fillMaxWidth()
+                                .swipeToDismissHeadsUp(currentNotice.at) {
+                                    session.clearNotice()
+                                },
                         ) {
                             Row(
                                 Modifier.padding(start = 12.dp, end = 4.dp),

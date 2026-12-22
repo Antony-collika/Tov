@@ -6,6 +6,7 @@ import com.example.byokchat.tools.BrowserAuditLog
 import com.example.byokchat.tools.DistilledElement
 import com.example.byokchat.tools.DistilledPage
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -318,13 +319,18 @@ class BrowserSessionTest {
         assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
         assertEquals(TAKEOVER_SECONDS, session.takeoverSecondsRemaining.value)
 
-        // Acting while the user drives is refused, not executed.
-        val refused = session.click(1)
-        assertFalse(refused.ok)
-        assertTrue(refused.error!!.contains("user is driving"))
+        // Acting while the user drives suspends (Duy, 22/12/2026):
+        // no fake tool error, nothing executed until Hand back.
+        val pendingClick = async { session.click(1) }
+        delay(150)
+        assertFalse(pendingClick.isCompleted)
         assertTrue(fakeDriver.clicks.isEmpty())
 
         val handback = session.handBack()
+        val resumed = withTimeoutOrNull(5_000) { pendingClick.await() }
+        assertNotNull(resumed)
+        assertTrue(resumed!!.ok)
+        assertEquals(1, fakeDriver.clicks.size)
         assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
         assertTrue(handback.samePage)
         assertEquals(1, handback.resumedStepIndex)
