@@ -48,6 +48,30 @@ class BrowserViewportTest {
     }
 
     @Test
+    fun pageFetchOnlySameOriginAndPollDrainsAll() {
+        assertTrue(PageDownload.sameOrigin(
+            "https://fred.example/graph/", "https://fred.example/f.csv"))
+        assertFalse(PageDownload.sameOrigin(
+            "https://example.com/", "https://cdn.example.net/f.zip"))
+        assertTrue(PageDownload.pollJs("__k").contains("splice(0"))
+        assertTrue(PageDownload.startJs("__k", "https://e.com/f")
+            .contains("pending"))
+    }
+
+    @Test
+    fun downloadLocationShowsActualPath() {
+        assertTrue(DownloadFolder(DownloadFolderKind.DEVICE_DOWNLOADS)
+            .displayPath == "/storage/emulated/0/Download")
+        val chosen = DownloadFolder(
+            DownloadFolderKind.CHOSEN_FOLDER,
+            "content://com.android.externalstorage.documents/tree/" +
+                "primary%3ADownload%2FTov",
+            "Chosen folder",
+        )
+        assertTrue(chosen.displayPath == "/storage/emulated/0/Download/Tov")
+    }
+
+    @Test
     fun downloadPhaseShowsInProgressText() {
         val entry = DownloadEntry(
             id = "1", url = "https://example.com/f.csv", fileName = "f.csv",

@@ -38,7 +38,29 @@ data class DownloadFolder(
     val treeUri: String = "",
     /** Human label shown in settings, e.g. "Downloads" or the folder name. */
     val label: String = "Downloads",
-)
+) {
+    /** Actual path the file will land in, for the download sheet. */
+    val displayPath: String
+        get() = when (kind) {
+            DownloadFolderKind.DEVICE_DOWNLOADS -> "/storage/emulated/0/Download"
+            DownloadFolderKind.CHOSEN_FOLDER -> {
+                val decoded = runCatching {
+                    URLDecoder.decode(treeUri, "UTF-8")
+                }.getOrDefault(treeUri)
+                val docId = decoded.substringAfter("/tree/", "")
+                    .substringBefore("/document/")
+                when {
+                    docId.startsWith("primary:") ->
+                        "/storage/emulated/0/" + docId.removePrefix("primary:")
+                    docId.contains(":") ->
+                        "/storage/" + docId.substringBefore(":") + "/" +
+                            docId.substringAfter(":")
+                    label.isNotBlank() && label != "Chosen folder" -> label
+                    else -> decoded.substringAfterLast('/').ifBlank { label }
+                }.trimEnd('/').ifBlank { "/storage/emulated/0" }
+            }
+        }
+}
 
 /** Pure download helpers, unit-tested without Android. */
 object DownloadNames {

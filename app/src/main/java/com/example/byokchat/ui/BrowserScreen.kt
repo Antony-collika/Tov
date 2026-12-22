@@ -4389,21 +4389,18 @@ fun BrowserScreen(
                         )
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = promptName,
-                        onValueChange = { promptName = it },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = { showBrowserSettings = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings")
-                    }
-                }
+                OutlinedTextField(
+                    value = promptName,
+                    onValueChange = { promptName = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Spacer(Modifier.height(16.dp))
                 HorizontalDivider()
                 Row(
-                    Modifier.padding(vertical = 12.dp),
+                    Modifier.fillMaxWidth()
+                        .clickable { chooseDownloadFolder(forAsk = false) }
+                        .padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -4411,20 +4408,13 @@ fun BrowserScreen(
                             "Download location",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Text(selectedFolder.label)
-                    }
-                    IconButton(onClick = {
-                        promptFolder = com.example.byokchat.browser.DownloadFolder(
-                            com.example.byokchat.browser.DownloadFolderKind.DEVICE_DOWNLOADS,
-                        )
-                    }) {
-                        Icon(Icons.Default.Download, contentDescription = "Downloads folder")
+                        Text(selectedFolder.displayPath)
                     }
                     IconButton(onClick = { chooseDownloadFolder(forAsk = false) }) {
                         Icon(Icons.Default.Folder, contentDescription = "Choose folder")
                     }
                     IconButton(onClick = {
-                        toast(context, "Saved to ${selectedFolder.label}")
+                        toast(context, "Saved to ${selectedFolder.displayPath}")
                     }) {
                         Icon(Icons.Default.Info, contentDescription = "Location info")
                     }
@@ -4443,17 +4433,6 @@ fun BrowserScreen(
                         },
                         modifier = Modifier.weight(1f),
                     ) { Text("Download") }
-                    TextButton(
-                        onClick = {
-                            promptFolder = null
-                            session.resolveDownloadPrompt(
-                                com.example.byokchat.browser.DownloadPromptChoice(
-                                    req.fileName, req.defaultFolder,
-                                ),
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Fast download") }
                 }
                 Spacer(Modifier.height(12.dp))
             }

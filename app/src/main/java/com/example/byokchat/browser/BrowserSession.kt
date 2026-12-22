@@ -2872,8 +2872,10 @@ class BrowserSession(
                         setDownloadPhase(entry, phase, total = total)
                     }
                     writeBytes = {
-                        val pageDriver = tab?.takeIf { !it.discarded }
-                            ?.let { drivers[it.id] }
+                        val pageDriver = tab?.takeIf {
+                                !it.discarded &&
+                                    PageDownload.sameOrigin(it.url, event.url)
+                            }?.let { drivers[it.id] }
                         if (pageDriver != null) {
                             try {
                                 downloadInPage(
@@ -3200,7 +3202,7 @@ class BrowserSession(
                             "($written bytes received). Try the download again.",
                     )
                 }
-                delay(100)
+                delay(30)
                 val raw = unquoteJsResult(
                     runCatching { driver.evaluateJs(PageDownload.pollJs(key), 10_000) }
                         .getOrElse { e ->

@@ -18,10 +18,30 @@ object PageDownload {
     const val DEADLINE_MS = 30L * 60L * 1000L
 
     /** No response at all from the page fetch within this: fall back. */
-    const val FIRST_RESPONSE_MS = 45_000L
+    const val FIRST_RESPONSE_MS = 15_000L
 
     /** No new chunk for this long mid-download: fail with cause. */
     const val INACTIVITY_MS = 60_000L
+
+    /**
+     * Page fetch only wins same-origin: a cross-origin fetch is
+     * blocked by CORS after the server has done the work, so
+     * waiting for it to fail (then re-requesting) turned a 1-2s
+     * download into a minute. Cross-origin goes straight to the
+     * HTTP client with the page cookies.
+     */
+    fun sameOrigin(pageUrl: String, downloadUrl: String): Boolean {
+        fun origin(u: String): Triple<String, String, Int>? {
+            val uri = runCatching { java.net.URI(u) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase() ?: return null
+            val host = uri.host?.lowercase() ?: return null
+            val port = if (uri.port >= 0) uri.port
+                else if (scheme == "https") 443 else 80
+            return Triple(scheme, host, port)
+        }
+        val a = origin(pageUrl) ?: return false
+        return a == origin(downloadUrl)
+    }
 
     fun startJs(key: String, url: String): String =
         "(function(){" +
@@ -51,17 +71,28 @@ object PageDownload {
             "Math.min(off+196608,buf.length))));}" +
             "state.done=true;return;}" +
             "var reader=r.body.getReader();state.reader=reader;" +
+            // Coalesce the reader's many small pieces into full
+            // 192KB blocks before queueing: queueing every tiny
+            // piece and polling one per round-trip throttled a
+            // few-tens-of-KB file to about a minute. Blocks are
+            // a multiple of 3 bytes, so the app can join and
+            // decode a whole poll at once.
+            "var pending=new Uint8Array(0);" +
             "while(true){" +
             "if(state.cancelled){try{await reader.cancel();}catch(e){}break;}" +
             "var part=await reader.read();" +
             "if(part.done)break;" +
-            "var value=part.value;" +
-            "for(var off=0;off<value.length;off+=196608){" +
-            "state.queue.push(b64(value.subarray(off," +
-            "Math.min(off+196608,value.length))));}" +
+            "var merged=new Uint8Array(pending.length+part.value.length);" +
+            "merged.set(pending);merged.set(part.value,pending.length);" +
+            "pending=merged;" +
+            "while(pending.length>=196608){" +
+            "state.queue.push(b64(pending.subarray(0,196608)));" +
+            "pending=pending.slice(196608);}" +
             "while(state.queue.length>6&&!state.cancelled){" +
-            "await new Promise(function(res){setTimeout(res,50);});}" +
+            "await new Promise(function(res){setTimeout(res,20);});}" +
             "}" +
+            "if(pending.length&&!state.cancelled)" +
+            "state.queue.push(b64(pending));" +
             "state.done=true;" +
             "}).catch(function(e){" +
             "state.state='error';" +
@@ -69,14 +100,14 @@ object PageDownload {
             "state.done=true;});" +
             "return 'started'})()"
 
-    /** Poll: metadata plus at most one queued chunk (shifted out). */
+    /** Poll: metadata plus every queued block, drained at once. */
     fun pollJs(key: String): String =
         "(function(){var s=window[${jsString(key)}];" +
             "if(!s)return JSON.stringify({state:'missing'});" +
             "return JSON.stringify({state:s.state,status:s.status," +
             "total:s.total,type:s.type,disposition:s.disposition," +
             "error:s.error,done:s.done," +
-            "chunk:s.queue.length?s.queue.shift():''});})()"
+            "chunk:s.queue.splice(0,s.queue.length).join('')});})()"
 
     fun cancelJs(key: String): String =
         "(function(){var s=window[${jsString(key)}];" +
