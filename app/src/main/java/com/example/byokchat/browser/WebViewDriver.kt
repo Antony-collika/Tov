@@ -658,16 +658,28 @@ class TovWebView(context: Context) : WebView(context) {
 
     private fun wrapSelectionCallback(original: ActionMode.Callback): ActionMode.Callback =
         object : ActionMode.Callback {
+            // Android's own selection menu (Copy, Share, Select
+            // all, Web search, text-processing apps) is kept as
+            // is; Tov only adds Send to AI. It is re-added on
+            // prepare too, because adjusting the selection
+            // rebuilds the menu and would drop it.
             override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
                 val created = original.onCreateActionMode(mode, menu)
-                if (menu.findItem(MENU_SEND_TO_AI) == null) {
-                    menu.add(Menu.NONE, MENU_SEND_TO_AI, Menu.NONE, "Send to AI")
-                }
+                ensureSendToAi(menu)
                 return created
             }
 
-            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean =
-                original.onPrepareActionMode(mode, menu)
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                val prepared = original.onPrepareActionMode(mode, menu)
+                ensureSendToAi(menu)
+                return prepared
+            }
+
+            private fun ensureSendToAi(menu: Menu) {
+                if (menu.findItem(MENU_SEND_TO_AI) == null) {
+                    menu.add(Menu.NONE, MENU_SEND_TO_AI, Menu.NONE, "Send to AI")
+                }
+            }
 
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
                 if (item.itemId == MENU_SEND_TO_AI) {

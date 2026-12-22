@@ -2491,18 +2491,31 @@ class BrowserSession(
         }
     }
 
-    /** Long-press Download link/image: same user download flow (sheet, toast, notification). */
+    /**
+     * Long-press Download link/image: the user's own gesture, so
+     * it always takes the user download flow (download sheet,
+     * user's folder) — even on a With AI tab the user is holding
+     * by hand. It never goes through the agent download approval
+     * or into the agent's folder.
+     */
     fun downloadFromLongPress(url: String) {
         val tab = viewedTab() ?: return
         if (url.isBlank()) return
-        startDownload(tab, DriverEvent.Download(url, "", "", "", -1L))
+        val userAgent = appContext?.let {
+            runCatching { WebSettings.getDefaultUserAgent(it) }.getOrNull()
+        }.orEmpty()
+        startDownload(
+            tab,
+            DriverEvent.Download(url, userAgent, "", "", -1L),
+            userGesture = true,
+        )
     }
 
-    private fun startDownload(tab: TabState, event: DriverEvent.Download) {
+    private fun startDownload(tab: TabState, event: DriverEvent.Download, userGesture: Boolean = false) {
         val guessed = DownloadNames.fromContentDisposition(event.contentDisposition)
             ?: URLUtil.guessFileName(event.url, event.contentDisposition, event.mimeType)
         val fileName = DownloadNames.safeFileName(guessed, event.mimeType)
-        if (tab.mode == TabMode.AI_COLLAB) {
+        if (tab.mode == TabMode.AI_COLLAB && !userGesture) {
             // Agent downloads ask first (Duy, 16/12/2026), like site
             // access: once / always / always incl. subdomains / deny.
             // User downloads never ask.
@@ -2541,6 +2554,7 @@ class BrowserSession(
                         tab, event,
                         DownloadNames.safeFileName(choice.fileName, event.mimeType),
                         choice.folder,
+                        ownerOverride = if (userGesture) DownloadOwner.USER else null,
                     )
                 }
             }
@@ -2648,7 +2662,7 @@ class BrowserSession(
         store?.setSendGrantSubdomains(host, false)
     }
 
-    private fun beginDownload(tab: TabState, event: DriverEvent.Download, fileName: String, chosenFolder: DownloadFolder? = null) {
+    private fun beginDownload(tab: TabState, event: DriverEvent.Download, fileName: String, chosenFolder: DownloadFolder? = null, ownerOverride: DownloadOwner? = null) {
         val entry = DownloadEntry(
             id = UUID.randomUUID().toString().take(8),
             // Incognito downloads keep no source URL in the list.
@@ -2658,7 +2672,8 @@ class BrowserSession(
             createdAt = System.currentTimeMillis(),
             totalBytes = event.contentLength,
             mimeType = event.mimeType,
-            owner = if (tab.mode == TabMode.AI_COLLAB) DownloadOwner.AGENT
+            owner = ownerOverride
+                ?: if (tab.mode == TabMode.AI_COLLAB) DownloadOwner.AGENT
                 else DownloadOwner.USER,
         )
         upsertDownloadRecord(entry)

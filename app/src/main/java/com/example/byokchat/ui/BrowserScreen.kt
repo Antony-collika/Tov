@@ -179,6 +179,9 @@ import com.example.byokchat.browser.PickedElement
 import com.example.byokchat.browser.DownloadFolderKind
 import com.example.byokchat.browser.DownloadOwner
 import com.example.byokchat.browser.HandbackState
+import com.example.byokchat.browser.LongPressAction
+import com.example.byokchat.browser.LongPressMenu
+import com.example.byokchat.browser.LongPressTarget
 import com.example.byokchat.browser.LoginResolution
 import com.example.byokchat.browser.MotionRecording
 import com.example.byokchat.browser.MotionScripts
@@ -469,8 +472,6 @@ private fun modeLabel(mode: TabMode): String = when (mode) {
     TabMode.INCOGNITO -> "Incognito"
     TabMode.AI_COLLAB -> "With AI"
 }
-
-private data class LongPressTarget(val linkUrl: String?, val imageUrl: String?, val linkText: String = "")
 
 private data class AddressSuggestion(val title: String, val url: String, val kind: String)
 
@@ -1044,48 +1045,42 @@ fun BrowserScreen(
         libraryTick++
     }
 
-    // Long-press on a link or image offers a small menu. Only link /
-    // image hits are handled, so normal text selection still works.
-    LaunchedEffect(webView) {
+    // Long-press on a link or image offers the standard menu
+    // (Chrome/Firefox). Only link / image hits are handled, so
+    // normal text selection (Copy / Share / Select all / Web
+    // search from Android, plus Send to AI) still works. While
+    // the agent drives, or while picking elements / capturing a
+    // region, the gesture is left alone entirely.
+    LaunchedEffect(webView, agentDriving, selecting, capturing) {
         val wv = webView ?: return@LaunchedEffect
         wv.setOnLongClickListener {
-            val hit = runCatching { wv.hitTestResult }.getOrNull()
-            val extra = hit?.extra?.takeIf { it.isNotBlank() }
-            val type = hit?.type
-            if (extra == null || type !in setOf(
-                    WebView.HitTestResult.SRC_ANCHOR_TYPE,
-                    WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE,
-                    WebView.HitTestResult.IMAGE_TYPE,
-                )
-            ) return@setOnLongClickListener false
-            // Linked image: HitTest extra is the anchor, so ask
-            // WebView for the image ref too (standard API) and
-            // offer both link and image actions like Chrome/Firefox.
-            fun show(imageUrl: String?) {
-                val target = LongPressTarget(
-                    linkUrl = if (type == WebView.HitTestResult.IMAGE_TYPE) null else extra,
-                    imageUrl = imageUrl ?: if (type == WebView.HitTestResult.IMAGE_TYPE) extra else null,
-                )
-                longPressLink = target
-                if (target.linkUrl != null) scope.launch {
-                    val js = "(function(){var u=" + org.json.JSONObject.quote(target.linkUrl) +
-                        ";var a=[].slice.call(document.querySelectorAll('a[href]'))" +
-                        ".filter(function(e){return e.href===u&&e.offsetParent!==null})[0];" +
-                        "return a?(a.innerText||a.textContent||'').trim().slice(0,300):''})()"
-                    val text = runCatching { session.evaluateForUi(js) }.getOrDefault("")
-                    if (text.isNotBlank() && longPressLink == target) {
-                        longPressLink = target.copy(linkText = text)
-                    }
-                }
+            if (agentDriving || selecting || capturing) {
+                return@setOnLongClickListener false
             }
-            if (type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
-                val handler = Handler(Looper.getMainLooper()) { msg: Message ->
-                    show(msg.data?.getString("src")?.takeIf { it.isNotBlank() })
-                    true
+            val hit = runCatching { wv.hitTestResult }.getOrNull()
+            val type = hit?.type
+            if (!LongPressMenu.isHandledHitType(type)) {
+                return@setOnLongClickListener false
+            }
+            val extra = hit?.extra
+            // requestFocusNodeHref is the standard way to get all
+            // three pieces at the tapped point: "url" = link,
+            // "title" = link text, "src" = image. The hit-test
+            // extra alone cannot do it: for an image inside a
+            // link it holds the image address, not the link.
+            val handler = Handler(Looper.getMainLooper()) { msg: Message ->
+                longPressLink = LongPressMenu.targetFrom(
+                    type, extra,
+                    msg.data?.getString("url"),
+                    msg.data?.getString("title"),
+                    msg.data?.getString("src"),
+                )
+                true
+            }
+            runCatching { wv.requestFocusNodeHref(handler.obtainMessage()) }
+                .onFailure {
+                    longPressLink = LongPressMenu.targetFrom(type, extra, null, null, null)
                 }
-                runCatching { wv.requestImageRef(handler.obtainMessage()) }
-                    .onFailure { show(null) }
-            } else show(null)
             true
         }
     }
@@ -4805,13 +4800,6 @@ fun BrowserScreen(
                     .navigationBarsPadding().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                @Composable
-                fun item(label: String, action: () -> Unit) {
-                    TextButton(
-                        onClick = { longPressLink = null; action() },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(label, modifier = Modifier.fillMaxWidth()) }
-                }
                 Text(
                     listOfNotNull(link, image).distinct().joinToString("\n"),
                     style = MaterialTheme.typography.bodySmall,
@@ -4819,51 +4807,62 @@ fun BrowserScreen(
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (link != null) {
-                    item("Open link") { goTo(link) }
-                    item("Open link in new tab") {
-                        scope.launch { session.openUserTab(activeMode, link) }
+                // A new tab keeps this tab's mode: a link from a
+                // With AI tab opens With AI, from incognito stays
+                // incognito (origin-persistent ownership).
+                val actions = LongPressMenu.actions(
+                    target,
+                    allowBookmark = activeMode != TabMode.INCOGNITO,
+                )
+                actions.forEachIndexed { index, action ->
+                    if (action == LongPressAction.OPEN_IMAGE && index > 0) {
+                        HorizontalDivider()
                     }
-                    if (session.incognitoSupported && activeMode != TabMode.INCOGNITO) {
-                        item("Open link in incognito tab") {
-                            scope.launch { session.openUserTab(TabMode.INCOGNITO, link) }
-                        }
-                    }
-                    item("Download link") { session.downloadFromLongPress(link) }
-                    if (activeMode != TabMode.INCOGNITO) {
-                        item("Bookmark link") {
-                            session.store?.addBookmark(
-                                link,
-                                target.linkText.ifBlank { AddressInput.hostOf(link) },
-                            )
-                            bookmarkTick++
-                            toast(context, "Bookmark saved")
-                        }
-                    }
-                    item("Copy link address") {
-                        clipboard.setText(AnnotatedString(link))
-                        toast(context, "Link copied")
-                    }
-                    if (target.linkText.isNotBlank()) {
-                        item("Copy link text") {
-                            clipboard.setText(AnnotatedString(target.linkText))
-                            toast(context, "Link text copied")
-                        }
-                    }
-                    item("Share link") { shareLink(context, link, target.linkText.ifBlank { null }) }
-                }
-                if (image != null) {
-                    if (link != null) HorizontalDivider()
-                    item("Open image") { goTo(image) }
-                    item("Open image in new tab") {
-                        scope.launch { session.openUserTab(activeMode, image) }
-                    }
-                    item("Download image") { session.downloadFromLongPress(image) }
-                    item("Copy image address") {
-                        clipboard.setText(AnnotatedString(image))
-                        toast(context, "Image address copied")
-                    }
-                    item("Share image") { shareLink(context, image, null) }
+                    TextButton(
+                        onClick = {
+                            longPressLink = null
+                            when (action) {
+                                LongPressAction.OPEN_LINK -> link?.let { goTo(it) }
+                                LongPressAction.OPEN_LINK_NEW_TAB -> link?.let {
+                                    scope.launch { session.openUserTab(activeMode, it) }
+                                }
+                                LongPressAction.DOWNLOAD_LINK ->
+                                    link?.let { session.downloadFromLongPress(it) }
+                                LongPressAction.BOOKMARK_LINK -> link?.let {
+                                    session.store?.addBookmark(
+                                        it,
+                                        target.linkText.ifBlank { AddressInput.hostOf(it) },
+                                    )
+                                    bookmarkTick++
+                                    toast(context, "Bookmark saved")
+                                }
+                                LongPressAction.COPY_LINK_ADDRESS -> link?.let {
+                                    clipboard.setText(AnnotatedString(it))
+                                    toast(context, "Link copied")
+                                }
+                                LongPressAction.COPY_LINK_TEXT -> {
+                                    clipboard.setText(AnnotatedString(target.linkText))
+                                    toast(context, "Link text copied")
+                                }
+                                LongPressAction.SHARE_LINK -> link?.let {
+                                    shareLink(context, it, target.linkText.ifBlank { null })
+                                }
+                                LongPressAction.OPEN_IMAGE -> image?.let { goTo(it) }
+                                LongPressAction.OPEN_IMAGE_NEW_TAB -> image?.let {
+                                    scope.launch { session.openUserTab(activeMode, it) }
+                                }
+                                LongPressAction.DOWNLOAD_IMAGE ->
+                                    image?.let { session.downloadFromLongPress(it) }
+                                LongPressAction.COPY_IMAGE_ADDRESS -> image?.let {
+                                    clipboard.setText(AnnotatedString(it))
+                                    toast(context, "Image address copied")
+                                }
+                                LongPressAction.SHARE_IMAGE ->
+                                    image?.let { shareLink(context, it, null) }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(action.label, modifier = Modifier.fillMaxWidth()) }
                 }
                 Spacer(Modifier.height(16.dp))
             }
