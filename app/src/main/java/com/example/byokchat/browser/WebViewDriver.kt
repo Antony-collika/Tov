@@ -138,7 +138,11 @@ sealed interface DriverEvent {
     data class SslErrorEvent(val url: String, val message: String) : DriverEvent
     data object RenderGone : DriverEvent
     /** A popup / target=_blank wanted to open [url] (empty when unknown yet). */
-    data class Popup(val url: String, val userGesture: Boolean) : DriverEvent
+    data class Popup(
+        val url: String,
+        val userGesture: Boolean,
+        val agentGesture: Boolean = false,
+    ) : DriverEvent
     data class PopupBlocked(val url: String) : DriverEvent
     /** Page called window.close() (login popup finishing, B02). */
     data object CloseWindow : DriverEvent
@@ -862,6 +866,7 @@ class WebViewDriver(
     }
 
     var desktopSite: Boolean = false
+    var forceEnableZoom: Boolean = true
     /** Standing UA identity from settings; Desktop site overrides it. */
     var userAgentChoice: UserAgentChoice = UserAgentChoice.DEFAULT
     var textZoom: Int = 100
@@ -873,7 +878,7 @@ class WebViewDriver(
      * as this tab) and returns its WebView for the transport.
      * Returning null refuses the window.
      */
-    var onCreatePopupTab: ((userGesture: Boolean) -> WebView?)? = null
+    var onCreatePopupTab: ((userGesture: Boolean, agentGesture: Boolean) -> WebView?)? = null
 
     /** Block YouTube ads (document-start script, YouTube origins only). */
     var youtubeAdBlock: Boolean = true
@@ -1815,6 +1820,16 @@ class WebViewDriver(
                         )
                     }
                 }
+                if (!documentStartSupported &&
+                    BrowserViewport.needsScript(desktopSite, forceEnableZoom)
+                ) {
+                    runCatching {
+                        view.evaluateJavascript(
+                            BrowserViewport.script(desktopSite, forceEnableZoom),
+                            null,
+                        )
+                    }
+                }
                 applyCosmeticFallback(view, url)
                 if (!documentStartSupported) {
                     runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
@@ -2013,7 +2028,7 @@ class WebViewDriver(
                 // flows keep working, and an about:blank popup that
                 // writes its own content lives in a visible tab —
                 // never a hidden throwaway running forever.
-                val popupView = onCreatePopupTab?.invoke(isUserGesture)
+                val popupView = onCreatePopupTab?.invoke(isUserGesture, agentTouchActive)
                 if (popupView != null) {
                     transport.webView = popupView
                     resultMsg.sendToTarget()
@@ -2031,7 +2046,7 @@ class WebViewDriver(
                 fun report(url: String) {
                     if (reported) return
                     reported = true
-                    emit(DriverEvent.Popup(url, isUserGesture))
+                    emit(DriverEvent.Popup(url, isUserGesture, agentTouchActive))
                     runCatching { popup.stopLoading(); popup.destroy() }
                 }
                 popup.webViewClient = object : WebViewClient() {
@@ -2279,6 +2294,40 @@ class WebViewDriver(
         }
     }
 
+    private var viewportScriptHandler: ScriptHandler? = null
+    private var viewportScriptApplied: Triple<WebView, Boolean, Boolean>? = null
+
+    /**
+     * Desktop viewport (980) and force-enable-zoom share one
+     * document-start script. Re-register only when the pair
+     * changes; always apply to the live page so toggling zoom
+     * works without a reload.
+     */
+    private fun applyViewportScript(wv: WebView) {
+        val key = Triple(wv, desktopSite, forceEnableZoom)
+        if (viewportScriptApplied != key) {
+            viewportScriptApplied = key
+            runCatching { viewportScriptHandler?.remove() }
+            viewportScriptHandler = null
+            if (documentStartSupported &&
+                BrowserViewport.needsScript(desktopSite, forceEnableZoom)
+            ) {
+                viewportScriptHandler = runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        wv,
+                        BrowserViewport.script(desktopSite, forceEnableZoom),
+                        setOf("*"),
+                    )
+                }.getOrNull()
+            }
+        }
+        runCatching {
+            wv.evaluateJavascript(
+                BrowserViewport.script(desktopSite, forceEnableZoom), null,
+            )
+        }
+    }
+
     private fun applyDisplaySettings(wv: WebView) {
         wv.settings.textZoom = textZoom.coerceIn(50, 300)
         // Desktop site (per tab) overrides the picker while on;
@@ -2288,6 +2337,7 @@ class WebViewDriver(
         wv.settings.loadWithOverviewMode = true
         wv.settings.useWideViewPort = true
         applyOverflowGuard(wv)
+        applyViewportScript(wv)
     }
 
     private suspend fun awaitLoad(deferred: CompletableDeferred<LoadResult>, url: String): LoadResult =

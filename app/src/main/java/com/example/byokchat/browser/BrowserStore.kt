@@ -716,6 +716,7 @@ class BrowserStore(context: Context) : UserScriptStore {
             homePage = o.optString("homePage", defaults.homePage),
             textZoom = if (textZoom > 0) textZoom else defaults.textZoom,
             desktopDefault = o.optBoolean("desktopDefault", defaults.desktopDefault),
+            forceEnableZoom = o.optBoolean("forceEnableZoom", defaults.forceEnableZoom),
             thirdPartyCookies = o.optBoolean("thirdPartyCookies", defaults.thirdPartyCookies),
             blockPopups = o.optBoolean("blockPopups", defaults.blockPopups),
             backgroundPlayback = o.optBoolean("backgroundPlayback", defaults.backgroundPlayback),
@@ -753,6 +754,7 @@ class BrowserStore(context: Context) : UserScriptStore {
             .put("homePage", s.homePage)
             .put("textZoom", s.textZoom)
             .put("desktopDefault", s.desktopDefault)
+            .put("forceEnableZoom", s.forceEnableZoom)
             .put("thirdPartyCookies", s.thirdPartyCookies)
             .put("blockPopups", s.blockPopups)
             .put("backgroundPlayback", s.backgroundPlayback)

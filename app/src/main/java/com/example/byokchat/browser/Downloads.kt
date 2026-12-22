@@ -503,6 +503,8 @@ data class DownloadProgress(
     val bytesPerSecond: Long = 0L,
     /** Seconds remaining at the current rate; null when unknown. */
     val etaSeconds: Long? = null,
+    /** Human phase: Connecting / Waiting for site / Retrying 2 of 4 / Downloading. */
+    val phase: String = "",
 )
 
 /**
@@ -635,6 +637,8 @@ object DownloadPresentation {
         val downloaded = progress?.downloadedBytes ?: entry.downloadedBytes
         val total = progress?.totalBytes ?: entry.totalBytes
         val parts = mutableListOf<String>()
+        progress?.phase?.takeIf { it.isNotBlank() && it != "Downloading" }
+            ?.let { parts += it }
         percent(downloaded, total)?.let { parts += "$it%" }
         parts += if (total > 0L) {
             "${sizeText(downloaded)} of ${sizeText(total)}"

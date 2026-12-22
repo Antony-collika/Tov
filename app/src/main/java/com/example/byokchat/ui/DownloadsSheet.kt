@@ -272,12 +272,15 @@ private fun DownloadRow(
                         progress?.downloadedBytes ?: entry.downloadedBytes,
                         progress?.totalBytes ?: entry.totalBytes,
                     )
-                    if (fraction != null) {
+                    val downloaded = progress?.downloadedBytes ?: entry.downloadedBytes
+                    if (fraction != null && downloaded > 0L) {
                         LinearProgressIndicator(
                             progress = { fraction / 100f },
                             modifier = Modifier.fillMaxWidth(),
                         )
                     } else {
+                        // No byte yet: indeterminate, never a
+                        // determinate 0% that looks stuck.
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                     Spacer(Modifier.height(4.dp))
@@ -398,7 +401,7 @@ private fun StatusIcon(status: DownloadStatus) {
 }
 
 /** Open a finished download with whatever app handles its type. */
-private fun openDownload(context: Context, entry: DownloadEntry) {
+internal fun openDownload(context: Context, entry: DownloadEntry) {
     val uri: Uri? = when {
         entry.path.startsWith("content://") -> Uri.parse(entry.path)
         entry.path.isNotBlank() -> {

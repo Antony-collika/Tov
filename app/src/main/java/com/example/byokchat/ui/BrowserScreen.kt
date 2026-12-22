@@ -395,6 +395,40 @@ private fun dispatchTouch(view: WebView, action: Int, downTime: Long, eventTime:
     }
 }
 
+/** Forward a multi-pointer event (pinch while the agent drives). */
+private fun dispatchTouchMulti(
+    view: WebView,
+    action: Int,
+    downTime: Long,
+    eventTime: Long,
+    pointers: List<Pair<Int, Offset>>,
+) {
+    if (pointers.isEmpty()) return
+    val properties = pointers.map { (id, _) ->
+        MotionEvent.PointerProperties().apply {
+            this.id = id
+            toolType = MotionEvent.TOOL_TYPE_FINGER
+        }
+    }.toTypedArray()
+    val coords = pointers.map { (_, pos) ->
+        MotionEvent.PointerCoords().apply {
+            x = pos.x
+            y = pos.y
+            pressure = 1f
+            size = 1f
+        }
+    }.toTypedArray()
+    val ev = MotionEvent.obtain(
+        downTime, eventTime, action, pointers.size,
+        properties, coords, 0, 0, 1f, 1f, 0, 0, 0, 0,
+    )
+    try {
+        view.dispatchTouchEvent(ev)
+    } finally {
+        ev.recycle()
+    }
+}
+
 /**
  * Tab-mode icon (fix round 13/12/2026): conventional glyphs only —
  * Material person / sparkle, and the glasses+hat incognito drawable
@@ -815,7 +849,7 @@ fun BrowserScreen(
     // pushes the status strip and shrinks the viewport.
     LaunchedEffect(notice?.at) {
         val current = notice ?: return@LaunchedEffect
-        val remaining = 5_000L - (System.currentTimeMillis() - current.at)
+        val remaining = (if (current.actionLabel != null) 10_000L else 5_000L) - (System.currentTimeMillis() - current.at)
         if (remaining > 0) delay(remaining)
         if (session.notice.value?.at == current.at) session.clearNotice()
     }
@@ -1984,29 +2018,6 @@ fun BrowserScreen(
                         }
                     }
                 }
-            } else if (!overlaysHiddenForScreenshot) {
-                notice?.let { currentNotice ->
-                // Concise notice toast in the same safezone; tap dismisses.
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = MaterialTheme.shapes.medium,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                        .fillMaxWidth()
-                        .heightIn(max = 80.dp)
-                        .clickable { session.clearNotice() },
-                ) {
-                    Text(
-                        currentNotice.message,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    )
-                }
-                }
             }
             }
         },
@@ -2206,31 +2217,89 @@ fun BrowserScreen(
                                         val downTime = down.uptimeMillis
                                         val downPos = down.position
                                         var forwarding = false
-                                        var swallowRest = false
+                                        var pinch = false
+                                        // Pointer ids are assigned in
+                                        // arrival order and kept for
+                                        // the whole gesture, so the
+                                        // WebView sees one coherent
+                                        // multi-touch stream.
+                                        val pointerIds = mutableMapOf(down.id to 0)
+                                        fun pointers(
+                                            changes: List<androidx.compose.ui.input.pointer.PointerInputChange>,
+                                        ): List<Pair<Int, Offset>> = changes.map { change ->
+                                            val id = pointerIds.getOrPut(change.id) {
+                                                pointerIds.size
+                                            }
+                                            id to change.position
+                                        }
                                         while (true) {
                                             val event = awaitPointerEvent()
                                             event.changes.forEach { it.consume() }
-                                            if (swallowRest) {
-                                                if (event.changes.none { it.pressed }) break
-                                                continue
+                                            val pressed = event.changes.filter { it.pressed }
+                                            val lifted = event.changes.filter {
+                                                it.previousPressed && !it.pressed
                                             }
-                                            if (event.changes.size > 1) {
-                                                // Second finger: not a scroll
-                                                // we forward. Cancel any
-                                                // forwarded stream and
-                                                // swallow until all up.
-                                                if (forwarding) {
+                                            if (pressed.size > 1 || pinch) {
+                                                // Pinch: forward the real
+                                                // two-finger stream so the
+                                                // user can zoom while
+                                                // watching the agent drive.
+                                                // A one-finger tap still
+                                                // never reaches the page.
+                                                if (!forwarding) {
+                                                    forwarding = true
+                                                    pinch = true
+                                                    val first = pressed.first()
                                                     dispatchTouch(
-                                                        wv, MotionEvent.ACTION_CANCEL,
-                                                        downTime, down.uptimeMillis, downPos,
+                                                        wv, MotionEvent.ACTION_DOWN,
+                                                        downTime, first.uptimeMillis,
+                                                        first.position,
                                                     )
-                                                    forwarding = false
+                                                    val second = pressed[1]
+                                                    val all = pointers(pressed)
+                                                    val index = all.indexOfFirst {
+                                                        it.first == pointerIds[second.id]
+                                                    }
+                                                    dispatchTouchMulti(
+                                                        wv,
+                                                        MotionEvent.ACTION_POINTER_DOWN or
+                                                            (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                                                        downTime, second.uptimeMillis, all,
+                                                    )
+                                                } else if (lifted.isNotEmpty()) {
+                                                    val all = pointers(event.changes)
+                                                    lifted.forEach { change ->
+                                                        val index = all.indexOfFirst {
+                                                            it.first == pointerIds[change.id]
+                                                        }
+                                                        if (pressed.isEmpty()) {
+                                                            dispatchTouchMulti(
+                                                                wv, MotionEvent.ACTION_UP,
+                                                                downTime, change.uptimeMillis, all,
+                                                            )
+                                                        } else {
+                                                            dispatchTouchMulti(
+                                                                wv,
+                                                                MotionEvent.ACTION_POINTER_UP or
+                                                                    (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                                                                downTime, change.uptimeMillis, all,
+                                                            )
+                                                        }
+                                                    }
+                                                    if (pressed.size <= 1) pinch = false
+                                                } else if (pressed.isNotEmpty()) {
+                                                    dispatchTouchMulti(
+                                                        wv, MotionEvent.ACTION_MOVE,
+                                                        downTime,
+                                                        pressed.first().uptimeMillis,
+                                                        pointers(pressed),
+                                                    )
                                                 }
-                                                swallowRest = true
-                                                if (event.changes.none { it.pressed }) break
+                                                if (pressed.isEmpty()) break
                                                 continue
                                             }
                                             val change = event.changes.firstOrNull { it.id == down.id }
+                                                ?: pressed.firstOrNull()
                                                 ?: break
                                             if (!forwarding &&
                                                 (change.position - downPos).getDistance() >
@@ -2242,7 +2311,7 @@ fun BrowserScreen(
                                                     downTime, downTime, downPos,
                                                 )
                                             }
-                                            if (forwarding) {
+                                            if (forwarding && change.pressed) {
                                                 dispatchTouch(
                                                     wv, MotionEvent.ACTION_MOVE,
                                                     downTime, change.uptimeMillis, change.position,
@@ -2475,6 +2544,62 @@ fun BrowserScreen(
                             modifier = Modifier.fillMaxWidth().height(3.dp)
                                 .align(Alignment.TopCenter),
                         )
+                    }
+                }
+                // Bottom snackbar for downloads and background tabs:
+                // its own channel at the bottom with a real action,
+                // never competing with agent speech in the top
+                // safezone (Chrome/Firefox convention).
+                if (!overlaysHiddenForScreenshot) {
+                    notice?.let { currentNotice ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.inverseSurface,
+                            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                            shape = MaterialTheme.shapes.medium,
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                                .fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier.padding(start = 12.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    currentNotice.message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                        .padding(vertical = 10.dp),
+                                )
+                                currentNotice.actionLabel?.let { label ->
+                                    TextButton(onClick = {
+                                        when {
+                                            currentNotice.tabId != null ->
+                                                scope.launch {
+                                                    session.switchTabByUser(
+                                                        currentNotice.tabId,
+                                                    )
+                                                }
+                                            label == "Open" &&
+                                                currentNotice.downloadId != null ->
+                                                downloads.firstOrNull {
+                                                    it.id == currentNotice.downloadId
+                                                }?.let { openDownload(context, it) }
+                                            else -> showDownloadsSheet = true
+                                        }
+                                        session.clearNotice()
+                                    }) { Text(label) }
+                                }
+                                IconButton(onClick = { session.clearNotice() }) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Dismiss",
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 // Address suggestions while editing: an overlay over
@@ -4470,6 +4595,12 @@ fun BrowserScreen(
                     BrowserToggleRow(
                         "Desktop site by default", null, draft.desktopDefault,
                     ) { saveSettings(draft.copy(desktopDefault = it)) }
+                    SettingsRowDivider()
+                    BrowserToggleRow(
+                        "Force enable zoom",
+                        "Allow pinch zoom even when a page tries to disable it",
+                        draft.forceEnableZoom,
+                    ) { saveSettings(draft.copy(forceEnableZoom = it)) }
                     SettingsRowDivider()
                     SettingsRow("User agent", draft.userAgent.label) {
                         settingsChoice = "ua"

@@ -263,8 +263,19 @@ data class DownloadFolderAsk(
     val result: CompletableDeferred<DownloadFolder?> = CompletableDeferred(),
 )
 
-/** Plain notice for the UI (popup opened in background, download started, ...). */
-data class BrowserNotice(val message: String, val at: Long = System.currentTimeMillis())
+/**
+ * Bottom snackbar notice for the UI (download, background tab, ...).
+ * The top safezone belongs to agent speech only; notices never
+ * compete with it. [actionLabel] carries one real action: open
+ * the background tab, view downloads, or open the finished file.
+ */
+data class BrowserNotice(
+    val message: String,
+    val at: Long = System.currentTimeMillis(),
+    val actionLabel: String? = null,
+    val tabId: String? = null,
+    val downloadId: String? = null,
+)
 
 /**
  * What comes back after every browser action (brief §3): a fresh FULL
@@ -1413,6 +1424,7 @@ class BrowserSession(
         drivers.values.filterIsInstance<WebViewDriver>().forEach { d ->
             d.userAgentChoice = settings.userAgent
             d.textZoom = settings.textZoom
+            d.forceEnableZoom = settings.forceEnableZoom
             d.thirdPartyCookies = settings.thirdPartyCookies
             d.blockPopups = settings.blockPopups
             d.youtubeAdBlock = settings.youtubeAdBlock
@@ -1478,6 +1490,7 @@ class BrowserSession(
                 driver.desktopSite = tab.desktopSite || settings.desktopDefault
                 driver.userAgentChoice = settings.userAgent
                 driver.textZoom = settings.textZoom
+                driver.forceEnableZoom = settings.forceEnableZoom
                 driver.thirdPartyCookies = settings.thirdPartyCookies
                 driver.blockPopups = settings.blockPopups
                 driver.youtubeAdBlock = settings.youtubeAdBlock
@@ -1500,8 +1513,8 @@ class BrowserSession(
                     browserLog.add(header + "\n" + block)
                 }
                 driver.adBlockAllowlistProvider = { adBlockAllowlist() }
-                driver.onCreatePopupTab = { userGesture ->
-                    createPopupTab(tab, userGesture)
+                driver.onCreatePopupTab = { userGesture, agentGesture ->
+                    createPopupTab(tab, userGesture, agentGesture)
                 }
                 driver.onSendSelectedText = { text ->
                     if (text.isNotBlank()) _selectedTextForAi.value = text
@@ -2143,7 +2156,7 @@ class BrowserSession(
                     // Fallback path only (real popups get their tab
                     // synchronously in createPopupTab). A popup
                     // inherits its SOURCE tab's mode (A17).
-                    val foreground = event.userGesture && tab.mode != TabMode.AI_COLLAB
+                    val foreground = BrowserViewport.popupForeground(event.userGesture, event.agentGesture)
                     val newTabId = createBackgroundTab(tab.mode, event.url, tab.ownerConversationId)
                     if (foreground) {
                         // Duy tapped a new-tab link: it opens in front
@@ -2159,7 +2172,7 @@ class BrowserSession(
                         popupEvents.enqueue(
                             PopupEvent(opened = true, url = event.url, tabId = newTabId),
                         )
-                        _notice.value = BrowserNotice("A new tab opened in the background.")
+                        _notice.value = BrowserNotice("A new tab opened in the background.", actionLabel = "Open", tabId = newTabId)
                     }
                 }
             }
@@ -2268,7 +2281,6 @@ class BrowserSession(
             error = "",
         )
         upsertDownloadRecord(reset)
-        _notice.value = BrowserNotice("Downloading ${reset.fileName} again.")
         val userAgent = appContext?.let {
             runCatching { WebSettings.getDefaultUserAgent(it) }.getOrNull()
         }.orEmpty()
@@ -2477,11 +2489,9 @@ class BrowserSession(
                 else DownloadOwner.USER,
         )
         upsertDownloadRecord(entry)
-        _notice.value = BrowserNotice(
-            if (tab.mode == TabMode.INCOGNITO) {
-                "Downloading $fileName. The file stays on this device after incognito ends."
-            } else "Downloading $fileName.",
-        )
+        // No "Downloading" notice yet: approval and the first
+        // folder choice may still be waiting. runDownload posts
+        // it when bytes are really about to move.
         launchDownload(tab, event, entry)
     }
 
@@ -2534,6 +2544,13 @@ class BrowserSession(
                     "Download cancelled: no save folder was chosen. " +
                         "The next download will ask again.",
                 )
+            _notice.value = BrowserNotice(
+                if (tab?.mode == TabMode.INCOGNITO) {
+                    "Downloading ${entry.fileName}. The file stays on this device after incognito ends."
+                } else "Downloading ${entry.fileName}.",
+                actionLabel = "View downloads", downloadId = entry.id,
+            )
+            setDownloadPhase(entry, "Connecting")
             var fileName = entry.fileName
             var mime = event.mimeType
             var total = event.contentLength
@@ -2788,7 +2805,54 @@ class BrowserSession(
                     // profile's, in either direction.
                     val cookieProfile = DownloadCookiePolicy.profileFor(tab?.mode)
                     val cookieDriver = tab?.let { drivers[it.id] }
+                    val deadlineMs = System.currentTimeMillis() + PageDownload.DEADLINE_MS
+                    var currentPhase = "Connecting"
+                    fun phase(phase: String) {
+                        currentPhase = phase
+                        setDownloadPhase(entry, phase, total = total)
+                    }
                     writeBytes = {
+                        val pageDriver = tab?.takeIf { !it.discarded }
+                            ?.let { drivers[it.id] }
+                        if (pageDriver != null) {
+                            try {
+                                downloadInPage(
+                                    pageDriver, event, entry, ctx, folder,
+                                    deadlineMs = deadlineMs,
+                                    isCancelled = { downloadJob?.isCancelled == true },
+                                    onProgress = { writtenNow, totalNow ->
+                                        val nowMs = System.currentTimeMillis()
+                                        if (nowMs - lastProgressEmitMs >= 400L) {
+                                            lastProgressEmitMs = nowMs
+                                            val sample = speed.sample(
+                                                entry.id, writtenNow, totalNow, nowMs,
+                                            ).copy(phase = currentPhase)
+                                            _downloadProgress.update {
+                                                it + (entry.id to sample)
+                                            }
+                                        }
+                                    },
+                                    onPhase = { phase(it) },
+                                    onHeaders = { name, m, tot ->
+                                        fileName = name; mime = m; total = tot
+                                    },
+                                    onTarget = { target = it },
+                                )
+                            } catch (e: PageDownloadUnavailable) {
+                                // The page cannot fetch it (cross-origin
+                                // without CORS, page gone): switch
+                                // transport instead of repeating the
+                                // same dead request.
+                                phase("Connecting")
+                                downloadHttpFallback(
+                                    event, entry, ctx, folder, tab,
+                                    cookieProfile, cookieDriver, deadlineMs,
+                                    downloadJob, speed,
+                                ) { name, m, tot ->
+                                    fileName = name; mime = m; total = tot
+                                }.also { target = it.first }
+                            }
+                        } else {
                         downloadHttp(
                             event, entry, ctx, folder,
                             pageUrl = tab?.url ?: "",
@@ -2834,13 +2898,16 @@ class BrowserSession(
                                     lastProgressEmitMs = nowMs
                                     val sample = speed.sample(
                                         entry.id, writtenNow, totalNow, nowMs,
-                                    )
+                                    ).copy(phase = currentPhase)
                                     _downloadProgress.update { it + (entry.id to sample) }
                                 }
                             },
+                            deadlineMs = deadlineMs,
+                            onPhase = { phase(it) },
                         ) { name, m, tot ->
                             fileName = name; mime = m; total = tot
                         }.also { target = it.first }
+                        }
                     }
                 }
                 else -> throw IllegalStateException(
@@ -2862,6 +2929,7 @@ class BrowserSession(
             upsertDownloadRecord(done)
             _notice.value = BrowserNotice(
                 "Downloaded ${done.fileName} to ${folder.label}.",
+                actionLabel = "Open", downloadId = done.id,
             )
             if (done.owner == DownloadOwner.AGENT) synchronized(downloadLines) {
                 downloadLines.addLast(
@@ -2887,7 +2955,7 @@ class BrowserSession(
                     error = "Cancelled by you.",
                 ),
             )
-            _notice.value = BrowserNotice("Download cancelled: ${latest.fileName}")
+            _notice.value = BrowserNotice("Download cancelled: ${latest.fileName}", actionLabel = "View downloads", downloadId = latest.id)
             if (entry.owner == DownloadOwner.AGENT) synchronized(downloadLines) {
                 downloadLines.addLast(
                     "download: cancelled id=${entry.id} " +
@@ -2912,7 +2980,7 @@ class BrowserSession(
                     error = cause,
                 ),
             )
-            _notice.value = BrowserNotice("Download failed: $cause")
+            _notice.value = BrowserNotice("Download failed: $cause", actionLabel = "View downloads", downloadId = latest.id)
             if (entry.owner == DownloadOwner.AGENT) synchronized(downloadLines) {
                 downloadLines.addLast(
                     "download: failed id=${entry.id} file=\"${entry.fileName}\" cause=\"$cause\"",
@@ -2922,6 +2990,258 @@ class BrowserSession(
                 sessionId, "download_failed",
                 mapOf("file" to entry.fileName, "cause" to cause),
             )
+        }
+    }
+
+    /** Publish the human phase of a running download. */
+    private fun setDownloadPhase(
+        entry: DownloadEntry,
+        phase: String,
+        written: Long = 0L,
+        total: Long = entry.totalBytes,
+    ) {
+        _downloadProgress.update { current ->
+            val existing = current[entry.id]
+            current + (entry.id to DownloadProgress(
+                id = entry.id,
+                downloadedBytes = maxOf(written, existing?.downloadedBytes ?: 0L),
+                totalBytes = if (total > 0) total else existing?.totalBytes ?: total,
+                bytesPerSecond = existing?.bytesPerSecond ?: 0L,
+                etaSeconds = existing?.etaSeconds,
+                phase = phase,
+            ))
+        }
+    }
+
+    /** Fallback transport when the page itself cannot fetch the file. */
+    private fun downloadHttpFallback(
+        event: DriverEvent.Download,
+        entry: DownloadEntry,
+        ctx: Context,
+        folder: DownloadFolder,
+        tab: TabState?,
+        cookieProfile: DownloadCookieProfile,
+        cookieDriver: BrowserDriver?,
+        deadlineMs: Long,
+        downloadJob: Job?,
+        speed: DownloadSpeedTracker,
+        onHeaders: (String, String, Long) -> Unit,
+    ): Pair<DownloadTarget, Long> {
+        var lastProgressEmitMs = 0L
+        var currentPhase = "Connecting"
+        return downloadHttp(
+            event, entry, ctx, folder,
+            pageUrl = tab?.url ?: "",
+            cookieProvider = { url ->
+                when (cookieProfile) {
+                    DownloadCookieProfile.INCOGNITO ->
+                        cookieDriver?.downloadCookieHeader(url)
+                    DownloadCookieProfile.NORMAL ->
+                        cookieDriver?.downloadCookieHeader(url)
+                            ?: runCatching {
+                                CookieManager.getInstance().getCookie(url)
+                            }.getOrNull()
+                }
+            },
+            storeCookies = { url, setCookies ->
+                when (cookieProfile) {
+                    DownloadCookieProfile.INCOGNITO ->
+                        cookieDriver?.storeDownloadCookies(url, setCookies)
+                    DownloadCookieProfile.NORMAL ->
+                        if (cookieDriver != null) {
+                            cookieDriver.storeDownloadCookies(url, setCookies)
+                        } else {
+                            setCookies.forEach { header ->
+                                runCatching {
+                                    CookieManager.getInstance().setCookie(url, header)
+                                }
+                            }
+                        }
+                }
+            },
+            isCancelled = { downloadJob?.isCancelled == true },
+            onProgress = { writtenNow, totalNow ->
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastProgressEmitMs >= 400L) {
+                    lastProgressEmitMs = nowMs
+                    val sample = speed.sample(
+                        entry.id, writtenNow, totalNow, nowMs,
+                    ).copy(phase = currentPhase)
+                    _downloadProgress.update { it + (entry.id to sample) }
+                }
+            },
+            deadlineMs = deadlineMs,
+            onPhase = { phase ->
+                currentPhase = phase
+                setDownloadPhase(entry, phase, total = entry.totalBytes)
+            },
+            onHeaders = onHeaders,
+        )
+    }
+
+    /** The page could not fetch the file at all; caller falls back. */
+    private class PageDownloadUnavailable(message: String) : Exception(message)
+
+    /**
+     * Primary transport: fetch in the page context and stream the
+     * chunks to the target as they arrive. Throws
+     * [PageDownloadUnavailable] only when nothing was written yet,
+     * so the caller can fall back to the HTTP client cleanly; a
+     * failure after bytes arrived is reported as itself.
+     */
+    private suspend fun downloadInPage(
+        driver: BrowserDriver,
+        event: DriverEvent.Download,
+        entry: DownloadEntry,
+        ctx: Context,
+        folder: DownloadFolder,
+        deadlineMs: Long,
+        isCancelled: () -> Boolean,
+        onProgress: (written: Long, total: Long) -> Unit,
+        onPhase: (String) -> Unit,
+        onHeaders: (String, String, Long) -> Unit,
+        onTarget: (DownloadTarget) -> Unit,
+    ): Pair<DownloadTarget, Long> {
+        val key = "__tovDownload_" + entry.id
+        var target: DownloadTarget? = null
+        var written = 0L
+        var total = event.contentLength
+        var mime = event.mimeType
+        try {
+            onPhase("Connecting")
+            driver.evaluateJs(PageDownload.startJs(key, event.url), 10_000)
+            onPhase("Waiting for site")
+            val startedMs = System.currentTimeMillis()
+            var lastChunkMs = startedMs
+            var headersSeen = false
+            while (true) {
+                if (isCancelled()) {
+                    runCatching { driver.evaluateJs(PageDownload.cancelJs(key), 5_000) }
+                    throw CancellationException("Download cancelled.")
+                }
+                val now = System.currentTimeMillis()
+                if (now > deadlineMs) {
+                    runCatching { driver.evaluateJs(PageDownload.cancelJs(key), 5_000) }
+                    throw IllegalStateException(
+                        "The download took too long and was stopped. " +
+                            "Check the connection and try again.",
+                    )
+                }
+                if (!headersSeen && now - startedMs > PageDownload.FIRST_RESPONSE_MS) {
+                    runCatching { driver.evaluateJs(PageDownload.cancelJs(key), 5_000) }
+                    throw PageDownloadUnavailable(
+                        "The page did not answer the download in time.",
+                    )
+                }
+                if (headersSeen && now - lastChunkMs > PageDownload.INACTIVITY_MS) {
+                    runCatching { driver.evaluateJs(PageDownload.cancelJs(key), 5_000) }
+                    throw IllegalStateException(
+                        "The site stopped sending the file " +
+                            "($written bytes received). Try the download again.",
+                    )
+                }
+                delay(100)
+                val raw = unquoteJsResult(
+                    runCatching { driver.evaluateJs(PageDownload.pollJs(key), 10_000) }
+                        .getOrElse { e ->
+                            if (written == 0L && target == null) {
+                                throw PageDownloadUnavailable(
+                                    e.message ?: "The page could not fetch the file.",
+                                )
+                            }
+                            throw e
+                        },
+                )
+                val meta = runCatching {
+                    kotlinx.serialization.json.Json.parseToJsonElement(raw)
+                        as? kotlinx.serialization.json.JsonObject
+                }.getOrNull() ?: continue
+                fun text(field: String): String =
+                    (meta[field] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
+                fun bool(field: String): Boolean =
+                    (meta[field] as? kotlinx.serialization.json.JsonPrimitive)
+                        ?.content?.toBooleanStrictOrNull() ?: false
+                when (text("state")) {
+                    "missing" -> if (written == 0L && target == null) {
+                        throw PageDownloadUnavailable("The page is no longer open.")
+                    } else {
+                        throw IllegalStateException(
+                            "The page closed while the file was downloading " +
+                                "($written bytes received). Try the download again.",
+                        )
+                    }
+                    "error" -> {
+                        val cause = text("error").ifBlank { "the page could not fetch the file" }
+                        if (written == 0L && target == null) {
+                            throw PageDownloadUnavailable(cause)
+                        }
+                        throw IllegalStateException(
+                            "The download failed after $written bytes: $cause",
+                        )
+                    }
+                    "downloading" -> if (!headersSeen) {
+                        headersSeen = true
+                        lastChunkMs = System.currentTimeMillis()
+                        val headerTotal = text("total").toLongOrNull() ?: -1L
+                        if (headerTotal > 0) total = headerTotal
+                        val headerType = text("type")
+                        if (headerType.isNotBlank()) mime = headerType
+                        val fromHeader = DownloadNames.fromContentDisposition(
+                            text("disposition"),
+                        )
+                        val fileName = DownloadNames.safeFileName(
+                            fromHeader ?: entry.fileName, mime,
+                        )
+                        onHeaders(fileName, mime, total)
+                        target = DownloadWriter.create(ctx, folder, fileName, mime)
+                            .also(onTarget)
+                        onPhase("Downloading")
+                    }
+                }
+                val chunk = text("chunk")
+                if (chunk.isNotEmpty()) {
+                    val bytes = runCatching {
+                        java.util.Base64.getDecoder().decode(chunk)
+                    }.getOrNull() ?: throw IllegalStateException(
+                        "A part of the file arrived unreadable at byte $written. " +
+                            "Try the download again.",
+                    )
+                    val out = target?.output ?: throw PageDownloadUnavailable(
+                        "The page sent the file before its headers were read.",
+                    )
+                    try {
+                        out.write(bytes)
+                    } catch (e: java.io.IOException) {
+                        throw IllegalStateException(
+                            "Could not write the file to \"${folder.label}\": " +
+                                (e.message ?: "storage error"),
+                        )
+                    }
+                    written += bytes.size
+                    lastChunkMs = System.currentTimeMillis()
+                    onProgress(written, total)
+                }
+                if (bool("done") && chunk.isEmpty()) {
+                    val doneTarget = target ?: throw PageDownloadUnavailable(
+                        "The page finished without sending the file.",
+                    )
+                    if (total > 0 && written < total) {
+                        throw IllegalStateException(
+                            "The file arrived incomplete ($written of $total bytes). " +
+                                "Try the download again.",
+                        )
+                    }
+                    runCatching { doneTarget.output.close() }
+                    return doneTarget to written
+                }
+            }
+        } catch (e: Exception) {
+            if (e !is PageDownloadUnavailable) {
+                target?.let { runCatching { it.output.close() }; it.abort() }
+            }
+            throw e
+        } finally {
+            runCatching { driver.evaluateJs(PageDownload.cleanupJs(key), 5_000) }
         }
     }
 
@@ -2955,6 +3275,8 @@ class BrowserSession(
         storeCookies: (String, List<String>) -> Unit,
         isCancelled: () -> Boolean = { false },
         onProgress: (written: Long, total: Long) -> Unit = { _, _ -> },
+        deadlineMs: Long = System.currentTimeMillis() + PageDownload.DEADLINE_MS,
+        onPhase: (String) -> Unit = {},
         onHeaders: (String, String, Long) -> Unit,
     ): Pair<DownloadTarget, Long> {
         var target: DownloadTarget? = null
@@ -2993,7 +3315,17 @@ class BrowserSession(
             var attempt = 0
             while (attempt < DownloadRetry.MAX_ATTEMPTS) {
                 if (isCancelled()) throw CancellationException("Download cancelled.")
+                if (System.currentTimeMillis() > deadlineMs) {
+                    throw IllegalStateException(
+                        "The download took too long and was stopped. " +
+                            "Check the connection and try again.",
+                    )
+                }
                 attempt++
+                onPhase(
+                    if (attempt == 1) "Connecting"
+                    else "Retrying $attempt of ${DownloadRetry.MAX_ATTEMPTS}",
+                )
                 val lastAttempt = attempt == DownloadRetry.MAX_ATTEMPTS
                 // Diagnostic record for this attempt: timing, status
                 // and host only — never path/query/cookie/token.
@@ -3049,7 +3381,10 @@ class BrowserSession(
                     }
                     val baseClient =
                         if (lastAttempt) downloadHttp1Client else downloadHttpClient
+                    val remainingMs = (deadlineMs - System.currentTimeMillis())
+                        .coerceAtLeast(1L)
                     val client = baseClient.newBuilder()
+                        .callTimeout(remainingMs, java.util.concurrent.TimeUnit.MILLISECONDS)
                         .addNetworkInterceptor(
                             DownloadHopHeadersInterceptor(
                                 pageUrl = pageUrl,
@@ -3068,6 +3403,7 @@ class BrowserSession(
                         .build()
                     val call = client.newCall(builder.build())
                     downloadCalls[entry.id] = call
+                    onPhase("Waiting for site")
                     try {
                     call.execute().use { response ->
                         attemptStatus = response.code
@@ -3137,6 +3473,7 @@ class BrowserSession(
                         validator = response.header("ETag")
                             ?: response.header("Last-Modified") ?: validator
                         onHeaders(fileName, mime, total)
+                        onPhase("Downloading")
                         val out = (target ?: DownloadWriter.create(
                             ctx, folder, fileName, mime,
                         ).also { target = it }).output
@@ -3217,10 +3554,17 @@ class BrowserSession(
                         break
                     }
                     logAttempt("retry", e.javaClass.simpleName)
+                    onPhase(
+                        "Retrying ${attempt + 1} of ${DownloadRetry.MAX_ATTEMPTS}",
+                    )
                     sleepCancellable(
-                        DownloadRetry.waitMs(
-                            attempt,
-                            (e as? TransientDownloadHttpException)?.retryAfterMs,
+                        minOf(
+                            DownloadRetry.waitMs(
+                                attempt,
+                                (e as? TransientDownloadHttpException)?.retryAfterMs,
+                            ),
+                            (deadlineMs - System.currentTimeMillis())
+                                .coerceAtLeast(0L),
                         ),
                     )
                 }
@@ -5916,7 +6260,7 @@ class BrowserSession(
      * and non-gesture popups stay in the background and are
      * reported to the agent (popup: line) instead of stealing focus.
      */
-    private fun createPopupTab(source: TabState, userGesture: Boolean): WebView? {
+    private fun createPopupTab(source: TabState, userGesture: Boolean, agentGesture: Boolean): WebView? {
         val tab = TabState(newTabId(), source.mode)
         tab.ownerConversationId = source.ownerConversationId
         tab.desktopSite = source.desktopSite
@@ -5924,7 +6268,7 @@ class BrowserSession(
         tab.loading = true
         tab.popupOpenedAtMs = System.currentTimeMillis()
         tabsMap[tab.id] = tab
-        val foreground = userGesture && source.mode != TabMode.AI_COLLAB
+        val foreground = BrowserViewport.popupForeground(userGesture, agentGesture)
         if (foreground) {
             tab.popupOpenedAtMs = null
             viewedTabIdInternal = tab.id
@@ -5934,7 +6278,7 @@ class BrowserSession(
             popupEvents.enqueue(
                 PopupEvent(opened = true, url = "", tabId = tab.id),
             )
-            _notice.value = BrowserNotice("A new tab opened in the background.")
+            _notice.value = BrowserNotice("A new tab opened in the background.", actionLabel = "Open", tabId = tab.id)
             watchPopupTab(tab.id)
         }
         updateTabsFlow()

@@ -327,6 +327,8 @@ data class BrowserSettings(
     val homePage: String = "",
     val textZoom: Int = 100,
     val desktopDefault: Boolean = false,
+    /** Force pages to allow pinch zoom, like Chrome/Firefox. */
+    val forceEnableZoom: Boolean = true,
     /** Chrome-like default on: embedded players need their own cookies
      *  or they spin forever (audit 16/12/2026). Stored choices are kept. */
     val thirdPartyCookies: Boolean = true,
