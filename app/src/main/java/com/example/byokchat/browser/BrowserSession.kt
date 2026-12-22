@@ -254,6 +254,25 @@ data class BrowserWaiting(
     val conversationId: String?,
 )
 
+/** Soul-style download sheet for the user's own downloads:
+ * editable name, folder defaulting to the chosen folder or
+ * Downloads, then a "Download started" toast. */
+data class DownloadPromptChoice(val fileName: String, val folder: DownloadFolder)
+data class DownloadPromptRequest(
+    val fileName: String,
+    val totalBytes: Long,
+    val defaultFolder: DownloadFolder,
+    val result: CompletableDeferred<DownloadPromptChoice?> = CompletableDeferred(),
+)
+
+/** Popup-blocked card: + opens in the foreground, x ignores. */
+data class PopupBlockedCard(
+    val host: String,
+    val url: String,
+    val mode: TabMode,
+    val at: Long = System.currentTimeMillis(),
+)
+
 /** First-download folder ask (Duy, 13/12/2026): shown in Browser,
  *  bannered in chat; the download waits for the user's choice. */
 data class DownloadFolderAsk(
@@ -712,6 +731,18 @@ class BrowserSession(
         _pendingDownloadApproval.asStateFlow()
     private val _downloadFolderAsk = MutableStateFlow<DownloadFolderAsk?>(null)
     val downloadFolderAsk: StateFlow<DownloadFolderAsk?> = _downloadFolderAsk.asStateFlow()
+    private val _downloadPrompt = MutableStateFlow<DownloadPromptRequest?>(null)
+    val downloadPrompt: StateFlow<DownloadPromptRequest?> = _downloadPrompt.asStateFlow()
+    private val downloadPromptMutex = Mutex()
+    private val _popupBlockedCard = MutableStateFlow<PopupBlockedCard?>(null)
+    val popupBlockedCard: StateFlow<PopupBlockedCard?> = _popupBlockedCard.asStateFlow()
+    fun clearPopupBlockedCard() { _popupBlockedCard.value = null }
+    fun resolveDownloadPrompt(choice: DownloadPromptChoice?) {
+        val req = _downloadPrompt.value ?: return
+        if (choice != null) store?.setDownloadFolder(choice.folder, DownloadOwner.USER)
+        _downloadPrompt.value = null
+        req.result.complete(choice)
+    }
     private val downloadAskMutex = Mutex()
     /**
      * One HTTP client (and connection pool) for every download and
@@ -2191,7 +2222,12 @@ class BrowserSession(
             }
             is DriverEvent.PopupBlocked -> {
                 popupEvents.enqueue(PopupEvent(opened = false, url = event.url))
-                _notice.value = BrowserNotice("A pop-up was blocked.")
+                _popupBlockedCard.value = PopupBlockedCard(
+                    host = AddressInput.hostOf(event.url)
+                        .ifBlank { AddressInput.hostOf(tab.url) },
+                    url = event.url,
+                    mode = tab.mode,
+                )
             }
             is DriverEvent.Download -> startDownload(tab, event)
             is DriverEvent.ExternalLink -> _externalLink.value = event.url
@@ -2371,7 +2407,29 @@ class BrowserSession(
             }
             return
         }
-        beginDownload(tab, event, fileName)
+        scope.launch {
+            downloadPromptMutex.withLock {
+                val req = DownloadPromptRequest(
+                    fileName = fileName,
+                    totalBytes = event.contentLength,
+                    defaultFolder = store?.downloadFolder(DownloadOwner.USER)
+                        ?: DownloadFolder(DownloadFolderKind.DEVICE_DOWNLOADS),
+                )
+                _downloadPrompt.value = req
+                val choice = try {
+                    req.result.await()
+                } finally {
+                    if (_downloadPrompt.value === req) _downloadPrompt.value = null
+                }
+                if (choice != null) {
+                    beginDownload(
+                        tab, event,
+                        DownloadNames.safeFileName(choice.fileName, event.mimeType),
+                        choice.folder,
+                    )
+                }
+            }
+        }
     }
 
     private fun downloadHost(tab: TabState, event: DriverEvent.Download): String {
@@ -2475,7 +2533,7 @@ class BrowserSession(
         store?.setSendGrantSubdomains(host, false)
     }
 
-    private fun beginDownload(tab: TabState, event: DriverEvent.Download, fileName: String) {
+    private fun beginDownload(tab: TabState, event: DriverEvent.Download, fileName: String, chosenFolder: DownloadFolder? = null) {
         val entry = DownloadEntry(
             id = UUID.randomUUID().toString().take(8),
             // Incognito downloads keep no source URL in the list.
@@ -2492,7 +2550,7 @@ class BrowserSession(
         // No "Downloading" notice yet: approval and the first
         // folder choice may still be waiting. runDownload posts
         // it when bytes are really about to move.
-        launchDownload(tab, event, entry)
+        launchDownload(tab, event, entry, chosenFolder)
     }
 
     /**
@@ -2505,13 +2563,14 @@ class BrowserSession(
         tab: TabState?,
         event: DriverEvent.Download,
         entry: DownloadEntry,
+        chosenFolder: DownloadFolder? = null,
     ) {
         _downloadProgress.update {
             it + (entry.id to DownloadProgress(entry.id, 0L, entry.totalBytes))
         }
         if (tab != null) downloadTabIds[entry.id] = tab.id
         downloadCookieProfiles[entry.id] = DownloadCookiePolicy.profileFor(tab?.mode)
-        val job = scope.launch(Dispatchers.IO) { runDownload(tab, event, entry) }
+        val job = scope.launch(Dispatchers.IO) { runDownload(tab, event, entry, chosenFolder) }
         downloadJobs[entry.id] = job
         job.invokeOnCompletion {
             // Only clean up if a Retry has not already replaced
@@ -2532,6 +2591,7 @@ class BrowserSession(
         tab: TabState?,
         event: DriverEvent.Download,
         entry: DownloadEntry,
+        chosenFolder: DownloadFolder? = null,
     ) {
         var target: DownloadTarget? = null
         try {
@@ -2539,15 +2599,15 @@ class BrowserSession(
                 ?: throw IllegalStateException("Downloads are not available in this session.")
             // First download for this owner asks where to save;
             // the agent waits, never chooses its own folder.
-            val folder = ensureDownloadFolder(entry.fileName, entry.owner)
+            val folder = chosenFolder ?: ensureDownloadFolder(entry.fileName, entry.owner)
                 ?: throw IllegalStateException(
                     "Download cancelled: no save folder was chosen. " +
                         "The next download will ask again.",
                 )
             _notice.value = BrowserNotice(
                 if (tab?.mode == TabMode.INCOGNITO) {
-                    "Downloading ${entry.fileName}. The file stays on this device after incognito ends."
-                } else "Downloading ${entry.fileName}.",
+                    "Download started. The file stays on this device after incognito ends."
+                } else "Download started",
                 actionLabel = "View downloads", downloadId = entry.id,
             )
             setDownloadPhase(entry, "Connecting")

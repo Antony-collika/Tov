@@ -59,6 +59,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.NorthWest
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -725,6 +730,8 @@ fun BrowserScreen(
     val pendingSensitive by session.pendingSensitiveApproval.collectAsState()
     val pendingUserScript by session.pendingUserScriptApproval.collectAsState()
     val notice by session.notice.collectAsState()
+    val downloadPrompt by session.downloadPrompt.collectAsState()
+    val popupBlockedCard by session.popupBlockedCard.collectAsState()
     val downloads by session.downloads.collectAsState()
     val downloadProgress by session.downloadProgress.collectAsState()
     val fullscreenView by session.fullscreenView.collectAsState()
@@ -956,6 +963,7 @@ fun BrowserScreen(
     // the Browser settings / Downloads change entry. The user's
     // and the agent's folders are separate (Duy, 20/12/2026).
     var folderPickForAsk by remember { mutableStateOf(false) }
+    var promptFolder by remember { mutableStateOf<com.example.byokchat.browser.DownloadFolder?>(null) }
     var folderPickOwner by remember { mutableStateOf(DownloadOwner.USER) }
     var downloadFolderTick by remember { mutableStateOf(0) }
     val downloadFolderLauncher = rememberLauncherForActivityResult(
@@ -982,7 +990,9 @@ fun BrowserScreen(
             val folder = DownloadFolder(
                 DownloadFolderKind.CHOSEN_FOLDER, uri.toString(), label,
             )
-            if (forAsk) {
+            if (session.downloadPrompt.value != null) {
+                promptFolder = folder
+            } else if (forAsk) {
                 session.resolveDownloadFolderAsk(folder)
             } else {
                 session.setDownloadFolder(folder, folderPickOwner)
@@ -1271,12 +1281,26 @@ fun BrowserScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (editingAddress) {
-                            Icon(
-                                Icons.Default.Search,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
-                                    .padding(start = 4.dp),
-                            )
+                            // Search-engine logo (Soul-style): the
+                            // engine that will handle a search.
+                            Box(
+                                Modifier.size(28.dp)
+                                    .background(
+                                        MaterialTheme.colorScheme.surface,
+                                        CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (browserSettings.searchEngine ==
+                                        com.example.byokchat.browser.SearchEngine.GOOGLE
+                                    ) "G" else "D",
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (browserSettings.searchEngine ==
+                                        com.example.byokchat.browser.SearchEngine.GOOGLE
+                                    ) Color(0xFF4285F4) else Color(0xFFDE5833),
+                                )
+                            }
                             Box(
                                 Modifier.weight(1f).fillMaxHeight()
                                     .padding(horizontal = 8.dp),
@@ -1315,11 +1339,52 @@ fun BrowserScreen(
                             if (addressDraft.text.isNotEmpty()) {
                                 IconButton(
                                     onClick = { addressDraft = TextFieldValue("") },
-                                    modifier = Modifier.size(40.dp),
+                                    modifier = Modifier.size(36.dp),
                                 ) {
                                     Icon(
-                                        Icons.Default.Close,
+                                        Icons.Default.Cancel,
                                         contentDescription = "Clear address",
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(
+                                            AnnotatedString(addressDraft.text),
+                                        )
+                                        toast(context, "Address copied")
+                                    },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.ContentCopy,
+                                        contentDescription = "Copy address",
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val text = addressDraft.text
+                                        val sel = addressDraft.selection
+                                        addressDraft = if (!sel.collapsed) {
+                                            TextFieldValue(
+                                                text.removeRange(sel.min, sel.max),
+                                                selection = TextRange(sel.min),
+                                            )
+                                        } else if (sel.start > 0) {
+                                            TextFieldValue(
+                                                text.removeRange(sel.start - 1, sel.start),
+                                                selection = TextRange(sel.start - 1),
+                                            )
+                                        } else {
+                                            addressDraft
+                                        }
+                                    },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Delete",
                                         modifier = Modifier.size(20.dp),
                                     )
                                 }
@@ -2602,6 +2667,95 @@ fun BrowserScreen(
                         }
                     }
                 }
+                // Popup-blocked card (Soul-style): + opens in the
+                // foreground, x ignores it.
+                if (!overlaysHiddenForScreenshot) {
+                    popupBlockedCard?.let { card ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = MaterialTheme.shapes.large,
+                            shadowElevation = 8.dp,
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                                .padding(
+                                    horizontal = 12.dp,
+                                    vertical = if (notice != null) 76.dp else 12.dp,
+                                )
+                                .fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.Default.Block,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        "Popup blocked",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(
+                                        onClick = { session.clearPopupBlockedCard() },
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Ignore",
+                                        )
+                                    }
+                                }
+                                HorizontalDivider()
+                                Row(
+                                    Modifier.padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        Modifier.size(40.dp).background(
+                                            MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            CircleShape,
+                                        ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            card.host.firstOrNull()
+                                                ?.uppercase() ?: "?",
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        card.host.ifBlank { "This site" },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(onClick = {
+                                        session.clearPopupBlockedCard()
+                                        scope.launch {
+                                            session.openUserTab(
+                                                card.mode,
+                                                card.url.takeIf { it.isNotBlank() },
+                                            )
+                                        }
+                                    }) {
+                                        Icon(
+                                            Icons.Default.Add,
+                                            contentDescription = "Open in foreground",
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { showOverflowSheet = true },
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Menu,
+                                            contentDescription = "More",
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 // Address suggestions while editing: an overlay over
                 // the page (mockup v3), tap outside to cancel.
                 // Current page first, then a search line, then
@@ -2681,6 +2835,107 @@ fun BrowserScreen(
                                 .heightIn(max = 340.dp)
                                 .verticalScroll(rememberScrollState()),
                         ) {
+                            // Soul-style: copied text (paste + enter)
+                            // and saved / frequent sites.
+                            val copied = remember(editingAddress) {
+                                runCatching { clipboard.getText()?.text }
+                                    .getOrNull()?.trim()
+                                    ?.takeIf { it.isNotBlank() }
+                            }
+                            var copiedRevealed by remember(editingAddress) {
+                                mutableStateOf(false)
+                            }
+                            if (copied != null) {
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        Icons.Default.ContentCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        if (copiedRevealed) copied else "Copied text",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(
+                                        onClick = { copiedRevealed = !copiedRevealed },
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Visibility,
+                                            contentDescription = "Show copied text",
+                                        )
+                                    }
+                                    IconButton(onClick = { goTo(copied) }) {
+                                        Icon(
+                                            Icons.Default.NorthWest,
+                                            contentDescription = "Paste and go",
+                                        )
+                                    }
+                                }
+                                HorizontalDivider()
+                            }
+                            val frequentSites = remember(libraryTick) {
+                                val store = session.store
+                                val saved = store?.bookmarks().orEmpty()
+                                    .map { it.title.ifBlank { it.url } to it.url }
+                                val frequent = store?.history().orEmpty()
+                                    .groupBy { AddressInput.hostOf(it.url) }
+                                    .filterKeys { it.isNotBlank() }
+                                    .entries.sortedByDescending { it.value.size }
+                                    .map { (_, entries) ->
+                                        val first = entries.first()
+                                        first.title.ifBlank { first.url } to first.url
+                                    }
+                                (saved + frequent)
+                                    .distinctBy { AddressInput.hostOf(it.second) }
+                                    .take(8)
+                            }
+                            if (frequentSites.isNotEmpty()) {
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                ) {
+                                    frequentSites.forEach { (label, url) ->
+                                        Column(
+                                            Modifier.width(64.dp)
+                                                .clickable { goTo(url) },
+                                            horizontalAlignment =
+                                                Alignment.CenterHorizontally,
+                                        ) {
+                                            Box(
+                                                Modifier.size(48.dp).background(
+                                                    MaterialTheme.colorScheme
+                                                        .surfaceContainerHigh,
+                                                    CircleShape,
+                                                ),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    label.trim().firstOrNull()
+                                                        ?.uppercase() ?: "?",
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                label,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                        }
+                                    }
+                                }
+                                HorizontalDivider()
+                            }
                             if (currentUrl.isNotBlank() &&
                                 currentUrl != "about:blank"
                             ) {
@@ -4101,6 +4356,107 @@ fun BrowserScreen(
                     TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
                 },
             )
+        }
+    }
+
+    // ---------- Soul-style download sheet ----------
+    downloadPrompt?.let { req ->
+        var promptName by remember(req) { mutableStateOf(req.fileName) }
+        val selectedFolder = promptFolder ?: req.defaultFolder
+        ModalBottomSheet(
+            onDismissRequest = {
+                promptFolder = null
+                session.resolveDownloadPrompt(null)
+            },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Name",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (req.totalBytes > 0) {
+                        Text(
+                            com.example.byokchat.browser.DownloadPresentation
+                                .sizeText(req.totalBytes),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = promptName,
+                        onValueChange = { promptName = it },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { showBrowserSettings = true }) {
+                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                HorizontalDivider()
+                Row(
+                    Modifier.padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Download location",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(selectedFolder.label)
+                    }
+                    IconButton(onClick = {
+                        promptFolder = com.example.byokchat.browser.DownloadFolder(
+                            com.example.byokchat.browser.DownloadFolderKind.DEVICE_DOWNLOADS,
+                        )
+                    }) {
+                        Icon(Icons.Default.Download, contentDescription = "Downloads folder")
+                    }
+                    IconButton(onClick = { chooseDownloadFolder(forAsk = false) }) {
+                        Icon(Icons.Default.Folder, contentDescription = "Choose folder")
+                    }
+                    IconButton(onClick = {
+                        toast(context, "Saved to ${selectedFolder.label}")
+                    }) {
+                        Icon(Icons.Default.Info, contentDescription = "Location info")
+                    }
+                }
+                HorizontalDivider()
+                Row(Modifier.fillMaxWidth()) {
+                    TextButton(
+                        onClick = {
+                            val choice = com.example.byokchat.browser
+                                .DownloadPromptChoice(
+                                    promptName.ifBlank { req.fileName },
+                                    selectedFolder,
+                                )
+                            promptFolder = null
+                            session.resolveDownloadPrompt(choice)
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Download") }
+                    TextButton(
+                        onClick = {
+                            promptFolder = null
+                            session.resolveDownloadPrompt(
+                                com.example.byokchat.browser.DownloadPromptChoice(
+                                    req.fileName, req.defaultFolder,
+                                ),
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Fast download") }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
         }
     }
 
