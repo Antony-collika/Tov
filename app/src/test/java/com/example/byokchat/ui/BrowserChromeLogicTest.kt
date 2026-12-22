@@ -1,0 +1,203 @@
+package com.example.byokchat.ui
+
+import com.example.byokchat.browser.BrowserOwnership
+import com.example.byokchat.browser.BrowserStore
+import com.example.byokchat.browser.SitePermissionEntry
+import com.example.byokchat.browser.SitePermissionKind
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BrowserChromeLogicTest {
+
+    @Test
+    fun settingsGroupsAreBasicsAdvancedAgentWithoutDiagnostics() {
+        val groups = BrowserSettingsHierarchy.groups
+        assertEquals(listOf("Basics", "Advanced", "Agent"), groups.map { it.title })
+        assertEquals(
+            listOf(
+                BrowserSettingsPage.SEARCH_ENGINE,
+                BrowserSettingsPage.PRIVACY,
+                BrowserSettingsPage.MEDIA,
+                BrowserSettingsPage.DOWNLOADS,
+            ),
+            groups[0].pages,
+        )
+        assertEquals(
+            listOf(
+                BrowserSettingsPage.HOMEPAGE,
+                BrowserSettingsPage.TABS,
+                BrowserSettingsPage.DISPLAY,
+                BrowserSettingsPage.USER_AGENT,
+            ),
+            groups[1].pages,
+        )
+        assertEquals(
+            listOf(
+                BrowserSettingsPage.AGENT_PERMISSIONS,
+                BrowserSettingsPage.AGENT_DOWNLOADS,
+                BrowserSettingsPage.SAVED_SCRIPTS,
+                BrowserSettingsPage.TYPING,
+            ),
+            groups[2].pages,
+        )
+        val allTitles = groups.flatMap { it.pages }.map { it.title }
+        assertTrue(allTitles.none { it.contains("Diagnostics") })
+        assertTrue(allTitles.none { it.contains("log", ignoreCase = true) })
+    }
+
+    @Test
+    fun settingsBackGoesOneLevelUp() {
+        for (page in BrowserSettingsHierarchy.agentPermissionPages) {
+            assertEquals(
+                BrowserSettingsPage.AGENT_PERMISSIONS,
+                BrowserSettingsHierarchy.parentOf(page),
+            )
+        }
+        assertEquals(
+            BrowserSettingsPage.ROOT,
+            BrowserSettingsHierarchy.parentOf(BrowserSettingsPage.AGENT_PERMISSIONS),
+        )
+        assertEquals(
+            BrowserSettingsPage.ROOT,
+            BrowserSettingsHierarchy.parentOf(BrowserSettingsPage.PRIVACY),
+        )
+        assertEquals(
+            BrowserSettingsPage.ROOT,
+            BrowserSettingsHierarchy.parentOf(BrowserSettingsPage.ROOT),
+        )
+    }
+
+    @Test
+    fun sitePermissionsGroupByKindForPerSiteRevoke() {
+        val entries = listOf(
+            SitePermissionEntry("b.com", SitePermissionKind.CAMERA, true, "normal"),
+            SitePermissionEntry("a.com", SitePermissionKind.CAMERA, false, "normal"),
+            SitePermissionEntry("a.com", SitePermissionKind.LOCATION, true, "normal"),
+        )
+        val grouped = sitePermissionsByKind(entries)
+        assertEquals(
+            listOf(SitePermissionKind.CAMERA, SitePermissionKind.LOCATION),
+            grouped.map { it.first },
+        )
+        assertEquals(listOf("a.com", "b.com"), grouped[0].second.map { it.host })
+        assertTrue(sitePermissionsByKind(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun revokeRemovesOnlyThatHostKindAndProfile() {
+        val entries = listOf(
+            SitePermissionEntry("a.com", SitePermissionKind.CAMERA, true, "normal"),
+            SitePermissionEntry("a.com", SitePermissionKind.CAMERA, true, "incognito"),
+            SitePermissionEntry("a.com", SitePermissionKind.LOCATION, true, "normal"),
+            SitePermissionEntry("b.com", SitePermissionKind.CAMERA, true, "normal"),
+        )
+        val left = BrowserStore.permissionsAfterRevoke(
+            entries, "A.com", SitePermissionKind.CAMERA, "normal",
+        )
+        assertEquals(3, left.size)
+        assertTrue(left.none {
+            it.host == "a.com" && it.kind == SitePermissionKind.CAMERA &&
+                it.profile == "normal"
+        })
+        assertTrue(left.any { it.profile == "incognito" })
+        assertTrue(left.any { it.kind == SitePermissionKind.LOCATION })
+        assertTrue(left.any { it.host == "b.com" })
+    }
+
+    @Test
+    fun swipeNeedsThresholdAndDominantAxis() {
+        val t = 100f
+        assertNull(BrowserGestures.classify(50f, 0f, t))
+        assertNull(BrowserGestures.classify(0f, 0f, t))
+        assertEquals(BrowserSwipe.LEFT, BrowserGestures.classify(-150f, 20f, t))
+        assertEquals(BrowserSwipe.RIGHT, BrowserGestures.classify(150f, -20f, t))
+        assertEquals(BrowserSwipe.DOWN, BrowserGestures.classify(10f, 150f, t))
+        assertEquals(BrowserSwipe.UP, BrowserGestures.classify(-10f, -150f, t))
+        // Diagonal drift fires nothing.
+        assertNull(BrowserGestures.classify(150f, 140f, t))
+        assertNull(BrowserGestures.classify(140f, 150f, t))
+    }
+
+    @Test
+    fun adjacentTabClampsAtEnds() {
+        val ids = listOf("a", "b", "c")
+        assertEquals("b", BrowserGestures.adjacentTabId(ids, "a", BrowserSwipe.LEFT))
+        assertEquals("b", BrowserGestures.adjacentTabId(ids, "c", BrowserSwipe.RIGHT))
+        assertNull(BrowserGestures.adjacentTabId(ids, "c", BrowserSwipe.LEFT))
+        assertNull(BrowserGestures.adjacentTabId(ids, "a", BrowserSwipe.RIGHT))
+        assertNull(BrowserGestures.adjacentTabId(ids, "b", BrowserSwipe.DOWN))
+        assertNull(BrowserGestures.adjacentTabId(ids, null, BrowserSwipe.LEFT))
+        assertNull(BrowserGestures.adjacentTabId(emptyList(), "a", BrowserSwipe.LEFT))
+    }
+
+    @Test
+    fun statusModesFollowRunAndWebState() {
+        // Idle: sleeping, no Stop.
+        val sleeping = AgentStatus.mode(
+            agentRunActive = false, taskActive = false,
+            ownership = BrowserOwnership.Paused, takeoverActive = false,
+        )
+        assertEquals(AgentStatusMode.SLEEPING, sleeping)
+        assertEquals(false, AgentStatus.stopVisible(sleeping))
+        // Run active before any web tool: working, Stop, no lock.
+        val working = AgentStatus.mode(
+            agentRunActive = true, taskActive = false,
+            ownership = BrowserOwnership.Paused, takeoverActive = false,
+        )
+        assertEquals(AgentStatusMode.WORKING, working)
+        assertEquals(true, AgentStatus.stopVisible(working))
+        // First web tool / agent driving: web mode.
+        assertEquals(
+            AgentStatusMode.WORKING_WEB,
+            AgentStatus.mode(true, true, BrowserOwnership.Paused, false),
+        )
+        assertEquals(
+            AgentStatusMode.WORKING_WEB,
+            AgentStatus.mode(true, true, BrowserOwnership.AgentDriving, false),
+        )
+        assertEquals(
+            AgentStatusMode.WORKING_WEB,
+            AgentStatus.mode(false, true, BrowserOwnership.CheckingChanges, false),
+        )
+        // Takeover mid-task: pausing, no Stop (Hand back instead).
+        val pausing = AgentStatus.mode(
+            agentRunActive = true, taskActive = true,
+            ownership = BrowserOwnership.UserDriving, takeoverActive = true,
+        )
+        assertEquals(AgentStatusMode.PAUSING, pausing)
+        assertEquals(false, AgentStatus.stopVisible(pausing))
+        // User driving with no task is just sleeping.
+        assertEquals(
+            AgentStatusMode.SLEEPING,
+            AgentStatus.mode(false, false, BrowserOwnership.UserDriving, false),
+        )
+    }
+
+    @Test
+    fun statusWordsRotateAndWrap() {
+        assertEquals("I'm sleeping 😴", AgentStatus.wordAt(AgentStatusMode.SLEEPING, 0))
+        assertEquals(
+            AgentStatus.sleepingWords[1],
+            AgentStatus.wordAt(AgentStatusMode.SLEEPING, 1),
+        )
+        assertEquals(
+            AgentStatus.sleepingWords[0],
+            AgentStatus.wordAt(
+                AgentStatusMode.SLEEPING, AgentStatus.sleepingWords.size,
+            ),
+        )
+        assertEquals("I'm pausing ⏸️", AgentStatus.wordAt(AgentStatusMode.PAUSING, 7))
+        assertTrue(AgentStatus.workingWords.size >= 20)
+        assertTrue(AgentStatus.webWords.size >= 20)
+        for (word in AgentStatus.workingWords + AgentStatus.webWords) {
+            assertTrue(word, word.startsWith("I'm ") && word.contains("ing "))
+        }
+        // Negative ticks never crash.
+        assertEquals(
+            AgentStatus.workingWords.last(),
+            AgentStatus.wordAt(AgentStatusMode.WORKING, -1),
+        )
+    }
+}

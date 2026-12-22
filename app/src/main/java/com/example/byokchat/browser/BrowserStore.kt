@@ -199,6 +199,17 @@ class BrowserStore(context: Context) : UserScriptStore {
         }
     }
 
+    /** Revokes ONE saved decision (host + kind + profile); every
+     *  other site and kind keeps its decision. The site is asked
+     *  again next time it needs that permission. */
+    fun removeSitePermission(host: String, kind: SitePermissionKind, profile: String) {
+        synchronized(lock) {
+            writePermissions(
+                permissionsAfterRevoke(readPermissions(), host, kind, profile),
+            )
+        }
+    }
+
     /** Clears permissions for one profile, or all of them when [profile] is null. */
     fun clearSitePermissions(profile: String? = null) {
         synchronized(lock) {
@@ -740,7 +751,6 @@ class BrowserStore(context: Context) : UserScriptStore {
             youtubeAdBlock = o.optBoolean("youtubeAdBlock", defaults.youtubeAdBlock),
             adBlock = o.optBoolean("adBlock", defaults.adBlock),
             hideNotices = o.optBoolean("hideNotices", defaults.hideNotices),
-            browserLog = o.optBoolean("browserLog", defaults.browserLog),
             videoAutoplay = o.optBoolean("videoAutoplay", defaults.videoAutoplay),
             scriptScope = ScriptScopeLevel.fromName(o.optString("scriptScope")),
             userAgent = UserAgentChoice.fromName(o.optString("userAgent")),
@@ -778,7 +788,6 @@ class BrowserStore(context: Context) : UserScriptStore {
             .put("youtubeAdBlock", s.youtubeAdBlock)
             .put("adBlock", s.adBlock)
             .put("hideNotices", s.hideNotices)
-            .put("browserLog", s.browserLog)
             .put("videoAutoplay", s.videoAutoplay)
             .put("scriptScope", s.scriptScope.name)
             .put("userAgent", s.userAgent.name)
@@ -936,6 +945,21 @@ class BrowserStore(context: Context) : UserScriptStore {
             variants: Set<String>,
         ): List<SitePermissionEntry> =
             existing.filterNot { normalizeHost(it.host) in variants }
+
+        /** Permissions left after revoking one host + kind + profile. */
+        internal fun permissionsAfterRevoke(
+            existing: List<SitePermissionEntry>,
+            host: String,
+            kind: SitePermissionKind,
+            profile: String,
+        ): List<SitePermissionEntry> {
+            val h = normalizeHost(host)
+            val p = normalizeProfile(profile)
+            return existing.filterNot {
+                normalizeHost(it.host) == h && it.kind == kind &&
+                    normalizeProfile(it.profile) == p
+            }
+        }
 
         internal fun normalizeProfile(profile: String): String =
             profile.trim().lowercase().ifBlank { PROFILE_NORMAL }
