@@ -1,8 +1,14 @@
 package com.example.byokchat.browser
 
 /**
- * Download in the page context, the way a real browser does it
- * (22/12/2026). The request is made by the page itself, so it
+ * Download in the page context (22/12/2026). A download the
+ * user starts themselves goes the standard browser route
+ * first (system DownloadManager for device Downloads, direct
+ * HTTP with the page cookies for a chosen folder / incognito)
+ * and only falls back to the page fetch when that route fails
+ * before any byte arrives; an agent download keeps the page
+ * fetch first, because the page context is its session. In
+ * the page fetch, the request is made by the page itself, so it
  * carries the browser's own connection, cookies and headers;
  * re-requesting the file outside the WebView with a separate
  * HTTP client is recognisable to sites and gets blocked or
@@ -23,7 +29,7 @@ object PageDownload {
     const val DEADLINE_MS = 30L * 60L * 1000L
 
     /** No response at all from the page fetch within this: fall back. */
-    const val FIRST_RESPONSE_MS = 15_000L
+    const val FIRST_RESPONSE_MS = 3_000L
 
     /** No new chunk for this long mid-download: fail with cause. */
     const val INACTIVITY_MS = 60_000L
@@ -35,6 +41,32 @@ object PageDownload {
      * download into a minute. Cross-origin goes straight to the
      * HTTP client with the page cookies.
      */
+    /** One way a file can travel; see [routeOrder]. */
+    enum class Route { SYSTEM_MANAGER, HTTP, PAGE }
+
+    /**
+     * Transport order for one http(s) download. The user's own
+     * download takes the standard route first — the route
+     * Chrome uses, which starts at once — with the page fetch
+     * only as a before-any-byte fallback. The agent's download
+     * keeps the page fetch first (its page context), then HTTP.
+     */
+    fun routeOrder(
+        userInitiated: Boolean,
+        pageAvailable: Boolean,
+        systemManagerAvailable: Boolean,
+    ): List<Route> {
+        val standard =
+            if (systemManagerAvailable) Route.SYSTEM_MANAGER else Route.HTTP
+        return when {
+            userInitiated ->
+                listOf(standard) +
+                    if (pageAvailable) listOf(Route.PAGE) else emptyList()
+            pageAvailable -> listOf(Route.PAGE, Route.HTTP)
+            else -> listOf(standard)
+        }
+    }
+
     fun sameOrigin(pageUrl: String, downloadUrl: String): Boolean {
         fun origin(u: String): Triple<String, String, Int>? {
             val uri = runCatching { java.net.URI(u) }.getOrNull() ?: return null

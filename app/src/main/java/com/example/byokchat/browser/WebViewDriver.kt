@@ -2986,7 +2986,10 @@ class WebViewDriver(
      * Typing log — log-normal gaps, hesitation by probability,
      * Vietnamese diacritics forming in place. Past 300
      * characters a person pastes, so the text goes in as one
-     * paste. Each character goes through the page event order
+     * paste. A text field is first tapped like a person would:
+     * a real finger touch at a random safe point inside the
+     * field, in WebView coordinates, and only then cleared and
+     * typed into. Each character goes through the page event order
      * a real keystroke produces: keydown, beforeinput, the
      * insertion, input, keyup. The keyboard gate is held
      * throughout, so focusing the field never raises the soft
@@ -2994,8 +2997,7 @@ class WebViewDriver(
      */
     override suspend fun fillField(selector: String, value: String): String? {
         beginAgentInput()
-        val prepared = unquoteJsResult(evaluateJs(fillPrepareJs(selector)))
-        if (prepared == "direct") {
+        suspend fun directFill(): String? {
             // Non-text controls (select, checkbox, date, range...):
             // no typing rhythm applies; set the value directly.
             val direct = unquoteJsResult(evaluateJs(fillDirectJs(selector, value)))
@@ -3012,6 +3014,39 @@ class WebViewDriver(
                 )
             }
         }
+        // Classify and bring the field into view first, without
+        // focusing it: the focus must come from the human tap.
+        val measured = runCatching {
+            org.json.JSONObject(
+                unquoteJsResult(evaluateJs(fillMeasureJs(selector, scroll = true))),
+            )
+        }.getOrElse { e ->
+            if (e is CancellationException) throw e
+            throw IllegalStateException(
+                "Could not measure that field on the page, so it was not " +
+                    "tapped or filled (${e.message ?: e.javaClass.simpleName}).",
+            )
+        }
+        when (measured.optString("state")) {
+            "direct" -> return directFill()
+            "disabled" ->
+                throw IllegalStateException("That field is disabled, so it cannot be filled.")
+            "not-found" ->
+                throw IllegalStateException("Field not found on the page.")
+            "ok" -> Unit
+            else -> throw IllegalStateException(
+                "Could not fill the field on the page " +
+                    "(${measured.optString("error").ifBlank { "measure failed" }}).",
+            )
+        }
+        // Let the scroll settle, tap the field like a person,
+        // then clear and type.
+        delay(60)
+        tapTextFieldHuman(selector)
+        delay(80)
+        beginAgentInput()
+        val prepared = unquoteJsResult(evaluateJs(fillPrepareJs(selector)))
+        if (prepared == "direct") return directFill()
         when {
             prepared == "disabled" ->
                 throw IllegalStateException("That field is disabled, so it cannot be filled.")
@@ -3062,13 +3097,190 @@ class WebViewDriver(
         }
     }
 
-    /** Focus the field and clear any old value with real edit events. */
+    /**
+     * Human tap on a text field before typing: re-measure the
+     * field, pick a random safe point inside it, check that
+     * point really lands on the field, then dispatch a real
+     * finger touch (ACTION_DOWN -> ACTION_UP, finger tool,
+     * touchscreen source) at that point in WebView coordinates.
+     * No synthetic click or JS focus stands in for the tap; a
+     * point that cannot land is reported with its real cause.
+     */
+    private suspend fun tapTextFieldHuman(selector: String) {
+        beginAgentInput()
+        val view = try {
+            sizedWebViewOrThrow()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "The AI tab viewport has no size yet, so the text " +
+                    "field could not be tapped before typing. Open " +
+                    "the browser tab once, then try again.",
+                e,
+            )
+        }
+        repeat(3) { attempt ->
+            val measured = runCatching {
+                org.json.JSONObject(
+                    unquoteJsResult(
+                        evaluateJs(fillMeasureJs(selector, scroll = false)),
+                    ),
+                )
+            }.getOrElse { e ->
+                if (e is CancellationException) throw e
+                throw IllegalStateException(
+                    "Could not measure that text field, so it was not " +
+                        "tapped before typing " +
+                        "(${e.message ?: e.javaClass.simpleName}).",
+                )
+            }
+            when (measured.optString("state")) {
+                "ok" -> Unit
+                "disabled" -> throw IllegalStateException(
+                    "That field is disabled, so it cannot be filled.",
+                )
+                "not-found" ->
+                    throw IllegalStateException("Field not found on the page.")
+                else -> throw IllegalStateException(
+                    "That field is no longer a text field, so it was " +
+                        "not tapped before typing. Re-read the page " +
+                        "for fresh references.",
+                )
+            }
+            val rect = CssRect(
+                measured.optDouble("x", 0.0), measured.optDouble("y", 0.0),
+                measured.optDouble("w", 0.0), measured.optDouble("h", 0.0),
+            )
+            val vox = measured.optDouble("vox", 0.0)
+            val voy = measured.optDouble("voy", 0.0)
+            val vw = measured.optDouble("vw", 0.0)
+            val vh = measured.optDouble("vh", 0.0)
+            val point = TextFieldTapSpec.randomSafePoint(
+                rect, vox, voy, vw, vh, kotlin.random.Random,
+            ) ?: throw IllegalStateException(
+                "That text field is not visible in the viewport, so " +
+                    "it could not be tapped before typing. Scroll " +
+                    "it into view, then try again.",
+            )
+            val hit = unquoteJsResult(
+                evaluateJs(fillHitJs(selector, point.x, point.y)),
+            )
+            if (hit != "hit") {
+                if (attempt == 2) {
+                    throw IllegalStateException(
+                        "Something on the page covers that text field, " +
+                            "so a tap cannot land on it and the text " +
+                            "was not typed. Dismiss what covers it, " +
+                            "then try again.",
+                    )
+                }
+                return@repeat
+            }
+            // CSS point -> fraction of the visual viewport ->
+            // WebView pixel coordinates.
+            val fx = (point.x - vox) / vw
+            val fy = (point.y - voy) / vh
+            agentTouchActive = true
+            try {
+                withContext(Dispatchers.Main) {
+                    if (view.width <= 0 || view.height <= 0) {
+                        throw IllegalStateException(
+                            "The AI tab viewport has no size yet, so " +
+                                "the text field could not be tapped " +
+                                "before typing.",
+                        )
+                    }
+                    val px = (fx * view.width).toFloat()
+                        .coerceIn(0f, (view.width - 1).toFloat())
+                    val py = (fy * view.height).toFloat()
+                        .coerceIn(0f, (view.height - 1).toFloat())
+                    val sample = FingerTouchSpec.sample(
+                        kotlin.random.Random,
+                        view.resources.displayMetrics.density.toDouble(),
+                    )
+                    val downTime = SystemClock.uptimeMillis()
+                    val downAccepted = dispatchFingerTouch(
+                        view, MotionEvent.ACTION_DOWN, downTime,
+                        downTime, px, py, sample.contactPx,
+                    )
+                    if (downAccepted) {
+                        onAgentTap?.invoke(
+                            (fx * 1000).toInt().coerceIn(0, 1000),
+                            (fy * 1000).toInt().coerceIn(0, 1000),
+                        )
+                    }
+                    delay(sample.holdMs)
+                    dispatchFingerTouch(
+                        view, MotionEvent.ACTION_UP, downTime,
+                        SystemClock.uptimeMillis(), px, py,
+                        sample.contactPx,
+                    )
+                    if (!downAccepted) {
+                        throw IllegalStateException(
+                            "The WebView did not accept the finger " +
+                                "touch on that text field, so the " +
+                                "text was not typed.",
+                        )
+                    }
+                }
+            } finally {
+                agentTouchActive = false
+            }
+            return
+        }
+    }
+
+    /** Classify + measure a field; optionally scroll it to centre. */
+    private fun fillMeasureJs(selector: String, scroll: Boolean): String =
+        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
+            "if(!el) return JSON.stringify({state:'not-found'});" +
+            "if(el.disabled) return JSON.stringify({state:'disabled'});" +
+            "try {" +
+            "var inputType = el.tagName==='INPUT' ? (el.type||'text').toLowerCase() : '';" +
+            "var textLike = el.isContentEditable || el.tagName==='TEXTAREA' ||" +
+            "['text','search','url','email','tel','password','number',''].indexOf(inputType)>=0;" +
+            "if(!textLike) return JSON.stringify({state:'direct'});" +
+            (if (scroll) {
+                "el.scrollIntoView({block:'center',behavior:'instant'});"
+            } else {
+                ""
+            }) +
+            "var r = el.getBoundingClientRect();" +
+            "var vv = window.visualViewport;" +
+            "var vw = vv ? vv.width : window.innerWidth;" +
+            "var vh = vv ? vv.height : window.innerHeight;" +
+            "var vox = vv ? vv.offsetLeft : 0;" +
+            "var voy = vv ? vv.offsetTop : 0;" +
+            "return JSON.stringify({state:'ok',x:r.x,y:r.y," +
+            "w:r.width,h:r.height,vox:vox,voy:voy,vw:vw,vh:vh});" +
+            "} catch(e) { return JSON.stringify({state:'error'," +
+            "error:String(e.message||e)}); }})()"
+
+    /** Does a CSS point land on the field (or its label)? */
+    private fun fillHitJs(selector: String, x: Double, y: Double): String =
+        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
+            "if(!el) return 'gone';" +
+            "var hit = document.elementFromPoint($x, $y);" +
+            "var node = hit;" +
+            "while(node){" +
+            "if(node===el) return 'hit';" +
+            "if(node.tagName==='LABEL' && node.contains(el)) return 'hit';" +
+            "node = node.parentElement;" +
+            "}" +
+            "return 'covered';})()"
+
+    /**
+     * Clear any old value with real edit events. The human tap
+     * already focused the field; focus again only if the page
+     * replaced the field under the tap and focus was lost.
+     */
     private fun fillPrepareJs(selector: String): String =
         "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
             "if(!el) return 'not-found';" +
             "if(el.disabled) return 'disabled';" +
             "try {" +
-            "el.scrollIntoView({block:'center'}); if(el.focus) el.focus();" +
+            "if(document.activeElement!==el && el.focus) el.focus();" +
             "var inputType = el.tagName==='INPUT' ? (el.type||'text').toLowerCase() : '';" +
             "var textLike = el.isContentEditable || el.tagName==='TEXTAREA' ||" +
             "['text','search','url','email','tel','password','number',''].indexOf(inputType)>=0;" +

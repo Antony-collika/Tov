@@ -113,6 +113,53 @@ class BrowserViewportTest {
     }
 
     @Test
+    fun userDownloadTakesStandardRouteFirstAgentKeepsPageFirst() {
+        // The user's own long-press download: standard route
+        // first, page fetch only as fallback.
+        assertEquals(
+            listOf(
+                PageDownload.Route.SYSTEM_MANAGER,
+                PageDownload.Route.PAGE,
+            ),
+            PageDownload.routeOrder(
+                userInitiated = true, pageAvailable = true,
+                systemManagerAvailable = true,
+            ),
+        )
+        assertEquals(
+            listOf(PageDownload.Route.HTTP, PageDownload.Route.PAGE),
+            PageDownload.routeOrder(
+                userInitiated = true, pageAvailable = true,
+                systemManagerAvailable = false,
+            ),
+        )
+        assertEquals(
+            listOf(PageDownload.Route.HTTP),
+            PageDownload.routeOrder(
+                userInitiated = true, pageAvailable = false,
+                systemManagerAvailable = false,
+            ),
+        )
+        // The agent's download keeps the page context first.
+        assertEquals(
+            listOf(PageDownload.Route.PAGE, PageDownload.Route.HTTP),
+            PageDownload.routeOrder(
+                userInitiated = false, pageAvailable = true,
+                systemManagerAvailable = true,
+            ),
+        )
+        assertEquals(
+            listOf(PageDownload.Route.SYSTEM_MANAGER),
+            PageDownload.routeOrder(
+                userInitiated = false, pageAvailable = false,
+                systemManagerAvailable = true,
+            ),
+        )
+        // A silent page fetch gives up quickly, not after 15s.
+        assertTrue(PageDownload.FIRST_RESPONSE_MS <= 3_000L)
+    }
+
+    @Test
     fun downloadLocationShowsActualPath() {
         assertTrue(DownloadFolder(DownloadFolderKind.DEVICE_DOWNLOADS)
             .displayPath == "/storage/emulated/0/Download")

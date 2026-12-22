@@ -385,6 +385,34 @@ class BrowserCoreTest {
     }
 
     @Test
+    fun textFieldTapPointStaysInRandomSafeBand() {
+        val rect = CssRect(20.0, 100.0, 320.0, 48.0)
+        val points = (1..200).map {
+            TextFieldTapSpec.randomSafePoint(
+                rect, 0.0, 0.0, 360.0, 708.0, kotlin.random.Random(it),
+            )!!
+        }
+        // Safe band: 25-75% across (100..260), 30-70% down.
+        assertTrue(points.all { it.x in 100.0..260.0 })
+        assertTrue(points.all { it.y in 114.4..133.6 })
+        assertTrue(points.distinct().size > 50)
+        // A field taller than the viewport: the visible part of
+        // the safe band is used, never an off-screen point.
+        val tall = (1..50).map {
+            TextFieldTapSpec.randomSafePoint(
+                CssRect(0.0, -400.0, 360.0, 1200.0),
+                0.0, 0.0, 360.0, 708.0, kotlin.random.Random(it),
+            )!!
+        }
+        assertTrue(tall.all { it.y in 0.0..708.0 })
+        // No visible safe band / degenerate field: no point.
+        assertNull(TextFieldTapSpec.randomSafePoint(
+            CssRect(10.0, 900.0, 200.0, 40.0), 0.0, 0.0, 360.0, 708.0))
+        assertNull(TextFieldTapSpec.randomSafePoint(
+            CssRect(10.0, 10.0, 0.0, 40.0), 0.0, 0.0, 360.0, 708.0))
+    }
+
+    @Test
     fun mediaTapRelativePointRejectsDegenerateAndOffscreen() {
         assertNull(mediaTapRelativePoint(CssRect(10.0, 10.0, 0.0, 40.0), 0.0, 0.0, 392.0, 708.0))
         assertNull(mediaTapRelativePoint(CssRect(10.0, 900.0, 40.0, 40.0), 0.0, 0.0, 392.0, 708.0))

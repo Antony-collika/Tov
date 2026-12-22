@@ -5,6 +5,7 @@ import com.example.byokchat.browser.BrowserStore
 import com.example.byokchat.browser.SitePermissionEntry
 import com.example.byokchat.browser.SitePermissionKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -129,6 +130,20 @@ class BrowserChromeLogicTest {
         // Closed sheet takes no touches; open sheet does.
         assertEquals(false, BrowserMenuSheet.interactive(false))
         assertEquals(true, BrowserMenuSheet.interactive(true))
+    }
+
+    @Test
+    fun menuSheetReleaseClosesOnDistanceOrFlingVelocity() {
+        val pos = 96f
+        val vel = 400f
+        // Slow drag past the distance threshold closes.
+        assertTrue(BrowserMenuSheet.shouldCloseOnRelease(120f, 0f, pos, vel))
+        // A fast downward fling closes even over a short drag.
+        assertTrue(BrowserMenuSheet.shouldCloseOnRelease(20f, 900f, pos, vel))
+        // Short slow drag springs back open.
+        assertFalse(BrowserMenuSheet.shouldCloseOnRelease(20f, 100f, pos, vel))
+        // Upward velocity never closes by itself.
+        assertFalse(BrowserMenuSheet.shouldCloseOnRelease(20f, -900f, pos, vel))
     }
 
     @Test

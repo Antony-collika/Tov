@@ -188,6 +188,22 @@ object BrowserMenuSheet {
 
     /** The sheet only takes touches while it is open. */
     fun interactive(open: Boolean): Boolean = open
+
+    /**
+     * Whether releasing a downward drag dismisses the sheet:
+     * dragged past the positional threshold, or flung downward
+     * faster than the velocity threshold (px/s) even over a
+     * short distance — the standard bottom-sheet rule, so a
+     * quick swipe-down closes instead of snapping back.
+     */
+    fun shouldCloseOnRelease(
+        dragYPx: Float,
+        velocityYPxPerSec: Float,
+        positionalThresholdPx: Float,
+        velocityThresholdPxPerSec: Float,
+    ): Boolean =
+        dragYPx > positionalThresholdPx ||
+            velocityYPxPerSec > velocityThresholdPxPerSec
 }
 
 // ---------------------------------------------------------- gestures

@@ -2840,12 +2840,21 @@ class BrowserSession(
                     "Download cancelled: no save folder was chosen. " +
                         "The next download will ask again.",
                 )
-            _notice.value = BrowserNotice(
-                if (tab?.mode == TabMode.INCOGNITO) {
-                    "Download started. The file stays on this device after incognito ends."
-                } else "Download started",
-                actionLabel = "View downloads", downloadId = entry.id,
-            )
+            // "Download started" is posted only once a transport
+            // really has the file moving (headers / first byte /
+            // system transfer running), never while it is still
+            // connecting or waiting for the site to answer.
+            var startedNoticePosted = false
+            fun postDownloadStarted() {
+                if (startedNoticePosted) return
+                startedNoticePosted = true
+                _notice.value = BrowserNotice(
+                    if (tab?.mode == TabMode.INCOGNITO) {
+                        "Download started. The file stays on this device after incognito ends."
+                    } else "Download started",
+                    actionLabel = "View downloads", downloadId = entry.id,
+                )
+            }
             setDownloadPhase(entry, "Connecting")
             var fileName = entry.fileName
             var mime = event.mimeType
@@ -2863,6 +2872,7 @@ class BrowserSession(
                     fileName = DownloadNames.safeFileName(fileName, mime)
                     total = bytes.size.toLong()
                     writeBytes = {
+                        postDownloadStarted()
                         val t = DownloadWriter.create(ctx, folder, fileName, mime)
                             .also { target = it }
                         t.output.use { it.write(bytes) }
@@ -2961,6 +2971,7 @@ class BrowserSession(
                     val downloadJob =
                         kotlinx.coroutines.currentCoroutineContext()[Job]
                     writeBytes = {
+                        postDownloadStarted()
                         val t = DownloadWriter.create(ctx, folder, fileName, mime)
                             .also { target = it }
                         val speed = DownloadSpeedTracker()
@@ -3112,139 +3123,166 @@ class BrowserSession(
                                 !it.discarded &&
                                     PageDownload.sameOrigin(it.url, event.url)
                             }?.let { drivers[it.id] }
-                        if (pageDriver != null) {
-                            try {
-                                downloadInPage(
-                                    pageDriver, event, entry, ctx, folder,
-                                    deadlineMs = deadlineMs,
-                                    isCancelled = { downloadJob?.isCancelled == true },
-                                    onProgress = { writtenNow, totalNow ->
-                                        val nowMs = System.currentTimeMillis()
-                                        if (nowMs - lastProgressEmitMs >= 400L) {
-                                            lastProgressEmitMs = nowMs
-                                            val sample = speed.sample(
-                                                entry.id, writtenNow, totalNow, nowMs,
-                                            ).copy(phase = currentPhase)
-                                            _downloadProgress.update {
-                                                it + (entry.id to sample)
-                                            }
-                                        }
-                                    },
-                                    onPhase = { phase(it) },
-                                    onHeaders = { name, m, tot ->
-                                        fileName = name; mime = m; total = tot
-                                    },
-                                    onTarget = { target = it },
-                                )
-                            } catch (e: PageDownloadUnavailable) {
-                                // The page cannot fetch it (cross-origin
-                                // without CORS, page gone): switch
-                                // transport instead of repeating the
-                                // same dead request.
-                                phase("Connecting")
-                                downloadHttpFallback(
-                                    event, entry, ctx, folder, tab,
-                                    cookieProfile, cookieDriver, deadlineMs,
-                                    downloadJob, speed,
-                                ) { name, m, tot ->
-                                    fileName = name; mime = m; total = tot
-                                }.also { target = it.first }
-                            }
-                        } else if (
+                        // Standard Android path availability: system
+                        // DownloadManager owns the transfer for a
+                        // public Downloads destination outside
+                        // incognito. It cannot write a SAF chosen
+                        // folder and it persists request headers,
+                        // so chosen-folder / incognito downloads
+                        // use direct HTTP with the page cookies.
+                        val systemManagerAvailable =
                             folder.kind == DownloadFolderKind.DEVICE_DOWNLOADS &&
-                            tab?.mode != TabMode.INCOGNITO &&
-                            android.os.Build.VERSION.SDK_INT >=
-                                android.os.Build.VERSION_CODES.Q
-                        ) {
-                            // Standard Android path: system
-                            // DownloadManager owns the transfer.
-                            downloadWithSystemManager(
-                                event, entry, ctx,
-                                pageUrl = tab?.url ?: "",
-                                cookieHeader = cookieDriver
-                                    ?.downloadCookieHeader(event.url)
-                                    ?: runCatching {
-                                        CookieManager.getInstance()
-                                            .getCookie(event.url)
-                                    }.getOrNull(),
-                                deadlineMs = deadlineMs,
-                                isCancelled = {
-                                    downloadJob?.isCancelled == true
-                                },
-                                onProgress = { writtenNow, totalNow ->
-                                    val nowMs = System.currentTimeMillis()
-                                    if (nowMs - lastProgressEmitMs >= 400L) {
-                                        lastProgressEmitMs = nowMs
-                                        val sample = speed.sample(
-                                            entry.id, writtenNow, totalNow, nowMs,
-                                        ).copy(phase = currentPhase)
-                                        _downloadProgress.update {
-                                            it + (entry.id to sample)
-                                        }
-                                    }
-                                },
-                                onPhase = { phase(it) },
-                                onHeaders = { name, m, tot ->
-                                    fileName = name; mime = m; total = tot
-                                },
-                                onTarget = { target = it },
-                            )
-                        } else {
-                        downloadHttp(
-                            event, entry, ctx, folder,
-                            pageUrl = tab?.url ?: "",
-                            cookieProvider = { url ->
-                                when (cookieProfile) {
-                                    DownloadCookieProfile.INCOGNITO ->
-                                        cookieDriver?.downloadCookieHeader(url)
-                                    DownloadCookieProfile.NORMAL ->
-                                        cookieDriver?.downloadCookieHeader(url)
-                                            ?: runCatching {
-                                                CookieManager.getInstance()
-                                                    .getCookie(url)
-                                            }.getOrNull()
+                                tab?.mode != TabMode.INCOGNITO &&
+                                android.os.Build.VERSION.SDK_INT >=
+                                    android.os.Build.VERSION_CODES.Q
+                        // The user's own download goes the standard
+                        // route first (the route that starts at
+                        // once, like Chrome); the page fetch is
+                        // only a fallback when that route fails
+                        // before any byte arrives. The agent's
+                        // download keeps the page fetch first.
+                        val routes = PageDownload.routeOrder(
+                            userInitiated = entry.owner == DownloadOwner.USER,
+                            pageAvailable = pageDriver != null,
+                            systemManagerAvailable = systemManagerAvailable,
+                        )
+                        var routeWritten = 0L
+                        var headersAtMs: Long? = null
+                        var routeStartedMs = System.currentTimeMillis()
+                        fun progress(writtenNow: Long, totalNow: Long) {
+                            routeWritten = maxOf(routeWritten, writtenNow)
+                            if (writtenNow > 0) postDownloadStarted()
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastProgressEmitMs >= 400L) {
+                                lastProgressEmitMs = nowMs
+                                val sample = speed.sample(
+                                    entry.id, writtenNow, totalNow, nowMs,
+                                ).copy(phase = currentPhase)
+                                _downloadProgress.update {
+                                    it + (entry.id to sample)
                                 }
-                            },
-                            storeCookies = { url, setCookies ->
-                                when (cookieProfile) {
-                                    DownloadCookieProfile.INCOGNITO ->
-                                        cookieDriver?.storeDownloadCookies(
-                                            url, setCookies,
-                                        )
-                                    DownloadCookieProfile.NORMAL ->
-                                        if (cookieDriver != null) {
-                                            cookieDriver.storeDownloadCookies(
-                                                url, setCookies,
-                                            )
-                                        } else {
-                                            setCookies.forEach { header ->
-                                                runCatching {
-                                                    CookieManager.getInstance()
-                                                        .setCookie(url, header)
-                                                }
-                                            }
-                                        }
-                                }
-                            },
-                            isCancelled = { downloadJob?.isCancelled == true },
-                            onProgress = { writtenNow, totalNow ->
-                                // Sample at most ~2-3x a second: the
-                                // list stays live, the flow stays calm.
-                                val nowMs = System.currentTimeMillis()
-                                if (nowMs - lastProgressEmitMs >= 400L) {
-                                    lastProgressEmitMs = nowMs
-                                    val sample = speed.sample(
-                                        entry.id, writtenNow, totalNow, nowMs,
-                                    ).copy(phase = currentPhase)
-                                    _downloadProgress.update { it + (entry.id to sample) }
-                                }
-                            },
-                            deadlineMs = deadlineMs,
-                            onPhase = { phase(it) },
-                        ) { name, m, tot ->
-                            fileName = name; mime = m; total = tot
-                        }.also { target = it.first }
+                            }
                         }
+                        fun routePhase(newPhase: String) {
+                            phase(newPhase)
+                            if (newPhase == "Downloading") {
+                                postDownloadStarted()
+                                if (headersAtMs == null) {
+                                    headersAtMs = System.currentTimeMillis()
+                                    auditLog.log(
+                                        sessionId, "download_headers",
+                                        mapOf(
+                                            "elapsedMs" to
+                                                (headersAtMs!! - routeStartedMs)
+                                                    .toString(),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        var result: Pair<DownloadTarget, Long>? = null
+                        var lastError: Exception? = null
+                        for ((index, route) in routes.withIndex()) {
+                            routeWritten = 0L
+                            headersAtMs = null
+                            routeStartedMs = System.currentTimeMillis()
+                            fileName = entry.fileName
+                            mime = event.mimeType
+                            total = event.contentLength
+                            phase("Connecting")
+                            auditLog.log(
+                                sessionId, "download_transport",
+                                mapOf(
+                                    "route" to route.name,
+                                    "owner" to entry.owner.name,
+                                    "attempt" to (index + 1).toString(),
+                                ),
+                            )
+                            try {
+                                result = when (route) {
+                                    PageDownload.Route.PAGE -> downloadInPage(
+                                        pageDriver!!, event, entry, ctx, folder,
+                                        deadlineMs = deadlineMs,
+                                        isCancelled = {
+                                            downloadJob?.isCancelled == true
+                                        },
+                                        onProgress = { w, t -> progress(w, t) },
+                                        onPhase = { routePhase(it) },
+                                        onHeaders = { name, m, tot ->
+                                            fileName = name; mime = m; total = tot
+                                        },
+                                        onTarget = { target = it },
+                                    )
+                                    PageDownload.Route.SYSTEM_MANAGER ->
+                                        downloadWithSystemManager(
+                                            event, entry, ctx,
+                                            pageUrl = tab?.url ?: "",
+                                            cookieHeader = cookieDriver
+                                                ?.downloadCookieHeader(event.url)
+                                                ?: runCatching {
+                                                    CookieManager.getInstance()
+                                                        .getCookie(event.url)
+                                                }.getOrNull(),
+                                            deadlineMs = deadlineMs,
+                                            isCancelled = {
+                                                downloadJob?.isCancelled == true
+                                            },
+                                            onProgress = { w, t -> progress(w, t) },
+                                            onPhase = { routePhase(it) },
+                                            onHeaders = { name, m, tot ->
+                                                fileName = name; mime = m; total = tot
+                                            },
+                                            onTarget = { target = it },
+                                        )
+                                    PageDownload.Route.HTTP ->
+                                        downloadHttpFallback(
+                                            event, entry, ctx, folder, tab,
+                                            cookieProfile, cookieDriver,
+                                            deadlineMs, downloadJob,
+                                            onProgress = { w, t -> progress(w, t) },
+                                            onPhase = { routePhase(it) },
+                                        ) { name, m, tot ->
+                                            fileName = name; mime = m; total = tot
+                                        }.also { target = it.first }
+                                }
+                                break
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                lastError = e
+                                // Fall back only before any byte
+                                // arrived: after bytes, repeating
+                                // the download on another transport
+                                // would duplicate or corrupt it, so
+                                // the real cause is reported.
+                                val canFallback =
+                                    index < routes.lastIndex && routeWritten == 0L
+                                auditLog.log(
+                                    sessionId, "download_transport_failed",
+                                    mapOf(
+                                        "route" to route.name,
+                                        "bytes" to routeWritten.toString(),
+                                        "errorType" to e.javaClass.simpleName,
+                                        "fallback" to canFallback.toString(),
+                                    ),
+                                )
+                                if (!canFallback) throw e
+                                target?.let {
+                                    runCatching { it.output.close() }
+                                    it.abort()
+                                }
+                                target = null
+                                _downloadProgress.update {
+                                    it + (entry.id to DownloadProgress(
+                                        entry.id, 0L, event.contentLength,
+                                        phase = "Connecting",
+                                    ))
+                                }
+                            }
+                        }
+                        result ?: throw lastError ?: IllegalStateException(
+                            "The download could not be started.",
+                        )
                     }
                 }
                 else -> throw IllegalStateException(
@@ -3361,10 +3399,10 @@ class BrowserSession(
         cookieDriver: BrowserDriver?,
         deadlineMs: Long,
         downloadJob: Job?,
-        speed: DownloadSpeedTracker,
+        onProgress: (written: Long, total: Long) -> Unit = { _, _ -> },
+        onPhase: (String) -> Unit = {},
         onHeaders: (String, String, Long) -> Unit,
     ): Pair<DownloadTarget, Long> {
-        var lastProgressEmitMs = 0L
         var currentPhase = "Connecting"
         return downloadHttp(
             event, entry, ctx, folder,
@@ -3398,19 +3436,13 @@ class BrowserSession(
             },
             isCancelled = { downloadJob?.isCancelled == true },
             onProgress = { writtenNow, totalNow ->
-                val nowMs = System.currentTimeMillis()
-                if (nowMs - lastProgressEmitMs >= 400L) {
-                    lastProgressEmitMs = nowMs
-                    val sample = speed.sample(
-                        entry.id, writtenNow, totalNow, nowMs,
-                    ).copy(phase = currentPhase)
-                    _downloadProgress.update { it + (entry.id to sample) }
-                }
+                onProgress(writtenNow, totalNow)
             },
             deadlineMs = deadlineMs,
             onPhase = { phase ->
                 currentPhase = phase
                 setDownloadPhase(entry, phase, total = entry.totalBytes)
+                onPhase(phase)
             },
             onHeaders = onHeaders,
         )
@@ -3741,6 +3773,7 @@ class BrowserSession(
                         return done to downloaded
                     }
                     android.app.DownloadManager.STATUS_FAILED -> {
+                        onProgress(downloaded, total)
                         throw IllegalStateException(
                             if (reason in 400..599) {
                                 "The site answered HTTP $reason for the download."

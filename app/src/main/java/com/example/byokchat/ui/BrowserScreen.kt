@@ -117,8 +117,11 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.AddBox
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -236,6 +239,7 @@ import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.encodeImages
 import com.example.byokchat.data.isDefaultTitle
 import com.example.byokchat.ui.theme.TovColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -3798,7 +3802,7 @@ fun BrowserScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Box {
-                            IconButton(onClick = { showMenuSheet = true }) {
+                            IconButton(onClick = { showMenuSheet = !showMenuSheet }) {
                                 Icon(
                                     Icons.Default.Menu,
                                     contentDescription = "Browser menu",
@@ -3830,19 +3834,84 @@ fun BrowserScreen(
     // then disposed) — never prebuilt off-screen, so a closed sheet
     // cannot cover or block the bottom bar. Cells are kept light
     // (icon + title, Soul-style) so composing on open stays smooth.
-    val menuProgress by animateFloatAsState(
-        targetValue = if (showMenuSheet) 1f else 0f,
-        animationSpec = tween(220),
-        label = "browserMenuProgress",
-    )
+    // One offset drives open, drag and close, so releasing a
+    // drag never resets the sheet to the open position before
+    // animating (that reset was the swipe-down judder). The
+    // drag is velocity-aware: a fast downward fling dismisses
+    // with its own velocity, a short slow drag springs back.
+    val menuDensity = LocalDensity.current
+    val menuClearancePx = with(menuDensity) { 16.dp.roundToPx() }
     var menuHeightPx by remember { mutableStateOf(0) }
-    var menuDragY by remember { mutableStateOf(0f) }
+    var menuComposed by remember { mutableStateOf(false) }
+    var menuHasOpened by remember { mutableStateOf(false) }
+    val menuOffsetY = remember { mutableFloatStateOf(Float.MAX_VALUE) }
+    var menuCloseVelocity by remember { mutableFloatStateOf(0f) }
+    var menuAnimationJob by remember { mutableStateOf<Job?>(null) }
+    val menuTravelPx = menuHeightPx + menuClearancePx
+    val menuProgress = if (menuTravelPx > 0) {
+        (1f - menuOffsetY.floatValue / menuTravelPx).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    suspend fun animateMenuOffsetTo(target: Float, velocity: Float = 0f) {
+        Animatable(
+            menuOffsetY.floatValue.coerceIn(
+                0f, menuTravelPx.toFloat().coerceAtLeast(0f),
+            ),
+        ).animateTo(
+            targetValue = target,
+            animationSpec = if (velocity != 0f) {
+                spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                )
+            } else {
+                tween(220)
+            },
+            initialVelocity = velocity,
+        ) {
+            menuOffsetY.floatValue = value
+        }
+    }
+    LaunchedEffect(showMenuSheet) {
+        menuAnimationJob = coroutineContext[Job]
+        if (showMenuSheet) {
+            menuComposed = true
+            // Re-opened mid-close (hamburger toggle): slide back
+            // up from wherever the sheet currently is.
+            if (menuHasOpened &&
+                menuOffsetY.floatValue > 0f &&
+                menuOffsetY.floatValue != Float.MAX_VALUE
+            ) {
+                animateMenuOffsetTo(0f)
+            }
+        } else if (menuComposed) {
+            val travel = menuTravelPx.toFloat()
+            if (travel > 0f && menuOffsetY.floatValue < travel) {
+                animateMenuOffsetTo(travel, menuCloseVelocity)
+            }
+            menuComposed = false
+            menuHasOpened = false
+            menuHeightPx = 0
+            menuOffsetY.floatValue = Float.MAX_VALUE
+            menuCloseVelocity = 0f
+        }
+    }
+    LaunchedEffect(menuComposed, menuHeightPx, showMenuSheet) {
+        if (showMenuSheet && menuComposed &&
+            menuHeightPx > 0 && !menuHasOpened
+        ) {
+            menuHasOpened = true
+            menuOffsetY.floatValue = menuTravelPx.toFloat()
+            animateMenuOffsetTo(0f)
+        }
+    }
     BackHandler(enabled = showMenuSheet) { showMenuSheet = false }
-    if (showMenuSheet || menuProgress > 0f) {
+    if (menuComposed) {
     Box(
         Modifier.fillMaxSize()
             .then(
-                if (!showMenuSheet && menuProgress == 0f) {
+                if (!showMenuSheet) {
                     Modifier.clearAndSetSemantics { }
                 } else {
                     Modifier
@@ -3881,19 +3950,18 @@ fun BrowserScreen(
                 .navigationBarsPadding()
                 .fillMaxWidth()
                 .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.88f).dp)
-                .offset {
-                    IntOffset(
-                        0,
-                        BrowserMenuSheet.offsetPx(
-                            progress = menuProgress,
-                            footprintPx = menuHeightPx,
-                            dragYPx = menuDragY,
-                            // Clear the sheet shadow too when closed.
-                            clearancePx = 16.dp.roundToPx(),
-                        ),
-                    )
+                // Translation in the draw phase, not layout: a
+                // drag frame never re-measures the sheet.
+                .graphicsLayer {
+                    translationY = if (menuHeightPx == 0) {
+                        0f
+                    } else {
+                        menuOffsetY.floatValue.coerceIn(
+                            0f, menuTravelPx.toFloat(),
+                        )
+                    }
+                    alpha = if (menuHeightPx == 0) 0f else 1f
                 }
-                .graphicsLayer { alpha = if (menuHeightPx == 0) 0f else 1f }
                 // Closed (or closing) sheet takes no touches at all:
                 // cells, scroll and switches must never swallow taps
                 // meant for the page or the bottom bar.
@@ -3918,20 +3986,41 @@ fun BrowserScreen(
                 // Drag handle: pull down to dismiss.
                 Box(
                     Modifier.fillMaxWidth().height(28.dp)
-                        .pointerInput(showMenuSheet) {
-                            if (!showMenuSheet) return@pointerInput
-                            detectVerticalDragGestures(
-                                onDragEnd = {
-                                    if (menuDragY > 96.dp.toPx()) {
-                                        showMenuSheet = false
+                        .draggable(
+                            state = rememberDraggableState { delta ->
+                                menuOffsetY.floatValue =
+                                    (menuOffsetY.floatValue + delta).coerceIn(
+                                        0f,
+                                        menuTravelPx.toFloat()
+                                            .coerceAtLeast(0f),
+                                    )
+                            },
+                            orientation = Orientation.Vertical,
+                            enabled = showMenuSheet,
+                            onDragStarted = { menuAnimationJob?.cancel() },
+                            onDragStopped = { velocity ->
+                                val positionalThreshold =
+                                    with(menuDensity) { 96.dp.toPx() }
+                                val velocityThreshold =
+                                    with(menuDensity) { 125.dp.toPx() }
+                                if (BrowserMenuSheet.shouldCloseOnRelease(
+                                        dragYPx = menuOffsetY.floatValue,
+                                        velocityYPxPerSec = velocity,
+                                        positionalThresholdPx =
+                                            positionalThreshold,
+                                        velocityThresholdPxPerSec =
+                                            velocityThreshold,
+                                    )
+                                ) {
+                                    menuCloseVelocity = velocity
+                                    showMenuSheet = false
+                                } else {
+                                    menuAnimationJob = scope.launch {
+                                        animateMenuOffsetTo(0f, velocity)
                                     }
-                                    menuDragY = 0f
-                                },
-                                onDragCancel = { menuDragY = 0f },
-                            ) { _, dragAmount ->
-                                menuDragY = (menuDragY + dragAmount).coerceAtLeast(0f)
-                            }
-                        },
+                                }
+                            },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(

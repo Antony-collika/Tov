@@ -308,6 +308,52 @@ object FingerTouchSpec {
     )
 }
 
+/** A point in page CSS pixels. */
+data class CssPoint(val x: Double, val y: Double)
+
+/**
+ * Where the human finger tap lands before typing into a text
+ * field: a random point in the field's safe middle band
+ * (25-75% across, 30-70% down), intersected with the visual
+ * viewport. The band keeps the tap off edge icons (search
+ * glyph, clear button) and off the field border, and the
+ * randomness keeps it from being one fixed centre pattern.
+ * Null when no part of the safe band is visible.
+ */
+object TextFieldTapSpec {
+    const val MIN_X_FRACTION = 0.25
+    const val MAX_X_FRACTION = 0.75
+    const val MIN_Y_FRACTION = 0.30
+    const val MAX_Y_FRACTION = 0.70
+
+    fun randomSafePoint(
+        rect: CssRect,
+        visualOffsetX: Double,
+        visualOffsetY: Double,
+        visualWidth: Double,
+        visualHeight: Double,
+        random: kotlin.random.Random = kotlin.random.Random,
+    ): CssPoint? {
+        if (rect.width <= 0 || rect.height <= 0) return null
+        if (visualWidth <= 0 || visualHeight <= 0) return null
+        val left = maxOf(rect.x + rect.width * MIN_X_FRACTION, visualOffsetX)
+        val right = minOf(
+            rect.x + rect.width * MAX_X_FRACTION,
+            visualOffsetX + visualWidth,
+        )
+        val top = maxOf(rect.y + rect.height * MIN_Y_FRACTION, visualOffsetY)
+        val bottom = minOf(
+            rect.y + rect.height * MAX_Y_FRACTION,
+            visualOffsetY + visualHeight,
+        )
+        if (right <= left || bottom <= top) return null
+        return CssPoint(
+            x = left + random.nextDouble() * (right - left),
+            y = top + random.nextDouble() * (bottom - top),
+        )
+    }
+}
+
 enum class SearchEngine(val label: String) {
     GOOGLE("Google"),
     DUCKDUCKGO("DuckDuckGo");
