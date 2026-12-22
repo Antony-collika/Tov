@@ -664,6 +664,7 @@ class SubAgentRunner(
                                 // its live status phrase is recorded here.
                                 val statusId = activityStatus?.begin(
                                     call.id, conversationId, agent.id, SEND_TOOL_NAME,
+                                    turnId = turnId,
                                 )
                                 try {
                                     handleSend(call, agent, key, title, conversationId, turnId, turnNo, mainOutbox, sentToUser, runReasoningEpoch)
@@ -806,6 +807,8 @@ class SubAgentRunner(
                 )
             }
             _activeSubs.update { it - key }
+            // The whole sub run finished: its held tool phrase ends.
+            activityStatus?.clearHeldForAgent(conversationId, agent.id)
             runSubJobs.remove(key)
             // A run that never greeted must not block the greetings behind
             // it in delegation order.

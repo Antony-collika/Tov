@@ -1236,7 +1236,7 @@ object WebTools {
 
     /**
      * C2: capture the viewport, save it through the attached-image
-     * path (already standardised to width 588 by the driver; JPEG 85 — [saveImage]), and attach it
+     * path (already standardised to width 784 by the driver; JPEG 92 — [saveImage]), and attach it
      * to this tool call so the runner sends it to the model in a
      * message right after the result. Every failure names its real
      * cause; there is no bare "could not" for the model to guess at.

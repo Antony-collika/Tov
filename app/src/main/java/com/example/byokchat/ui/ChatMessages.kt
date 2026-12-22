@@ -806,7 +806,7 @@ private fun LiveAnswerStatusLine(
     LaunchedEffect(activeTool?.id) {
         while (activeTool == null) {
             tick = AgentStatus.tickAt(System.currentTimeMillis())
-            delay(2800)
+            delay(AgentStatus.ROTATION_MS)
         }
     }
     Row(

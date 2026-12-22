@@ -1188,7 +1188,13 @@ fun BrowserScreen(
     // one idle phrase chosen for this idle stretch — no rotation.
     val activeTools by container.agentActivity.activeTools.collectAsState()
     val idlePhrase by container.agentActivity.idlePhrase.collectAsState()
+    // Held tool phrases only show while a run is actually working;
+    // sleeping/pausing never wear a stale tool phrase.
     val activeTool = com.example.byokchat.chat.AgentActivityStatus.latest(activeTools)
+        ?.takeIf {
+            agentStatusMode == AgentStatusMode.WORKING ||
+                agentStatusMode == AgentStatusMode.WORKING_WEB
+        }
     var statusWordTick by remember {
         mutableStateOf(AgentStatus.tickAt(System.currentTimeMillis()))
     }
@@ -1204,7 +1210,7 @@ fun BrowserScreen(
             agentStatusMode == AgentStatusMode.WORKING_WEB
         ) {
             statusWordTick = AgentStatus.tickAt(System.currentTimeMillis())
-            delay(2800)
+            delay(AgentStatus.ROTATION_MS)
         }
     }
     var lastSentAt by remember { mutableStateOf(0L) }

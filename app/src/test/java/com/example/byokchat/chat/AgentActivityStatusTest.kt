@@ -39,8 +39,55 @@ class AgentActivityStatusTest {
             status.activeTools.value.first().phrase,
         )
         status.finish(second)
+        // The first call still runs, so it shows again — the held
+        // phrase never covers a running call.
+        assertEquals(
+            "web_click",
+            AgentActivityStatus.latest(status.activeTools.value)?.toolName,
+        )
+        assertEquals(
+            ActiveToolPhase.RUNNING,
+            AgentActivityStatus.latest(status.activeTools.value)?.phase,
+        )
         status.finish(first)
+        // Both returned: the last phrase stays held across the
+        // processing gap instead of generic words interleaving.
+        assertEquals(
+            ActiveToolPhase.HELD,
+            AgentActivityStatus.latest(status.activeTools.value)?.phase,
+        )
+    }
+
+    @Test
+    fun heldPhraseBridgesToolGapUntilTurnFinishes() {
+        val status = AgentActivityStatus { 0 }
+        val first = status.begin("c1", "chat", null, "web_click", turnId = "t1")
+        status.finish(first)
+        // Gap between calls: held tool phrase, not a generic word.
+        assertEquals(
+            "web_click",
+            AgentActivityStatus.latest(status.activeTools.value)?.toolName,
+        )
+        // Next call replaces it; its finish holds the new phrase.
+        val second = status.begin("c2", "chat", null, "web_scroll", turnId = "t1")
+        assertEquals(
+            ActiveToolPhase.RUNNING,
+            AgentActivityStatus.latest(status.activeTools.value)?.phase,
+        )
+        status.finish(second)
+        assertEquals(
+            "web_scroll",
+            AgentActivityStatus.latest(status.activeTools.value)?.toolName,
+        )
+        // Only the whole turn finishing releases the held phrase.
+        status.clearHeldForTurn("other")
+        assertEquals(
+            "web_scroll",
+            AgentActivityStatus.latest(status.activeTools.value)?.toolName,
+        )
+        status.clearHeldForTurn("t1")
         assertTrue(status.activeTools.value.isEmpty())
+        assertNull(AgentActivityStatus.latest(status.activeTools.value))
     }
 
     @Test
@@ -74,6 +121,12 @@ class AgentActivityStatusTest {
             AgentActivityStatus.latest(status.activeTools.value)?.toolName,
         )
         status.finish(first)
+        // Sub run ending clears only the sub's held phrase.
+        status.clearHeldForAgent("chat", "bob")
+        assertEquals(
+            "text_read",
+            AgentActivityStatus.latest(status.activeTools.value)?.toolName,
+        )
     }
 
     @Test

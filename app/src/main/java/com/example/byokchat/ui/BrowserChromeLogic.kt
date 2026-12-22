@@ -309,67 +309,78 @@ object AgentStatus {
         "I'm napping 🌙",
     )
 
-    /** Playful verb-ing words while the agent works off-web. */
+    /**
+     * Generic phrases while the agent thinks/works off-web, before
+     * any tool round or after it has finished completely. Contextual
+     * only: they describe thinking, never a concrete action (no
+     * cooking/clicking/typing) the agent may not be doing.
+     */
     val workingWords: List<String> = listOf(
         "I'm thinking 🤔",
         "I'm pondering 🧠",
-        "I'm cooking 🍳",
-        "I'm brewing ☕",
-        "I'm tinkering 🔧",
         "I'm puzzling 🧩",
-        "I'm scribbling ✏️",
-        "I'm juggling 🤹",
-        "I'm digging ⛏️",
-        "I'm crunching 🔢",
-        "I'm daydreaming 💭",
-        "I'm plotting 🗺️",
-        "I'm humming 🎵",
-        "I'm stretching 🙆",
-        "I'm warming up 🔥",
-        "I'm assembling 🧱",
-        "I'm sorting 🗂️",
-        "I'm weighing ⚖️",
-        "I'm sketching 🎨",
-        "I'm polishing ✨",
+        "I'm considering ⚖️",
+        "I'm reflecting 🪞",
+        "I'm mulling 💭",
+        "I'm reasoning 🧮",
+        "I'm wondering 🌈",
+        "I'm contemplating 🌙",
+        "I'm deliberating 🎯",
+        "I'm brainstorming 💡",
         "I'm untangling 🧶",
-        "I'm counting 🧮",
-        "I'm imagining 🌈",
-        "I'm focusing 🎯",
-    )
-
-    /** Web-flavoured verb-ing words while the agent browses. */
-    val webWords: List<String> = listOf(
-        "I'm browsing 🌐",
-        "I'm surfing 🏄",
-        "I'm exploring 🧭",
-        "I'm scrolling 📜",
-        "I'm clicking 🖱️",
-        "I'm reading 📖",
-        "I'm searching 🔍",
-        "I'm peeking 👀",
-        "I'm wandering 🚶",
-        "I'm hunting 🏹",
-        "I'm scanning 📡",
-        "I'm hopping 🐸",
-        "I'm diving 🤿",
-        "I'm navigating 🗺️",
-        "I'm checking ✅",
-        "I'm loading ⏳",
-        "I'm gathering 🧺",
-        "I'm following 👣",
-        "I'm opening 🚪",
-        "I'm comparing 🔀",
-        "I'm zooming 🔎",
-        "I'm tapping 👆",
-        "I'm typing ⌨️",
-        "I'm watching 🎬",
+        "I'm imagining ✨",
+        "I'm focusing 🔭",
+        "I'm weighing ⚖️",
+        "I'm connecting 🔗",
+        "I'm sorting 🗂️",
+        "I'm piecing 🧩",
+        "I'm making sense 🧭",
+        "I'm thinking it over 🤔",
+        "I'm looking at it 👀",
+        "I'm taking it in 🌿",
+        "I'm getting oriented 🗺️",
+        "I'm working it out 🛠️",
     )
 
     /**
-     * Non-tool phrase for [tick]. Only thinking/working phrases
-     * rotate: sleeping is one fixed phrase per idle stretch (owned by
-     * AgentActivityStatus), and a running tool always shows its own
-     * held phrase instead of anything from here.
+     * Generic phrases while the agent is in the browser but not in
+     * a tool round. Contextual only: being on the web, thinking —
+     * never a concrete page action (clicking/scrolling/typing/
+     * zooming/reading) that only a real tool call may claim.
+     */
+    val webWords: List<String> = listOf(
+        "I'm browsing 🌐",
+        "I'm exploring 🧭",
+        "I'm wandering 🚶",
+        "I'm looking around 👀",
+        "I'm taking it in 🌿",
+        "I'm getting oriented 🗺️",
+        "I'm thinking 🤔",
+        "I'm pondering 🧠",
+        "I'm considering ⚖️",
+        "I'm reflecting 🪞",
+        "I'm mulling 💭",
+        "I'm wondering 🌈",
+        "I'm connecting 🔗",
+        "I'm piecing 🧩",
+        "I'm making sense 🧭",
+        "I'm weighing ⚖️",
+        "I'm sorting 🗂️",
+        "I'm focusing 🔭",
+        "I'm untangling 🧶",
+        "I'm brainstorming 💡",
+        "I'm deliberating 🎯",
+        "I'm contemplating 🌙",
+        "I'm thinking it over 🤔",
+        "I'm working it out 🛠️",
+    )
+
+    /**
+     * Non-tool phrase for [tick]. Only thinking phrases rotate,
+     * every [ROTATION_MS], and only outside a tool round: sleeping
+     * is one fixed phrase per idle stretch (owned by
+     * AgentActivityStatus), and a tool phrase is held across the
+     * whole round instead of anything from here.
      */
     fun wordAt(mode: AgentStatusMode, tick: Int): String = when (mode) {
         AgentStatusMode.SLEEPING -> sleepingWords.first()
@@ -378,8 +389,11 @@ object AgentStatus {
         AgentStatusMode.PAUSING -> "I'm pausing ⏸️"
     }
 
+    /** Generic phrases rotate every 4 seconds (Duy, 22/12/2026). */
+    const val ROTATION_MS = 4000L
+
     /** Shared rotation bucket, so chat and browser agree on the word. */
-    fun tickAt(nowMs: Long): Int = (nowMs / 2800L).toInt()
+    fun tickAt(nowMs: Long): Int = (nowMs / ROTATION_MS).toInt()
 
     private fun List<String>.floorMod(tick: Int, size: Int): String =
         this[((tick % size) + size) % size]

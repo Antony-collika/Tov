@@ -370,7 +370,12 @@ class ToolRegistry(
         return null
     }
 
-    override fun endTurn(turnId: String) = confirmations.endTurn(turnId)
+    override fun endTurn(turnId: String) {
+        confirmations.endTurn(turnId)
+        // The whole turn finished: only now may generic non-tool
+        // phrases take over from the held tool phrase.
+        activityStatus.clearHeldForTurn(turnId)
+    }
 
     override fun endRun(runKey: String) = confirmations.endRun(runKey)
 
@@ -437,12 +442,14 @@ class ToolRegistry(
 
         // Live status (Duy, 22/12/2026): one of this tool's two
         // phrases is chosen now and held for the whole call, approval
-        // waiting included; the finally below always clears it.
+        // waiting included, then held across the processing gap
+        // until the turn ends (finish() marks it HELD).
         val statusId = activityStatus.begin(
             callId = call.id,
             conversationId = conversationId,
             agentId = currentCallerAgentId(),
             toolName = tool.defaultName,
+            turnId = turnId,
         )
         try {
         // Hỏi user trước khi chạy tool ở mode ASK (quyết định Ask).

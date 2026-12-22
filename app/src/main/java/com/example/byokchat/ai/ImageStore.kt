@@ -54,9 +54,12 @@ object ImageStore {
 
     /**
      * Same shrinking path for an image already in memory (C2: a page
-     * screenshot): longest side at most 1568, JPEG quality 85, saved
-     * next to user-attached images so every provider sends it the
-     * same way. Null when the bytes cannot be decoded or saved.
+     * screenshot): longest side at most 1568, JPEG quality 92 (Duy,
+     * 22/12/2026 — visual tokens price by size, not file bytes, so
+     * the higher quality is nearly free and grid lines/small text
+     * stay sharp), saved next to user-attached images so every
+     * provider sends it the same way. Null when the bytes cannot be
+     * decoded or saved.
      */
     fun importBytes(ctx: Context, bytes: ByteArray): String? {
         return try {
@@ -72,7 +75,7 @@ object ImageStore {
                 val m = Matrix().apply { postScale(scale, scale) }
                 Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
             } else decoded
-            saveJpeg(ctx, bmp).also {
+            saveJpeg(ctx, bmp, quality = 92).also {
                 bmp.recycle()
                 if (decoded !== bmp) decoded.recycle()
             }
@@ -81,10 +84,10 @@ object ImageStore {
         }
     }
 
-    private fun saveJpeg(ctx: Context, bmp: Bitmap): String {
+    private fun saveJpeg(ctx: Context, bmp: Bitmap, quality: Int = 85): String {
         val dir = File(ctx.filesDir, "images").apply { mkdirs() }
         val file = File(dir, "${UUID.randomUUID()}.jpg")
-        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, quality, it) }
         return file.absolutePath
     }
 }

@@ -521,13 +521,17 @@ object ScrollClickPolicy {
 }
 
 /**
- * Agent screenshot size (Duy, 18/12/2026): both capture paths —
- * viewed tab PixelCopy and hidden-tab virtual screen — send the
- * same width, height by aspect, so the same page never reaches the
- * model at two different resolutions depending on tab visibility.
+ * Agent screenshot size: both capture paths — viewed tab PixelCopy
+ * and hidden-tab virtual screen — send the same width, height by
+ * aspect, so the same page never reaches the model at two different
+ * resolutions depending on tab visibility. Width 784 (Duy,
+ * 22/12/2026): at 588 each 15x27 grid cell was only ~39px and small
+ * page text blurred; 784 gives ~52px cells and, with the label
+ * gutter, stays under the 1568 long-edge provider ceiling. Zoom
+ * enlarges to the same width.
  */
 object ScreenshotSize {
-    const val WIDTH_PX = 588
+    const val WIDTH_PX = 784
 
     fun heightPx(widthPx: Int, heightPx: Int): Int =
         if (widthPx <= 0 || heightPx <= 0) heightPx

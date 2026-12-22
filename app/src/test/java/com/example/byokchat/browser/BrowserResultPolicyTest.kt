@@ -309,11 +309,11 @@ class BrowserResultPolicyTest {
     }
 
     @Test
-    fun screenshotSizeStandardisesBothPathsToWidth588() {
-        assertEquals(588, ScreenshotSize.WIDTH_PX)
-        assertEquals(1062, ScreenshotSize.heightPx(868, 1568))
-        assertEquals(1061, ScreenshotSize.heightPx(539, 973))
-        assertEquals(1075, ScreenshotSize.heightPx(875, 1600))
+    fun screenshotSizeStandardisesBothPathsToWidth784() {
+        assertEquals(784, ScreenshotSize.WIDTH_PX)
+        assertEquals(1416, ScreenshotSize.heightPx(868, 1568))
+        assertEquals(1415, ScreenshotSize.heightPx(539, 973))
+        assertEquals(1434, ScreenshotSize.heightPx(875, 1600))
     }
 
     @Test

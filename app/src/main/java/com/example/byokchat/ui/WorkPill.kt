@@ -188,7 +188,9 @@ internal fun WorkStream(
     // call in this segment (same phrase the browser strip shows).
     val activeTools by container.agentActivity.activeTools.collectAsState()
     val segmentCallIds = segment.toolSteps.map { it.call.id }.toSet()
-    val activeTool = activeTools.lastOrNull { it.callId in segmentCallIds }
+    val activeTool = AgentActivityStatus.latest(
+        activeTools.filter { it.callId in segmentCallIds },
+    )
         ?: if (liveSegment) {
             AgentActivityStatus.latest(
                 activeTools,
@@ -205,7 +207,7 @@ internal fun WorkStream(
     LaunchedEffect(isLive, activeTool?.id) {
         while (isLive && activeTool == null) {
             statusTick = AgentStatus.tickAt(System.currentTimeMillis())
-            delay(2800)
+            delay(AgentStatus.ROTATION_MS)
         }
     }
 

@@ -4657,10 +4657,12 @@ class WebViewDriver(
         val y1 = (row1 + 1) * src.height / CellGrid.ROWS
         val crop = Bitmap.createBitmap(src, x0, y0, (x1 - x0).coerceAtLeast(1), (y1 - y0).coerceAtLeast(1))
         try {
-            // Fit width 588, cap height so a tall narrow area stays sendable.
+            // Fit the standard screenshot width (784), cap height at
+            // the 1568 long-edge ceiling so a tall narrow area stays
+            // sendable without a second shrink in ImageStore.
             val scale = minOf(
                 ScreenshotSize.WIDTH_PX.toFloat() / crop.width.coerceAtLeast(1),
-                1400f / crop.height.coerceAtLeast(1),
+                1568f / crop.height.coerceAtLeast(1),
             )
             val scaled = Bitmap.createScaledBitmap(
                 crop,

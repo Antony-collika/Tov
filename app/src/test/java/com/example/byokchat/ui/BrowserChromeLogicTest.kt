@@ -241,6 +241,24 @@ class BrowserChromeLogicTest {
         for (word in AgentStatus.workingWords + AgentStatus.webWords) {
             assertTrue(word, word.startsWith("I'm ") && word.contains("ing "))
         }
+        // Generic phrases are contextual thinking only: no concrete
+        // page/tool action verbs a real tool call alone may claim.
+        val actionVerbs = listOf(
+            "clicking", "scrolling", "typing", "tapping", "zooming",
+            "reading", "searching", "navigating", "opening", "watching",
+            "loading", "cooking", "brewing", "scribbling", "juggling",
+        )
+        for (word in AgentStatus.workingWords + AgentStatus.webWords) {
+            for (verb in actionVerbs) {
+                assertTrue("$word must not claim $verb", !word.contains(verb))
+            }
+        }
+        // Generic rotation is every 4 seconds, shared by both screens.
+        assertEquals(4000L, AgentStatus.ROTATION_MS)
+        assertEquals(0, AgentStatus.tickAt(0))
+        assertEquals(0, AgentStatus.tickAt(3999))
+        assertEquals(1, AgentStatus.tickAt(4000))
+        assertEquals(2, AgentStatus.tickAt(8000))
         // Negative ticks never crash.
         assertEquals(
             AgentStatus.workingWords.last(),
