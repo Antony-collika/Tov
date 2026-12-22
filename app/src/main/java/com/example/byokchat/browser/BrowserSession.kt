@@ -738,6 +738,9 @@ class BrowserSession(
     val popupBlockedCard: StateFlow<PopupBlockedCard?> = _popupBlockedCard.asStateFlow()
     fun clearPopupBlockedCard() { _popupBlockedCard.value = null }
 
+    /** Watchers for explicit + / Always allow foreground requests. */
+    private val popupForegroundJobs = ConcurrentHashMap<String, Job>()
+
     /** Incognito pop-up exceptions live in memory only and are
      *  never persisted or shown in settings. */
     private val incognitoPopupAllowHosts = mutableSetOf<String>()
@@ -790,6 +793,7 @@ class BrowserSession(
         val card = _popupBlockedCard.value ?: return
         _popupBlockedCard.value = null
         val tabId = card.tabId ?: return
+        popupForegroundJobs.remove(tabId)?.cancel()
         tabsMap[tabId]?.let {
             it.popupAsk = false
             it.foregroundAfterLoad = false
@@ -818,24 +822,68 @@ class BrowserSession(
             _popupBlockedCard.value = null
             return
         }
-        tab.foregroundAfterLoad = true
-        if (tab.layoutReady || (!tab.loading && tab.url.isNotBlank())) {
-            foregroundPopupTab(tab)
-        } else {
+        if (!requestPopupForeground(tab)) {
             _popupBlockedCard.value = card.copy(
                 loading = true, waitingForeground = true,
             )
-            // A fallback tab may not have started loading yet.
-            if (tab.pendingRestoreUrl != null) {
-                scope.launch {
-                    runCatching { ensureTabLive(tab, agentDriven = false) }
-                }
-            }
         }
+    }
+
+    private fun popupReady(tab: TabState): Boolean =
+        BrowserViewport.popupLayoutReady(
+            layoutReady = tab.layoutReady,
+            loading = tab.loading,
+            url = tab.url,
+            hasError = tab.error != null,
+        )
+
+    /**
+     * Explicit foreground request (+, gear Always allow, or a
+     * user-tapped link from an always-allowed site). Returns
+     * true when the tab was foregrounded immediately. Otherwise
+     * a watcher owns the request until layout is ready; it does
+     * not depend on the ask card still existing (always-allowed
+     * pop-ups have no card) or on one more driver event arriving
+     * (a detached background WebView can stall progress), and
+     * after a bounded wait the user's explicit choice wins.
+     */
+    private fun requestPopupForeground(tab: TabState): Boolean {
+        tab.popupAsk = true
+        tab.foregroundAfterLoad = true
+        if (popupReady(tab)) {
+            foregroundPopupTab(tab)
+            return true
+        }
+        if (popupForegroundJobs[tab.id]?.isActive == true) return false
+        popupForegroundJobs[tab.id] = scope.launch {
+            runCatching { driverFor(tab).ensureViewport() }
+            if (tab.pendingRestoreUrl != null) {
+                runCatching { ensureTabLive(tab, agentDriven = false) }
+            }
+            val deadline = System.currentTimeMillis() +
+                BrowserViewport.POPUP_FOREGROUND_WAIT_MS
+            while (tabsMap[tab.id] === tab && tab.foregroundAfterLoad) {
+                if (tab.url.isBlank()) {
+                    runCatching { drivers[tab.id]?.currentUrl() }
+                        .getOrNull()?.takeIf { it.isNotBlank() }
+                        ?.let { tab.url = it }
+                }
+                if (popupReady(tab) ||
+                    System.currentTimeMillis() >= deadline
+                ) {
+                    foregroundPopupTab(tab)
+                    break
+                }
+                delay(100L)
+            }
+            popupForegroundJobs.remove(tab.id)
+        }
+        return false
     }
 
     /** Bring an ask-card tab in front and retire the card. */
     private fun foregroundPopupTab(tab: TabState) {
+        popupForegroundJobs.remove(tab.id)
         tab.popupAsk = false
         tab.foregroundAfterLoad = false
         tab.popupOpenedAtMs = null
@@ -848,6 +896,13 @@ class BrowserSession(
 
     /** Keep the ask card truthful as its background tab loads. */
     private fun refreshPopupCard(tab: TabState) {
+        // Foreground first, card second: always-allowed pop-ups
+        // have no card, and returning early here stranded them
+        // in the background forever.
+        if (tab.foregroundAfterLoad && popupReady(tab)) {
+            foregroundPopupTab(tab)
+            return
+        }
         val card = _popupBlockedCard.value ?: return
         if (card.tabId != tab.id) return
         _popupBlockedCard.value = card.copy(
@@ -855,9 +910,6 @@ class BrowserSession(
             url = tab.url.ifBlank { card.url },
             loading = tab.loading,
         )
-        if (tab.foregroundAfterLoad && tab.layoutReady) {
-            foregroundPopupTab(tab)
-        }
     }
     fun resolveDownloadPrompt(choice: DownloadPromptChoice?) {
         val req = _downloadPrompt.value ?: return
@@ -2244,6 +2296,7 @@ class BrowserSession(
             }
             is DriverEvent.PageError -> {
                 tab.loading = false; tab.error = event.message
+                tab.layoutReady = true
                 if (event.url.isNotBlank()) tab.url = event.url
                 if (event.detail.isNotBlank()) {
                     auditLog.log(
@@ -2273,6 +2326,7 @@ class BrowserSession(
             }
             is DriverEvent.SslErrorEvent -> {
                 tab.loading = false; tab.error = event.message
+                tab.layoutReady = true
                 if (event.url.isNotBlank()) tab.url = event.url
             }
             DriverEvent.RenderGone -> {
@@ -2314,14 +2368,13 @@ class BrowserSession(
                         // Always-allow site + the user's own tap:
                         // no ask card; foreground once laid out.
                         tabsMap[newTabId]?.let { newTab ->
-                            newTab.popupAsk = true
-                            newTab.foregroundAfterLoad = true
                             newTab.loading = true
                             scope.launch {
                                 runCatching {
                                     ensureTabLive(newTab, agentDriven = false)
                                 }
                             }
+                            requestPopupForeground(newTab)
                         }
                     } else if (foreground) {
                         // Soul-style: load in the background and
@@ -6901,8 +6954,7 @@ class BrowserSession(
             // Always-allow site + the user's own tap: no ask
             // card; the tab foregrounds once it has a layout,
             // so there is still no blank-tab jump.
-            tab.popupAsk = true
-            tab.foregroundAfterLoad = true
+            requestPopupForeground(tab)
         } else if (foreground) {
             // Soul-style: the page loads in this background tab
             // while the current tab stays in front; the card

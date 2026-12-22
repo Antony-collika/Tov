@@ -41,6 +41,26 @@ object BrowserViewport {
     fun popupForeground(userGesture: Boolean, agentGesture: Boolean): Boolean =
         userGesture && !agentGesture
 
+    /**
+     * A pop-up the user explicitly chose with + / Always allow
+     * (or a user-tapped link from an always-allowed site) must
+     * come to the foreground once it has a layout. Terminal
+     * states count as ready: an error page is still the page
+     * the user asked to open, and stranding it in the
+     * background because progress never reached the layout
+     * threshold is the bug this guards.
+     */
+    fun popupLayoutReady(
+        layoutReady: Boolean,
+        loading: Boolean,
+        url: String,
+        hasError: Boolean,
+    ): Boolean = layoutReady || hasError ||
+        (!loading && url.isNotBlank() && url != "about:blank")
+
+    /** Explicit user choice never waits forever for layout. */
+    const val POPUP_FOREGROUND_WAIT_MS = 10_000L
+
     fun script(desktopSite: Boolean, forceEnableZoom: Boolean): String {
         if (!needsScript(desktopSite, forceEnableZoom)) return RESTORE_JS
         val desktop = if (desktopSite) "true" else "false"

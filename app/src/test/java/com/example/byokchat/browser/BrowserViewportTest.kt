@@ -45,6 +45,35 @@ class BrowserViewportTest {
     }
 
     @Test
+    fun explicitPopupForegroundsWhenLayoutOrTerminalStateReady() {
+        // Layout reached while still loading.
+        assertTrue(BrowserViewport.popupLayoutReady(
+            layoutReady = true, loading = true,
+            url = "https://example.com", hasError = false,
+        ))
+        // Finished load even if progress never crossed 80%.
+        assertTrue(BrowserViewport.popupLayoutReady(
+            layoutReady = false, loading = false,
+            url = "https://example.com", hasError = false,
+        ))
+        // Error page is the page the user asked to open.
+        assertTrue(BrowserViewport.popupLayoutReady(
+            layoutReady = false, loading = false,
+            url = "", hasError = true,
+        ))
+        // Still loading with no layout: keep waiting (bounded).
+        assertFalse(BrowserViewport.popupLayoutReady(
+            layoutReady = false, loading = true,
+            url = "https://example.com", hasError = false,
+        ))
+        assertFalse(BrowserViewport.popupLayoutReady(
+            layoutReady = false, loading = false,
+            url = "about:blank", hasError = false,
+        ))
+        assertTrue(BrowserViewport.POPUP_FOREGROUND_WAIT_MS > 0)
+    }
+
+    @Test
     fun popupAllowlistCoversWwwBarePairNotSubdomains() {
         val allowed = setOf("fred.example", "www.fred.example")
         assertTrue(PopupAllowlist.matches("fred.example", allowed))
