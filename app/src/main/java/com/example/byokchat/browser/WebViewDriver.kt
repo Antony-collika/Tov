@@ -908,6 +908,7 @@ class WebViewDriver(
     /** Hide cookie / pop-up notices by rule list (Brave-style). */
     var hideNotices: Boolean = true
 
+    var typingSimulationEnabled: Boolean = true
     var autoTypingGapSpeedMultiplier: Double = 1.0
     var autoTypingHesitationSpeedMultiplier: Double = 1.0
 
@@ -3061,6 +3062,7 @@ class WebViewDriver(
             value,
             gapSpeedMultiplier = autoTypingGapSpeedMultiplier,
             hesitationSpeedMultiplier = autoTypingHesitationSpeedMultiplier,
+            simulationEnabled = typingSimulationEnabled,
         )
         for (step in steps) {
             beginAgentInput()

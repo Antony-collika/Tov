@@ -46,6 +46,23 @@ class TypingRhythmTest {
     }
 
     @Test
+    fun typingSimulationDefaultsOnAndOffInsertsAtOnce() {
+        assertTrue(BrowserSettings().typingSimulationEnabled)
+        val text = "hello world, typed all at once."
+        val off = TypingPlanner.plan(text, Random(7), simulationEnabled = false)
+        assertEquals(1, off.size)
+        assertEquals(text, off.single().text)
+        assertEquals(0L, off.single().delayBeforeMs)
+        assertEquals(TypingAction.PASTE, off.single().action)
+        assertTrue(
+            TypingPlanner.plan("", Random(7), simulationEnabled = false)
+                .isEmpty(),
+        )
+        // On (the default) still releases character by character.
+        assertEquals(text.length, TypingPlanner.plan(text, Random(7)).size)
+    }
+
+    @Test
     fun plannerGapsMatchLogShape() {
         // Many fills of plain in-word text: median near the log's
         // 198ms, right-skewed tail from the hesitation mixture.

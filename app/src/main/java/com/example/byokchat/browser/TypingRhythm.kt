@@ -120,7 +120,17 @@ object TypingPlanner {
         random: Random = Random.Default,
         gapSpeedMultiplier: Double = 1.0,
         hesitationSpeedMultiplier: Double = 1.0,
+        simulationEnabled: Boolean = true,
     ): List<TypingStep> {
+        // Simulation off: the whole text goes in at once, as
+        // one paste with no rhythm delays.
+        if (!simulationEnabled) {
+            return if (text.isEmpty()) {
+                emptyList()
+            } else {
+                listOf(TypingStep(text, 0L, TypingAction.PASTE))
+            }
+        }
         // Separate speeds (Duy, 21/12/2026): x2 gap speed halves
         // ordinary gaps between character releases; x2 hesitation
         // speed halves hesitation pauses only. Hesitations run

@@ -5577,8 +5577,12 @@ fun BrowserScreen(
                                                         else -> "$savedScriptCount saved"
                                                     }
                                                 BrowserSettingsPage.TYPING ->
-                                                    "x${formatTypingSpeed(draft.autoTypingGapSpeedMultiplier)}" +
-                                                        " / x${formatTypingSpeed(draft.autoTypingHesitationSpeedMultiplier)}"
+                                                    if (draft.typingSimulationEnabled) {
+                                                        "x${formatTypingSpeed(draft.autoTypingGapSpeedMultiplier)}" +
+                                                            " / x${formatTypingSpeed(draft.autoTypingHesitationSpeedMultiplier)}"
+                                                    } else {
+                                                        "Off"
+                                                    }
                                                 else -> ""
                                             },
                                         ) { settingsPage = page }
@@ -6028,6 +6032,19 @@ fun BrowserScreen(
                         }
                         BrowserSettingsPage.TYPING -> {
                             BrowserSettingsCard {
+                                BrowserToggleRow(
+                                    title = "Typing simulation",
+                                    description = "Type character by character at a " +
+                                        "human rhythm. Off inserts the text at once.",
+                                    checked = draft.typingSimulationEnabled,
+                                ) { enabled ->
+                                    saveSettings(
+                                        draft.copy(
+                                            typingSimulationEnabled = enabled,
+                                        ),
+                                    )
+                                }
+                                SettingsRowDivider()
                                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                                     Text(
                                         "Auto-typing gap speed: " +
@@ -6056,6 +6073,7 @@ fun BrowserScreen(
                                             TypingPlanner.SPEED_MAX.toFloat(),
                                         steps = TypingPlanner.SPEED_MAX -
                                             TypingPlanner.SPEED_MIN - 1,
+                                        enabled = draft.typingSimulationEnabled,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
@@ -6088,6 +6106,7 @@ fun BrowserScreen(
                                             TypingPlanner.SPEED_MAX.toFloat(),
                                         steps = TypingPlanner.SPEED_MAX -
                                             TypingPlanner.SPEED_MIN - 1,
+                                        enabled = draft.typingSimulationEnabled,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }

@@ -397,6 +397,11 @@ data class BrowserSettings(
      * enforces it; script code carries no scope of its own.
      */
     val scriptScope: ScriptScopeLevel = ScriptScopeLevel.CURRENT_PAGE,
+    /**
+     * Simulated human typing rhythm when the agent fills a
+     * field. On by default; off inserts the text at once.
+     */
+    val typingSimulationEnabled: Boolean = true,
     /** Auto-typing gap speed: x2 halves ordinary gaps between character releases. */
     val autoTypingGapSpeedMultiplier: Double = 1.0,
     /** Auto-typing hesitation speed: x2 halves hesitation pauses only. */

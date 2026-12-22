@@ -1640,6 +1640,7 @@ class BrowserSession(
             d.youtubeAdBlock = settings.youtubeAdBlock
             d.adBlockEnabled = settings.adBlock
             d.hideNotices = settings.hideNotices
+            d.typingSimulationEnabled = settings.typingSimulationEnabled
             d.autoTypingGapSpeedMultiplier = settings.autoTypingGapSpeedMultiplier
             d.autoTypingHesitationSpeedMultiplier =
                 settings.autoTypingHesitationSpeedMultiplier
@@ -1708,6 +1709,7 @@ class BrowserSession(
                 driver.youtubeAdBlock = settings.youtubeAdBlock
                 driver.adBlockEnabled = settings.adBlock
                 driver.hideNotices = settings.hideNotices
+                driver.typingSimulationEnabled = settings.typingSimulationEnabled
                 driver.autoTypingGapSpeedMultiplier = settings.autoTypingGapSpeedMultiplier
                 driver.autoTypingHesitationSpeedMultiplier =
                     settings.autoTypingHesitationSpeedMultiplier

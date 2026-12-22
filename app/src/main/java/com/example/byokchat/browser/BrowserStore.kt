@@ -754,6 +754,9 @@ class BrowserStore(context: Context) : UserScriptStore {
             videoAutoplay = o.optBoolean("videoAutoplay", defaults.videoAutoplay),
             scriptScope = ScriptScopeLevel.fromName(o.optString("scriptScope")),
             userAgent = UserAgentChoice.fromName(o.optString("userAgent")),
+            typingSimulationEnabled = o.optBoolean(
+                "typingSimulationEnabled", defaults.typingSimulationEnabled,
+            ),
             // Legacy single speed migrates to gap speed; hesitation starts at x1.
             autoTypingGapSpeedMultiplier = TypingPlanner.normalizeSpeedMultiplier(
                 o.optDouble(
@@ -791,6 +794,7 @@ class BrowserStore(context: Context) : UserScriptStore {
             .put("videoAutoplay", s.videoAutoplay)
             .put("scriptScope", s.scriptScope.name)
             .put("userAgent", s.userAgent.name)
+            .put("typingSimulationEnabled", s.typingSimulationEnabled)
             .put(
                 "autoTypingGapSpeedMultiplier",
                 TypingPlanner.normalizeSpeedMultiplier(s.autoTypingGapSpeedMultiplier),
