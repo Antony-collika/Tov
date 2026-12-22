@@ -51,7 +51,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import androidx.compose.ui.platform.LocalContext
-import com.example.byokchat.chat.TypingLog
 import com.example.byokchat.chat.PendingTextFile
 import com.example.byokchat.chat.formatFileSize
 import com.example.byokchat.ui.theme.tovExtraColors
@@ -172,12 +171,7 @@ internal fun InputBar(
                 Column {
                     TextField(
                         value = draft,
-                        // Typing log hook (temporary diagnostic):
-                        // timings/metadata only, never the text.
-                        onValueChange = { new ->
-                            TypingLog.onDraftChange(context, draft, new)
-                            onDraft(new)
-                        },
+                        onValueChange = { new -> onDraft(new) },
                         modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
                         placeholder = { Text("Ask anything") },
                         maxLines = 6,
@@ -238,7 +232,7 @@ internal fun InputBar(
                             // of these two states; an empty tap is a no-op.
                             val hasContent = draft.isNotBlank() || images.isNotEmpty() || textFiles.isNotEmpty()
                             FilledIconButton(
-                                onClick = { if (hasContent) { TypingLog.onSend(context, draft.length); onSend() } },
+                                onClick = { if (hasContent) onSend() },
                                 colors = IconButtonDefaults.filledIconButtonColors(
                                     containerColor = if (hasContent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
                                     contentColor = if (hasContent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,

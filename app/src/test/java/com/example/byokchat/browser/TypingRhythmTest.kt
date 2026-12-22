@@ -78,13 +78,16 @@ class TypingRhythmTest {
                 kotlin.math.abs(normal[i].delayBeforeMs - 2 * bothDouble[i].delayBeforeMs) <= 1,
             )
         }
-        assertEquals(
-            listOf(0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0, 12.0, 20.0),
-            TypingPlanner.SPEED_MULTIPLIERS,
-        )
+        // Slider steps are whole numbers x1..x20 (22/12/2026);
+        // legacy fractional choices migrate by rounding + clamp.
+        assertEquals(1, TypingPlanner.SPEED_MIN)
+        assertEquals(20, TypingPlanner.SPEED_MAX)
+        assertEquals(1.0, TypingPlanner.normalizeSpeedMultiplier(0.5), 0.0)
+        assertEquals(2.0, TypingPlanner.normalizeSpeedMultiplier(1.5), 0.0)
         assertEquals(2.0, TypingPlanner.normalizeSpeedMultiplier(2.4), 0.0)
-        assertEquals(8.0, TypingPlanner.normalizeSpeedMultiplier(9.0), 0.0)
+        assertEquals(9.0, TypingPlanner.normalizeSpeedMultiplier(9.0), 0.0)
         assertEquals(20.0, TypingPlanner.normalizeSpeedMultiplier(99.0), 0.0)
+        assertEquals(1.0, TypingPlanner.normalizeSpeedMultiplier(Double.NaN), 0.0)
         // Defaults are x1 for both settings.
         assertEquals(1.0, BrowserSettings().autoTypingGapSpeedMultiplier, 0.0)
         assertEquals(1.0, BrowserSettings().autoTypingHesitationSpeedMultiplier, 0.0)

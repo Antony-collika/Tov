@@ -40,7 +40,6 @@ class BrowserCoreTest {
         // stored choice is still respected by the store), Default UA.
         assertTrue(BrowserSettings().thirdPartyCookies)
         assertEquals(UserAgentChoice.DEFAULT, BrowserSettings().userAgent)
-        assertFalse(BrowserSettings().browserLog)
     }
 
     @Test

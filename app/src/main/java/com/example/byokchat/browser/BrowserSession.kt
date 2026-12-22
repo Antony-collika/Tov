@@ -637,20 +637,15 @@ class BrowserSession(
     private val popupEvents = PopupEventQueue()
 
     /**
-     * Page console lines (13/12/2026): ring buffer the user can
-     * copy from the browser menu ("Copy page log") to diagnose a
-     * page that misbehaves. Diagnostics only (audit 16/12/2026):
-     * recorded only while Browser log is on; off, a console line
-     * costs one volatile read and nothing else. Cached because
-     * reading settings parses JSON — never per console line.
+     * Page console lines (13/12/2026): ring buffer behind
+     * "Copy/Export page log" in the browser menu. Always recorded
+     * (bounded, batched audit writes); the Browser/Typing log
+     * diagnostics that used to gate it were removed entirely
+     * (Duy, 22/12/2026).
      */
     private val pageLog = PageLogBuffer()
 
-    @Volatile
-    private var diagnosticsEnabled: Boolean =
-        PageDiagnostics.enabled(store?.settings()?.browserLog ?: false)
-
-    /** Cached like [diagnosticsEnabled]: media signals must not parse settings JSON. */
+    /** Cached: media signals must not parse settings JSON. */
     @Volatile
     private var backgroundPlaybackEnabled: Boolean =
         store?.settings()?.backgroundPlayback ?: true
@@ -687,17 +682,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Browser log (Duy, 15/12/2026): touch behaviour, user vs
-     * agent, metadata only — never page content. Bounded ring
-     * buffer; stays on device until the user copies/exports it.
-     */
-    private val browserLog = BrowserLogBuffer()
-
-    fun browserLogText(): String = browserLog.text()
-
-    fun clearBrowserLog() = browserLog.clear()
-
     private fun onPageConsole(
         tab: TabState,
         level: String,
@@ -705,8 +689,6 @@ class BrowserSession(
         source: String,
         line: Int,
     ) {
-        // Diagnostics off (default): near-zero cost per line.
-        if (!diagnosticsEnabled) return
         val host = AddressInput.hostOf(tab.url).ifBlank { AddressInput.hostOf(source) }
         pageLog.add(SharedLogTime.now(), host, level, message)
         val detail = mapOf(
@@ -1576,9 +1558,7 @@ class BrowserSession(
         val backgroundWasEnabled = browserSettings().backgroundPlayback
         val scriptScopeWas = browserSettings().scriptScope
         store?.saveSettings(settings)
-        diagnosticsEnabled = PageDiagnostics.enabled(settings.browserLog)
         backgroundPlaybackEnabled = settings.backgroundPlayback
-        if (!diagnosticsEnabled) flushConsoleBatch()
         if (!settings.backgroundPlayback) {
             backgroundMedia?.stopAll()
         } else if (!backgroundWasEnabled) {
@@ -1601,11 +1581,9 @@ class BrowserSession(
             d.youtubeAdBlock = settings.youtubeAdBlock
             d.adBlockEnabled = settings.adBlock
             d.hideNotices = settings.hideNotices
-            d.browserLogEnabled = settings.browserLog
             d.autoTypingGapSpeedMultiplier = settings.autoTypingGapSpeedMultiplier
             d.autoTypingHesitationSpeedMultiplier =
                 settings.autoTypingHesitationSpeedMultiplier
-            d.applyBrowserLog()
             d.applyDisplaySettings()
             d.applyYouTubeAdBlock()
             d.applyAdBlock()
@@ -1667,21 +1645,12 @@ class BrowserSession(
                 driver.youtubeAdBlock = settings.youtubeAdBlock
                 driver.adBlockEnabled = settings.adBlock
                 driver.hideNotices = settings.hideNotices
-                driver.browserLogEnabled = settings.browserLog
                 driver.autoTypingGapSpeedMultiplier = settings.autoTypingGapSpeedMultiplier
                 driver.autoTypingHesitationSpeedMultiplier =
                     settings.autoTypingHesitationSpeedMultiplier
                 driver.onAgentTap = { x, y ->
                     _agentTapIndicator.value =
                         AgentTapIndicator(tab.id, x, y, ++agentTapSeq, System.currentTimeMillis())
-                }
-                driver.onBrowserLogInteraction = { who, block ->
-                    val time = SharedLogTime.now()
-                    val header = BrowserLogFormat.header(
-                        time, who, tab.mode.name.lowercase(),
-                        BrowserLogFormat.hostOnly(tab.url),
-                    )
-                    browserLog.add(header + "\n" + block)
                 }
                 driver.adBlockAllowlistProvider = { adBlockAllowlist() }
                 driver.popupAllowlistProvider = { popupAllowedHostsFor(tab.mode) }

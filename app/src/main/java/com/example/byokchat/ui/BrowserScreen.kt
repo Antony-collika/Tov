@@ -24,6 +24,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -54,7 +56,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -82,8 +83,10 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -130,6 +133,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -142,7 +146,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
@@ -194,7 +200,6 @@ import com.example.byokchat.browser.SitePermissionKind
 import com.example.byokchat.browser.TabMode
 import com.example.byokchat.browser.TouchLockPolicy
 import com.example.byokchat.browser.TypingPlanner
-import com.example.byokchat.chat.TypingLog
 import com.example.byokchat.browser.restoreWebViewFullFrame
 import com.example.byokchat.browser.UserAgentChoice
 import androidx.core.content.FileProvider
@@ -666,7 +671,227 @@ private fun BrowserSettingsFootnote(text: String) {
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+
+/**
+ * Swipe detector for the top/bottom bars (Duy, 22/12/2026). It
+ * watches in the Initial pass without consuming anything, so taps
+ * on the buttons underneath still land exactly as before; only
+ * once a drag crosses the threshold in a clear direction does it
+ * fire once and consume the rest of that gesture. While the
+ * address is being edited the caller disables it, so text cursor
+ * drags are never stolen.
+ */
+@Composable
+private fun Modifier.browserSwipe(
+    enabled: Boolean,
+    onSwipe: (BrowserSwipe) -> Unit,
+): Modifier {
+    val callback by rememberUpdatedState(onSwipe)
+    return this.pointerInput(enabled) {
+        if (!enabled) return@pointerInput
+        val thresholdPx = BrowserGestures.THRESHOLD_DP.dp.toPx()
+        awaitPointerEventScope {
+            while (true) {
+                val downEvent = awaitPointerEvent(PointerEventPass.Initial)
+                val down = downEvent.changes.firstOrNull { it.changedToDown() }
+                    ?: continue
+                var fired = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                        ?: break
+                    if (fired) {
+                        event.changes.forEach { it.consume() }
+                        if (!change.pressed) break
+                        continue
+                    }
+                    if (!change.pressed) break
+                    val swipe = BrowserGestures.classify(
+                        change.position.x - down.position.x,
+                        change.position.y - down.position.y,
+                        thresholdPx,
+                    )
+                    if (swipe != null) {
+                        fired = true
+                        event.changes.forEach { it.consume() }
+                        callback(swipe)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** One cell of the merged bottom menu grid: icon + small title. */
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.BrowserMenuCell(
+    title: String,
+    enabled: Boolean = true,
+    subtitle: String? = null,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+) {
+    Column(
+        Modifier.weight(1f)
+            .clickable(enabled = enabled) { onClick() }
+            .padding(vertical = 8.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = if (enabled) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+            },
+            modifier = Modifier.size(48.dp),
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                icon()
+            }
+        }
+        Text(
+            title,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            maxLines = 2,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            color = if (enabled) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+            },
+        )
+        if (subtitle != null) {
+            Text(
+                subtitle,
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                maxLines = 2,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** A per-site toggle cell in the merged menu grid. */
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.BrowserMenuToggleCell(
+    title: String,
+    checked: Boolean,
+    subtitle: String? = null,
+    onCheckedChange: (Boolean) -> Unit,
+    icon: @Composable () -> Unit,
+) {
+    Column(
+        Modifier.weight(1f)
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 8.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                icon()
+            }
+        }
+        Text(
+            title,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            maxLines = 2,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        if (subtitle != null) {
+            Text(
+                subtitle,
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                maxLines = 2,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/** One selectable option row on a settings sub-screen. */
+@Composable
+private fun BrowserChoiceRow(
+    title: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Icon(
+                Icons.Default.Check,
+                contentDescription = "Selected",
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
+
+/** One agent site-list card: footnote, hosts, per-site Remove. */
+@Composable
+private fun AgentSiteListCard(
+    footnote: String,
+    emptyText: String,
+    hosts: Collection<String>,
+    subdomainHosts: Set<String>,
+    onRemove: (String) -> Unit,
+) {
+    BrowserSettingsCard {
+        BrowserSettingsFootnote(footnote)
+        if (hosts.isEmpty()) {
+            BrowserSettingsFootnote(emptyText)
+        }
+        hosts.forEachIndexed { index, host ->
+            if (index > 0) SettingsRowDivider()
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(host, style = MaterialTheme.typography.bodyMedium)
+                    if (host in subdomainHosts) {
+                        Text(
+                            "Including subdomains",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                TextButton(onClick = { onRemove(host) }) { Text("Remove") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun BrowserScreen(
     conversationId: String?,
@@ -833,6 +1058,24 @@ fun BrowserScreen(
     val activeSubs by container.subRunner.activeSubs.collectAsState()
     val subWorking = resolvedCid != null &&
         activeSubs.keys.any { it.conversationId == resolvedCid }
+    // Three-mode agent status (Duy, 22/12/2026): ANY active agent
+    // run counts, even before its first web tool — Main generating
+    // (engine.activeConversations) or a sub running. The browser
+    // task/ownership then splits working into web vs non-web.
+    val agentRunActive = generatingCids.isNotEmpty() || activeSubs.isNotEmpty()
+    val agentStatusMode = AgentStatus.mode(
+        agentRunActive = agentRunActive,
+        taskActive = taskActive,
+        ownership = ownership,
+        takeoverActive = takeoverActive,
+    )
+    var statusWordTick by remember { mutableStateOf(0) }
+    LaunchedEffect(agentStatusMode) {
+        while (true) {
+            delay(2800)
+            statusWordTick++
+        }
+    }
     var lastSentAt by remember { mutableStateOf(0L) }
     // Agent speech heads-up (Duy, 20/12/2026): speak before acting.
     // It temporarily covers the URL topbar + status row inside that
@@ -869,8 +1112,7 @@ fun BrowserScreen(
     }
 
     var messageText by rememberSaveable { mutableStateOf("") }
-    var showFabSheet by remember { mutableStateOf(false) }
-    var showOverflowSheet by remember { mutableStateOf(false) }
+    var showMenuSheet by remember { mutableStateOf(false) }
     var showBriefSheet by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
     var showAddressMenu by remember { mutableStateOf(false) }
@@ -894,8 +1136,9 @@ fun BrowserScreen(
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var showDownloadsSheet by remember { mutableStateOf(false) }
     var showBrowserSettings by remember { mutableStateOf(false) }
-    var showBrowserLogSheet by remember { mutableStateOf(false) }
-    var showTypingLogSheet by remember { mutableStateOf(false) }
+    var settingsPage by remember {
+        mutableStateOf(BrowserSettingsPage.ROOT)
+    }
     var showUserScriptsSheet by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showFindBar by remember { mutableStateOf(false) }
@@ -1087,6 +1330,9 @@ fun BrowserScreen(
 
     BackHandler {
         when {
+            // Settings Back goes one level up before closing.
+            showBrowserSettings && settingsPage != BrowserSettingsPage.ROOT ->
+                settingsPage = BrowserSettingsHierarchy.parentOf(settingsPage)
             showBrowserSettings -> showBrowserSettings = false
             editingAddress -> {
                 editingAddress = false
@@ -1301,7 +1547,32 @@ fun BrowserScreen(
                 Surface(color = Color.Transparent, contentColor = topRowContent) {
                     Row(
                         Modifier.fillMaxWidth().statusBarsPadding()
-                            .height(48.dp).padding(horizontal = 4.dp),
+                            .height(48.dp).padding(horizontal = 4.dp)
+                            // Gestures (Duy, 22/12/2026): swipe down
+                            // from the URL bar opens the tab list;
+                            // swipe left/right switches to the
+                            // adjacent tab. Disabled while editing
+                            // the address, so cursor drags are safe;
+                            // taps still land as before.
+                            .browserSwipe(enabled = !editingAddress) { swipe ->
+                                when (swipe) {
+                                    BrowserSwipe.DOWN -> showTabsSheet = true
+                                    BrowserSwipe.LEFT, BrowserSwipe.RIGHT -> {
+                                        val target = BrowserGestures
+                                            .adjacentTabId(
+                                                tabs.map { it.id },
+                                                activeTab?.id,
+                                                swipe,
+                                            )
+                                        if (target != null) {
+                                            scope.launch {
+                                                session.switchTabByUser(target)
+                                            }
+                                        }
+                                    }
+                                    BrowserSwipe.UP -> Unit
+                                }
+                            },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (editingAddress) {
@@ -1644,13 +1915,27 @@ fun BrowserScreen(
                                     )
                                 }
                             }
+                            // Refresh replaces the old three-dot
+                            // overflow (Duy, 22/12/2026): the menu
+                            // moved to the bottom hamburger. While
+                            // loading it stops the load, as before.
                             IconButton(
-                                onClick = { showOverflowSheet = true },
+                                onClick = { reloadOrStop() },
                                 modifier = Modifier.size(40.dp),
                             ) {
                                 Icon(
-                                    Icons.Default.MoreVert,
-                                    contentDescription = "Browser menu",
+                                    if (activeTab?.loading == true) {
+                                        Icons.Default.Stop
+                                    } else {
+                                        Icons.Default.Refresh
+                                    },
+                                    contentDescription = if (
+                                        activeTab?.loading == true
+                                    ) {
+                                        "Stop loading"
+                                    } else {
+                                        "Reload"
+                                    },
                                     modifier = Modifier.size(21.dp),
                                 )
                             }
@@ -1789,8 +2074,8 @@ fun BrowserScreen(
                             .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (agentDriving ||
-                            ownership == BrowserOwnership.CheckingChanges
+                        if (agentStatusMode == AgentStatusMode.WORKING ||
+                            agentStatusMode == AgentStatusMode.WORKING_WEB
                         ) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
@@ -1799,41 +2084,50 @@ fun BrowserScreen(
                             Spacer(Modifier.width(6.dp))
                         }
                         Text(
+                            // Three modes (Duy, 22/12/2026): sleeping
+                            // while idle, playful verb-ing while the
+                            // agent works (web-flavoured on the web),
+                            // pausing during takeover. Approval and
+                            // stopped stay plain — the user must act
+                            // or know the task ended.
                             when {
                                 ownership == BrowserOwnership.Stopped ->
                                     "Task stopped"
-                                takeoverExpired && !userDriving && !agentDriving ->
-                                    "Your time driving ran out."
                                 agentDriving && anyApprovalWaiting ->
                                     "Waiting for your approval"
-                                agentDriving && activeTab?.loading == true ->
-                                    "Loading page…"
-                                agentDriving -> "Web agent is working…"
                                 ownership ==
                                     BrowserOwnership.CheckingChanges ->
                                     "Checking what changed…"
-                                userDriving && takeoverActive ->
-                                    "You're driving · " +
-                                        BrowserUiText.formatCountdown(
+                                agentStatusMode == AgentStatusMode.PAUSING ->
+                                    AgentStatus.wordAt(
+                                        agentStatusMode, statusWordTick,
+                                    ) + if (takeoverExpired) {
+                                        ""
+                                    } else {
+                                        " · " + BrowserUiText.formatCountdown(
                                             takeoverRemaining,
                                         )
-                                else -> "You're driving"
+                                    }
+                                else -> AgentStatus.wordAt(
+                                    agentStatusMode, statusWordTick,
+                                )
                             },
                             fontSize = 14.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        // Stop slot (reserved while hidden): only
-                        // while the agent drives an AI tab. Stop ends
-                        // the task — a different kind of action from
-                        // Take over, so it keeps its red text style.
+                        // Stop slot (reserved while hidden): while
+                        // the agent works, web or not; never while
+                        // sleeping or pausing. Stop ends the run — a
+                        // different kind of action from Take over, so
+                        // it keeps its red text style.
                         Box(
                             Modifier.width(BrowserUiText.STRIP_STOP_SLOT_DP.dp)
                                 .height(32.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (BrowserUiText.stripStopVisible(activeMode, ownership, taskActive, activeTab?.isAgentActive == true)) {
+                            if (AgentStatus.stopVisible(agentStatusMode)) {
                                 TextButton(
                                     onClick = { showStopConfirm = true },
                                     colors = ButtonDefaults.textButtonColors(
@@ -3245,22 +3539,34 @@ fun BrowserScreen(
             // Bottom bar (re-layout v5, Duy 13/12/2026): five
             // equal thumb zones, icon centred in each zone —
             // Previous | Next | Brief | Back to Chat | hamburger
-            // (AI-features menu). Corner icons are not flush to
-            // the edge. Normal surface in every tab mode.
+            // (the one merged menu). Corner icons are not flush to
+            // the edge. Normal surface in every tab mode. Swipe
+            // right anywhere on the bar goes to Chat; long-press
+            // Previous opens History (Duy, 22/12/2026). Taps are
+            // unchanged — the swipe watcher never eats them.
             Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                 Row(
                     Modifier.fillMaxWidth().navigationBarsPadding()
-                        .height(52.dp),
+                        .height(52.dp)
+                        .browserSwipe(enabled = true) { swipe ->
+                            if (swipe == BrowserSwipe.RIGHT) onOpenChat()
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
                         Modifier.weight(1f).fillMaxHeight(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        IconButton(onClick = { goBack() }) {
+                        Box(
+                            Modifier.size(48.dp).combinedClickable(
+                                onClick = { goBack() },
+                                onLongClick = { showHistorySheet = true },
+                            ),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                contentDescription = "Previous page",
+                                contentDescription = "Previous page. Long press for history",
                                 modifier = Modifier.size(26.dp),
                                 tint = MaterialTheme.colorScheme.onSurface
                                     .copy(
@@ -3334,10 +3640,10 @@ fun BrowserScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Box {
-                            IconButton(onClick = { showFabSheet = true }) {
+                            IconButton(onClick = { showMenuSheet = true }) {
                                 Icon(
                                     Icons.Default.Menu,
-                                    contentDescription = "AI features",
+                                    contentDescription = "Browser menu",
                                     modifier = Modifier.size(24.dp),
                                 )
                             }
@@ -3358,29 +3664,29 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- AI features sheet (bottom hamburger) ----------
-    // AI-only actions; basic-browser items live in the overflow
-    // sheet, tab mode in the top-bar mode dropdown (re-layout v5).
-    if (showFabSheet) {
+    // ---------- Merged menu sheet (bottom hamburger) ----------
+    // One menu for everything (Duy, 22/12/2026): the old top
+    // overflow and the old AI-features sheet merged into a bottom
+    // grid, icon + small title per function. First row History /
+    // Bookmarks / Downloads / New tab, then current-page functions,
+    // the Desktop site + Block ads per-site toggles, AI features,
+    // and finally page log / settings / clear data. Back, Forward
+    // stay on the bottom bar; Reload is also the top-bar icon.
+    if (showMenuSheet) {
         ModalBottomSheet(
-            onDismissRequest = { showFabSheet = false },
+            onDismissRequest = { showMenuSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
                     .navigationBarsPadding().imePadding()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    "AI features",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(vertical = 4.dp),
-                )
                 if (taskBrief != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                     ) {
                         Text(
                             taskBrief ?: "",
@@ -3389,80 +3695,365 @@ fun BrowserScreen(
                         )
                     }
                 }
-                TextButton(
-                    onClick = {
-                        showFabSheet = false
-                        selecting = true
-                        scope.launch { session.evaluateForUi(SELECT_INSTALL_JS) }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Select elements", modifier = Modifier.fillMaxWidth()) }
-                TextButton(
-                    onClick = {
-                        showFabSheet = false
-                        scope.launch {
-                            // Let the sheet leave the composited frame
-                            // before PixelCopy captures the page region.
-                            delay(400)
-                            val bytes = runCatching { session.screenshotForUser() }.getOrElse { e ->
-                                toast(context, e.message ?: "Could not take a picture of the page.")
-                                return@launch
-                            }
-                            val file = File(context.cacheDir, "browser-shot-${System.currentTimeMillis()}.png")
-                            runCatching { file.writeBytes(bytes) }
-                            val path = runCatching {
-                                ImageStore.import(context, Uri.fromFile(file))
-                            }.getOrNull()
-                            briefTarget = BriefTarget(
-                                preview = "Screenshot of ${currentTitle ?: currentUrl}",
-                                imagePath = path,
-                                url = currentUrl,
-                                tabIdentity = BrowserUiText.briefTabIdentity(
-                                    currentTitle, currentUrl, activeMode,
-                                ),
-                            )
-                            briefInput = ""
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Screenshot to Main", modifier = Modifier.fillMaxWidth()) }
-                TextButton(
-                    onClick = {
-                        showFabSheet = false
-                        // Capturing a region is a brief to Main, not
-                        // driving, so it never takes over
-                        // (Duy, 12/12/2026).
-                        dragStart = null
-                        dragEnd = null
-                        capturing = true
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Screenshot part of the page", modifier = Modifier.fillMaxWidth()) }
-                TextButton(
-                    onClick = {
-                        showFabSheet = false
-                        scope.launch {
-                            // Plain page text for the preview — never the
-                            // ref-numbered snapshot (no technical text on
-                            // phone screens, brief §7).
-                            val pageText = runCatching { session.pageTextForUser() }
-                                .getOrElse { e ->
-                                    toast(context, e.message ?: "Could not read this page.")
-                                    ""
-                                }.take(2000)
-                            val preview = buildString {
-                                if (currentTitle != null) append(currentTitle).append("\n")
-                                if (pageText.isNotBlank()) append(pageText)
-                            }.ifBlank { currentUrl }
-                            briefTarget = BriefTarget(
-                                        preview = preview, imagePath = null, url = currentUrl,
-                                        tabIdentity = BrowserUiText.briefTabIdentity(currentTitle, currentUrl, activeMode),
+                Row(Modifier.fillMaxWidth()) {
+                    BrowserMenuCell(
+                        title = "History",
+                        onClick = {
+                            showMenuSheet = false
+                            showHistorySheet = true
+                        },
+                    ) {
+                        Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                    BrowserMenuCell(
+                        title = "Bookmarks",
+                        onClick = {
+                            showMenuSheet = false
+                            showBookmarksSheet = true
+                        },
+                    ) {
+                        Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                    BrowserMenuCell(
+                        title = "Downloads",
+                        onClick = {
+                            showMenuSheet = false
+                            showDownloadsSheet = true
+                        },
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                    BrowserMenuCell(
+                        title = "New tab",
+                        onClick = {
+                            showMenuSheet = false
+                            scope.launch { session.openUserTab(TabMode.USER) }
+                        },
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    BrowserMenuCell(
+                        title = "New incognito tab",
+                        enabled = session.incognitoSupported,
+                        onClick = {
+                            showMenuSheet = false
+                            scope.launch { session.openUserTab(TabMode.INCOGNITO) }
+                        },
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_incognito),
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    BrowserMenuCell(
+                        title = if (isBookmarked) "Remove bookmark" else "Bookmark this page",
+                        enabled = currentUrl.isNotBlank() && currentUrl != "about:blank",
+                        onClick = {
+                            val store = session.store
+                            if (store != null && currentUrl.isNotBlank()) {
+                                if (isBookmarked) {
+                                    store.removeBookmark(currentUrl)
+                                    toast(context, "Bookmark removed")
+                                } else {
+                                    store.addBookmark(
+                                        currentUrl,
+                                        currentTitle ?: currentUrl,
                                     )
-                            briefInput = ""
+                                    toast(context, "Bookmarked")
+                                }
+                                bookmarkTick++
+                                libraryTick++
+                            }
+                            showMenuSheet = false
+                        },
+                    ) {
+                        Icon(
+                            if (isBookmarked) Icons.Default.Star else Icons.Default.BookmarkBorder,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    BrowserMenuCell(
+                        title = "Share link",
+                        enabled = currentUrl.isNotBlank(),
+                        onClick = {
+                            showMenuSheet = false
+                            shareLink(context, currentUrl, currentTitle)
+                        },
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                    BrowserMenuCell(
+                        title = "Copy link",
+                        enabled = currentUrl.isNotBlank(),
+                        onClick = {
+                            clipboard.setText(AnnotatedString(currentUrl))
+                            toast(context, "Link copied")
+                            showMenuSheet = false
+                        },
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    BrowserMenuCell(
+                        title = "Open in other browser",
+                        enabled = currentUrl.isNotBlank(),
+                        onClick = {
+                            showMenuSheet = false
+                            openExternally(context, currentUrl)
+                        },
+                    ) {
+                        Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                    BrowserMenuCell(
+                        title = "Find in page",
+                        onClick = {
+                            showMenuSheet = false
+                            showFindBar = true
+                        },
+                    ) {
+                        Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                    BrowserMenuCell(
+                        title = if (motionRecording != null) "Stop recording" else "Record script",
+                        subtitle = if (motionRecording != null) {
+                            motionRecording?.profile?.let {
+                                "${it.effectiveSegments().size} segment(s) captured"
+                            } ?: "Tap to stop"
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            showMenuSheet = false
+                            if (motionRecording != null) {
+                                pendingRecording = session.stopMotionRecording()
+                            } else {
+                                session.startMotionRecording()?.let { cause ->
+                                    toast(context, cause)
+                                } ?: toast(
+                                    context,
+                                    "Recording. Do the whole manipulation, then tap Stop.",
+                                )
+                            }
+                        },
+                    ) {
+                        Box(
+                            Modifier.size(14.dp).background(
+                                MaterialTheme.colorScheme.error,
+                                CircleShape,
+                            ),
+                        )
+                    }
+                    BrowserMenuCell(
+                        title = if (activeTab?.loading == true) "Stop loading" else "Reload",
+                        onClick = {
+                            showMenuSheet = false
+                            reloadOrStop()
+                        },
+                    ) {
+                        Icon(
+                            if (activeTab?.loading == true) {
+                                Icons.Default.Stop
+                            } else {
+                                Icons.Default.Refresh
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+                // Per-site toggles: Desktop site overrides the user
+                // agent setting; Block ads off is a per-site
+                // exception that reloads the page, as before.
+                val adBlockHost = AddressInput.hostOf(currentUrl)
+                Row(Modifier.fillMaxWidth()) {
+                    BrowserMenuToggleCell(
+                        title = "Desktop site",
+                        checked = activeTab?.desktopSite == true,
+                        onCheckedChange = { enabled ->
+                            val tabId = activeTab?.id
+                            if (tabId != null) {
+                                scope.launch { session.setDesktopSite(tabId, enabled) }
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                    if (adBlockHost.isNotBlank()) {
+                        val siteAllowlisted = remember(adBlockHost, adBlockTick) {
+                            session.isAdBlockAllowlisted(adBlockHost)
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Brief for Main", modifier = Modifier.fillMaxWidth()) }
+                        val blockedCount = remember(adBlockHost, adBlockTick) {
+                            session.blockedCountOnActivePage()
+                        }
+                        BrowserMenuToggleCell(
+                            title = "Block ads on this site",
+                            checked = !siteAllowlisted,
+                            subtitle = when {
+                                siteAllowlisted -> "Off for $adBlockHost"
+                                blockedCount > 0 -> "$blockedCount blocked on this page"
+                                else -> "On for $adBlockHost"
+                            },
+                            onCheckedChange = { enabled ->
+                                session.setAdBlockAllowlisted(adBlockHost, !enabled)
+                                adBlockTick++
+                                showMenuSheet = false
+                                reloadOrStop()
+                            },
+                        ) {
+                            Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(24.dp))
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.weight(1f))
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text(
+                    "AI features",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+                Row(Modifier.fillMaxWidth()) {
+                    BrowserMenuCell(
+                        title = "Select elements",
+                        onClick = {
+                            showMenuSheet = false
+                            selecting = true
+                            scope.launch { session.evaluateForUi(SELECT_INSTALL_JS) }
+                        },
+                    ) {
+                        Icon(Icons.Default.SelectAll, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                    BrowserMenuCell(
+                        title = "Screenshot to Main",
+                        onClick = {
+                            showMenuSheet = false
+                            scope.launch {
+                                // Let the sheet leave the composited
+                                // frame before PixelCopy captures.
+                                delay(400)
+                                val bytes = runCatching { session.screenshotForUser() }.getOrElse { e ->
+                                    toast(context, e.message ?: "Could not take a picture of the page.")
+                                    return@launch
+                                }
+                                val file = File(context.cacheDir, "browser-shot-${System.currentTimeMillis()}.png")
+                                runCatching { file.writeBytes(bytes) }
+                                val path = runCatching {
+                                    ImageStore.import(context, Uri.fromFile(file))
+                                }.getOrNull()
+                                briefTarget = BriefTarget(
+                                    preview = "Screenshot of ${currentTitle ?: currentUrl}",
+                                    imagePath = path,
+                                    url = currentUrl,
+                                    tabIdentity = BrowserUiText.briefTabIdentity(
+                                        currentTitle, currentUrl, activeMode,
+                                    ),
+                                )
+                                briefInput = ""
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                    BrowserMenuCell(
+                        title = "Screenshot part of page",
+                        onClick = {
+                            showMenuSheet = false
+                            // Capturing a region is a brief to Main,
+                            // not driving, so it never takes over.
+                            dragStart = null
+                            dragEnd = null
+                            capturing = true
+                        },
+                    ) {
+                        Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                    BrowserMenuCell(
+                        title = "Brief for Main",
+                        onClick = {
+                            showMenuSheet = false
+                            scope.launch {
+                                // Plain page text for the preview —
+                                // never the ref-numbered snapshot.
+                                val pageText = runCatching { session.pageTextForUser() }
+                                    .getOrElse { e ->
+                                        toast(context, e.message ?: "Could not read this page.")
+                                        ""
+                                    }.take(2000)
+                                val preview = buildString {
+                                    if (currentTitle != null) append(currentTitle).append("\n")
+                                    if (pageText.isNotBlank()) append(pageText)
+                                }.ifBlank { currentUrl }
+                                briefTarget = BriefTarget(
+                                    preview = preview, imagePath = null, url = currentUrl,
+                                    tabIdentity = BrowserUiText.briefTabIdentity(currentTitle, currentUrl, activeMode),
+                                )
+                                briefInput = ""
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    BrowserMenuCell(
+                        title = "Copy page log",
+                        onClick = {
+                            val log = session.pageLogText()
+                            if (log.isBlank()) {
+                                toast(context, "No page log yet")
+                            } else {
+                                clipboard.setText(AnnotatedString(log))
+                                toast(context, "Page log copied")
+                            }
+                            showMenuSheet = false
+                        },
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                    BrowserMenuCell(
+                        title = "Export page log",
+                        onClick = {
+                            val log = session.pageLogText()
+                            if (log.isBlank()) {
+                                toast(context, "No page log yet")
+                            } else {
+                                exportPageLog(context, log)
+                            }
+                            showMenuSheet = false
+                        },
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                    BrowserMenuCell(
+                        title = "Browser settings",
+                        onClick = {
+                            showMenuSheet = false
+                            browserSettings = session.browserSettings()
+                            settingsPage = BrowserSettingsPage.ROOT
+                            showBrowserSettings = true
+                        },
+                    ) {
+                        Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                    BrowserMenuCell(
+                        title = "Clear browsing data",
+                        onClick = {
+                            showMenuSheet = false
+                            showClearDataDialog = true
+                        },
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(24.dp))
+                    }
+                }
                 Spacer(Modifier.height(16.dp))
             }
         }
@@ -3516,446 +4107,6 @@ fun BrowserScreen(
                         enabled = messageText.isNotBlank(),
                     ) { Text("Send") }
                 }
-            }
-        }
-    }
-
-    // ---------- Overflow sheet (top-bar three dots) ----------
-    // Basic-browser menu, Chrome-style: round icon row on top
-    // (back / forward / bookmark / downloads / reload), then rows.
-    if (showOverflowSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showOverflowSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .navigationBarsPadding().imePadding()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        IconButton(
-                            onClick = {
-                                showOverflowSheet = false
-                                goBack()
-                            },
-                            enabled = activeTab?.canGoBack == true,
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Previous page",
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        IconButton(
-                            onClick = {
-                                showOverflowSheet = false
-                                goForward()
-                            },
-                            enabled = activeTab?.canGoForward == true,
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowForward,
-                                contentDescription = "Next page",
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        IconButton(
-                            onClick = {
-                                val store = session.store
-                                if (store != null && currentUrl.isNotBlank()) {
-                                    if (isBookmarked) {
-                                        store.removeBookmark(currentUrl)
-                                        toast(context, "Bookmark removed")
-                                    } else {
-                                        store.addBookmark(
-                                            currentUrl,
-                                            currentTitle ?: currentUrl,
-                                        )
-                                        toast(context, "Bookmarked")
-                                    }
-                                    bookmarkTick++
-                                    libraryTick++
-                                }
-                                showOverflowSheet = false
-                            },
-                            enabled = currentUrl.isNotBlank() &&
-                                currentUrl != "about:blank",
-                        ) {
-                            Icon(
-                                if (isBookmarked) {
-                                    Icons.Default.Star
-                                } else {
-                                    Icons.Default.BookmarkBorder
-                                },
-                                contentDescription = if (isBookmarked) {
-                                    "Remove bookmark"
-                                } else {
-                                    "Bookmark this page"
-                                },
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        IconButton(
-                            onClick = {
-                                showOverflowSheet = false
-                                showDownloadsSheet = true
-                            },
-                        ) {
-                            Icon(
-                                Icons.Default.Download,
-                                contentDescription = "Downloads",
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        IconButton(
-                            onClick = {
-                                showOverflowSheet = false
-                                reloadOrStop()
-                            },
-                        ) {
-                            if (activeTab?.loading == true) {
-                                Icon(
-                                    Icons.Default.Stop,
-                                    contentDescription = "Stop loading",
-                                )
-                            } else {
-                                Icon(
-                                    Icons.Default.Refresh,
-                                    contentDescription = "Reload",
-                                )
-                            }
-                        }
-                    }
-                }
-                TextButton(
-                    onClick = {
-                        showOverflowSheet = false
-                        scope.launch { session.openUserTab(TabMode.USER) }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("New tab", modifier = Modifier.weight(1f))
-                }
-                TextButton(
-                    onClick = {
-                        showOverflowSheet = false
-                        scope.launch { session.openUserTab(TabMode.INCOGNITO) }
-                    },
-                    enabled = session.incognitoSupported,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(
-                        painterResource(R.drawable.ic_incognito),
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text("New incognito tab", modifier = Modifier.weight(1f))
-                }
-                TextButton(
-                    onClick = {
-                        showOverflowSheet = false
-                        shareLink(context, currentUrl, currentTitle)
-                    },
-                    enabled = currentUrl.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("Share link", modifier = Modifier.weight(1f))
-                }
-                TextButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(currentUrl))
-                        toast(context, "Link copied")
-                        showOverflowSheet = false
-                    },
-                    enabled = currentUrl.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("Copy link", modifier = Modifier.weight(1f))
-                }
-                TextButton(
-                    onClick = {
-                        showOverflowSheet = false
-                        openExternally(context, currentUrl)
-                    },
-                    enabled = currentUrl.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(
-                        Icons.Default.OpenInBrowser,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text("Open in other browser", modifier = Modifier.weight(1f))
-                }
-                TextButton(
-                    onClick = {
-                        showOverflowSheet = false
-                        showFindBar = true
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("Find in page", modifier = Modifier.weight(1f))
-                }
-                // Record script = record motion (Duy, 17/12/2026 evening):
-                // immediately above
-                // Desktop site. While recording it stops instead,
-                // same as the floating pill.
-                TextButton(
-                    onClick = {
-                        showOverflowSheet = false
-                        if (motionRecording != null) {
-                            pendingRecording = session.stopMotionRecording()
-                        } else {
-                            session.startMotionRecording()?.let { cause ->
-                                toast(context, cause)
-                            } ?: toast(
-                                context,
-                                "Recording. Do the whole manipulation, then tap Stop.",
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Box(
-                        Modifier.size(20.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            Modifier.size(12.dp).background(
-                                MaterialTheme.colorScheme.error,
-                                CircleShape,
-                            ),
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (motionRecording != null) {
-                                "Stop recording"
-                            } else {
-                                "Record script"
-                            },
-                        )
-                        Text(
-                            if (motionRecording != null) {
-                                motionRecording?.profile?.let {
-                                    "${it.effectiveSegments().size} segment(s) captured — tap to stop"
-                                } ?: "Do the whole manipulation, then tap to stop"
-                            } else {
-                                "Record the whole manipulation; it replays exactly"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        Icons.Default.DesktopWindows,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Desktop site")
-                        Text(
-                            "Overrides the user agent setting while on",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = activeTab?.desktopSite == true,
-                        onCheckedChange = { enabled ->
-                            val tabId = activeTab?.id ?: return@Switch
-                            scope.launch { session.setDesktopSite(tabId, enabled) }
-                        },
-                    )
-                }
-                val adBlockHost = AddressInput.hostOf(currentUrl)
-                if (adBlockHost.isNotBlank()) {
-                    val siteAllowlisted = remember(adBlockHost, adBlockTick) {
-                        session.isAdBlockAllowlisted(adBlockHost)
-                    }
-                    val blockedCount = remember(adBlockHost, adBlockTick) {
-                        session.blockedCountOnActivePage()
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            Icons.Default.Block,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("Block ads on this site")
-                            Text(
-                                when {
-                                    siteAllowlisted -> "Off for $adBlockHost"
-                                    blockedCount > 0 ->
-                                        "$blockedCount blocked on this page"
-                                    else -> "On for $adBlockHost"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = !siteAllowlisted,
-                            onCheckedChange = { enabled ->
-                                session.setAdBlockAllowlisted(adBlockHost, !enabled)
-                                adBlockTick++
-                                showOverflowSheet = false
-                                reloadOrStop()
-                            },
-                        )
-                    }
-                }
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                TextButton(
-                    onClick = {
-                        showOverflowSheet = false
-                        showHistorySheet = true
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("History", modifier = Modifier.weight(1f))
-                }
-                TextButton(
-                    onClick = {
-                        showOverflowSheet = false
-                        showBookmarksSheet = true
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("Bookmarks", modifier = Modifier.weight(1f))
-                }
-                TextButton(
-                    onClick = {
-                        showOverflowSheet = false
-                        showDownloadsSheet = true
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("Downloads", modifier = Modifier.weight(1f))
-                }
-                TextButton(
-                    onClick = {
-                        val log = session.pageLogText()
-                        if (log.isBlank()) {
-                            toast(context, "No page log yet — turn on Browser log in Browser settings to record it")
-                        } else {
-                            clipboard.setText(AnnotatedString(log))
-                            toast(context, "Page log copied")
-                        }
-                        showOverflowSheet = false
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(
-                        Icons.Default.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text("Copy page log", modifier = Modifier.weight(1f))
-                }
-                TextButton(
-                    onClick = {
-                        val log = session.pageLogText()
-                        if (log.isBlank()) {
-                            toast(context, "No page log yet — turn on Browser log in Browser settings to record it")
-                        } else {
-                            exportPageLog(context, log)
-                        }
-                        showOverflowSheet = false
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(
-                        Icons.Default.Share,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text("Export page log", modifier = Modifier.weight(1f))
-                }
-                TextButton(
-                    onClick = {
-                        showOverflowSheet = false
-                        browserSettings = session.browserSettings()
-                        showBrowserSettings = true
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("Browser settings", modifier = Modifier.weight(1f))
-                }
-                TextButton(
-                    onClick = {
-                        showOverflowSheet = false
-                        showClearDataDialog = true
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("Clear browsing data", modifier = Modifier.weight(1f))
-                }
-                Spacer(Modifier.height(16.dp))
             }
         }
     }
@@ -4174,16 +4325,58 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Stop confirmation: Stop ends the task, unlike Take over. ----------
+    // ---------- Stop confirmation: Stop ends the run, unlike Take over. ----------
     if (showStopConfirm) {
         AlertDialog(
             onDismissRequest = { showStopConfirm = false },
-            text = { Text("Stop the browsing task? The page stays open.") },
+            text = {
+                Text(
+                    if (agentStatusMode == AgentStatusMode.WORKING_WEB) {
+                        "Stop the browsing task? The page stays open."
+                    } else {
+                        "Stop the agent? It is not using the browser right now."
+                    },
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
                         showStopConfirm = false
-                        session.stop()
+                        if (agentStatusMode == AgentStatusMode.WORKING_WEB) {
+                            // Ends the browser task and, through
+                            // onUserStopBrowser, the driving run.
+                            session.stop()
+                        } else {
+                            // Non-web run: stop it through the same
+                            // engine/sub mechanisms Chat uses. The
+                            // resolved conversation when it is the
+                            // one running, otherwise every active
+                            // run the status strip is reporting.
+                            val cid = resolvedCid
+                            val resolvedRunning = cid != null &&
+                                (cid in generatingCids ||
+                                    activeSubs.keys.any {
+                                        it.conversationId == cid
+                                    })
+                            val targets = if (resolvedRunning) {
+                                setOf(cid!!)
+                            } else {
+                                generatingCids +
+                                    activeSubs.keys.map { it.conversationId }
+                            }
+                            targets.forEach { target ->
+                                if (target in generatingCids) {
+                                    container.engine.stop(target)
+                                }
+                                activeSubs.keys
+                                    .filter { it.conversationId == target }
+                                    .forEach { key ->
+                                        container.subRunner.stopSub(
+                                            key.conversationId, key.agentId,
+                                        )
+                                    }
+                            }
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
@@ -4571,55 +4764,6 @@ fun BrowserScreen(
         )
     }
 
-    if (showBrowserLogSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showBrowserLogSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .navigationBarsPadding(),
-            ) {
-                Text("Browser log", style = MaterialTheme.typography.titleMedium)
-                val logText = session.browserLogText()
-                Text(
-                    if (logText.isBlank()) "No browser log yet. Turn Browser log on, then tap a page."
-                    else logText,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 8.dp),
-                )
-            }
-        }
-    }
-
-    if (showTypingLogSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showTypingLogSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .navigationBarsPadding(),
-            ) {
-                Text("Typing log", style = MaterialTheme.typography.titleMedium)
-                val logText = TypingLog.text(context)
-                Text(
-                    if (logText.isBlank()) {
-                        "No typing log yet. Turn Typing log on, then " +
-                            "write messages in chat as usual."
-                    } else {
-                        logText
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 8.dp),
-                )
-            }
-        }
-    }
     // ---------- Saved scripts sheet (from Browser settings) ----------
     if (showUserScriptsSheet) {
         session.store?.let { store ->
@@ -4943,30 +5087,64 @@ fun BrowserScreen(
     }
     }
     // ---------- Browser settings screen ----------
-    // Its own full screen (not a sheet): layout follows the
-    // main chat settings detail screens (Duy, 20/12/2026):
-    // section titles, opaque cards, title + value + chevron
-    // rows, choices edited in sheets. Arrangement only — no
-    // settings background or theme art here. Every change
-    // saves immediately (saveSettings), as before; Back
-    // returns to the browser page underneath.
+    // Its own full screen (not a sheet), grouped Basics / Advanced
+    // / Agent (Duy, 22/12/2026): tapping an item opens its own
+    // sub-screen, Back goes one level. No Diagnostics anywhere —
+    // Browser log and Typing log were removed from the app. Every
+    // change saves immediately, as before.
     if (showBrowserSettings) {
         var draft by remember { mutableStateOf(session.browserSettings()) }
-        var settingsChoice by remember { mutableStateOf<String?>(null) }
         fun saveSettings(updated: BrowserSettings) {
             draft = updated
             browserSettings = updated
             session.saveBrowserSettings(updated)
         }
+        val savedScriptCount = remember(libraryTick, showUserScriptsSheet) {
+            session.store?.list()?.size ?: 0
+        }
+        val settingsFolder = remember(libraryTick, downloadFolderTick) {
+            session.downloadFolder(DownloadOwner.USER)
+        }
+        val agentSettingsFolder = remember(libraryTick, downloadFolderTick) {
+            session.downloadFolder(DownloadOwner.AGENT)
+        }
+        val downloadGrants = remember(libraryTick) { session.downloadGrants() }
+        val grantHosts = downloadGrants.first
+            .map { it.removePrefix("www.") }.toSortedSet()
+        val approved = remember(libraryTick) { session.approvedHosts().sorted() }
+        val subdomainHosts = remember(libraryTick) { session.subdomainOptIns() }
+        var whitelistText by remember { mutableStateOf("") }
+        var whitelistResult by remember { mutableStateOf<String?>(null) }
+        val sitePermissions = remember(libraryTick) {
+            session.store?.sitePermissions().orEmpty()
+        }
+        val popupAllowSites = remember(libraryTick) {
+            session.popupAllowSites()
+        }
+        val fillGrants = remember(libraryTick) { session.fillGrants() }
+        val fillGrantHosts = fillGrants.first
+            .map { it.removePrefix("www.") }.toSortedSet()
+        val sendGrants = remember(libraryTick) { session.sendGrants() }
+        val sendGrantHosts = sendGrants.first
+            .map { it.removePrefix("www.") }.toSortedSet()
+        var homeDraft by remember { mutableStateOf(draft.homePage) }
+
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.surface,
         ) {
             Column(Modifier.fillMaxSize()) {
                 TovTopBar(
-                    title = { Text("Browser settings") },
+                    title = { Text(settingsPage.title) },
                     navigationIcon = {
-                        IconButton(onClick = { showBrowserSettings = false }) {
+                        IconButton(onClick = {
+                            if (settingsPage == BrowserSettingsPage.ROOT) {
+                                showBrowserSettings = false
+                            } else {
+                                settingsPage =
+                                    BrowserSettingsHierarchy.parentOf(settingsPage)
+                            }
+                        }) {
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Back",
@@ -4974,616 +5152,564 @@ fun BrowserScreen(
                         }
                     },
                 )
-            Column(
-                Modifier.fillMaxWidth().weight(1f)
-                    .padding(top = 8.dp, bottom = 16.dp)
-                    .navigationBarsPadding().imePadding()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                val savedScriptCount = remember(libraryTick, showUserScriptsSheet) {
-                    session.store?.list()?.size ?: 0
-                }
-                val settingsFolder = remember(libraryTick, downloadFolderTick) {
-                    session.downloadFolder(DownloadOwner.USER)
-                }
-                val agentSettingsFolder = remember(libraryTick, downloadFolderTick) {
-                    session.downloadFolder(DownloadOwner.AGENT)
-                }
-                val downloadGrants = remember(libraryTick) { session.downloadGrants() }
-                val grantHosts = downloadGrants.first
-                    .map { it.removePrefix("www.") }.toSortedSet()
-                val approved = remember(libraryTick) { session.approvedHosts().sorted() }
-                val subdomainHosts = remember(libraryTick) { session.subdomainOptIns() }
-                var whitelistText by remember { mutableStateOf("") }
-                var whitelistResult by remember { mutableStateOf<String?>(null) }
-                val sitePermissions = remember(libraryTick) {
-                    session.store?.sitePermissions().orEmpty()
-                }
-                val fillGrants = remember(libraryTick) { session.fillGrants() }
-                val fillGrantHosts = fillGrants.first
-                    .map { it.removePrefix("www.") }.toSortedSet()
-                val sendGrants = remember(libraryTick) { session.sendGrants() }
-                val sendGrantHosts = sendGrants.first
-                    .map { it.removePrefix("www.") }.toSortedSet()
-                var typingLogEnabled by remember {
-                    mutableStateOf(TypingLog.isEnabled(context))
-                }
-
-                SectionTitle("Browsing")
-                BrowserSettingsCard {
-                    SettingsRow("Search engine", draft.searchEngine.label) {
-                        settingsChoice = "search"
-                    }
-                    SettingsRowDivider()
-                    BrowserToggleRow(
-                        "Restore tabs", "Reopen your tabs next time",
-                        draft.restoreTabs,
-                    ) { saveSettings(draft.copy(restoreTabs = it)) }
-                    SettingsRowDivider()
-                    SettingsRow(
-                        "Home page",
-                        draft.homePage.ifBlank { "Leave empty for the start page" },
-                    ) { settingsChoice = "home" }
-                    SettingsRowDivider()
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Text(
-                            "Text size: ${draft.textZoom}%",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Slider(
-                            value = draft.textZoom.toFloat(),
-                            onValueChange = { value ->
-                                draft = draft.copy(textZoom = value.toInt())
-                            },
-                            onValueChangeFinished = { saveSettings(draft) },
-                            valueRange = 75f..200f,
-                            steps = 24,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    SettingsRowDivider()
-                    BrowserToggleRow(
-                        "Desktop site by default", null, draft.desktopDefault,
-                    ) { saveSettings(draft.copy(desktopDefault = it)) }
-                    SettingsRowDivider()
-                    BrowserToggleRow(
-                        "Force enable zoom",
-                        "Allow pinch zoom even when a page tries to disable it",
-                        draft.forceEnableZoom,
-                    ) { saveSettings(draft.copy(forceEnableZoom = it)) }
-                    SettingsRowDivider()
-                    SettingsRow("User agent", draft.userAgent.label) {
-                        settingsChoice = "ua"
-                    }
-                    BrowserSettingsFootnote(
-                        "How sites see this browser. Desktop site overrides " +
-                            "this choice while it is on. Applies to new page " +
-                            "loads — reload a page to see the change there.",
-                    )
-                }
-
-                SectionTitle("Privacy & media")
-                BrowserSettingsCard {
-                    BrowserToggleRow(
-                        "Cookies from other sites",
-                        "Let other sites save cookies while you browse",
-                        draft.thirdPartyCookies,
-                    ) { saveSettings(draft.copy(thirdPartyCookies = it)) }
-                    SettingsRowDivider()
-                    BrowserToggleRow(
-                        "Block pop-ups", null, draft.blockPopups,
-                    ) { saveSettings(draft.copy(blockPopups = it)) }
-                    SettingsRowDivider()
-                    BrowserToggleRow(
-                        "Background playback",
-                        "Keep music and video playing with the screen off",
-                        draft.backgroundPlayback,
-                    ) { saveSettings(draft.copy(backgroundPlayback = it)) }
-                    SettingsRowDivider()
-                    BrowserToggleRow(
-                        "Video autoplay",
-                        "Muted video can start by itself, like Chrome. Turn this on to also let video with sound start by itself. Ad videos can autoplay too.",
-                        draft.videoAutoplay,
-                    ) { saveSettings(draft.copy(videoAutoplay = it)) }
-                    SettingsRowDivider()
-                    BrowserToggleRow(
-                        "Block YouTube ads",
-                        "Skip ads in YouTube videos so playback is not interrupted",
-                        draft.youtubeAdBlock,
-                    ) { saveSettings(draft.copy(youtubeAdBlock = it)) }
-                    SettingsRowDivider()
-                    BrowserToggleRow(
-                        "Block ads and trackers",
-                        "Community filter lists (uBlock Origin, EasyList), updated automatically",
-                        draft.adBlock,
-                    ) { saveSettings(draft.copy(adBlock = it)) }
-                    SettingsRowDivider()
-                    BrowserToggleRow(
-                        "Hide cookie and pop-up notices",
-                        "Hide consent banners and pop-up notices by filter list; never accepts for you",
-                        draft.hideNotices,
-                    ) { saveSettings(draft.copy(hideNotices = it)) }
-                    SettingsRowDivider()
-                    BrowserToggleRow(
-                        "Browser log",
-                        "Record touch behaviour, yours and the agent's, to compare. " +
-                            "Metadata only, never page content. Stays on this device.",
-                        draft.browserLog,
-                    ) { saveSettings(draft.copy(browserLog = it)) }
-                    SettingsRowDivider()
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                        TextButton(onClick = { showBrowserLogSheet = true }) { Text("View log") }
-                        TextButton(onClick = {
-                            val log = session.browserLogText()
-                            if (log.isBlank()) toast(context, "No browser log yet")
-                            else {
-                                clipboard.setText(AnnotatedString(log))
-                                toast(context, "Browser log copied")
-                            }
-                        }) { Text("Copy") }
-                        TextButton(onClick = {
-                            val log = session.browserLogText()
-                            if (log.isBlank()) toast(context, "No browser log yet")
-                            else exportPageLog(context, log, "browser-log", "Export browser log")
-                        }) { Text("Export") }
-                        TextButton(onClick = {
-                            session.clearBrowserLog()
-                            toast(context, "Browser log cleared")
-                        }) { Text("Clear") }
-                    }
-                }
-
-                val popupAllowSites = remember(libraryTick) {
-                    session.popupAllowSites()
-                }
-                SectionTitle("Sites allowed to open pop-ups")
-                BrowserSettingsCard {
-                    BrowserSettingsFootnote(
-                        "Pop-ups from these sites open without asking. " +
-                            "Remove a site to be asked again.",
-                    )
-                    if (popupAllowSites.isEmpty()) {
-                        BrowserSettingsFootnote(
-                            "No sites allowed yet. Use the gear on the " +
-                                "pop-up card to always allow a site.",
-                        )
-                    }
-                    popupAllowSites.forEachIndexed { index, host ->
-                        if (index > 0) SettingsRowDivider()
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                host,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = {
-                                session.revokePopupAllow(host)
-                                libraryTick++
-                            }) { Text("Remove") }
-                        }
-                    }
-                }
-
-                SectionTitle("Saved scripts")
-                BrowserSettingsCard {
-                    SettingsRow(
-                        when {
-                            savedScriptCount == 0 -> "No saved scripts yet"
-                            savedScriptCount == 1 -> "1 saved script"
-                            else -> "$savedScriptCount saved scripts"
-                        },
-                        "Open",
-                    ) { showUserScriptsSheet = true }
-                    BrowserSettingsFootnote(
-                        "The agent runs an enabled script without asking " +
-                            "again, only on its sites.",
-                    )
-                    SettingsRowDivider()
-                    SettingsRow("AI written script scope", draft.scriptScope.label) {
-                        settingsChoice = "scope"
-                    }
-                }
-
-
-                SectionTitle("Typing")
-                BrowserSettingsCard {
-                    SettingsRow(
-                        "Auto-typing gap speed",
-                        "x${formatTypingSpeed(draft.autoTypingGapSpeedMultiplier)}",
-                    ) { settingsChoice = "typingGapSpeed" }
-                    BrowserSettingsFootnote(
-                        "Ordinary gaps between characters when the agent fills " +
-                            "a field. x2 halves each gap.",
-                    )
-                    SettingsRowDivider()
-                    SettingsRow(
-                        "Auto-typing hesitation speed",
-                        "x${formatTypingSpeed(draft.autoTypingHesitationSpeedMultiplier)}",
-                    ) { settingsChoice = "typingHesitationSpeed" }
-                    BrowserSettingsFootnote(
-                        "Longer hesitation pauses while typing. x2 halves " +
-                            "each pause, without rushing ordinary gaps.",
-                    )
-                    SettingsRowDivider()
-                    BrowserToggleRow(
-                        "Typing log",
-                        "Record your typing rhythm in the chat input, " +
-                            "to analyse together. Timings and counts " +
-                            "only, never the text. Stays on this device.",
-                        typingLogEnabled,
-                    ) {
-                        typingLogEnabled = it
-                        TypingLog.setEnabled(context, it)
-                    }
-                    SettingsRowDivider()
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                        TextButton(onClick = { showTypingLogSheet = true }) {
-                            Text("View log")
-                        }
-                        TextButton(onClick = {
-                            val log = TypingLog.text(context)
-                            if (log.isBlank()) toast(context, "No typing log yet")
-                            else {
-                                clipboard.setText(AnnotatedString(log))
-                                toast(context, "Typing log copied")
-                            }
-                        }) { Text("Copy") }
-                        TextButton(onClick = {
-                            val log = TypingLog.text(context)
-                            if (log.isBlank()) toast(context, "No typing log yet")
-                            else exportPageLog(
-                                context, log, "typing-log", "Export typing log",
-                            )
-                        }) { Text("Export") }
-                        TextButton(onClick = {
-                            TypingLog.clear(context)
-                            toast(context, "Typing log cleared")
-                        }) { Text("Clear") }
-                    }
-                }
-
-                SectionTitle("Sites the web agent may fill")
-                BrowserSettingsCard {
-                    BrowserSettingsFootnote(
-                        "Ordinary fields on these sites fill without asking. " +
-                            "Personal fields still ask every time; password, " +
-                            "one-time-code and payment fields stay locked; " +
-                            "submitting still asks separately.",
-                    )
-                    if (fillGrantHosts.isEmpty()) {
-                        BrowserSettingsFootnote(
-                            "No fill sites approved yet. The agent asks before " +
-                                "filling, with an Always allow choice.",
-                        )
-                    }
-                    fillGrantHosts.forEachIndexed { index, host ->
-                        if (index > 0) SettingsRowDivider()
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(host, style = MaterialTheme.typography.bodyMedium)
-                                if (host in fillGrants.second) {
-                                    Text(
-                                        "Including subdomains",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                Column(
+                    Modifier.fillMaxWidth().weight(1f)
+                        .padding(top = 8.dp, bottom = 16.dp)
+                        .navigationBarsPadding().imePadding()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    when (settingsPage) {
+                        BrowserSettingsPage.ROOT -> {
+                            BrowserSettingsHierarchy.groups.forEach { group ->
+                                SectionTitle(group.title)
+                                BrowserSettingsCard {
+                                    group.pages.forEachIndexed { index, page ->
+                                        if (index > 0) SettingsRowDivider()
+                                        SettingsRow(
+                                            page.title,
+                                            when (page) {
+                                                BrowserSettingsPage.SEARCH_ENGINE ->
+                                                    draft.searchEngine.label
+                                                BrowserSettingsPage.DOWNLOADS ->
+                                                    settingsFolder?.label ?: ""
+                                                BrowserSettingsPage.HOMEPAGE ->
+                                                    draft.homePage
+                                                BrowserSettingsPage.TABS ->
+                                                    if (draft.restoreTabs) "On" else "Off"
+                                                BrowserSettingsPage.DISPLAY ->
+                                                    "${draft.textZoom}%"
+                                                BrowserSettingsPage.USER_AGENT ->
+                                                    draft.userAgent.label
+                                                BrowserSettingsPage.AGENT_DOWNLOADS ->
+                                                    agentSettingsFolder?.label ?: ""
+                                                BrowserSettingsPage.SAVED_SCRIPTS ->
+                                                    when (savedScriptCount) {
+                                                        0 -> "None yet"
+                                                        1 -> "1 saved"
+                                                        else -> "$savedScriptCount saved"
+                                                    }
+                                                BrowserSettingsPage.TYPING ->
+                                                    "x${formatTypingSpeed(draft.autoTypingGapSpeedMultiplier)}" +
+                                                        " / x${formatTypingSpeed(draft.autoTypingHesitationSpeedMultiplier)}"
+                                                else -> ""
+                                            },
+                                        ) { settingsPage = page }
+                                    }
                                 }
                             }
-                            TextButton(onClick = {
-                                session.revokeFillGrant(host)
-                                libraryTick++
-                            }) { Text("Remove") }
                         }
-                    }
-                }
-
-                SectionTitle("Sites the web agent may send or submit on")
-                BrowserSettingsCard {
-                    BrowserSettingsFootnote(
-                        "Sending and submitting on these sites happens without " +
-                            "asking. Payment, delete and other sensitive actions " +
-                            "still ask every time.",
-                    )
-                    if (sendGrantHosts.isEmpty()) {
-                        BrowserSettingsFootnote(
-                            "No send sites approved yet. The agent asks before " +
-                                "sending or submitting, with an Always allow choice.",
-                        )
-                    }
-                    sendGrantHosts.forEachIndexed { index, host ->
-                        if (index > 0) SettingsRowDivider()
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(host, style = MaterialTheme.typography.bodyMedium)
-                                if (host in sendGrants.second) {
-                                    Text(
-                                        "Including subdomains",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                        BrowserSettingsPage.SEARCH_ENGINE -> {
+                            BrowserSettingsCard {
+                                SearchEngine.entries.forEachIndexed { index, engine ->
+                                    if (index > 0) SettingsRowDivider()
+                                    BrowserChoiceRow(
+                                        engine.label,
+                                        selected = draft.searchEngine == engine,
+                                    ) { saveSettings(draft.copy(searchEngine = engine)) }
                                 }
                             }
-                            TextButton(onClick = {
-                                session.revokeSendGrant(host)
-                                libraryTick++
-                            }) { Text("Remove") }
                         }
-                    }
-                }
-
-                SectionTitle("Downloads")
-                BrowserSettingsCard {
-                    DownloadFolderSettingsRow(
-                        title = "Save your downloads to",
-                        folderLabel = settingsFolder?.label,
-                        onUseDeviceDownloads = {
-                            useDeviceDownloads(forAsk = false, owner = DownloadOwner.USER)
-                        },
-                        onChooseFolder = {
-                            chooseDownloadFolder(forAsk = false, owner = DownloadOwner.USER)
-                        },
-                    )
-                    SettingsRowDivider()
-                    DownloadFolderSettingsRow(
-                        title = "Save agent downloads to",
-                        folderLabel = agentSettingsFolder?.label,
-                        onUseDeviceDownloads = {
-                            useDeviceDownloads(forAsk = false, owner = DownloadOwner.AGENT)
-                        },
-                        onChooseFolder = {
-                            chooseDownloadFolder(forAsk = false, owner = DownloadOwner.AGENT)
-                        },
-                    )
-                    SettingsRowDivider()
-                    Text(
-                        "Sites the web agent may download from",
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
-                    )
-                    if (grantHosts.isEmpty()) {
-                        BrowserSettingsFootnote(
-                            "No download sites approved yet. The agent asks before each download.",
-                        )
-                    }
-                    grantHosts.forEachIndexed { index, host ->
-                        if (index > 0) SettingsRowDivider()
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(host, style = MaterialTheme.typography.bodyMedium)
-                                if (host in downloadGrants.second) {
-                                    Text(
-                                        "Including subdomains",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                        BrowserSettingsPage.PRIVACY -> {
+                            BrowserSettingsCard {
+                                BrowserToggleRow(
+                                    "Cookies from other sites",
+                                    "Let other sites save cookies while you browse",
+                                    draft.thirdPartyCookies,
+                                ) { saveSettings(draft.copy(thirdPartyCookies = it)) }
+                                SettingsRowDivider()
+                                BrowserToggleRow(
+                                    "Block pop-ups", null, draft.blockPopups,
+                                ) { saveSettings(draft.copy(blockPopups = it)) }
+                                SettingsRowDivider()
+                                BrowserToggleRow(
+                                    "Block ads and trackers",
+                                    "Community filter lists (uBlock Origin, EasyList), updated automatically",
+                                    draft.adBlock,
+                                ) { saveSettings(draft.copy(adBlock = it)) }
+                                SettingsRowDivider()
+                                BrowserToggleRow(
+                                    "Hide cookie and pop-up notices",
+                                    "Hide consent banners and pop-up notices by filter list; never accepts for you",
+                                    draft.hideNotices,
+                                ) { saveSettings(draft.copy(hideNotices = it)) }
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().padding(end = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.weight(1f)) { SectionTitle("Site permissions") }
+                                if (sitePermissions.isNotEmpty()) {
+                                    TextButton(onClick = {
+                                        session.store?.clearSitePermissions()
+                                        libraryTick++
+                                    }) { Text("Clear all") }
                                 }
                             }
-                            TextButton(onClick = {
-                                session.revokeDownloadGrant(host)
-                                libraryTick++
-                            }) { Text("Remove") }
-                        }
-                    }
-                }
-
-                SectionTitle("Sites the web agent may use")
-                BrowserSettingsCard {
-                    if (approved.isEmpty()) {
-                        BrowserSettingsFootnote("No sites approved yet.")
-                    }
-                    approved.forEachIndexed { index, host ->
-                        if (index > 0) SettingsRowDivider()
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(host, style = MaterialTheme.typography.bodyMedium)
-                                if (host in subdomainHosts) {
-                                    Text(
-                                        "Including subdomains",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            BrowserSettingsCard {
+                                if (sitePermissions.isEmpty()) {
+                                    BrowserSettingsFootnote(
+                                        "No site permissions saved.",
                                     )
                                 }
-                            }
-                            TextButton(onClick = {
-                                session.revokeHostApproval(host)
-                                libraryTick++
-                            }) { Text("Remove") }
-                        }
-                    }
-                    SettingsRowDivider()
-                    // Whitelist as text: paste to import, copy out to back up.
-                    Column(
-                        Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            "Paste a list of sites, one per line. Start a line with *. to include subdomains.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        OutlinedTextField(
-                            value = whitelistText,
-                            onValueChange = { whitelistText = it },
-                            placeholder = { Text("example.com\n*.wikipedia.org") },
-                            minLines = 3,
-                            maxLines = 6,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    val result = session.importApprovedHosts(whitelistText)
-                                    whitelistResult = buildString {
-                                        append("Added ${result.imported.size} site(s).")
-                                        if (result.invalid.isNotEmpty()) {
-                                            append("\nCould not read these lines:\n")
-                                            append(result.invalid.joinToString("\n"))
+                                sitePermissionsByKind(sitePermissions)
+                                    .forEachIndexed { groupIndex, (kind, entries) ->
+                                        if (groupIndex > 0) SettingsRowDivider()
+                                        Text(
+                                            when (kind) {
+                                                SitePermissionKind.CAMERA -> "Camera"
+                                                SitePermissionKind.MICROPHONE -> "Microphone"
+                                                SitePermissionKind.LOCATION -> "Location"
+                                                SitePermissionKind.NOTIFICATIONS -> "Notifications"
+                                                SitePermissionKind.PROTECTED_MEDIA -> "Protected media (DRM)"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            modifier = Modifier.padding(
+                                                start = 16.dp, top = 12.dp, bottom = 4.dp,
+                                            ),
+                                        )
+                                        entries.forEach { permission ->
+                                            Row(
+                                                Modifier.fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        permission.host,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                    )
+                                                    Text(
+                                                        (if (permission.allowed) {
+                                                            "Allowed"
+                                                        } else {
+                                                            "Not allowed"
+                                                        }) + if (permission.profile == "incognito") {
+                                                            " · Incognito"
+                                                        } else {
+                                                            ""
+                                                        },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                                TextButton(onClick = {
+                                                    session.store?.removeSitePermission(
+                                                        permission.host,
+                                                        permission.kind,
+                                                        permission.profile,
+                                                    )
+                                                    libraryTick++
+                                                }) { Text("Remove") }
+                                            }
                                         }
                                     }
-                                    if (result.invalid.isEmpty()) whitelistText = ""
+                            }
+                            SectionTitle("Sites allowed to open pop-ups")
+                            BrowserSettingsCard {
+                                BrowserSettingsFootnote(
+                                    "Pop-ups from these sites open without asking. " +
+                                        "Remove a site to be asked again.",
+                                )
+                                if (popupAllowSites.isEmpty()) {
+                                    BrowserSettingsFootnote(
+                                        "No sites allowed yet. Use the gear on the " +
+                                            "pop-up card to always allow a site.",
+                                    )
+                                }
+                                popupAllowSites.forEachIndexed { index, host ->
+                                    if (index > 0) SettingsRowDivider()
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            host,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(onClick = {
+                                            session.revokePopupAllow(host)
+                                            libraryTick++
+                                        }) { Text("Remove") }
+                                    }
+                                }
+                            }
+                        }
+                        BrowserSettingsPage.MEDIA -> {
+                            BrowserSettingsCard {
+                                BrowserToggleRow(
+                                    "Background playback",
+                                    "Keep music and video playing with the screen off",
+                                    draft.backgroundPlayback,
+                                ) { saveSettings(draft.copy(backgroundPlayback = it)) }
+                                SettingsRowDivider()
+                                BrowserToggleRow(
+                                    "Video autoplay",
+                                    "Muted video can start by itself, like Chrome. Turn this on to also let video with sound start by itself. Ad videos can autoplay too.",
+                                    draft.videoAutoplay,
+                                ) { saveSettings(draft.copy(videoAutoplay = it)) }
+                                SettingsRowDivider()
+                                BrowserToggleRow(
+                                    "Block YouTube ads",
+                                    "Skip ads in YouTube videos so playback is not interrupted",
+                                    draft.youtubeAdBlock,
+                                ) { saveSettings(draft.copy(youtubeAdBlock = it)) }
+                            }
+                        }
+                        BrowserSettingsPage.DOWNLOADS -> {
+                            BrowserSettingsCard {
+                                DownloadFolderSettingsRow(
+                                    title = "Save your downloads to",
+                                    folderLabel = settingsFolder?.label,
+                                    onUseDeviceDownloads = {
+                                        useDeviceDownloads(forAsk = false, owner = DownloadOwner.USER)
+                                    },
+                                    onChooseFolder = {
+                                        chooseDownloadFolder(forAsk = false, owner = DownloadOwner.USER)
+                                    },
+                                )
+                                SettingsRowDivider()
+                                // The same single agent-folder setting
+                                // as Agent downloads — changing it
+                                // here changes it there.
+                                DownloadFolderSettingsRow(
+                                    title = "Save agent downloads to",
+                                    folderLabel = agentSettingsFolder?.label,
+                                    onUseDeviceDownloads = {
+                                        useDeviceDownloads(forAsk = false, owner = DownloadOwner.AGENT)
+                                    },
+                                    onChooseFolder = {
+                                        chooseDownloadFolder(forAsk = false, owner = DownloadOwner.AGENT)
+                                    },
+                                )
+                            }
+                        }
+                        BrowserSettingsPage.HOMEPAGE -> {
+                            BrowserSettingsCard {
+                                Column(
+                                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = homeDraft,
+                                        onValueChange = { homeDraft = it },
+                                        label = { Text("Home page") },
+                                        placeholder = { Text("Leave empty for the start page") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Button(
+                                        onClick = {
+                                            saveSettings(
+                                                draft.copy(homePage = homeDraft.trim()),
+                                            )
+                                            toast(context, "Home page saved")
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text("Save") }
+                                }
+                            }
+                        }
+                        BrowserSettingsPage.TABS -> {
+                            BrowserSettingsCard {
+                                BrowserToggleRow(
+                                    "Restore tabs", "Reopen your tabs next time",
+                                    draft.restoreTabs,
+                                ) { saveSettings(draft.copy(restoreTabs = it)) }
+                            }
+                        }
+                        BrowserSettingsPage.DISPLAY -> {
+                            BrowserSettingsCard {
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                    Text(
+                                        "Text size: ${draft.textZoom}%",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Slider(
+                                        value = draft.textZoom.toFloat(),
+                                        onValueChange = { value ->
+                                            draft = draft.copy(textZoom = value.toInt())
+                                        },
+                                        onValueChangeFinished = { saveSettings(draft) },
+                                        valueRange = 75f..200f,
+                                        steps = 24,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                SettingsRowDivider()
+                                BrowserToggleRow(
+                                    "Force enable zoom",
+                                    "Allow pinch zoom even when a page tries to disable it",
+                                    draft.forceEnableZoom,
+                                ) { saveSettings(draft.copy(forceEnableZoom = it)) }
+                                SettingsRowDivider()
+                                BrowserToggleRow(
+                                    "Desktop site by default", null, draft.desktopDefault,
+                                ) { saveSettings(draft.copy(desktopDefault = it)) }
+                            }
+                        }
+                        BrowserSettingsPage.USER_AGENT -> {
+                            BrowserSettingsCard {
+                                UserAgentChoice.entries.forEachIndexed { index, choice ->
+                                    if (index > 0) SettingsRowDivider()
+                                    BrowserChoiceRow(
+                                        choice.label,
+                                        selected = draft.userAgent == choice,
+                                    ) { saveSettings(draft.copy(userAgent = choice)) }
+                                }
+                                BrowserSettingsFootnote(
+                                    "How sites see this browser. Desktop site overrides " +
+                                        "this choice while it is on. Applies to new page " +
+                                        "loads — reload a page to see the change there.",
+                                )
+                            }
+                        }
+                        BrowserSettingsPage.AGENT_PERMISSIONS -> {
+                            BrowserSettingsCard {
+                                BrowserSettingsHierarchy.agentPermissionPages
+                                    .forEachIndexed { index, page ->
+                                        if (index > 0) SettingsRowDivider()
+                                        SettingsRow(
+                                            page.title,
+                                            when (page) {
+                                                BrowserSettingsPage.AGENT_USE_SITES ->
+                                                    "${approved.size}"
+                                                BrowserSettingsPage.AGENT_FILL_SITES ->
+                                                    "${fillGrantHosts.size}"
+                                                BrowserSettingsPage.AGENT_SEND_SITES ->
+                                                    "${sendGrantHosts.size}"
+                                                BrowserSettingsPage.AGENT_DOWNLOAD_SITES ->
+                                                    "${grantHosts.size}"
+                                                else -> ""
+                                            },
+                                        ) { settingsPage = page }
+                                    }
+                            }
+                        }
+                        BrowserSettingsPage.AGENT_USE_SITES -> {
+                            AgentSiteListCard(
+                                footnote = "The agent may use these sites without asking. " +
+                                    "Remove a site to be asked again.",
+                                emptyText = "No sites approved yet.",
+                                hosts = approved,
+                                subdomainHosts = subdomainHosts,
+                                onRemove = { host ->
+                                    session.revokeHostApproval(host)
                                     libraryTick++
                                 },
-                                enabled = whitelistText.isNotBlank(),
-                            ) { Text("Import list") }
-                            OutlinedButton(onClick = {
-                                whitelistText = session.exportApprovedHosts()
-                                whitelistResult = null
-                            }) { Text("Show current list") }
-                            OutlinedButton(onClick = {
-                                clipboard.setText(AnnotatedString(session.exportApprovedHosts()))
-                                toast(context, "Site list copied")
-                            }) { Text("Copy list") }
+                            )
+                            BrowserSettingsCard {
+                                // Whitelist as text: paste to import,
+                                // copy out to back up.
+                                Column(
+                                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        "Paste a list of sites, one per line. Start a line with *. to include subdomains.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    OutlinedTextField(
+                                        value = whitelistText,
+                                        onValueChange = { whitelistText = it },
+                                        placeholder = { Text("example.com\n*.wikipedia.org") },
+                                        minLines = 3,
+                                        maxLines = 6,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                val result = session.importApprovedHosts(whitelistText)
+                                                whitelistResult = buildString {
+                                                    append("Added ${result.imported.size} site(s).")
+                                                    if (result.invalid.isNotEmpty()) {
+                                                        append("\nCould not read these lines:\n")
+                                                        append(result.invalid.joinToString("\n"))
+                                                    }
+                                                }
+                                                if (result.invalid.isEmpty()) whitelistText = ""
+                                                libraryTick++
+                                            },
+                                            enabled = whitelistText.isNotBlank(),
+                                        ) { Text("Import list") }
+                                        OutlinedButton(onClick = {
+                                            whitelistText = session.exportApprovedHosts()
+                                            whitelistResult = null
+                                        }) { Text("Show current list") }
+                                        OutlinedButton(onClick = {
+                                            clipboard.setText(AnnotatedString(session.exportApprovedHosts()))
+                                            toast(context, "Site list copied")
+                                        }) { Text("Copy list") }
+                                    }
+                                    whitelistResult?.let { result ->
+                                        Text(result, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
                         }
-                        whitelistResult?.let { result ->
-                            Text(result, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-
-                Row(
-                    Modifier.fillMaxWidth().padding(end = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.weight(1f)) { SectionTitle("Site permissions") }
-                    TextButton(onClick = {
-                        session.store?.clearSitePermissions()
-                        libraryTick++
-                    }) { Text("Clear") }
-                }
-                BrowserSettingsCard {
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        if (sitePermissions.isEmpty()) {
-                            Text(
-                                "No site permissions saved.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        BrowserSettingsPage.AGENT_FILL_SITES -> {
+                            AgentSiteListCard(
+                                footnote = "Ordinary fields on these sites fill without asking. " +
+                                    "Personal fields still ask every time; password, " +
+                                    "one-time-code and payment fields stay locked; " +
+                                    "submitting still asks separately.",
+                                emptyText = "No fill sites approved yet. The agent asks before " +
+                                    "filling, with an Always allow choice.",
+                                hosts = fillGrantHosts,
+                                subdomainHosts = fillGrants.second,
+                                onRemove = { host ->
+                                    session.revokeFillGrant(host)
+                                    libraryTick++
+                                },
                             )
                         }
-                        sitePermissions.forEach { permission ->
-                            Text(
-                                "${permission.host} · " + when (permission.kind) {
-                                    SitePermissionKind.CAMERA -> "Camera"
-                                    SitePermissionKind.MICROPHONE -> "Microphone"
-                                    SitePermissionKind.LOCATION -> "Location"
-                                    SitePermissionKind.NOTIFICATIONS -> "Notifications"
-                                    SitePermissionKind.PROTECTED_MEDIA -> "Protected media (DRM)"
-                                } + if (permission.allowed) " · Allowed" else " · Not allowed",
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(vertical = 2.dp),
+                        BrowserSettingsPage.AGENT_SEND_SITES -> {
+                            AgentSiteListCard(
+                                footnote = "Sending and submitting on these sites happens without " +
+                                    "asking. Payment, delete and other sensitive actions " +
+                                    "still ask every time.",
+                                emptyText = "No send sites approved yet. The agent asks before " +
+                                    "sending or submitting, with an Always allow choice.",
+                                hosts = sendGrantHosts,
+                                subdomainHosts = sendGrants.second,
+                                onRemove = { host ->
+                                    session.revokeSendGrant(host)
+                                    libraryTick++
+                                },
                             )
                         }
+                        BrowserSettingsPage.AGENT_DOWNLOAD_SITES -> {
+                            AgentSiteListCard(
+                                footnote = "The agent may download from these sites without asking.",
+                                emptyText = "No download sites approved yet. The agent asks before each download.",
+                                hosts = grantHosts,
+                                subdomainHosts = downloadGrants.second,
+                                onRemove = { host ->
+                                    session.revokeDownloadGrant(host)
+                                    libraryTick++
+                                },
+                            )
+                        }
+                        BrowserSettingsPage.AGENT_DOWNLOADS -> {
+                            BrowserSettingsCard {
+                                // The same single agent-folder setting
+                                // as Downloads — changing it here
+                                // changes it there.
+                                DownloadFolderSettingsRow(
+                                    title = "Save agent downloads to",
+                                    folderLabel = agentSettingsFolder?.label,
+                                    onUseDeviceDownloads = {
+                                        useDeviceDownloads(forAsk = false, owner = DownloadOwner.AGENT)
+                                    },
+                                    onChooseFolder = {
+                                        chooseDownloadFolder(forAsk = false, owner = DownloadOwner.AGENT)
+                                    },
+                                )
+                            }
+                        }
+                        BrowserSettingsPage.SAVED_SCRIPTS -> {
+                            BrowserSettingsCard {
+                                SettingsRow(
+                                    when {
+                                        savedScriptCount == 0 -> "No saved scripts yet"
+                                        savedScriptCount == 1 -> "1 saved script"
+                                        else -> "$savedScriptCount saved scripts"
+                                    },
+                                    "Open",
+                                ) { showUserScriptsSheet = true }
+                                BrowserSettingsFootnote(
+                                    "The agent runs an enabled script without asking " +
+                                        "again, only on its sites. Tap a script to " +
+                                        "modify it; Enabled lives inside each script.",
+                                )
+                            }
+                            SectionTitle("AI written script scope")
+                            BrowserSettingsCard {
+                                ScriptScopeLevel.entries.forEachIndexed { index, level ->
+                                    if (index > 0) SettingsRowDivider()
+                                    BrowserChoiceRow(
+                                        level.label,
+                                        selected = draft.scriptScope == level,
+                                    ) { saveSettings(draft.copy(scriptScope = level)) }
+                                }
+                            }
+                        }
+                        BrowserSettingsPage.TYPING -> {
+                            BrowserSettingsCard {
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                    Text(
+                                        "Auto-typing gap speed: " +
+                                            "x${formatTypingSpeed(draft.autoTypingGapSpeedMultiplier)}",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        "Ordinary gaps between characters when the agent " +
+                                            "fills a field. x2 halves each gap.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Slider(
+                                        value = draft.autoTypingGapSpeedMultiplier.toFloat(),
+                                        onValueChange = { value ->
+                                            draft = draft.copy(
+                                                autoTypingGapSpeedMultiplier =
+                                                    TypingPlanner.normalizeSpeedMultiplier(
+                                                        value.toDouble(),
+                                                    ),
+                                            )
+                                        },
+                                        onValueChangeFinished = { saveSettings(draft) },
+                                        valueRange = TypingPlanner.SPEED_MIN.toFloat()..
+                                            TypingPlanner.SPEED_MAX.toFloat(),
+                                        steps = TypingPlanner.SPEED_MAX -
+                                            TypingPlanner.SPEED_MIN - 1,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                SettingsRowDivider()
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                    Text(
+                                        "Auto-typing hesitation speed: " +
+                                            "x${formatTypingSpeed(draft.autoTypingHesitationSpeedMultiplier)}",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        "Longer hesitation pauses while typing. x2 halves " +
+                                            "each pause, without rushing ordinary gaps.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Slider(
+                                        value = draft.autoTypingHesitationSpeedMultiplier.toFloat(),
+                                        onValueChange = { value ->
+                                            draft = draft.copy(
+                                                autoTypingHesitationSpeedMultiplier =
+                                                    TypingPlanner.normalizeSpeedMultiplier(
+                                                        value.toDouble(),
+                                                    ),
+                                            )
+                                        },
+                                        onValueChangeFinished = { saveSettings(draft) },
+                                        valueRange = TypingPlanner.SPEED_MIN.toFloat()..
+                                            TypingPlanner.SPEED_MAX.toFloat(),
+                                        steps = TypingPlanner.SPEED_MAX -
+                                            TypingPlanner.SPEED_MIN - 1,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
                     }
+                    Spacer(Modifier.height(16.dp))
                 }
-                Spacer(Modifier.height(16.dp))
             }
-            }
-        }
-        when (settingsChoice) {
-            "search" -> SettingsChoiceSheet(
-                title = "Search engine",
-                options = SearchEngine.entries.map { it.label },
-                selected = draft.searchEngine.label,
-                onSelect = { label ->
-                    SearchEngine.entries.firstOrNull { it.label == label }?.let {
-                        saveSettings(draft.copy(searchEngine = it))
-                    }
-                    settingsChoice = null
-                },
-                onDismiss = { settingsChoice = null },
-            )
-            "ua" -> SettingsChoiceSheet(
-                title = "User agent",
-                options = UserAgentChoice.entries.map { it.label },
-                selected = draft.userAgent.label,
-                onSelect = { label ->
-                    UserAgentChoice.entries.firstOrNull { it.label == label }?.let {
-                        saveSettings(draft.copy(userAgent = it))
-                    }
-                    settingsChoice = null
-                },
-                onDismiss = { settingsChoice = null },
-            )
-            "scope" -> SettingsChoiceSheet(
-                title = "AI written script scope",
-                options = ScriptScopeLevel.entries.map { it.label },
-                selected = draft.scriptScope.label,
-                onSelect = { label ->
-                    ScriptScopeLevel.entries.firstOrNull { it.label == label }?.let {
-                        saveSettings(draft.copy(scriptScope = it))
-                    }
-                    settingsChoice = null
-                },
-                onDismiss = { settingsChoice = null },
-            )
-            "typingGapSpeed" -> SettingsChoiceSheet(
-                title = "Auto-typing gap speed",
-                options = TypingPlanner.SPEED_MULTIPLIERS.map {
-                    "x${formatTypingSpeed(it)}"
-                },
-                selected = "x${formatTypingSpeed(draft.autoTypingGapSpeedMultiplier)}",
-                onSelect = { label ->
-                    TypingPlanner.SPEED_MULTIPLIERS.firstOrNull {
-                        "x${formatTypingSpeed(it)}" == label
-                    }?.let {
-                        saveSettings(draft.copy(autoTypingGapSpeedMultiplier = it))
-                    }
-                    settingsChoice = null
-                },
-                onDismiss = { settingsChoice = null },
-            )
-            "typingHesitationSpeed" -> SettingsChoiceSheet(
-                title = "Auto-typing hesitation speed",
-                options = TypingPlanner.SPEED_MULTIPLIERS.map {
-                    "x${formatTypingSpeed(it)}"
-                },
-                selected =
-                    "x${formatTypingSpeed(draft.autoTypingHesitationSpeedMultiplier)}",
-                onSelect = { label ->
-                    TypingPlanner.SPEED_MULTIPLIERS.firstOrNull {
-                        "x${formatTypingSpeed(it)}" == label
-                    }?.let {
-                        saveSettings(
-                            draft.copy(autoTypingHesitationSpeedMultiplier = it),
-                        )
-                    }
-                    settingsChoice = null
-                },
-                onDismiss = { settingsChoice = null },
-            )
-            "home" -> SettingsTextFieldSheet(
-                title = "Home page",
-                initialText = draft.homePage,
-                label = "Home page",
-                password = false,
-                onSave = { text ->
-                    saveSettings(draft.copy(homePage = text.trim()))
-                    settingsChoice = null
-                    toast(context, "Home page saved")
-                },
-                onDismiss = { settingsChoice = null },
-            )
         }
     }
 }

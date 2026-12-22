@@ -65,13 +65,7 @@ class BrowserUiTextTest {
     }
 
     @Test
-    fun ownershipTextIsPlainLanguage() {
-        assertEquals("Web agent is browsing — you're watching", BrowserUiText.ownershipText(BrowserOwnership.AgentDriving))
-        assertEquals("You're driving", BrowserUiText.ownershipText(BrowserOwnership.UserDriving))
-        assertEquals("Checking what changed…", BrowserUiText.ownershipText(BrowserOwnership.CheckingChanges))
-        assertEquals("Paused", BrowserUiText.ownershipText(BrowserOwnership.Paused))
-        assertEquals("Task stopped", BrowserUiText.ownershipText(BrowserOwnership.Stopped))
-    }
+
 
     @Test
     fun normalizeAddressInputAddsHttps() {
@@ -247,9 +241,6 @@ class BrowserUiTextTest {
                 taskActive = true,
             ),
         )
-        assertEquals(true, BrowserUiText.stripStopVisible(ai, BrowserOwnership.AgentDriving, taskActive = true))
-        // User driving: no Stop.
-        assertEquals(false, BrowserUiText.stripStopVisible(ai, BrowserOwnership.UserDriving))
         // Takeover expired: Hand back still offered.
         assertEquals(
             BrowserUiText.StripDriveControl.HAND_BACK,
@@ -280,21 +271,31 @@ class BrowserUiTextTest {
                     BrowserUiText.StripDriveControl.NONE,
                     BrowserUiText.stripDriveControl(mode, ownership, takeoverExpired = true),
                 )
-                assertEquals(false, BrowserUiText.stripStopVisible(mode, ownership))
             }
         }
     }
 
     @Test
-    fun menusSplitWithoutOverlapOrLoss() {
-        val overlap = BrowserUiText.overflowMenuItems
-            .intersect(BrowserUiText.aiMenuItems.toSet())
-        assertEquals(emptySet<String>(), overlap)
-        // Basic-browser items stay in overflow, AI items in hamburger.
-        assertEquals(true, "Reload" !in BrowserUiText.aiMenuItems)
-        assertEquals(true, "History" in BrowserUiText.overflowMenuItems)
-        assertEquals(true, "Select elements" in BrowserUiText.aiMenuItems)
-        assertEquals(true, "Screenshot to Main" in BrowserUiText.aiMenuItems)
+    fun mergedMenuKeepsEveryOldItem() {
+        // One merged bottom menu (22/12/2026): every function of
+        // the old top overflow and AI-features sheet is present.
+        val items = BrowserMenuItems.merged
+        assertEquals(
+            listOf("History", "Bookmarks", "Downloads", "New tab"),
+            items.take(4),
+        )
+        for (item in listOf(
+            "New incognito tab", "Bookmark this page", "Share link",
+            "Copy link", "Open in other browser", "Find in page",
+            "Record script", "Reload", "Desktop site", "Block ads on this site",
+            "Select elements", "Screenshot to Main",
+            "Screenshot part of page", "Brief for Main",
+            "Copy page log", "Export page log", "Browser settings",
+            "Clear browsing data",
+        )) {
+            assertEquals(true, item in items)
+        }
+        assertEquals(items.size, items.toSet().size)
     }
 
     @Test

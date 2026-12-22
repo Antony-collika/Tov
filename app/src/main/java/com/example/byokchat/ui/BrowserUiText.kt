@@ -46,13 +46,7 @@ object BrowserUiText {
     }
 
     /** Plain-language ownership line for the bar under the address bar. */
-    fun ownershipText(ownership: BrowserOwnership): String = when (ownership) {
-        BrowserOwnership.AgentDriving -> "Web agent is browsing — you're watching"
-        BrowserOwnership.UserDriving -> "You're driving"
-        BrowserOwnership.CheckingChanges -> "Checking what changed…"
-        BrowserOwnership.Paused -> "Paused"
-        BrowserOwnership.Stopped -> "Task stopped"
-    }
+
 
     /** Address or search phrase -> URL. Blank stays blank. */
     fun normalizeAddressInput(input: String, engine: SearchEngine = SearchEngine.GOOGLE): String =
@@ -239,33 +233,6 @@ object BrowserUiText {
             BrowserOwnership.CheckingChanges -> StripDriveControl.NONE
         }
     }
-
-    fun stripStopVisible(
-        mode: TabMode,
-        ownership: BrowserOwnership,
-        taskActive: Boolean = false,
-        isAgentTab: Boolean = true,
-    ): Boolean =
-        mode == TabMode.AI_COLLAB && isAgentTab && taskActive &&
-            ownership == BrowserOwnership.AgentDriving
-
-    /**
-     * Menu split (re-layout v5): the top-bar overflow holds
-     * basic-browser items only; the bottom hamburger holds
-     * AI-features only. No item appears in both, none is lost.
-     */
-    val overflowMenuItems: List<String> = listOf(
-        "New tab", "New incognito tab", "Share link", "Copy link",
-        "Open in other browser", "Find in page", "Desktop site",
-        "Block ads on this site", "History", "Bookmarks", "Downloads",
-        "Copy page log", "Export page log", "Browser settings",
-        "Clear browsing data",
-    )
-
-    val aiMenuItems: List<String> = listOf(
-        "Select elements", "Screenshot to Main",
-        "Screenshot part of the page", "Brief for Main",
-    )
 
     /**
      * Paste visibility (Duy, 14/12/2026): the TEXT 'Paste' lives in

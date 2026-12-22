@@ -92,8 +92,9 @@ private fun ScriptScreenHeader(
 
 /**
  * Saved scripts (Duy, 19/12/2026): full screens, not bottom sheets.
- * The list is plain — name, description, sites, enabled switch,
- * Edit/Delete; the auto-run switch lives only in the Edit/New form.
+ * The list is plain — name, description, sites; tapping a script
+ * opens its modify screen, where the Enabled and auto-run switches
+ * live (no toggle in the list, Duy 22/12/2026).
  * A script created here goes through the same validation and scope
  * rules as one the agent proposes; there is no approval dialog,
  * because the user typing and saving it is the approval. Scripts
@@ -158,7 +159,16 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                         }
                         scripts.forEach { script ->
                             HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            // Tap a script to modify it (Duy,
+                            // 22/12/2026): no Enabled toggle in the
+                            // list — that switch lives inside the
+                            // modify screen only.
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable { editingId = script.id }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         script.name,
@@ -174,23 +184,12 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                                         )
                                     }
                                     Text(
-                                        "Sites: ${script.scopeSummary()}",
+                                        "Sites: ${script.scopeSummary()}" +
+                                            if (script.enabled) "" else " · Off",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme
                                             .onSurfaceVariant,
                                     )
-                                }
-                                Switch(
-                                    checked = script.enabled,
-                                    onCheckedChange = {
-                                        store.setEnabled(script.id, it)
-                                        tick++
-                                    },
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick = { editingId = script.id }) {
-                                    Text("Edit")
                                 }
                                 TextButton(onClick = { deleting = script }) {
                                     Text("Delete")

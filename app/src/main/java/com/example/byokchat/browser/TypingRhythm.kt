@@ -7,6 +7,7 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.sqrt
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.random.Random
 
@@ -97,12 +98,21 @@ object TypingPlanner {
     /** Above this many characters the text is pasted whole. */
     const val PASTE_CAP_CHARS = 300
 
-    /** Speed choices offered in Browser settings (Duy, 21/12/2026). */
-    val SPEED_MULTIPLIERS = listOf(0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0, 12.0, 20.0)
+    /**
+     * Typing speed slider (Duy, 22/12/2026): whole steps of 1 from
+     * x1 to x20. The old choice list (x0.5, x1.5, ...) migrates by
+     * rounding to the nearest whole step and clamping into range,
+     * so a stored x0.5 becomes x1 (the slowest the slider offers)
+     * and x1.5 becomes x2.
+     */
+    const val SPEED_MIN = 1
+    const val SPEED_MAX = 20
 
-    /** Nearest offered choice, so a stored value always lands on the list. */
-    fun normalizeSpeedMultiplier(value: Double): Double =
-        SPEED_MULTIPLIERS.minByOrNull { kotlin.math.abs(it - value) } ?: 1.0
+    /** Whole-step speed in range; legacy fractional values migrate. */
+    fun normalizeSpeedMultiplier(value: Double): Double {
+        if (value.isNaN()) return 1.0
+        return value.roundToInt().coerceIn(SPEED_MIN, SPEED_MAX).toDouble()
+    }
 
     fun plan(
         text: String,

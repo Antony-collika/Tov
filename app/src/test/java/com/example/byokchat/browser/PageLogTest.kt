@@ -48,56 +48,6 @@ class PageLogTest {
     }
 
     @Test
-    fun probeIsGenericGuardedAndNeverReadsFieldValues() {
-        val script = PageProbe.SCRIPT
-        // Reports through the console path with the agreed prefix.
-        assertTrue(script.contains("[tov-probe]"))
-        // Install-once guard and error listeners.
-        assertTrue(script.contains("__tovProbeInstalled"))
-        assertTrue(script.contains("unhandledrejection"))
-        // Round-two diagnostics: environment, clipping/stacking state,
-        // and which element is actually on top at the panel centre.
-        assertTrue(script.contains("'env ua="))
-        assertTrue(script.contains("navigator.userAgent"))
-        assertTrue(script.contains("window.innerWidth"))
-        assertTrue(script.contains("window.visualViewport"))
-        assertTrue(script.contains("window.devicePixelRatio"))
-        assertTrue(script.contains("html-height="))
-        assertTrue(script.contains("body-height="))
-        assertTrue(script.contains("overflowX"))
-        assertTrue(script.contains("overflowY"))
-        assertTrue(script.contains("zIndex"))
-        assertTrue(script.contains("backgroundColor"))
-        assertTrue(script.contains("maxHeight"))
-        assertTrue(script.contains("document.elementFromPoint"))
-        assertTrue(script.contains("'top at '"))
-        // B31 trial: viewport-unit measurements, element removed after.
-        assertTrue(script.contains("measureViewportUnits"))
-        assertTrue(script.contains("'vh', 'dvh', 'svh', 'lvh'"))
-        assertTrue(script.contains("visualHeight="))
-        assertTrue(script.contains("removeChild(el)"))
-        // Never reads what the user typed, no network, no site hardcode.
-        assertFalse(script.contains(".value"))
-        assertFalse(script.contains("fetch("))
-        assertFalse(script.contains("XMLHttpRequest"))
-        assertFalse(script.lowercase().contains("nguonc"))
-    }
-
-    @Test
-    fun diagnosticsGateFollowsBrowserLogSetting() {
-        // Audit 16/12/2026: probe + console recording only while
-        // Browser log is on; default off means neither runs.
-        assertFalse(PageDiagnostics.enabled(browserLog = false))
-        assertTrue(PageDiagnostics.enabled(browserLog = true))
-        assertFalse(PageDiagnostics.enabled(BrowserSettings().browserLog))
-        // An installed probe can be silenced at once on toggle-off,
-        // and re-injecting re-enables it.
-        assertTrue(PageProbe.DISABLE_SCRIPT.contains("__tovProbeEnabled=false"))
-        assertTrue(PageProbe.SCRIPT.contains("__tovProbeEnabled = true"))
-        assertTrue(PageProbe.SCRIPT.contains("__tovProbeEnabled === false"))
-    }
-
-    @Test
     fun consoleBatcherWritesInBatchesNotPerLine() {
         val batcher = PageConsoleBatcher(maxBatch = 3)
         assertEquals(null, batcher.add(mapOf("message" to "a")))
