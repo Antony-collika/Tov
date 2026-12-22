@@ -297,16 +297,14 @@ object PresentationClassifier {
  * columns A-O, rows 1-27; Duy, 21/12/2026); the app taps that
  * cell's centre. No coordinate or sub-region parameters.
  *
- * Zoom sub-grid: a sparse 6x9 inside one parent cell (A4.D2),
- * drawn with the same spreadsheet headers — never the whole 15x27
- * shrunk into the cell. Tap parsing below uses the same 6x9, so
- * the name the model reads is the centre the app taps.
+ * Zoom has no sub-grid: the selected region is enlarged and
+ * drawn with only its own main-grid labels (zooming D3:H7 shows
+ * columns D-H and rows 3-7), so the model names a plain main
+ * cell from the zoomed image, exactly as on a screenshot.
  */
 object CellGrid {
     const val COLS = 15
     const val ROWS = 27
-    const val SUB_COLS = 6
-    const val SUB_ROWS = 9
 
     /** Header font: ~30px on a 1011px-wide sample, scaled by width. */
     fun headerTextPx(pageWidthPx: Int): Float =
@@ -322,18 +320,13 @@ object CellGrid {
         data class Error(val cause: String) : Parsed
     }
     fun name(col: Int, row: Int): String = "${'A' + col}${row + 1}"
-    fun subName(col: Int, row: Int): String = "${'A' + col}${row + 1}"
     private fun parseCell(text: String): Cell? {
         val m = Regex("^([A-O])(2[0-7]|1[0-9]|[1-9])$").matchEntire(text.trim().uppercase()) ?: return null
         return Cell(m.groupValues[1][0] - 'A', m.groupValues[2].toInt() - 1)
     }
-    private fun parseSubCell(text: String): Cell? {
-        val m = Regex("^([A-F])([1-9])$").matchEntire(text.trim().uppercase()) ?: return null
-        return Cell(m.groupValues[1][0] - 'A', m.groupValues[2].toInt() - 1)
-    }
     /**
-     * Centre point in 0-1000 page units for a cell (or zoomed
-     * sub-cell). The denser 15x27 grid plus auto-catch replaces
+     * Centre point in 0-1000 page units for one main-grid cell.
+     * The denser 15x27 grid plus auto-catch replaces
      * sub-region pointing (Duy, 21/12/2026). The old cluster
      * syntax (A12+B12) is refused with the specific cause and the
      * replacement form, never silently reinterpreted.
@@ -354,35 +347,19 @@ object CellGrid {
             )
         }
         return if ('.' in name) {
-            val (parentText, subText) = name.split('.', limit = 2)
+            val parentText = name.substringBefore('.')
             val region = parseZoom(parentText)
-                ?: return Parsed.Error(
-                    "The dotted form \"$spec\" is only for pointing " +
-                        "inside a zoomed image, after web_zoom, and " +
-                        "\"$parentText\" is outside the grid (columns " +
-                        "A-O, rows 1-27). On a normal screenshot give " +
-                        "one plain cell instead, for example E11.",
-                )
-            val sub = parseSubCell(subText)
-                ?: return Parsed.Error(
-                    "The dotted form \"$spec\" is only for pointing " +
-                        "inside a zoomed image, after web_zoom. " +
-                        "\"$subText\" is not a zoom sub-cell (columns " +
-                        "A-F, rows 1-9). On a normal screenshot give " +
-                        "one plain cell instead" +
-                        (if (parseCell(parentText) != null)
-                            ", for example \"$parentText\" if that is " +
-                                "the cell containing the target " +
-                                "object's centre."
-                        else
-                            ", the cell containing the target " +
-                                "object's centre, for example E11."),
-                )
-            Parsed.Ok(
-                ((region.col0 + (sub.col + 0.5) / SUB_COLS * region.cols) /
-                    COLS * 1000).toInt().coerceIn(0, 1000),
-                ((region.row0 + (sub.row + 0.5) / SUB_ROWS * region.rows) /
-                    ROWS * 1000).toInt().coerceIn(0, 1000),
+            Parsed.Error(
+                "Dotted sub-cell form \"$spec\" is no longer used: " +
+                    "a zoomed image has no sub-grid and keeps the main " +
+                    "grid labels. Give one plain cell from the labels " +
+                    "shown" +
+                    (if (region != null)
+                        " (inside ${region.label}), for example " +
+                            "\"${region.centreName}\" if that is the cell " +
+                            "containing the target object's centre."
+                    else
+                        ", for example E11."),
             )
         } else {
             val cell = parseCell(name)
@@ -405,6 +382,13 @@ object CellGrid {
         val rows: Int get() = row1 - row0 + 1
         val label: String get() = if (cols == 1 && rows == 1) name(col0, row0)
             else "${name(col0, row0)}:${name(col1, row1)}"
+        /** Main-grid column labels shown on the zoomed region, e.g. D-H. */
+        val colLabels: List<Char> get() = (col0..col1).map { 'A' + it }
+        /** Main-grid row labels shown on the zoomed region, e.g. 3-7. */
+        val rowLabels: List<Int> get() = (row0..row1).map { it + 1 }
+        /** The region's centre cell, for examples. */
+        val centreName: String
+            get() = name((col0 + col1) / 2, (row0 + row1) / 2)
     }
 
     /** Parse a zoom target: one cell A4 or an area A1:F5 (either corner order). */

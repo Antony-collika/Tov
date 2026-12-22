@@ -635,7 +635,7 @@ object WebTools {
             },
             webTool(
                 "web.zoom", Risk.READ,
-                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. Pass a cell like A4, or an area like A1:F5 (start and end cells, any size). Screenshot first if you have not seen the page yet. " + CELL_GUIDE,
+                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. Pass a cell like A4, or an area like D3:H7 (start and end cells, any size). The region is enlarged with only its own main-grid labels (D3:H7 shows columns D-H and rows 3-7); there is no sub-grid, so afterwards name a plain main cell. Screenshot first if you have not seen the page yet. " + CELL_GUIDE,
                 schema { str("cell", "Cell or area to zoom into, for example A4 or A1:F5", required = true) },
             ) { env, a ->
                 executeZoom(
@@ -1294,13 +1294,24 @@ object WebTools {
         if (capture.bytes.isEmpty()) return webError("Could not zoom cell ${cell.uppercase()}: the page view returned an empty image.")
         val path = saveImage(capture.bytes) ?: return webError("Could not zoom cell ${cell.uppercase()}: the image could not be saved.")
         if (!attach(path)) return webError("Could not zoom cell ${cell.uppercase()}: the image could not be attached to the tool result.")
-        return "Zoomed ${region.label} attached. Sub-columns A-F across the top, " +
-            "sub-rows 1-9 down the left; name a sub-cell as ${region.label}.D2.\n" +
+        val colRange = if (region.cols == 1) {
+            "${region.colLabels.single()}"
+        } else {
+            "${region.colLabels.first()}-${region.colLabels.last()}"
+        }
+        val rowRange = if (region.rows == 1) {
+            "${region.rowLabels.single()}"
+        } else {
+            "${region.rowLabels.first()}-${region.rowLabels.last()}"
+        }
+        return "Zoomed ${region.label} attached, enlarged. Columns $colRange " +
+            "across the top, rows $rowRange down the left — the same main " +
+            "grid labels as the screenshot, no sub-grid.\n" +
             "Step 1: locate the target object's centre point.\n" +
-            "Step 2: select the sub-cell containing that point.\n" +
+            "Step 2: select the grid cell containing that point.\n" +
             "Step 3: before calling the tool, check once more that the object's " +
-            "centre really belongs to the selected sub-cell.\n" +
-            "Example: {\"cell\":\"${region.label}.D2\"}. "
+            "centre really belongs to the selected cell.\n" +
+            "Example: {\"cell\":\"${region.centreName}\"}. "
     }
 
     internal suspend fun executeDrag(

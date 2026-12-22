@@ -141,6 +141,13 @@ class WebToolsTest {
             screenshotError?.let { throw it }
             return screenshotCapture
         }
+        var zoomRegionCalls = mutableListOf<List<Int>>()
+        override suspend fun zoomRegion(
+            col0: Int, row0: Int, col1: Int, row1: Int,
+        ): ScreenshotCapture {
+            zoomRegionCalls += listOf(col0, row0, col1, row1)
+            return screenshotCapture
+        }
         var newTabError: String? = null
         var listTabsError: String? = null
         val beginRunKeys = mutableListOf<String?>()
@@ -261,14 +268,17 @@ class WebToolsTest {
         assertEquals(ToolMode.AUTO, byUid.getValue("web.run_script").defaultMode)
         assertEquals(Risk.READ, byUid.getValue("web.create_script").risk)
         assertEquals(Risk.READ, byUid.getValue("web.run_script").risk)
-        // Sub-cell syntax is taught only in the zoom result, never in
-        // tool descriptions/schemas: examples there made the model
-        // join two plain cells with a dot (K10.L10, 21/12/2026).
+        // Zoom has no sub-grid and no dotted syntax anywhere
+        // model-facing: the zoomed region keeps main-grid labels.
         for (tool in built) {
             val modelFacing = tool.defaultDescription + tool.schema.toString()
             assertTrue(tool.uid, "sub-cell" !in modelFacing)
             assertTrue(tool.uid, ".D2" !in modelFacing)
         }
+        val zoomTool = built.single { it.uid == "web.zoom" }
+        assertTrue(zoomTool.defaultDescription.contains("D3:H7"))
+        assertTrue(zoomTool.defaultDescription.contains("columns D-H"))
+        assertTrue(zoomTool.defaultDescription.contains("no sub-grid"))
     }
 
     // ---------- Snapshot result shape ----------
@@ -544,6 +554,24 @@ class WebToolsTest {
     // ---------- web.click point fallback (C4) ----------
 
     @Test
+    fun zoomResultKeepsMainGridLabelsOnly() = runBlocking {
+        val gateway = FakeGateway()
+        val result = WebTools.executeZoom(
+            gateway, "D3:H7",
+            saveImage = { "path" },
+            attach = { true },
+        )
+        assertEquals(listOf(listOf(3, 2, 7, 6)), gateway.zoomRegionCalls)
+        assertTrue(result.contains("Zoomed D3:H7 attached, enlarged"))
+        assertTrue(result.contains("Columns D-H"))
+        assertTrue(result.contains("rows 3-7"))
+        assertTrue(result.contains("no sub-grid"))
+        assertTrue(result.contains("{\"cell\":\"F5\"}"))
+        assertTrue("sub-cell" !in result)
+        assertTrue(".D2" !in result)
+    }
+
+    @Test
     fun clickPointTapsRelativeCoordinates() = runBlocking {
         val gateway = FakeGateway()
         val result = WebTools.executeClick(gateway, ref = null, x = 500, y = 250)
@@ -559,9 +587,10 @@ class WebToolsTest {
         WebTools.executeClick(gateway, ref = null, cell = "E11")
         assertEquals(1, gateway.clickPointCalls.size)
         assertEquals("cell E11 \"Play\"", gateway.clickPointTargets.single())
-        // A zoomed sub-cell works the same way.
-        WebTools.executeClick(gateway, ref = null, cell = "A4.D2")
-        assertEquals("cell A4.D2 \"Play\"", gateway.clickPointTargets.last())
+        // The old dotted zoom form is refused with its cause.
+        val dotted = WebTools.executeClick(gateway, ref = null, cell = "A4.D2")
+        assertTrue(dotted.contains("no longer used"))
+        assertTrue(dotted.contains("no sub-grid"))
         // Old cluster syntax fails with the cause.
         val cluster = WebTools.executeClick(
             gateway, ref = null, cell = "A12+B12",

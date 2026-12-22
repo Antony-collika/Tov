@@ -253,20 +253,20 @@ class BrowserResultPolicyTest {
         assertTrue(AutoCatch.shouldCatch(10.0, 20.0))
         assertFalse(AutoCatch.shouldCatch(10.0, 12.0))
         assertFalse(AutoCatch.shouldCatch(13.0, null))
-        // Zoom sub-grid is sparse 6x9 (A-F, 1-9), same in drawing
-        // and tap parsing; a sub-cell names its centre.
-        val sub = CellGrid.parse("A4.D2") as CellGrid.Parsed.Ok
-        assertEquals(38, sub.centreX)
-        assertEquals(117, sub.centreY)
-        assertTrue(CellGrid.parse("A4.G2") is CellGrid.Parsed.Error)
-        // Two plain cells joined by a dot: error says dotted form is
-        // only after zoom and suggests the plain cell (21/12/2026).
-        val dotted = CellGrid.parse("K10.L10") as CellGrid.Parsed.Error
-        assertTrue(dotted.cause.contains("only for pointing"))
-        assertTrue(dotted.cause.contains("after web_zoom"))
-        assertTrue(dotted.cause.contains("\"K10\""))
-        assertTrue(CellGrid.parse("A4.D10") is CellGrid.Parsed.Error)
+        // Zoom has no sub-grid: the dotted form is refused and
+        // the error teaches plain main-grid cells instead.
+        val dotted = CellGrid.parse("A4.D2") as CellGrid.Parsed.Error
+        assertTrue(dotted.cause.contains("no longer used"))
+        assertTrue(dotted.cause.contains("no sub-grid"))
+        assertTrue(dotted.cause.contains("\"A4\""))
+        assertTrue(CellGrid.parse("K10.L10") is CellGrid.Parsed.Error)
         assertTrue(CellGrid.parse("A4.D2+A4.E2") is CellGrid.Parsed.Error)
+        // A zoomed region keeps only its own main-grid labels:
+        // D3:H7 shows columns D-H and rows 3-7, centre F5.
+        val zoomRegion = CellGrid.parseZoom("D3:H7")!!
+        assertEquals(listOf('D', 'E', 'F', 'G', 'H'), zoomRegion.colLabels)
+        assertEquals(listOf(3, 4, 5, 6, 7), zoomRegion.rowLabels)
+        assertEquals("F5", zoomRegion.centreName)
         assertTrue(CellGrid.parse("Z99") is CellGrid.Parsed.Error)
         // Spreadsheet header: ~30px at 1011px wide, scaled by width.
         val region = CellGrid.parseZoom("A1:F5")!!
@@ -274,7 +274,7 @@ class BrowserResultPolicyTest {
         assertEquals("A1:F5", CellGrid.parseZoom("F5:A1")!!.label)
         assertEquals("A4", CellGrid.parseZoom("A4")!!.label)
         assertEquals(null, CellGrid.parseZoom("A1:P5"))
-        assertTrue(CellGrid.parse("A1:F5.D2") is CellGrid.Parsed.Ok)
+        assertTrue(CellGrid.parse("A1:F5.D2") is CellGrid.Parsed.Error)
         assertTrue(CellGrid.parse("A1:F5.D2+A1:F5.E2") is CellGrid.Parsed.Error)
         assertEquals(30f, CellGrid.headerTextPx(1011), 0.01f)
         assertTrue(CellGrid.headerTextPx(588) in 17f..18f)

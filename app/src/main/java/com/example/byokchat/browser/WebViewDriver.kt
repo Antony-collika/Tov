@@ -333,8 +333,9 @@ interface BrowserDriver {
     }
 
     /**
-     * Zoom one cell: crop the kept full-resolution original of the
-     * latest agent screenshot (masked, no grid), sub-grid drawn.
+     * Zoom one cell: crop and enlarge the kept full-resolution
+     * original of the latest agent screenshot (masked, no grid),
+     * drawn with only that region's main-grid labels.
      * No kept screenshot = specific-cause error, never a recapture
      * of a page that may have moved since the model saw it.
      */
@@ -4568,7 +4569,13 @@ class WebViewDriver(
      * so cell mapping for tap stays page-only — the gutter is
      * never part of a cell.
      */
-    private fun spreadsheetGridImage(page: Bitmap, cols: Int, rows: Int): Bitmap {
+    private fun spreadsheetGridImage(
+        page: Bitmap,
+        cols: Int,
+        rows: Int,
+        colOffset: Int = 0,
+        rowOffset: Int = 0,
+    ): Bitmap {
         val gutter = CellGrid.gutterPx(page.width)
         val out = Bitmap.createBitmap(
             page.width + gutter, page.height + gutter, Bitmap.Config.ARGB_8888,
@@ -4605,7 +4612,7 @@ class WebViewDriver(
         val baselineOffset = -(fm.ascent + fm.descent) / 2f
         for (i in 0 until cols) {
             canvas.drawText(
-                "${'A' + i}",
+                "${'A' + colOffset + i}",
                 gutter + (i + 0.5f) * cellW,
                 gutter / 2f + baselineOffset,
                 header,
@@ -4613,7 +4620,7 @@ class WebViewDriver(
         }
         for (j in 0 until rows) {
             canvas.drawText(
-                "${j + 1}",
+                "${rowOffset + j + 1}",
                 gutter / 2f,
                 gutter + (j + 0.5f) * cellH + baselineOffset,
                 header,
@@ -4629,8 +4636,9 @@ class WebViewDriver(
      * virtual screen, so the zoomed cell is exactly what the model
      * saw. Nothing kept (no screenshot yet this session) is a specific-cause
      * error telling the model to screenshot first. The crop is
-     * drawn as its own sparse 6x9 spreadsheet sub-grid (A4.D2),
-     * matching [CellGrid.parse] sub-cell mapping.
+     * enlarged and drawn with only the selected region's own
+     * main-grid labels (D3:H7 shows columns D-H, rows 3-7) —
+     * no sub-grid, so the model names a plain main cell.
      */
     override suspend fun screenshotZoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): DriverScreenshot {
         val src = keptScreenshot ?: throw IllegalStateException(
@@ -4660,7 +4668,13 @@ class WebViewDriver(
                 (crop.height * scale).toInt().coerceAtLeast(1),
                 true,
             )
-            val zoomed = spreadsheetGridImage(scaled, CellGrid.SUB_COLS, CellGrid.SUB_ROWS)
+            val zoomed = spreadsheetGridImage(
+                scaled,
+                cols = col1 - col0 + 1,
+                rows = row1 - row0 + 1,
+                colOffset = col0,
+                rowOffset = row0,
+            )
             if (scaled !== crop) scaled.recycle()
             val out = ByteArrayOutputStream()
             if (!zoomed.compress(Bitmap.CompressFormat.PNG, 100, out)) {
