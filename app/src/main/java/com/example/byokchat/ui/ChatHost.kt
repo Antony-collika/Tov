@@ -21,10 +21,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.changedToDown
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.container
 import kotlinx.coroutines.launch
@@ -32,7 +28,6 @@ import kotlinx.coroutines.launch
 /**
  * Home screen: the chat, with the conversation list in a drawer.
  * - Swipe right (or tap the menu icon) opens the drawer.
- * - Swipe left opens the browser (Duy, 22/12/2026).
  * - Back on the chat opens the drawer; Back again while it was opened that way leaves the app.
  * - Conversations (including branches) are all equal: switching just shows another one, there is no back stack of chats.
  */
@@ -132,12 +127,7 @@ fun ChatHost(
         },
     ) {
         // key(): every conversation (and every "open from search") gets its own fresh screen state (search, editing, scroll position...)
-        androidx.compose.foundation.layout.Box(
-            Modifier.fillMaxSize().chatSwipeLeftToBrowser(
-                enabled = !drawerOpen,
-                onSwipeLeft = onOpenBrowser,
-            ),
-        ) {
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
         key(conversationId, openNonce) {
             ChatScreen(
                 conversationId = conversationId,
@@ -163,54 +153,6 @@ fun ChatHost(
                 onOpenBrowser = onOpenBrowser,
             )
         }
-        }
-    }
-}
-
-/**
- * Swipe left anywhere on the chat opens the browser. It only watches
- * in the Initial pass and consumes nothing until a clear, mostly
- * horizontal leftward swipe crosses the threshold, so taps, vertical
- * scrolling and the drawer's own swipe-right keep working. A swipe
- * starting at the left edge is left to the drawer gesture.
- */
-@androidx.compose.runtime.Composable
-private fun Modifier.chatSwipeLeftToBrowser(
-    enabled: Boolean,
-    onSwipeLeft: () -> Unit,
-): Modifier {
-    val density = LocalDensity.current
-    val callback = androidx.compose.runtime.rememberUpdatedState(onSwipeLeft)
-    return this.pointerInput(enabled, density) {
-        if (!enabled) return@pointerInput
-        val thresholdPx = with(density) { 72.dp.toPx() }
-        val edgePx = with(density) { 32.dp.toPx() }
-        awaitPointerEventScope {
-            while (true) {
-                val downEvent = awaitPointerEvent(PointerEventPass.Initial)
-                val down = downEvent.changes.firstOrNull { it.changedToDown() }
-                    ?: continue
-                if (down.position.x < edgePx) continue
-                var fired = false
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == down.id }
-                        ?: break
-                    if (fired) {
-                        event.changes.forEach { it.consume() }
-                        if (!change.pressed) break
-                        continue
-                    }
-                    if (!change.pressed) break
-                    val dx = change.position.x - down.position.x
-                    val dy = change.position.y - down.position.y
-                    if (dx <= -thresholdPx && -dx > kotlin.math.abs(dy) * 1.5f) {
-                        fired = true
-                        event.changes.forEach { it.consume() }
-                        callback.value()
-                    }
-                }
-            }
         }
     }
 }
