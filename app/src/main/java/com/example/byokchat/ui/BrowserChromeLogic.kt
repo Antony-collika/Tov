@@ -122,8 +122,7 @@ object BrowserMenuItems {
      * The one merged bottom menu (Duy, 22/12/2026), presented exactly
      * as the approved mockup, in English: frequently used first, then
      * this page, the two per-site toggle cards, AI features, and
-     * finally other. The sheet is built once and kept composed;
-     * tapping the hamburger only shows it.
+     * finally other. The sheet is composed only when opened.
      */
     val groups: List<Group> = listOf(
         Group(
@@ -162,14 +161,13 @@ object BrowserMenuItems {
 }
 
 /**
- * Geometry of the prebuilt merged-menu sheet.
+ * Geometry of the merged-menu sheet, composed only when opened.
  *
- * The sheet stays composed off-screen so opening it never rebuilds
- * the cells. Its measured footprint includes the bottom-bar height
- * and the navigation-bar inset it sits above when open, so closing
+ * Its measured footprint includes the bottom-bar height and the
+ * navigation-bar inset it sits above when open, so the close slide
  * must travel that whole footprint (plus a small shadow clearance):
  * travelling only the sheet content height leaves its top strip
- * over the bottom bar, hiding it.
+ * over the bottom bar while it slides away, hiding it.
  */
 object BrowserMenuSheet {
 

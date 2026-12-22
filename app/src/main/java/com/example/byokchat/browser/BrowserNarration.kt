@@ -16,6 +16,12 @@ import kotlinx.coroutines.flow.update
  * UI-only state: nothing here feeds tool results or model context.
  * [Pop.at] is first shown, preserved across streaming updates of
  * the same round so the ~5s auto-dismiss clock does not restart.
+ *
+ * Dismissal and expiry live here, not in the Browser screen: the
+ * screen is disposed when the user leaves for chat, so a dismissal
+ * remembered only there was forgotten on return and the old
+ * heads-up flashed up again. A dismissed or expired pop is removed
+ * from [visible] for good.
  */
 class BrowserNarrationGate(
     private val nowMs: () -> Long = System::currentTimeMillis,
@@ -66,4 +72,31 @@ class BrowserNarrationGate(
 
     /** Kept for existing signal sites; never resurrects older speech. */
     fun toolFinished(conversationId: String, owner: String, completed: Boolean) = Unit
+
+    /** True once [pop] has been up for the full auto-dismiss window. */
+    fun isExpired(pop: Pop): Boolean =
+        nowMs() - pop.at >= AUTO_DISMISS_MS
+
+    /**
+     * Remove exactly this pop (user tap, or auto-dismiss). A newer
+     * pop that replaced it is untouched. Removal is permanent:
+     * returning to the Browser screen cannot resurrect it.
+     */
+    fun dismiss(conversationId: String, key: String, at: Long) {
+        synchronized(lock) {
+            _visible.update { map ->
+                val current = map[conversationId]
+                if (current != null && current.key == key && current.at == at) {
+                    map - conversationId
+                } else {
+                    map
+                }
+            }
+        }
+    }
+
+    companion object {
+        /** Heads-up auto-dismiss window, from first shown / tool start. */
+        const val AUTO_DISMISS_MS = 5_000L
+    }
 }

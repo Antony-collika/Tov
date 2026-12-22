@@ -199,6 +199,7 @@ import com.example.byokchat.R
 import com.example.byokchat.ai.ImageStore
 import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.AgentRunEnd
+import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.browser.BrowserOwnership
 import com.example.byokchat.browser.BrowserScreenTransition
 import com.example.byokchat.browser.BrowserSettings
@@ -1178,22 +1179,27 @@ fun BrowserScreen(
     // overlay-hide does not hide it either: speech stays up before
     // and during the action it announces (Duy, 21/12/2026).
     val narrationPops by container.browserNarration.visible.collectAsState()
-    var dismissedNarrationId by remember { mutableStateOf<String?>(null) }
     val narrationPop = resolvedCid?.let { narrationPops[it] }
     val narrationText = narrationPop?.text
     val narrationKey = narrationPop?.key
-    val narrationDismissId = narrationPop?.let { "${it.key}@${it.at}" }
-    val showNarration = narrationText != null &&
-        narrationDismissId != dismissedNarrationId &&
+    // Dismissal/expiry are owned by the gate, not remembered here:
+    // this screen is disposed in chat, so a locally remembered
+    // dismissal was forgotten on return and the old heads-up
+    // reappeared. An expired pop never shows, even for one frame.
+    val showNarration = narrationPop != null &&
+        !container.browserNarration.isExpired(narrationPop) &&
         (taskActive || agentDriving || mainGenerating || subWorking ||
-            (lastSentAt > 0L && (narrationPop?.at ?: 0L) >= lastSentAt))
+            (lastSentAt > 0L && narrationPop.at >= lastSentAt))
     // Heads-up auto-dismiss ~5s from first shown (streaming updates
-    // preserve `at`, so the clock never restarts mid-round).
-    LaunchedEffect(narrationKey, narrationPop?.at) {
+    // preserve `at`, so the clock never restarts mid-round). On
+    // expiry the pop is removed from the gate for good.
+    LaunchedEffect(resolvedCid, narrationKey, narrationPop?.at) {
         val pop = narrationPop ?: return@LaunchedEffect
-        val remaining = 5_000L - (System.currentTimeMillis() - pop.at)
+        val cid = resolvedCid ?: return@LaunchedEffect
+        val remaining = BrowserNarrationGate.AUTO_DISMISS_MS -
+            (System.currentTimeMillis() - pop.at)
         if (remaining > 0) delay(remaining)
-        dismissedNarrationId = "${pop.key}@${pop.at}"
+        container.browserNarration.dismiss(cid, pop.key, pop.at)
     }
     // Notices are small toasts now: auto-dismiss, never a row that
     // pushes the status strip and shrinks the viewport.
@@ -2474,7 +2480,11 @@ fun BrowserScreen(
                         .fillMaxWidth()
                         .heightIn(max = 80.dp)
                         .clickable {
-                            dismissedNarrationId = narrationDismissId
+                            resolvedCid?.let { cid ->
+                                container.browserNarration.dismiss(
+                                    cid, narrationPop.key, narrationPop.at,
+                                )
+                            }
                             onOpenChat()
                         },
                 ) {
@@ -3766,9 +3776,10 @@ fun BrowserScreen(
     // One menu for everything (Duy, 22/12/2026), presented exactly as
     // the approved mockup, in English: FREQUENTLY USED, THIS PAGE,
     // FOR THIS SITE (two toggle cards), AI FEATURES, OTHER. The sheet
-    // is PREBUILT: it is composed once and kept composed off-screen,
-    // so tapping the hamburger only slides it up — it never rebuilds
-    // all 22 cells on every open (the hitch Duy felt).
+    // is composed ONLY when opened (kept through the close slide,
+    // then disposed) — never prebuilt off-screen, so a closed sheet
+    // cannot cover or block the bottom bar. Cells are kept light
+    // (icon + title, Soul-style) so composing on open stays smooth.
     val menuProgress by animateFloatAsState(
         targetValue = if (showMenuSheet) 1f else 0f,
         animationSpec = tween(220),
@@ -3777,6 +3788,7 @@ fun BrowserScreen(
     var menuHeightPx by remember { mutableStateOf(0) }
     var menuDragY by remember { mutableStateOf(0f) }
     BackHandler(enabled = showMenuSheet) { showMenuSheet = false }
+    if (showMenuSheet || menuProgress > 0f) {
     Box(
         Modifier.fillMaxSize()
             .then(
@@ -3811,7 +3823,7 @@ fun BrowserScreen(
                 // Measure BEFORE the bottom padding: menuHeightPx is
                 // the whole footprint (sheet + bottom bar + nav-bar
                 // inset), so the closed offset travels all of it and
-                // no strip of the prebuilt sheet covers the bottom
+                // no strip of the closing sheet covers the bottom
                 // bar. Measuring after the padding was the bug that
                 // hid the bottom bar behind the sheet's top edge.
                 .onSizeChanged { menuHeightPx = it.height }
@@ -4292,6 +4304,7 @@ fun BrowserScreen(
                 }
             }
         }
+    }
     }
 
     // ---------- Brief sheet (bottom Brief button) ----------
