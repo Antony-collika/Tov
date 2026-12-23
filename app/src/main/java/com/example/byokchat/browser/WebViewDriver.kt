@@ -3543,10 +3543,10 @@ class WebViewDriver(
      * intent and parameters as before (direction + distance in
      * pixels, amount <= 0 = one screen; down = see content below,
      * up = see content above), but the movement is created by a
-     * recorded-rhythm touch instead of mechanical code. Behaviour
-     * is chosen by recorded frequency, parameters randomised in
-     * range; the page travels the requested distance, corrected
-     * when it lands more than 5% off. Edges are hard: travel is
+     * recorded-rhythm touch instead of mechanical code. The stroke
+     * sequence is planned from recorded type distributions before
+     * it runs; residual error is left as it falls. Edges are hard:
+     * travel is
      * capped at the remaining distance, so scrolling up past the
      * top stops at the top and never becomes pull-to-refresh.
      * If an inner frame swallows the movement, other touch points
@@ -3567,114 +3567,40 @@ class WebViewDriver(
         val target = requested.coerceAtMost(remaining.coerceAtLeast(0.0))
         if (target <= 0) return position
         val random = kotlin.random.Random
-        val touchFractions = listOf(0.5, 0.32, 0.68)
-        fun travelledNow(pos: ScrollPosition) =
-            ((if (vertical) pos.scrollY else pos.scrollX) - start) * sign.toDouble()
+        val density = context.resources.displayMetrics.density.toDouble()
+        // The whole sequence is planned before it runs (Duy,
+        // 23/12/2026): counts, block order, stroke parameters and
+        // rest gaps. Execution measures nothing between strokes and
+        // never re-plans, so no per-stroke delay is added. Residual
+        // error is left as it falls; the real final position is
+        // reported in the result.
         var attempt = 0
         while (true) {
-            // Aim short, check position between strokes, correct
-            // forward (Duy, 19/12/2026). Every stroke redraws its
-            // whole profile — type 1/2/3 equally likely, duration,
-            // distance share and rest all vary (20/12/2026): drawing
-            // once per scroll copied one beat down the whole scroll.
-            var travelled = 0.0
-            var strokes = 0
-            while (target - travelled > MotionSimulation.tolerance(target) && strokes < 120) {
-                val left = target - travelled
-                val profile = MotionSimulation.scrollProfile(random, context.resources.displayMetrics.density.toDouble())
-                val finalStroke = left <= viewportCss * profile.strokeViewportShare
-                val chunk = if (finalStroke) left * random.nextDouble(0.94, 1.0)
-                    else (viewportCss * profile.strokeViewportShare)
-                        .coerceAtMost(left * profile.touchShare)
-                val strokeProfile = if (finalStroke) {
-                    // Final stroke decelerates onto the target, still
-                    // redrawn so its timing is not a fixed signature.
-                    MotionSimulation.correctionProfile(random, context.resources.displayMetrics.density.toDouble())
-                } else profile
-                val cross = (touchFractions[attempt % touchFractions.size] +
-                    random.nextDouble(-0.10, 0.10)).coerceIn(0.15, 0.85)
-                scrollStroke(dir, chunk, strokeProfile, cross)
-                strokes++
-                // Let inertia decay naturally before touching again:
-                // a scheduled touch-down used to cut the glide dead
-                // in one frame. Rest is the stroke's own redrawn
-                // rest, then poll until movement has mostly decayed.
-                position = awaitInertiaDecay(vertical, strokeProfile.restMs, random)
-                travelled = travelledNow(position)
-                if (strokes >= 2 && travelled <= 1.0) break
-            }
-            if (travelled <= 1.0) {
-                attempt++
-                if (attempt >= MotionSimulation.MAX_SCROLL_TOUCH_POINTS) {
-                    throw IllegalStateException(
-                        "The page did not scroll: an inner frame at every tried point " +
-                            "absorbed the movement, so the main page stayed at " +
-                            "x=${position.scrollX}, y=${position.scrollY}. " +
-                            "Try web_drag on a visible part of the page, or read the page as it is.",
-                    )
-                }
-                continue
-            }
-            // Wait for the page to really settle before measuring:
-            // poll until two consecutive reads agree (capped).
-            position = awaitScrollSettle(vertical)
-            travelled = travelledNow(position)
-            var corrections = 0
-            while (corrections < 2) {
-                val decision = MotionSimulation.correction(target, travelled)
-                if (decision == MotionSimulation.Correction.NONE) break
-                val atEdge = if (sign > 0) {
-                    (if (vertical) position.scrollY else position.scrollX) >= maxScroll - 1
-                } else {
-                    (if (vertical) position.scrollY else position.scrollX) <= 0
-                }
-                if (atEdge) break
-                val missing = target - travelled
-                val fixDir = if (decision == MotionSimulation.Correction.FORWARD) dir
-                    else oppositeDirection(dir)
-                // One gentle correction stroke, capped to a viewport;
-                // a large reverse is the only reverse there is.
+            val plan = MotionSimulation.planScroll(target, random, density)
+            val crossShift = listOf(0.0, -0.18, 0.18)[attempt % 3]
+            for (stroke in plan.strokes) {
                 scrollStroke(
-                    fixDir,
-                    kotlin.math.abs(missing).coerceAtMost(viewportCss.toDouble()),
-                    MotionSimulation.correctionProfile(random, context.resources.displayMetrics.density.toDouble()),
-                    touchFractions[(attempt + corrections) % touchFractions.size],
+                    dir,
+                    stroke.fingerCss,
+                    stroke.profile,
+                    (stroke.crossFraction + crossShift).coerceIn(0.12, 0.88),
+                    viewportCss.toDouble(),
                 )
-                position = awaitScrollSettle(vertical)
-                travelled = travelledNow(position)
-                corrections++
+                if (stroke.gapAfterMs > 0) delay(stroke.gapAfterMs)
             }
-            return position
+            position = awaitScrollSettle(vertical)
+            val travelled = ((if (vertical) position.scrollY else position.scrollX) - start) * sign
+            if (travelled > 1) return position
+            attempt++
+            if (attempt >= MotionSimulation.MAX_SCROLL_TOUCH_POINTS) {
+                throw IllegalStateException(
+                    "The page did not scroll: an inner frame at every tried point " +
+                        "absorbed the movement, so the main page stayed at " +
+                        "x=${position.scrollX}, y=${position.scrollY}. " +
+                        "Try web_drag on a visible part of the page, or read the page as it is.",
+                )
+            }
         }
-    }
-
-    /**
-     * Wait out a stroke's redrawn rest, then until page movement
-     * between polls has decayed to near-still, so the next
-     * touch-down does not cut inertia dead on a fixed schedule.
-     * Poll spacing itself is jittered; capped so a page that keeps
-     * moving (animation) cannot stall the scroll forever.
-     */
-    private suspend fun awaitInertiaDecay(
-        vertical: Boolean,
-        restMs: Long,
-        random: kotlin.random.Random,
-    ): ScrollPosition {
-        if (restMs > 0) delay(restMs)
-        var pos = readScrollPosition()
-        var prev = if (vertical) pos.scrollY else pos.scrollX
-        val deadline = System.currentTimeMillis() + 2_500
-        var quietPolls = 0
-        while (System.currentTimeMillis() < deadline) {
-            delay(random.nextLong(35, 96))
-            pos = readScrollPosition()
-            val now = if (vertical) pos.scrollY else pos.scrollX
-            if (kotlin.math.abs(now - prev) <= 2) {
-                if (++quietPolls >= 2) break
-            } else quietPolls = 0
-            prev = now
-        }
-        return pos
     }
 
     /** Poll scroll position until two consecutive reads agree (real settle), capped ~2s. */
@@ -3692,10 +3618,6 @@ class WebViewDriver(
         return pos
     }
 
-    private fun oppositeDirection(dir: String): String = when (dir) {
-        "down" -> "up"; "up" -> "down"; "right" -> "left"; else -> "right"
-    }
-
     private suspend fun readScrollPosition(): ScrollPosition {
         val json = org.json.JSONObject(
             unquoteJsResult(evaluateJs(SCROLL_POSITION_JS, 2_000)),
@@ -3711,21 +3633,20 @@ class WebViewDriver(
     }
 
     /**
-     * One scroll stroke travelling [distanceCss] of page distance
-     * (caller chunks and checks position between strokes). Touch
-     * movement is opposite the viewing direction.
+     * One planned scroll stroke: the finger travels [distanceCss]
+     * CSS px and page inertia adds the rest. Touch movement is
+     * opposite the viewing direction.
      */
     private suspend fun scrollStroke(
         dir: String,
         distanceCss: Double,
         profile: MotionSimulation.Profile,
         crossFraction: Double,
+        viewportCss: Double,
     ) {
         val view = sizedWebViewOrThrow()
-        val position = readScrollPosition()
         val vertical = dir == "up" || dir == "down"
-        val viewportCss = (if (vertical) position.viewportHeight else position.viewportWidth)
-            .coerceAtLeast(1).toDouble()
+        val viewportCss = viewportCss.coerceAtLeast(1.0)
         val viewSize = if (vertical) view.height else view.width
         val cssToView = viewSize / viewportCss
         val strokeCss = distanceCss.coerceAtMost(viewportCss * 0.85)
