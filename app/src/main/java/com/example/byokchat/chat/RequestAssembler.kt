@@ -136,12 +136,22 @@ object RequestAssembler {
             ContextBuilder.plan(emptyList(), 0, nameForUid)
         }
         val historyBudget = maxOf(0, budget - lastPlan.usedTokens)
+        // Audit item 7: ages count back from the latest turn,
+        // which is assembled separately above, so history turns
+        // are one turn older than their position in historyRows.
+        val compactAfterTurns = if (historyCard.compactToolResults) {
+            historyCard.compactToolResultsAfterTurns.coerceIn(1, 100)
+        } else {
+            null
+        }
+        val newerTurnsAfterHistory = if (lastTurnId == null) 0 else 1
         val historyPlan = if (!historyCard.enabled) {
             ContextBuilder.plan(emptyList(), 0, nameForUid)
         } else when (historyCard.policy) {
             HistoryPolicy.LAST_N -> ContextBuilder.plan(
                 historyRows, Int.MAX_VALUE, nameForUid,
-                compactToolResults = historyCard.compactToolResults,
+                compactToolResultsAfterTurns = compactAfterTurns,
+                newerTurnsAfterRows = newerTurnsAfterHistory,
                 includeErrorTurns = historyCard.includeErrorTurns,
                 maxTurns = historyCard.lastTurns.coerceAtLeast(1),
                 dropReason = "outside last ${historyCard.lastTurns.coerceAtLeast(1)} turns",
@@ -152,7 +162,8 @@ object RequestAssembler {
             )
             HistoryPolicy.NO_CUT -> ContextBuilder.plan(
                 historyRows, Int.MAX_VALUE, nameForUid,
-                compactToolResults = historyCard.compactToolResults,
+                compactToolResultsAfterTurns = compactAfterTurns,
+                newerTurnsAfterRows = newerTurnsAfterHistory,
                 includeErrorTurns = historyCard.includeErrorTurns,
                 keepNewest = false,
                 dropToolTurnId = dropToolTurnId,
@@ -161,7 +172,8 @@ object RequestAssembler {
             )
             HistoryPolicy.BUDGET -> ContextBuilder.plan(
                 historyRows, historyBudget, nameForUid,
-                compactToolResults = historyCard.compactToolResults,
+                compactToolResultsAfterTurns = compactAfterTurns,
+                newerTurnsAfterRows = newerTurnsAfterHistory,
                 includeErrorTurns = historyCard.includeErrorTurns,
                 keepNewest = false,
                 dropToolTurnId = dropToolTurnId,

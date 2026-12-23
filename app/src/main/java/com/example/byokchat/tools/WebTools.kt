@@ -105,6 +105,9 @@ data class ScreenshotCapture(
     val snapshotText: String = "",
 )
 
+/** Fresh quick-batch check of one ref; see [BrowserSessionGateway.freshRef]. */
+data class FreshRef(val exists: Boolean, val entry: RefEntry?)
+
 /** One open tab, as the harness reports it. */
 data class TabInfo(val id: String, val url: String, val title: String, val isActive: Boolean = false)
 
@@ -243,6 +246,52 @@ interface BrowserSessionGateway {
 
     /** True when the page is loaded and its DOM has gone quiet. */
     suspend fun verificationPageQuiet(): Boolean = true
+
+    /**
+     * Quick batch action (Browser settings → Agent → Agent
+     * efficiency, audit item 5). Default off for test fakes; the
+     * real adapter reads Browser settings.
+     */
+    fun quickBatchActionEnabled(): Boolean = false
+
+    /**
+     * Start a quick batch: following batch steps run their action
+     * (with approvals and cheap checks) but defer the after-action
+     * settle, page check and snapshot until
+     * [settleAfterQuickBatch]. Default no-op for test fakes that
+     * do not model deferral.
+     */
+    suspend fun beginQuickBatch() {}
+
+    /**
+     * The one after-action for a whole quick batch: settle, check
+     * the final page (including a delayed move to an unapproved
+     * site) and return its full snapshot, with popup / download /
+     * overlay lines that accumulated during the batch.
+     */
+    suspend fun settleAfterQuickBatch(): Snapshot = readPage()
+
+    /** Drop quick-batch state without a snapshot (cancellation). */
+    fun cancelQuickBatch() {}
+
+    /**
+     * Run [block] (the last step of a normal batch) so its page
+     * snapshot is delivered in full, not as a delta against the
+     * previous snapshot the model only saw compacted. Default
+     * just runs the block for test fakes.
+     */
+    suspend fun <T> withFullFinalBatchSnapshot(block: suspend () -> T): T =
+        block()
+
+    /**
+     * Fresh targeted check of one ref during a quick batch,
+     * where the snapshot entry may be stale because after-action
+     * snapshots are deferred. Null = no fresh information (not a
+     * quick batch, or the driver cannot probe); the snapshot
+     * entry then decides, as before. A non-null result with
+     * exists=false means the element has left the page.
+     */
+    suspend fun freshRef(ref: Int): FreshRef? = null
 
     /**
      * C2: capture the visible viewport for the model. Throws with a
@@ -898,11 +947,24 @@ object WebTools {
                     "select(ref, values), scroll(direction, amount), key(keys), " +
                     "wait(seconds), drag(from, to), " +
                     "swipe(from, direction). " + CELL_GUIDE + " " +
-                    "The result reports every step, then the final page. " +
-                    "A get_text step shows a labelled excerpt in its step line, " +
-                    "with a marker to read its full text through web_get_text. " +
-                    "Use separate calls for screenshot, zoom, upload, tabs, " +
-                    "scripts.",
+                    "Intermediate step results are compacted summaries, " +
+                    "not full snapshots: each step line keeps its outcome, " +
+                    "note and state lines (including popup, download and " +
+                    "overlay lines when present), labels any excerpt, and " +
+                    "gives a marker to read the full held step result " +
+                    "through web_get_text where one is held. A get_text " +
+                    "step likewise shows a labelled excerpt with a marker " +
+                    "for its full text. Only the final page is shown in " +
+                    "full (when the last step is get_text, its full text " +
+                    "result is shown instead). If Quick batch action is " +
+                    "on in Browser settings, the actions run back to back " +
+                    "and the page is settled and checked once after the " +
+                    "last action; approval prompts and quick checks (the " +
+                    "element exists, filled text landed) still run at " +
+                    "each step, and a failure names its step. Use " +
+                    "separate calls when you need to inspect the page " +
+                    "between actions, and for screenshot, zoom, upload, " +
+                    "tabs, scripts.",
                 batchSchema(),
             ) { _, a -> executeBatch(session, a) },
         )
@@ -1274,7 +1336,10 @@ object WebTools {
         ref: Int,
         text: String,
     ): String {
-        val entry = session.currentRefs().firstOrNull { it.ref == ref }
+        val fresh = session.freshRef(ref)
+        if (fresh != null && !fresh.exists) return staleRefMessage(ref)
+        val entry = fresh?.entry
+            ?: session.currentRefs().firstOrNull { it.ref == ref }
             ?: return staleRefMessage(ref)
         val kind = FillFieldClassifier.classify(
             entry.element.type, entry.element.label,
@@ -1320,7 +1385,10 @@ object WebTools {
      * ref is left for the session, which reports it as before).
      */
     private suspend fun sensitiveCheckpoint(session: BrowserSessionGateway, ref: Int): String? {
-        val entry = session.currentRefs().firstOrNull { it.ref == ref } ?: return null
+        val fresh = session.freshRef(ref)
+        if (fresh != null && !fresh.exists) return staleRefMessage(ref)
+        val entry = fresh?.entry
+            ?: session.currentRefs().firstOrNull { it.ref == ref } ?: return null
         val label = entry.element.label
         // A blank label can still be sensitive on a payment page
         // ("Continue"-style submit); show the role rather than "".
@@ -1806,6 +1874,19 @@ object WebTools {
      * steps are not run. Shape errors are caught before anything
      * runs, so a typo in step 5 never leaves steps 1-4 half-done
      * by surprise.
+     *
+     * Compaction is disclosed in the tool description (audit
+     * item 5): intermediate steps are summaries with a marker to
+     * the full held step result; only the final page is full.
+     *
+     * Quick batch action (user toggle, default off): steps run
+     * back to back — action only, with approvals and cheap checks
+     * (element exists, filled value read back) — and the
+     * after-action settle / page check / snapshot runs once at
+     * the end, including after a denial or failure, so the final
+     * page shown is the settled one. Off: every step settles and
+     * snapshots as before, with the last snapshot forced full
+     * (the model only saw the earlier ones compacted).
      */
     internal suspend fun executeBatch(
         session: BrowserSessionGateway,
@@ -1831,75 +1912,206 @@ object WebTools {
             }
             steps += step
         }
-        val lines = mutableListOf<String>()
-        var lastResult = ""
-        for ((index, step) in steps.withIndex()) {
-            val action = step.str("action").orEmpty()
-            val result = try {
-                runBatchStep(session, step)
+        // One step has nothing to run back to back; it keeps the
+        // ordinary per-step settle either way.
+        val quick = steps.size > 1 && session.quickBatchActionEnabled()
+        if (quick) session.beginQuickBatch()
+        var quickSettled = false
+        suspend fun finalPageAfterQuick(): String {
+            quickSettled = true
+            return try {
+                renderSnapshotForModel(session.settleAfterQuickBatch())
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                webError(e.message ?: e.javaClass.simpleName)
+                webError(
+                    "The batch actions were delivered, but the final " +
+                        "page check failed: " +
+                        (e.message ?: e.javaClass.simpleName),
+                )
             }
-            lastResult = result
-            lines += "Step ${index + 1} $action: " +
-                if (action == "get_text" && !result.startsWith("ok=false") &&
-                    ApprovalText.classificationOf(result) == null
-                ) {
-                    // Shared long-content plumbing (audit item 4):
-                    // the step line is a labelled excerpt and the
-                    // full text is held behind a marker. The full
-                    // batch-compaction disclosure is Stage C.
-                    val entry = LongContent.hold(
-                        label = "batch get_text step ${index + 1} text",
-                        text = result,
-                        continuation = ContinuationCall("web_get_text"),
-                    )
-                    val excerpt = result.replace("\n", " ").take(300)
-                    "[excerpt of ${result.length} characters] $excerpt" +
-                        if (entry != null) {
-                            " [full text held: " +
-                                entry.continuation.render(entry.marker, 0) + "]"
-                        } else {
-                            " [full text could not be held (no conversation " +
-                                "scope); call web_get_text on its own for it]"
+        }
+        try {
+            val lines = mutableListOf<String>()
+            var lastResult = ""
+            var lastAction = ""
+            for ((index, step) in steps.withIndex()) {
+                val action = step.str("action")?.trim()?.lowercase().orEmpty()
+                lastAction = action
+                val isLast = index == steps.lastIndex
+                val result = try {
+                    if (!quick && isLast) {
+                        session.withFullFinalBatchSnapshot {
+                            runBatchStep(session, step)
                         }
-                } else {
-                    compactStepResult(result)
+                    } else {
+                        runBatchStep(session, step)
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    webError(e.message ?: e.javaClass.simpleName)
                 }
-            // An approval denial/timeout inside a step (audit item
-            // 2) stops the batch like a failure, but the result
-            // stays denied/neutral — not an error for the lock.
-            if (ApprovalText.classificationOf(result) != null) {
-                return buildString {
-                    append(result)
-                    append(
-                        "\nBatch stopped at step ${index + 1} of ${steps.size} " +
-                            "($action); later steps were not run.",
-                    )
-                    if (lines.size > 1) {
-                        append("\n").append(lines.dropLast(1).joinToString("\n"))
+                lastResult = result
+                lines += batchStepLine(
+                    index = index,
+                    action = action,
+                    result = result,
+                    intermediate = !isLast,
+                )
+                // An approval denial/timeout inside a step (audit
+                // item 2) stops the batch like a failure, but the
+                // result stays denied/neutral — not an error for
+                // the lock. In quick mode the actions before it
+                // still get their one settle + final page, appended
+                // after the denial wording so its classification
+                // (a prefix check) is unchanged.
+                if (ApprovalText.classificationOf(result) != null) {
+                    val finalPage = if (quick) finalPageAfterQuick() else null
+                    return buildString {
+                        append(result)
+                        append(
+                            "\nBatch stopped at step ${index + 1} of " +
+                                "${steps.size} ($action); later steps " +
+                                "were not run.",
+                        )
+                        if (lines.size > 1) {
+                            append("\n")
+                                .append(lines.dropLast(1).joinToString("\n"))
+                        }
+                        if (finalPage != null) {
+                            append("\nFinal page:\n").append(finalPage)
+                        }
+                    }
+                }
+                if (result.startsWith("ok=false")) {
+                    val cause = batchErrorCause(result)
+                    val finalPage = if (quick) {
+                        finalPageAfterQuick()
+                    } else {
+                        lastResult
+                    }
+                    return buildString {
+                        append(
+                            "ok=false effect=refused error=\"Batch " +
+                                "stopped at step ",
+                        )
+                        append("${index + 1} of ${steps.size} ($action): ")
+                        append(cause.replace("\"", "'"))
+                        append(" Later steps were not run.\"\n")
+                        append(lines.joinToString("\n"))
+                        append("\nFinal page:\n").append(finalPage)
                     }
                 }
             }
-            if (result.startsWith("ok=false")) {
-                val cause = batchErrorCause(result)
+            val finalPage = if (quick) finalPageAfterQuick() else lastResult
+            if (quick && finalPage.startsWith("ok=false")) {
+                // Every step delivered, but the one final page
+                // check failed (for example the batch landed on an
+                // unapproved site and the user said no): that is
+                // the batch outcome, with its specific cause.
+                val cause = batchErrorCause(finalPage)
                 return buildString {
-                    append("ok=false effect=refused error=\"Batch stopped at step ")
-                    append("${index + 1} of ${steps.size} ($action): ")
+                    append(
+                        "ok=false effect=refused error=\"Batch steps " +
+                            "were delivered, but the final page check " +
+                            "failed: ",
+                    )
                     append(cause.replace("\"", "'"))
-                    append(" Later steps were not run.\"\n")
+                    append("\"\n")
                     append(lines.joinToString("\n"))
-                    append("\nFinal page:\n").append(lastResult)
+                    append("\nFinal page:\n").append(finalPage)
                 }
             }
+            return buildString {
+                append("ok=true effect=batch steps=${steps.size} ")
+                append(
+                    "url=${session.currentUrl()} " +
+                        "title=\"${session.currentTitle()}\"\n",
+                )
+                append(lines.joinToString("\n"))
+                if (!quick && lastAction == "get_text") {
+                    append("\nFinal result:\n")
+                } else {
+                    append("\nFinal page:\n")
+                }
+                append(finalPage)
+            }
+        } finally {
+            if (quick && !quickSettled) session.cancelQuickBatch()
         }
-        return buildString {
-            append("ok=true effect=batch steps=${steps.size} ")
-            append("url=${session.currentUrl()} title=\"${session.currentTitle()}\"\n")
-            append(lines.joinToString("\n"))
-            append("\nFinal page:\n").append(lastResult)
+    }
+
+    /**
+     * One step's line in the batch result. Intermediate results
+     * are compacted, never silently: a get_text excerpt and a
+     * summarized snapshot / plain-text result carry a marker to
+     * the full held step result, or say plainly it could not be
+     * held. The last step needs no marker — its result (or the
+     * quick final page) follows in full.
+     */
+    private suspend fun batchStepLine(
+        index: Int,
+        action: String,
+        result: String,
+        intermediate: Boolean,
+    ): String {
+        val head = "Step ${index + 1} $action: "
+        if (action == "get_text" && !result.startsWith("ok=false") &&
+            ApprovalText.classificationOf(result) == null
+        ) {
+            // Shared long-content plumbing (audit item 4): the
+            // step line is a labelled excerpt and the full text
+            // is held behind a marker.
+            val entry = LongContent.hold(
+                label = "batch get_text step ${index + 1} text",
+                text = result,
+                continuation = ContinuationCall("web_get_text"),
+            )
+            val excerpt = result.replace("\n", " ").take(300)
+            return head + "[excerpt of ${result.length} characters] " +
+                excerpt + if (entry != null) {
+                    " [full text held: " +
+                        entry.continuation.render(entry.marker, 0) + "]"
+                } else {
+                    " [full text could not be held (no conversation " +
+                        "scope); call web_get_text on its own for it]"
+                }
+        }
+        val compact = compactStepResult(result)
+        if (!intermediate || result.startsWith("ok=false") ||
+            ApprovalText.classificationOf(result) != null
+        ) {
+            return head + compact
+        }
+        // Was anything actually omitted by the summary? A quick
+        // step's short delivered line omits nothing; a snapshot
+        // (Page:/delta section) or a long plain result does.
+        val omittedSnapshot = result.lines().any { line ->
+            line.startsWith("Page: ") ||
+                line.startsWith("Page delta since") ||
+                line.startsWith("No change since the previous snapshot")
+        }
+        val omittedPlain = !result.startsWith("ok=true") &&
+            result.replace("\n", " ").length > 300
+        if (!omittedSnapshot && !omittedPlain) return head + compact
+        val entry = LongContent.hold(
+            label = "batch step ${index + 1} $action result",
+            text = result,
+            continuation = ContinuationCall("web_get_text"),
+        )
+        val label = if (omittedSnapshot) {
+            "[intermediate snapshot summarized"
+        } else {
+            "[excerpt of ${result.length} characters"
+        }
+        return head + compact + " " + label + if (entry != null) {
+            "; full step result held: " +
+                entry.continuation.render(entry.marker, 0) + "]"
+        } else {
+            "; full step result could not be held (no conversation " +
+                "scope), so only this summary and the final page " +
+                "are available]"
         }
     }
 
@@ -2039,22 +2251,44 @@ object WebTools {
         else -> webError("That action cannot run in a batch.")
     }
 
-    /** One step's result in short: header plus its note/state lines. */
+    /**
+     * One step's result in short: the header plus every note and
+     * state line before the snapshot section — popup, download,
+     * overlay, media, fullscreen and permission lines included,
+     * never silently dropped (audit item 5). A long note line is
+     * cut only with its full length stated. The snapshot section
+     * itself is the summarized part; [batchStepLine] labels it
+     * and holds the full step result behind a marker.
+     */
     internal fun compactStepResult(result: String): String {
         val lines = result.lines()
         val head = lines.firstOrNull().orEmpty()
         if (head.startsWith("ok=false")) return head
         if (!head.startsWith("ok=true")) {
             // Plain-text result: a labelled excerpt, never a
-            // silent cut. (get_text steps carry a marker instead;
-            // see executeBatch.)
+            // silent cut. (get_text steps and intermediate plain
+            // results carry a marker instead; see batchStepLine.)
             val flat = result.replace("\n", " ")
             return if (flat.length <= 300) flat
-            else "[excerpt of ${result.length} characters] " + flat.take(300) + "…"
+            else "[excerpt of ${result.length} characters] " +
+                flat.take(300) + "…"
         }
-        val extra = lines.drop(1).take(2)
-            .filter { it.isNotBlank() && !it.startsWith("- ") }
-            .joinToString(" ") { it.take(240) }
+        val extra = lines.drop(1)
+            .takeWhile { line ->
+                !line.startsWith("Page: ") &&
+                    !line.startsWith("Page delta since") &&
+                    !line.startsWith("No change since the previous snapshot")
+            }
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { line ->
+                if (line.length <= 240) {
+                    line
+                } else {
+                    line.take(240) +
+                        "…[line cut for length: ${line.length} " +
+                        "characters in full]"
+                }
+            }
         return if (extra.isBlank()) head else "$head $extra"
     }
 

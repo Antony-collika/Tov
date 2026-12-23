@@ -276,6 +276,23 @@ data class AgentTapIndicator(val tabId: String, val x: Int, val y: Int, val seq:
 data class TapTarget(val label: String, val locked: Boolean)
 
 /**
+ * Fresh targeted probe of one ref's element (quick batch,
+ * audit item 5): while after-action snapshots are deferred, a
+ * ref step still checks the element as it is now — it exists,
+ * its current label/type, and whether it has become a locked
+ * password / one-time-code / payment field — so approvals and
+ * the locked-field block never run on a stale snapshot label.
+ * Never carries a field value.
+ */
+data class RefElementProbe(
+    val exists: Boolean,
+    val label: String = "",
+    val type: String = "",
+    val locked: Boolean = false,
+    val sensitiveKind: String? = null,
+)
+
+/**
  * Finger-touch parameters for a coordinate tap, taken from real
  * Browser logs on two devices (15/12/2026): real taps report
  * pressure 1.0 on both down and up, a small square contact patch
@@ -418,6 +435,15 @@ data class BrowserSettings(
     val autoScreenshotCheckIntervalSeconds: Double = 2.0,
     /** How many interval waits + quiet checks before the final wait. */
     val autoScreenshotRechecks: Int = 1,
+    /**
+     * Quick batch action (audit item 5): web_batch steps run back
+     * to back and the page settles / is checked once after the
+     * last action, instead of after every step. Off by default —
+     * a mid-batch page change can move later targets, so the
+     * user opts in knowing that trade-off. Approvals and cheap
+     * per-step checks (element exists, filled value) still run.
+     */
+    val quickBatchActionEnabled: Boolean = false,
 )
 
 /** Normalized view of the verification-screenshot settings. */

@@ -311,6 +311,13 @@ interface BrowserDriver {
     suspend fun tapTargetAt(x: Int, y: Int): TapTarget = TapTarget("", false)
 
     /**
+     * Fresh probe of the element behind [selector] (quick batch
+     * cheap check). Null = this driver cannot probe; callers
+     * then keep the snapshot entry, as before quick batch.
+     */
+    suspend fun probeRefElement(selector: String): RefElementProbe? = null
+
+    /**
      * C2: viewport screenshot with sensitive fields masked, or a
      * thrown [IllegalStateException] whose message names the real
      * cause. Default wraps [screenshot] for test fakes.
@@ -2970,6 +2977,49 @@ class WebViewDriver(
         return TapTarget(
             label = result.optString("label", ""),
             locked = result.optBoolean("locked", false),
+        )
+    }
+
+    override suspend fun probeRefElement(selector: String): RefElementProbe {
+        val js = "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
+            "if(!el) return JSON.stringify({exists:false});" +
+            "var tag=(el.tagName||'').toLowerCase();" +
+            "var type=tag==='input'?(el.getAttribute('type')||'text').toLowerCase():tag;" +
+            "var ac=(el.getAttribute('autocomplete')||'').toLowerCase();" +
+            "var nameId=((el.getAttribute('name')||'')+' '+(el.id||'')).toLowerCase();" +
+            "var kind=null;" +
+            "if(tag==='input'&&(type==='password'||ac==='current-password'||" +
+            "ac==='new-password'||nameId.indexOf('password')!==-1))kind='password';" +
+            "else if(tag==='input'&&ac==='one-time-code')kind='otp';" +
+            "else if(tag==='input'&&((el.getAttribute('inputmode')||'').toLowerCase()==='numeric'&&" +
+            "/(otp|code|verify|pin)/.test(nameId)))kind='otp';" +
+            "else if(tag==='input'&&(ac==='cc-number'||ac==='cc-exp'||ac==='cc-csc'))kind='payment';" +
+            "var label=el.getAttribute('aria-label')||el.getAttribute('title')||'';" +
+            "if(!label&&tag==='input'){" +
+            "if(type==='submit'||type==='button')label=el.value||'';" +
+            "else label=el.getAttribute('placeholder')||'';}" +
+            "if(!label&&tag!=='input'&&tag!=='textarea'&&tag!=='select')" +
+            "label=(el.innerText||el.textContent||'');" +
+            "label=label.replace(/\s+/g,' ').trim().slice(0,200);" +
+            "return JSON.stringify({exists:true,label:label,type:type," +
+            "locked:kind!==null,sensitiveKind:kind});})()"
+        val result = try {
+            org.json.JSONObject(unquoteJsResult(evaluateJs(js)))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "Could not check that element on the page, so the " +
+                    "action was not sent (${e.message ?: e.javaClass.simpleName}).",
+            )
+        }
+        return RefElementProbe(
+            exists = result.optBoolean("exists", false),
+            label = result.optString("label", ""),
+            type = result.optString("type", ""),
+            locked = result.optBoolean("locked", false),
+            sensitiveKind = result.optString("sensitiveKind", "")
+                .takeIf { it.isNotBlank() && it != "null" },
         )
     }
 

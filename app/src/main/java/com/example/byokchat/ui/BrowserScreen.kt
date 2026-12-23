@@ -5593,13 +5593,19 @@ fun BrowserScreen(
                                                     } else {
                                                         "Off"
                                                     }
-                                                BrowserSettingsPage.VERIFICATION_SCREENSHOT ->
-                                                    if (draft.autoScreenshotAfterMotionEnabled) {
-                                                        "${formatVerificationSecondsSetting(draft.autoScreenshotCheckIntervalSeconds)}s" +
-                                                            " x ${draft.autoScreenshotRechecks}"
-                                                    } else {
-                                                        "Off"
-                                                    }
+                                                BrowserSettingsPage.AGENT_EFFICIENCY ->
+                                                    "Image " +
+                                                        (if (draft.autoScreenshotAfterMotionEnabled) {
+                                                            "on"
+                                                        } else {
+                                                            "off"
+                                                        }) +
+                                                        " · Quick batch " +
+                                                        (if (draft.quickBatchActionEnabled) {
+                                                            "on"
+                                                        } else {
+                                                            "off"
+                                                        })
                                                 else -> ""
                                             },
                                         ) { settingsPage = page }
@@ -6047,7 +6053,10 @@ fun BrowserScreen(
                                 }
                             }
                         }
-                        BrowserSettingsPage.VERIFICATION_SCREENSHOT -> {
+                        BrowserSettingsPage.AGENT_EFFICIENCY -> {
+                            // Outside name stays short and tool-suggesting;
+                            // the explanation lives in here (audit item 5).
+                            SectionTitle("Image in tool result")
                             BrowserSettingsCard {
                                 BrowserToggleRow(
                                     title = "Screenshot after motion",
@@ -6142,6 +6151,28 @@ fun BrowserScreen(
                                         "3 seconds and captures anyway, noting the page " +
                                         "may still be changing.",
                                 )
+                            }
+                            SectionTitle("Quick batch action")
+                            BrowserSettingsCard {
+                                BrowserToggleRow(
+                                    title = "Quick batch action",
+                                    description = "Run the actions in one web_batch " +
+                                        "call back to back, and settle and check " +
+                                        "the page once after the last action. " +
+                                        "Faster, but a page change mid-batch can " +
+                                        "move later targets; a failure names its " +
+                                        "step and later steps do not run. " +
+                                        "Approval prompts and quick checks, such " +
+                                        "as the element existing or text landing " +
+                                        "in a field, still run at each step.",
+                                    checked = draft.quickBatchActionEnabled,
+                                ) { enabled ->
+                                    saveSettings(
+                                        draft.copy(
+                                            quickBatchActionEnabled = enabled,
+                                        ),
+                                    )
+                                }
                             }
                         }
                         BrowserSettingsPage.TYPING -> {

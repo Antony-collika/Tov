@@ -792,6 +792,10 @@ class BrowserStore(context: Context) : UserScriptStore {
                         defaults.autoScreenshotRechecks,
                     ),
                 ),
+            quickBatchActionEnabled = o.optBoolean(
+                "quickBatchActionEnabled",
+                defaults.quickBatchActionEnabled,
+            ),
         )
     }
 
@@ -839,6 +843,7 @@ class BrowserStore(context: Context) : UserScriptStore {
                     s.autoScreenshotRechecks,
                 ),
             )
+            .put("quickBatchActionEnabled", s.quickBatchActionEnabled)
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }
 

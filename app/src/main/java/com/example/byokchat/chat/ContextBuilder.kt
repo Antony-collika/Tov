@@ -47,8 +47,24 @@ object ContextBuilder {
         rows: List<MessageEntity>,
         budget: Int,
         nameForUid: (String) -> String?,
-        /** Rút gọn kết quả tool dài trong các lượt nhận được (thẻ History, Đợt C). */
-        compactToolResults: Boolean = false,
+        /**
+         * Shorten long tool results whose turn is older than this
+         * many turns (History card, audit item 7); null = off.
+         * Age counts whole turns (user message + reply, including
+         * tool rounds) back from the newest turn: exactly this
+         * many turns old stays full, older shortens, and the
+         * latest turn (age 0) always stays full for any sane
+         * threshold. Only this model-facing copy changes; stored
+         * rows and the UI keep the verbatim result.
+         */
+        compactToolResultsAfterTurns: Int? = null,
+        /**
+         * Newer turns that exist after [rows] but are assembled
+         * separately (the Last turn card), so ages above count
+         * from the real newest turn, not from the newest history
+         * turn handed in here.
+         */
+        newerTurnsAfterRows: Int = 0,
         /** Có gửi lượt lỗi (assistant status "error") hay không (thẻ History). */
         includeErrorTurns: Boolean = false,
         /** Chỉ giữ N lượt gần nhất (chính sách LAST_N của thẻ History). */
@@ -104,12 +120,33 @@ object ContextBuilder {
         // ones become a one-line note, so screenshots are not re-sent
         // forever. Done before budgeting so the estimate is honest.
         val screenshotCompacted = compactOldScreenshotsInTurns(converted)
-        val compacted = if (!compactToolResults) screenshotCompacted else screenshotCompacted.mapIndexed { index, (turnId, msgs) ->
-            val turnNo = turnNumbers[turnId] ?: index + 1
-            turnId to msgs.map { m ->
-                if (m.modelVisible && m.role == Role.TOOL && m.text.length > COMPACT_TOOL_RESULT_CHARS) {
-                    m.copy(text = ModelFacingText.compactedToolResult(m.toolName ?: "tool", m.text.length, turnNo))
-                } else m
+        // Turn age is by distinct turn order in the stored rows
+        // (a turn excluded above, e.g. an error turn, still was a
+        // turn), plus any newer turn assembled separately.
+        val turnOrder = effectiveRows.map { it.turnId }.distinct()
+        val ageByTurnId = turnOrder.mapIndexed { index, turnId ->
+            turnId to (newerTurnsAfterRows.coerceAtLeast(0) +
+                (turnOrder.size - 1 - index))
+        }.toMap()
+        val compacted = if (compactToolResultsAfterTurns == null) {
+            screenshotCompacted
+        } else {
+            val afterTurns = compactToolResultsAfterTurns.coerceIn(1, 100)
+            screenshotCompacted.mapIndexed { index, (turnId, msgs) ->
+                val turnNo = turnNumbers[turnId] ?: index + 1
+                val age = ageByTurnId[turnId] ?: 0
+                turnId to msgs.map { m ->
+                    if (age > afterTurns && m.modelVisible &&
+                        m.role == Role.TOOL &&
+                        m.text.length > COMPACT_TOOL_RESULT_CHARS
+                    ) {
+                        m.copy(
+                            text = ModelFacingText.compactedToolResult(
+                                m.toolName ?: "tool", m.text.length, turnNo,
+                            ),
+                        )
+                    } else m
+                }
             }
         }
 

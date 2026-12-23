@@ -40,11 +40,20 @@ class BrowserChromeLogicTest {
                 BrowserSettingsPage.AGENT_DOWNLOADS,
                 BrowserSettingsPage.SAVED_SCRIPTS,
                 BrowserSettingsPage.TYPING,
-                BrowserSettingsPage.VERIFICATION_SCREENSHOT,
+                BrowserSettingsPage.AGENT_EFFICIENCY,
             ),
             groups[2].pages,
         )
+        // Audit item 5: verification screenshot moved under the
+        // short outside name "Agent efficiency" (with Quick batch
+        // action inside); no standalone Verification item remains.
+        assertEquals("Agent efficiency", BrowserSettingsPage.AGENT_EFFICIENCY.title)
+        assertEquals(
+            BrowserSettingsPage.ROOT,
+            BrowserSettingsHierarchy.parentOf(BrowserSettingsPage.AGENT_EFFICIENCY),
+        )
         val allTitles = groups.flatMap { it.pages }.map { it.title }
+        assertTrue(allTitles.none { it.contains("Verification") })
         assertTrue(allTitles.none { it.contains("Diagnostics") })
         assertTrue(allTitles.none { it.contains("log", ignoreCase = true) })
     }

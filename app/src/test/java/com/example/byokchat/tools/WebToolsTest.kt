@@ -73,8 +73,47 @@ class WebToolsTest {
                 ),
             )
 
+        var snapshotStateLine: String = ""
+        var snapshotNote: String? = null
+        var quickBatchEnabled: Boolean = false
+        val batchEvents = mutableListOf<String>()
+        var quickFinalText: String = "Page: Example (https://example.com)\n- button \"Done\" [ref=9]"
+        var freshRefAnswer: FreshRef? = null
+
+        override fun quickBatchActionEnabled(): Boolean = quickBatchEnabled
+
+        override suspend fun beginQuickBatch() {
+            batchEvents += "begin"
+        }
+
+        override suspend fun settleAfterQuickBatch(): Snapshot {
+            batchEvents += "settle"
+            return Snapshot(
+                ok = true, url = url, title = title, error = null,
+                changed = true, text = quickFinalText,
+                stateLine = "state: loaded\npopup: opened in background tab [tab_id=t2] https://example.com/pop",
+                note = "batch delivered",
+            )
+        }
+
+        override fun cancelQuickBatch() {
+            batchEvents += "cancel"
+        }
+
+        override suspend fun <T> withFullFinalBatchSnapshot(
+            block: suspend () -> T,
+        ): T {
+            batchEvents += "full-final"
+            return block()
+        }
+
+        override suspend fun freshRef(ref: Int): FreshRef? = freshRefAnswer
+
         private fun snap(ok: Boolean = true, error: String? = null, changed: Boolean = false) =
-            Snapshot(ok, url, title, error, changed, snapshotText)
+            Snapshot(
+                ok, url, title, error, changed, snapshotText,
+                stateLine = snapshotStateLine, note = snapshotNote,
+            )
 
         override suspend fun navigate(url: String): Snapshot {
             navigateCalls += url
@@ -89,6 +128,7 @@ class WebToolsTest {
         override suspend fun getText(ref: Int?): String = pageText
         override suspend fun readDownload(id: String): String = downloadText
         override suspend fun click(ref: Int): Snapshot {
+            batchEvents += "click$ref"
             clickCalls += ref
             return if (ref == clickErrorRef) {
                 snap(ok = false, error = "That element is disabled, so it cannot be clicked.")
@@ -129,6 +169,7 @@ class WebToolsTest {
         }
 
         override suspend fun fill(ref: Int, text: String): Snapshot {
+            batchEvents += "fill$ref"
             fillCalls += ref to text
             return snap(changed = true)
         }
@@ -136,6 +177,7 @@ class WebToolsTest {
         override suspend fun select(ref: Int, values: List<String>): Snapshot = snap()
         override suspend fun scroll(direction: String, amount: Int?): Snapshot = snap()
         override suspend fun key(keys: String): Snapshot {
+            batchEvents += "key:$keys"
             keyCalls += keys
             return snap()
         }
@@ -508,6 +550,207 @@ class WebToolsTest {
         )
         assertTrue(result.startsWith("ok=false"))
         assertTrue(result.contains("cannot run in a batch"))
+    }
+
+    @Test
+    fun normalBatchSettlesPerStepAndForcesFinalSnapshotFull() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(
+                refEntry(1, role = "button", label = "One"),
+                refEntry(2, role = "button", label = "Two"),
+            ),
+        )
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs(
+                """{"actions":[{"action":"click","ref":1},""" +
+                    """{"action":"click","ref":2}]}""",
+            ),
+        )
+        assertTrue(result.startsWith("ok=true effect=batch steps=2"))
+        // No quick deferral; only the last step is wrapped so its
+        // snapshot is delivered full, not as a delta.
+        assertEquals(
+            listOf("click1", "full-final", "click2"),
+            gateway.batchEvents,
+        )
+    }
+
+    @Test
+    fun quickBatchRunsBackToBackThenSettlesOnce() = runBlocking {
+        val gateway = FakeGateway(refs = listOf(refEntry(1, label = "Search")))
+        gateway.quickBatchEnabled = true
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs(
+                """{"actions":[{"action":"fill","ref":1,"text":"lofi"},""" +
+                    """{"action":"key","keys":"Enter"}]}""",
+            ),
+        )
+        assertTrue(result.startsWith("ok=true effect=batch steps=2"))
+        // Approvals still ran per step (fill + send), actions ran
+        // back to back, and the settle/page check ran once after
+        // the last action — its full final page, popup line
+        // included, is what the model reads.
+        assertEquals(1, gateway.fillApprovalCalls.size)
+        assertEquals(1, gateway.sendApprovalCalls.size)
+        assertEquals(
+            listOf("begin", "fill1", "key:Enter", "settle"),
+            gateway.batchEvents,
+        )
+        assertTrue(result.contains("Final page:"))
+        assertTrue(result.contains("popup: opened in background tab"))
+        assertTrue(result.contains("- button \"Done\" [ref=9]"))
+    }
+
+    @Test
+    fun quickBatchDenialStopsAndStillSettlesOnce() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(
+                refEntry(1, role = "button", label = "One"),
+                refEntry(2, label = "Name"),
+                refEntry(3, role = "button", label = "Three"),
+            ),
+        )
+        gateway.quickBatchEnabled = true
+        gateway.fillApprovalAnswer = ApprovalOutcome.Denied("not now")
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs(
+                """{"actions":[{"action":"click","ref":1},""" +
+                    """{"action":"fill","ref":2,"text":"x"},""" +
+                    """{"action":"click","ref":3}]}""",
+            ),
+        )
+        // Stage A classification: denial wording first, not an error.
+        assertTrue(result.startsWith("User denied."))
+        assertTrue(result.contains("Reason: \"not now\""))
+        assertTrue(result.contains("Batch stopped at step 2 of 3 (fill)"))
+        assertTrue(result.contains("later steps were not run"))
+        assertEquals(listOf(1), gateway.clickCalls)
+        assertTrue(gateway.fillCalls.isEmpty())
+        // The delivered first action still got its one settle.
+        assertEquals(listOf("begin", "click1", "settle"), gateway.batchEvents)
+        assertTrue(result.contains("Final page:"))
+    }
+
+    @Test
+    fun quickBatchErrorNamesStepAndLaterStepsDoNotRun() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(
+                refEntry(1, role = "button", label = "One"),
+                refEntry(2, role = "button", label = "Two"),
+                refEntry(3, role = "button", label = "Three"),
+            ),
+        )
+        gateway.quickBatchEnabled = true
+        gateway.clickErrorRef = 2
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs(
+                """{"actions":[{"action":"click","ref":1},""" +
+                    """{"action":"click","ref":2},""" +
+                    """{"action":"click","ref":3}]}""",
+            ),
+        )
+        assertTrue(result.startsWith("ok=false"))
+        assertTrue(result.contains("stopped at step 2 of 3 (click)"))
+        assertTrue(result.contains("disabled"))
+        assertEquals(listOf(1, 2), gateway.clickCalls)
+        assertEquals(
+            listOf("begin", "click1", "click2", "settle"),
+            gateway.batchEvents,
+        )
+        assertTrue(result.contains("Final page:"))
+    }
+
+    @Test
+    fun batchIntermediateSummaryKeepsAuxLinesAndMarkerReadsFull() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(
+                refEntry(1, role = "button", label = "One"),
+                refEntry(2, role = "button", label = "Two"),
+            ),
+        )
+        gateway.snapshotText =
+            "Page: Example (https://example.com)\n" +
+                "- button \"IntermediateOnly\" [ref=7]"
+        gateway.snapshotNote = "tapped ref 1 \"One\"."
+        gateway.snapshotStateLine = "state: loaded\n" +
+            "overlay: a full-screen overlay is covering the page\n" +
+            "popup: opened in background tab [tab_id=t2] https://example.com/pop\n" +
+            "download: done id=dl1 file=\"a.pdf\""
+        withContext(ConversationScope("chat-batch", "turn-1")) {
+            val result = WebTools.executeBatch(
+                gateway,
+                batchArgs(
+                    """{"actions":[{"action":"click","ref":1},""" +
+                        """{"action":"click","ref":2}]}""",
+                ),
+            )
+            val stepLine = result.lines()
+                .first { it.startsWith("Step 1 click:") }
+            // Auxiliary lines are not silently lost in compaction.
+            assertTrue(stepLine.contains("overlay: a full-screen overlay"))
+            assertTrue(stepLine.contains("popup: opened in background tab"))
+            assertTrue(stepLine.contains("download: done id=dl1"))
+            assertTrue(stepLine.contains("[intermediate snapshot summarized;"))
+            assertTrue(stepLine.contains("full step result held:"))
+            // The marker reads the full held intermediate result.
+            val full = WebTools.executeGetText(
+                gateway, null, markerOf(stepLine), 0,
+            )
+            assertTrue(full.contains("IntermediateOnly"))
+            assertTrue(full.contains("download: done id=dl1"))
+        }
+    }
+
+    @Test
+    fun batchDescriptionDisclosesCompactionAndQuickMode() {
+        val batch = tools().first { it.uid == "web.batch" }
+        val desc = batch.defaultDescription
+        assertTrue(desc.contains("Intermediate step results are compacted summaries"))
+        assertTrue(desc.contains("not full snapshots"))
+        assertTrue(desc.contains("popup, download and overlay lines"))
+        assertTrue(desc.contains("marker to read the full held step result"))
+        assertTrue(desc.contains("Only the final page is shown in full"))
+        assertTrue(desc.contains("Quick batch action"))
+        assertTrue(desc.contains("settled and checked once after the last action"))
+        assertTrue(desc.contains("get_text"))
+    }
+
+    @Test
+    fun freshRefCheckpointUsesCurrentLabelAndLockedState() = runBlocking {
+        // Quick batch: the snapshot says "Search", the page now
+        // says "Pay now" — the sensitive checkpoint must use the
+        // fresh label, not the stale snapshot one.
+        val gateway = FakeGateway(
+            refs = listOf(refEntry(1, role = "button", label = "Search")),
+            sensitiveAnswer = ApprovalOutcome.Denied(),
+        )
+        gateway.freshRefAnswer = FreshRef(
+            exists = true,
+            entry = refEntry(1, role = "button", label = "Pay now"),
+        )
+        val result = WebTools.executeClick(gateway, 1)
+        assertEquals(listOf("Pay now"), gateway.sensitiveCalls)
+        assertEquals("User denied.", result)
+        assertTrue(gateway.clickCalls.isEmpty())
+
+        // A field that became locked mid-batch is never filled.
+        val fillGateway = FakeGateway(refs = listOf(refEntry(1, label = "Name")))
+        fillGateway.freshRefAnswer = FreshRef(
+            exists = true,
+            entry = refEntry(
+                1, label = "Password", isLocked = true,
+                sensitiveKind = "password", type = "password",
+            ),
+        )
+        val fillResult = WebTools.executeFill(fillGateway, 1, "secret")
+        assertTrue(fillResult.startsWith("ok=false"))
+        assertTrue(fillResult.contains("locked"))
+        assertTrue(fillGateway.fillCalls.isEmpty())
+        assertTrue(fillGateway.fillApprovalCalls.isEmpty())
     }
 
     @Test

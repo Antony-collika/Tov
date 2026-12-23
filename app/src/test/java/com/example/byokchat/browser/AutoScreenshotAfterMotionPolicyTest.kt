@@ -1,6 +1,7 @@
 package com.example.byokchat.browser
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -17,6 +18,19 @@ class AutoScreenshotAfterMotionPolicyTest {
             AutoScreenshotAfterMotionPolicy.config(settings).timeoutSeconds,
             0.0,
         )
+    }
+
+    @Test
+    fun quickBatchActionDefaultsOffAndImageSettingsKeepDefaults() {
+        // Audit item 5: Quick batch is opt-in (conservative off);
+        // moving Image in tool result under Agent efficiency
+        // changes no stored value or default.
+        val settings = BrowserSettings()
+        assertFalse(settings.quickBatchActionEnabled)
+        assertTrue(settings.copy(quickBatchActionEnabled = true).quickBatchActionEnabled)
+        assertTrue(settings.autoScreenshotAfterMotionEnabled)
+        assertEquals(2.0, settings.autoScreenshotCheckIntervalSeconds, 0.0)
+        assertEquals(1, settings.autoScreenshotRechecks)
     }
 
     @Test

@@ -350,7 +350,7 @@ class RequestAssemblerTest {
 
     @Test
     fun compactToolResultsShortensOldOnesOnly() {
-        val history = RequestCard(RequestLayout.HISTORY_ID, CardKind.HISTORY, compactToolResults = true)
+        val history = RequestCard(RequestLayout.HISTORY_ID, CardKind.HISTORY, compactToolResults = true, compactToolResultsAfterTurns = 1)
         val layout = layoutWith(
             RequestCard(RequestLayout.SYSTEM_ID, CardKind.SYSTEM, text = ""),
             history,
@@ -366,6 +366,7 @@ class RequestAssemblerTest {
             row("u2", "t2", 4, "user", "again"),
             row("a2", "t2", 5, "assistant", "calling", toolCallsJson = calls2),
             row("r2", "t2", 6, "tool", longResult, toolCallId = "c2", toolUid = "calc", toolName = "calculator"),
+            row("u3", "t3", 7, "user", "latest"),
         )
         val out = assembleLayout(layout, rows)
         val toolTexts = out.sentMessages.filter { it.role == Role.TOOL }.map { it.text }
@@ -377,7 +378,7 @@ class RequestAssemblerTest {
     @Test
     fun compactToolResultNoteUsesStoredTurnNumber() {
         // Đợt 4: ghi chú rút gọn ghi số lượt đã lưu (T3), không đếm theo vị trí.
-        val history = RequestCard(RequestLayout.HISTORY_ID, CardKind.HISTORY, compactToolResults = true)
+        val history = RequestCard(RequestLayout.HISTORY_ID, CardKind.HISTORY, compactToolResults = true, compactToolResultsAfterTurns = 1)
         val layout = layoutWith(
             RequestCard(RequestLayout.SYSTEM_ID, CardKind.SYSTEM, text = ""),
             history,
@@ -393,11 +394,97 @@ class RequestAssemblerTest {
             row("u2", "t2", 4, "user", "again", turnNo = 7),
             row("a2", "t2", 5, "assistant", "calling", toolCallsJson = calls2),
             row("r2", "t2", 6, "tool", longResult, toolCallId = "c2", toolUid = "calc", toolName = "calculator"),
+            row("u3", "t3", 7, "user", "latest", turnNo = 8),
         )
         val out = assembleLayout(layout, rows)
         val toolTexts = out.sentMessages.filter { it.role == Role.TOOL }.map { it.text }
         assertEquals("[Shortened result: calculator, 600 characters, turn T3. Call the tool again for the full result.]", toolTexts[0])
         assertEquals(longResult, toolTexts[1])
+    }
+
+    private fun toolTurnRows(turns: Int, longResult: String): List<MessageEntity> {
+        val rows = mutableListOf<MessageEntity>()
+        var seq = 0L
+        for (turn in 1..turns) {
+            val calls = json.encodeToString(
+                callsSer,
+                listOf(AiToolCall("c$turn", "calculator", "{}", uid = "calc")),
+            )
+            rows += row("u$turn", "t$turn", ++seq, "user", "question $turn")
+            rows += row(
+                "a$turn", "t$turn", ++seq, "assistant", "calling",
+                toolCallsJson = calls,
+            )
+            rows += row(
+                "r$turn", "t$turn", ++seq, "tool", longResult,
+                toolCallId = "c$turn", toolUid = "calc",
+                toolName = "calculator",
+            )
+        }
+        return rows
+    }
+
+    private fun historyLayout(card: RequestCard) = layoutWith(
+        RequestCard(RequestLayout.SYSTEM_ID, CardKind.SYSTEM, text = ""),
+        card,
+        RequestCard(RequestLayout.LAST_TURN_ID, CardKind.LAST_TURN),
+    )
+
+    @Test
+    fun shortenOldToolResultsBoundaryExactlyNTurnsOldKept() {
+        // Audit item 7: N=2 over 5 turns. Ages from the latest
+        // turn: t1=4, t2=3 (older than 2, shortened), t3=2
+        // (exactly N, kept full), t4=1 and latest t5 kept full.
+        val longResult = "x".repeat(600)
+        val rows = toolTurnRows(5, longResult)
+        val history = RequestCard(
+            RequestLayout.HISTORY_ID, CardKind.HISTORY,
+            compactToolResults = true, compactToolResultsAfterTurns = 2,
+        )
+        val out = assembleLayout(historyLayout(history), rows)
+        val toolTexts = out.sentMessages
+            .filter { it.role == Role.TOOL }.map { it.text }
+        assertEquals(5, toolTexts.size)
+        assertTrue(toolTexts[0].startsWith("[Shortened result: calculator, 600 characters, turn T1."))
+        assertTrue(toolTexts[1].startsWith("[Shortened result: calculator, 600 characters, turn T2."))
+        assertEquals(longResult, toolTexts[2])
+        assertEquals(longResult, toolTexts[3])
+        assertEquals(longResult, toolTexts[4])
+        // Stored rows are verbatim; only the request shortened.
+        assertTrue(rows.filter { it.role == "tool" }.all { it.text == longResult })
+    }
+
+    @Test
+    fun shortenOldToolResultsOffKeepsAllAndDefaultsOff() {
+        val longResult = "x".repeat(600)
+        val rows = toolTurnRows(4, longResult)
+        // Default remains off, with 5 as the first-enabled value.
+        val defaultCard = RequestCard(RequestLayout.HISTORY_ID, CardKind.HISTORY)
+        assertFalse(defaultCard.compactToolResults)
+        assertEquals(5, defaultCard.compactToolResultsAfterTurns)
+        val off = defaultCard.copy(compactToolResultsAfterTurns = 1)
+        val out = assembleLayout(historyLayout(off), rows)
+        val toolTexts = out.sentMessages
+            .filter { it.role == Role.TOOL }.map { it.text }
+        assertEquals(List(4) { longResult }, toolTexts)
+    }
+
+    @Test
+    fun shortenOldToolResultsLatestTurnAlwaysKept() {
+        // Even the smallest threshold keeps the latest turn's
+        // result full; only earlier turns shorten.
+        val longResult = "x".repeat(600)
+        val rows = toolTurnRows(3, longResult)
+        val history = RequestCard(
+            RequestLayout.HISTORY_ID, CardKind.HISTORY,
+            compactToolResults = true, compactToolResultsAfterTurns = 1,
+        )
+        val out = assembleLayout(historyLayout(history), rows)
+        val toolTexts = out.sentMessages
+            .filter { it.role == Role.TOOL }.map { it.text }
+        assertTrue(toolTexts[0].startsWith("[Shortened result:"))
+        assertEquals(longResult, toolTexts[1])
+        assertEquals(longResult, toolTexts[2])
     }
 
     @Test

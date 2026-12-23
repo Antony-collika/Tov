@@ -40,6 +40,17 @@ data class RequestCard(
     val lastTurns: Int = 10,
     /** Thẻ History: rút gọn kết quả tool cũ dài hơn 500 ký tự thành một dòng. */
     val compactToolResults: Boolean = false,
+    /**
+     * History card, only when [compactToolResults] is on: shorten
+     * a tool result only when its turn is older than this many
+     * turns (audit item 7). One turn is the user's message plus
+     * the reply, including its tool rounds. A result exactly this
+     * many turns old stays full, and the latest turn always stays
+     * full. Stored/UI history is never changed — only the
+     * model-facing request is shortened. Default 5 when first
+     * enabled; the editor validates 1..100.
+     */
+    val compactToolResultsAfterTurns: Int = 5,
     /** Thẻ History: gắn thẻ lượt [T7] vào tin user. */
     val turnTags: Boolean = false,
     /** Thẻ History: có gửi lượt lỗi hay không. */

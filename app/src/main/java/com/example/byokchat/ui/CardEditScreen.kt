@@ -143,6 +143,9 @@ fun CardEditScreen(
     var policy by remember(cardId) { mutableStateOf(card?.policy ?: HistoryPolicy.BUDGET) }
     var lastTurns by remember(cardId) { mutableStateOf(card?.lastTurns?.toString() ?: "10") }
     var compact by remember(cardId) { mutableStateOf(card?.compactToolResults ?: false) }
+    var compactAfterTurns by remember(cardId) {
+        mutableStateOf((card?.compactToolResultsAfterTurns ?: 5).toString())
+    }
     var turnTags by remember(cardId) { mutableStateOf(card?.turnTags ?: false) }
     var includeErrors by remember(cardId) { mutableStateOf(card?.includeErrorTurns ?: false) }
     val historyEditingEnabled by container.settings.historyEditingEnabled.collectAsState()
@@ -241,11 +244,14 @@ fun CardEditScreen(
     }
 
     val lastTurnsValid = lastTurns.toIntOrNull()?.let { it in 1..100 } == true
+    val compactAfterTurnsValid =
+        compactAfterTurns.toIntOrNull()?.let { it in 1..100 } == true
     // Đợt fix 11/11/2026 (I1): file thẻ trỏ tới có thể ở bất cứ đâu, đuôi
     // bất kỳ — không còn kiểm tra đuôi .md nữa.
     val dirty = card != null && (
         text != card.text || label != card.label || role != card.role || policy != card.policy ||
             lastTurns != card.lastTurns.toString() || compact != card.compactToolResults ||
+            compactAfterTurns != card.compactToolResultsAfterTurns.toString() ||
             turnTags != card.turnTags || includeErrors != card.includeErrorTurns ||
             file.trim() != (card.file ?: "") ||
             selectedUids != initialSelectedUids ||
@@ -254,7 +260,9 @@ fun CardEditScreen(
             namingModel != container.settings.namingModel.value ||
             (currentProvider != null && maxTokens != currentProvider.maxOutputTokens.toString())
         )
-    val saveValid = (card?.kind != CardKind.HISTORY || policy != HistoryPolicy.LAST_N || lastTurnsValid) && stopsValid && maxTokensValid
+    val saveValid = (card?.kind != CardKind.HISTORY || policy != HistoryPolicy.LAST_N || lastTurnsValid) &&
+        (card?.kind != CardKind.HISTORY || !compact || compactAfterTurnsValid) &&
+        stopsValid && maxTokensValid
     // Thẻ Time/Last turn không có gì để Save (sửa trực tiếp hoặc chỉ đọc).
     // Thẻ Tools CÓ Save (danh sách file) từ Đợt E.
     val hasSave = card != null && card.kind != CardKind.TIME && card.kind != CardKind.LAST_TURN
@@ -272,6 +280,9 @@ fun CardEditScreen(
                 policy = policy,
                 lastTurns = lastTurns.toIntOrNull()?.coerceIn(1, 100) ?: c.lastTurns,
                 compactToolResults = compact,
+                compactToolResultsAfterTurns =
+                    compactAfterTurns.toIntOrNull()?.coerceIn(1, 100)
+                        ?: c.compactToolResultsAfterTurns,
                 turnTags = turnTags,
                 includeErrorTurns = includeErrors,
                 // RCP (17/11/2026): thẻ System/Free luôn giữ liên kết file
@@ -658,6 +669,41 @@ fun CardEditScreen(
                             checked = compact,
                             onChange = { compact = it },
                         )
+                        if (compact) {
+                            OutlinedTextField(
+                                value = compactAfterTurns,
+                                onValueChange = {
+                                    compactAfterTurns =
+                                        it.filter { ch -> ch.isDigit() }.take(3)
+                                },
+                                label = { Text("Shorten results older than (turns)") },
+                                singleLine = true,
+                                isError = !compactAfterTurnsValid,
+                                supportingText = {
+                                    Text(
+                                        if (!compactAfterTurnsValid) {
+                                            "Enter a number from 1 to 100."
+                                        } else {
+                                            "One turn is your message plus the " +
+                                                "reply, including tool rounds. " +
+                                                "Results exactly this many turns " +
+                                                "old stay full; the latest turn " +
+                                                "always stays full."
+                                        },
+                                    )
+                                },
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                ),
+                                shape = TovShapes.large,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         SwitchRow(
                             title = "Tag turns",
                             desc = null,

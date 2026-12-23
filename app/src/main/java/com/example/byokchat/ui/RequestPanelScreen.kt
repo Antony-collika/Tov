@@ -410,7 +410,9 @@ private fun cardSummary(
             HistoryPolicy.NO_CUT -> "Send all history, no cutting"
         }
         val extras = listOfNotNull(
-            "shortens old tool results".takeIf { card.compactToolResults },
+            ("shortens tool results older than " +
+                "${card.compactToolResultsAfterTurns.coerceIn(1, 100)} turns")
+                .takeIf { card.compactToolResults },
             "turn tags".takeIf { card.turnTags },
             "includes error turns".takeIf { card.includeErrorTurns },
         )

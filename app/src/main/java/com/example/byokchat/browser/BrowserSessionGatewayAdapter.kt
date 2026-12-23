@@ -2,6 +2,7 @@ package com.example.byokchat.browser
 
 import com.example.byokchat.tools.ApprovalOutcome
 import com.example.byokchat.tools.BrowserSessionGateway
+import com.example.byokchat.tools.FreshRef
 import com.example.byokchat.tools.RefEntry
 import com.example.byokchat.tools.ScreenshotCapture
 import com.example.byokchat.tools.Snapshot
@@ -150,6 +151,23 @@ class BrowserSessionGatewayAdapter(
 
     override suspend fun verificationPageQuiet(): Boolean =
         session.verificationPageQuiet()
+
+    override fun quickBatchActionEnabled(): Boolean =
+        session.quickBatchActionEnabled()
+
+    override suspend fun beginQuickBatch() = session.beginQuickBatch()
+
+    override suspend fun settleAfterQuickBatch(): Snapshot =
+        toSnapshot(session.settleAfterQuickBatch())
+
+    override fun cancelQuickBatch() = session.cancelQuickBatch()
+
+    override suspend fun <T> withFullFinalBatchSnapshot(
+        block: suspend () -> T,
+    ): T = session.withFullFinalBatchSnapshot(block)
+
+    override suspend fun freshRef(ref: Int): FreshRef? =
+        session.freshRef(ref)
 
     override suspend fun screenshot(): ScreenshotCapture {
         val shot = session.screenshotForAgent()

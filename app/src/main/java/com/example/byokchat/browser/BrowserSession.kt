@@ -19,6 +19,7 @@ import com.example.byokchat.tools.BelowFoldMerger
 import com.example.byokchat.tools.BrowserAuditLog
 import com.example.byokchat.tools.CheckpointResult
 import com.example.byokchat.tools.FindMatcher
+import com.example.byokchat.tools.FreshRef
 import com.example.byokchat.tools.MediaStatusLine
 import com.example.byokchat.tools.SnapshotReadiness
 import com.example.byokchat.tools.PageStateInfo
@@ -606,6 +607,32 @@ class BrowserSession(
 
     private val _stepIndex = MutableStateFlow(0)
     val stepIndex: StateFlow<Int> = _stepIndex.asStateFlow()
+
+    /**
+     * Quick batch action (audit item 5): while a quick web_batch
+     * runs, each step performs its action (approvals and cheap
+     * checks included) but defers the after-action settle, page
+     * check and snapshot; [settleAfterQuickBatch] runs that once
+     * for the whole batch. The baseline/watch/starting address
+     * let the final snapshot still report what the batch caused
+     * (events, navigation, media) instead of losing it. Only one
+     * agent drives at a time (operation mutex), so plain vars.
+     */
+    private class QuickBatchContext(
+        val baseline: ActionEventBaseline,
+        val clipboardWatch: ClipboardWatch,
+        val urlBefore: String,
+    )
+
+    private var quickBatchActive = false
+    private var quickBatchContext: QuickBatchContext? = null
+
+    /**
+     * Normal batch: the last step's snapshot is delivered in
+     * full, not as a delta against a snapshot the model only saw
+     * compacted. Set around that step, consumed by the scan.
+     */
+    private var forceFullNextSnapshot = false
 
     private val _noChangeRepeatCount = MutableStateFlow(0)
     val noChangeRepeatCount: StateFlow<Int> = _noChangeRepeatCount.asStateFlow()
@@ -1245,6 +1272,200 @@ class BrowserSession(
             state.viewportWidth, state.viewportHeight,
         )
     }
+
+    fun quickBatchActionEnabled(): Boolean =
+        browserSettings().quickBatchActionEnabled
+
+    /**
+     * Start deferring after-action work for one quick web_batch.
+     * Captures the event baseline on the current AI tab when one
+     * exists; a batch that first creates/opens its tab simply has
+     * no baseline, and the final snapshot reports the page as it
+     * stands (popup/download lines still drain there).
+     */
+    suspend fun beginQuickBatch() {
+        if (quickBatchActive) return
+        val tab = agentTab()
+        // Capture first, flip the flag last: a failed or
+        // cancelled baseline probe must not leave the session
+        // deferring after-action work for later ordinary tools.
+        val context = if (tab == null) {
+            null
+        } else {
+            QuickBatchContext(
+                baseline = captureActionBaseline(tab),
+                clipboardWatch = ClipboardWatch(appContext),
+                urlBefore = runCatching { driverFor(tab).currentUrl() }
+                    .getOrDefault(tab.url),
+            )
+        }
+        quickBatchContext = context
+        quickBatchActive = true
+    }
+
+    /** Drop quick-batch state without a snapshot (cancellation). */
+    fun cancelQuickBatch() {
+        quickBatchContext?.clipboardWatch?.stop()
+        quickBatchContext = null
+        quickBatchActive = false
+    }
+
+    /**
+     * The one after-action for a whole quick batch: settle once,
+     * check the final page — including a delayed move to a site
+     * the user has not approved, which asks exactly as a normal
+     * action's after-action would — then return the full final
+     * snapshot. Popup, download, overlay, media and permission
+     * lines accumulated during the batch drain into this
+     * snapshot, so deferring never silently loses them.
+     */
+    suspend fun settleAfterQuickBatch(): BrowserSnapshot {
+        val context = quickBatchContext
+        quickBatchContext = null
+        quickBatchActive = false
+        try {
+            awaitAgentDriving()?.let { return errorSnapshot(it) }
+            ensureAgentTask(createTabIfMissing = false)
+            val tab = agentTab() ?: return noAiTabSnapshot()
+            val settle = settleForRead(tab)
+            val urlAfter = runCatching { driverFor(tab).currentUrl() }
+                .getOrDefault(tab.url)
+            val hostAfter = hostOf(urlAfter)
+            // Ask only for a move to a new host, exactly as a
+            // normal action's after-action does; staying on the
+            // starting host never re-asks. No baseline means the
+            // tab/page was opened during the batch, whose target
+            // was already approved, so an unapproved final host
+            // there is a redirect that still needs its own ask.
+            val hostBefore = context?.let { hostOf(it.urlBefore) }
+            if (hostAfter.isNotBlank() && hostAfter != hostBefore &&
+                !isHostApproved(hostAfter)
+            ) {
+                when (requestSiteApproval(hostAfter)) {
+                    SiteApproval.Denied -> {
+                        runCatching { driverFor(tab).goBack() }
+                        return errorSnapshot(
+                            "The batch was delivered and led to " +
+                                "$hostAfter. " + siteDeniedMessage(hostAfter),
+                        )
+                    }
+                    else -> Unit
+                }
+            }
+            val navigated = context == null ||
+                (urlAfter.isNotBlank() && urlAfter != context.urlBefore)
+            val mediaNote = if (navigated) {
+                runCatching { driverFor(tab).autoPlayGatedMedia() }
+                    .getOrNull()
+            } else {
+                null
+            }
+            val actionEvents = if (context == null) {
+                emptyList()
+            } else {
+                ActionEventDiff.diff(
+                    context.baseline,
+                    captureActionBaseline(tab),
+                    clipboardListenerFired = context.clipboardWatch.fired,
+                )
+            }
+            val note = listOfNotNull(
+                if (context != null && navigated) {
+                    "navigated: ${context.urlBefore} -> $urlAfter"
+                } else {
+                    null
+                },
+                mediaNote,
+            ).joinToString("\n").ifBlank { null }
+            return scanCurrentTab(
+                "batch" to null,
+                settle = settle,
+                note = note,
+                forceFull = true,
+                actionEvents = actionEvents,
+                deliveredAction = true,
+            )
+        } finally {
+            context?.clipboardWatch?.stop()
+        }
+    }
+
+    /**
+     * Run the last step of a normal batch with its snapshot
+     * forced full (see [forceFullNextSnapshot]). The flag is
+     * always cleared afterwards, even when the step reads text
+     * or fails before any scan.
+     */
+    suspend fun <T> withFullFinalBatchSnapshot(
+        block: suspend () -> T,
+    ): T {
+        forceFullNextSnapshot = true
+        try {
+            return block()
+        } finally {
+            forceFullNextSnapshot = false
+        }
+    }
+
+    /**
+     * Fresh targeted check of one ref during a quick batch (see
+     * the gateway contract). The snapshot entry's selector is
+     * probed as the page is now; label/type/locked come from
+     * that probe, everything else from the snapshot entry. Null
+     * outside a quick batch or when the driver cannot probe.
+     */
+    suspend fun freshRef(ref: Int): FreshRef? {
+        if (!quickBatchActive) return null
+        val tab = agentTab() ?: return FreshRef(exists = false, entry = null)
+        val entry = currentRefs().firstOrNull { it.ref == ref }
+            ?: return FreshRef(exists = false, entry = null)
+        val probe = driverFor(tab).probeRefElement(entry.element.selector)
+            ?: return null
+        if (!probe.exists) return FreshRef(exists = false, entry = null)
+        return FreshRef(
+            exists = true,
+            entry = entry.copy(
+                element = entry.element.copy(
+                    label = probe.label.ifBlank { entry.element.label },
+                    type = probe.type.ifBlank { entry.element.type },
+                    isPassword = probe.sensitiveKind == "password",
+                    isLocked = probe.locked,
+                    sensitiveKind = probe.sensitiveKind,
+                ),
+            ),
+        )
+    }
+
+    /**
+     * Lightweight delivered-step snapshot for a quick batch: the
+     * action happened and its cheap checks passed, but no settle
+     * or page snapshot was taken — that is the batch-end
+     * after-action's job, and the state line says so plainly.
+     */
+    private suspend fun quickDeliveredSnapshot(
+        tab: TabState,
+        url: String,
+        title: String,
+        note: String?,
+        effect: BrowserEffect,
+        changed: Boolean = false,
+    ): BrowserSnapshot = BrowserSnapshot(
+        url = url,
+        title = title,
+        snapshotText = "",
+        changed = changed,
+        error = null,
+        tabs = tabs.value,
+        stateLine = "state: quick batch action delivered; page settle " +
+            "and snapshot deferred to the end of the batch",
+        note = note,
+        tabId = tab.id,
+        effect = effect,
+        // Real presentation, probed cheaply — never a guessed
+        // "detached" for a tab the user may be looking at.
+        presentation = runCatching { driverFor(tab).presentation() }
+            .getOrDefault(BrowserPresentation.DETACHED),
+    )
 
     /** Where saved scripts live: the injected store, else the browser store. */
     private val scriptStore: UserScriptStore? get() = userScriptStore ?: store
@@ -5073,7 +5294,11 @@ class BrowserSession(
             belowEntries = scanned.belowEntries, belowTotal = scanned.belowTotal,
             textBlocksCapped = scanned.textBlocksCapped,
         )
-        val delivery = SnapshotDelta.deliver(previousDelivered, fullText, forceFull)
+        val delivery = SnapshotDelta.deliver(
+            previousDelivered, fullText,
+            forceFull || forceFullNextSnapshot,
+        )
+        forceFullNextSnapshot = false
         val changed = delivery.changed
         computeChanged(tab, actionKey, fullText)
         tab.lastDeliveredSnapshotText = fullText
@@ -5982,6 +6207,26 @@ class BrowserSession(
                 ),
             )
         }
+        if (quickBatchActive && ref != null) {
+            // Cheap fresh check before dispatch: with snapshots
+            // deferred, the ref entry may be stale — the element
+            // may have left the page or become a locked field
+            // since the snapshot the model is working from.
+            val fresh = freshRef(ref)
+            if (fresh != null && !fresh.exists) {
+                return errorSnapshot(
+                    "ref $ref is stale or not found on the current " +
+                        "page. Re-read the page to get fresh references.",
+                )
+            }
+            if (fresh?.entry?.element?.isLocked == true) {
+                return errorSnapshot(
+                    "That field is locked (password, one-time code " +
+                        "or payment). The agent cannot use it — ask " +
+                        "the user to type it.",
+                )
+            }
+        }
         tab.redirects.reset()
         tab.redirects.record(tab.url)
         val eventBaseline = captureActionBaseline(tab)
@@ -6014,6 +6259,60 @@ class BrowserSession(
         stepCounter++
         _stepIndex.value = stepCounter
         auditLog.log(sessionId, action, auditDetail())
+        if (quickBatchActive) {
+            // Quick batch action (audit item 5): the action and
+            // its cheap checks are done — the element existed
+            // (resolveRef / driver probe), a fill's final value
+            // was read back into targetNote, a select's options
+            // were accepted. What is deferred is only the
+            // after-action: settle, page check and snapshot run
+            // once in settleAfterQuickBatch. A move to a new host
+            // still asks now, exactly as below; a delayed redirect
+            // is caught by the batch-end check.
+            val urlNow = runCatching { driverFor(tab).currentUrl() }
+                .getOrDefault(tab.url)
+            val hostNow = hostOf(urlNow)
+            if (hostNow.isNotBlank() && hostNow != hostBefore &&
+                !isHostApproved(hostNow)
+            ) {
+                when (requestSiteApproval(hostNow)) {
+                    SiteApproval.Denied -> {
+                        clipboardWatch.stop()
+                        runCatching { driverFor(tab).goBack() }
+                        return errorSnapshot(
+                            "The $action was delivered and led to " +
+                                "$hostNow. " + siteDeniedMessage(hostNow),
+                        )
+                    }
+                    else -> Unit
+                }
+            }
+            clipboardWatch.stop()
+            clearFailure(tab, failureKey)
+            val navigatedNow = reportNavigation &&
+                urlNow.isNotBlank() && urlNow != urlBefore
+            val quickNote = listOfNotNull(
+                runCatching { targetNote() }.getOrNull(),
+                if (navigatedNow) {
+                    "navigated: $urlBefore -> $urlNow"
+                } else {
+                    null
+                },
+            ).joinToString("\n").ifBlank { null }
+            return quickDeliveredSnapshot(
+                tab = tab,
+                url = urlNow,
+                title = runCatching { driverFor(tab).currentTitle() }
+                    .getOrDefault(tab.title),
+                note = quickNote,
+                effect = if (navigatedNow) {
+                    BrowserEffect.NAVIGATED
+                } else {
+                    BrowserEffect.DELIVERED
+                },
+                changed = navigatedNow,
+            )
+        }
         // A04: EVERY action waits for load + quiet since the action
         // before returning — fill/select/Enter/scroll included, even
         // when the page reacts late or never changes the URL. The
@@ -6272,6 +6571,26 @@ class BrowserSession(
         if (!agentDriven) {
             return BrowserSnapshot(tab.url, tab.title, "", false, null, tabs.value)
         }
+        if (quickBatchActive) {
+            // The load was awaited (that is the action); the
+            // DOM-quiet settle and snapshot are the deferred
+            // after-action. Refs from before the navigation are
+            // already reset, so a later ref step fails with its
+            // specific stale-ref cause instead of acting blind.
+            return quickDeliveredSnapshot(
+                tab = tab,
+                url = tab.url,
+                title = tab.title,
+                note = if (stillLoading) {
+                    "Navigation is still loading; the page is " +
+                        "checked once at the end of the batch."
+                } else {
+                    null
+                },
+                effect = BrowserEffect.NAVIGATED,
+                changed = true,
+            )
+        }
         val settle = if (stillLoading) {
             SettleOutcome(false, settleTimeoutMs, probePageState(tab), reason = "navigation still loading")
         } else {
@@ -6301,7 +6620,14 @@ class BrowserSession(
         if (!driverCanGoBack(driver)) {
             // No history is a normal state, not an error
             // (Duy, 20/12/2026): page unchanged.
-            return if (agentDriven) {
+            return if (agentDriven && quickBatchActive) {
+                quickDeliveredSnapshot(
+                    tab = tab, url = tab.url, title = tab.title,
+                    note = "No earlier page in history; the page " +
+                        "is unchanged.",
+                    effect = BrowserEffect.DELIVERED,
+                )
+            } else if (agentDriven) {
                 scanCurrentTab(
                     null,
                     note = "No earlier page in history; the page is unchanged.",
@@ -6326,7 +6652,14 @@ class BrowserSession(
             timeoutMs = if (agentDriven) settleTimeoutMs else ACTION_TIMEOUT_MS,
         )
         if (!driverCanGoForward(driver)) {
-            return if (agentDriven) {
+            return if (agentDriven && quickBatchActive) {
+                quickDeliveredSnapshot(
+                    tab = tab, url = tab.url, title = tab.title,
+                    note = "No later page in history; the page " +
+                        "is unchanged.",
+                    effect = BrowserEffect.DELIVERED,
+                )
+            } else if (agentDriven) {
                 scanCurrentTab(
                     null,
                     note = "No later page in history; the page is unchanged.",
@@ -6393,6 +6726,19 @@ class BrowserSession(
         if (!agentDriven) {
             return BrowserSnapshot(tab.url, tab.title, "", false, tab.error, tabs.value)
         }
+        if (quickBatchActive) {
+            return quickDeliveredSnapshot(
+                tab = tab, url = tab.url, title = tab.title,
+                note = if (stillLoading) {
+                    "Reload is still loading; the page is checked " +
+                        "once at the end of the batch."
+                } else {
+                    "Page reloaded."
+                },
+                effect = BrowserEffect.PAGE_CHANGED,
+                changed = true,
+            )
+        }
         val settle = if (stillLoading) {
             SettleOutcome(false, settleTimeoutMs, probePageState(tab), reason = "navigation still loading")
         } else {
@@ -6427,6 +6773,22 @@ class BrowserSession(
             runCatching { driverFor(tab).stopLoading() }
             tab.loading = false
             updateTabsFlow()
+            if (quickBatchActive) {
+                return quickDeliveredSnapshot(
+                    tab = tab, url = tab.url, title = tab.title,
+                    note = if (wasLoading) {
+                        "Loading was stopped; the page may be incomplete."
+                    } else {
+                        "The AI tab was not loading; the page is unchanged."
+                    },
+                    effect = if (wasLoading) {
+                        BrowserEffect.PAGE_CHANGED
+                    } else {
+                        BrowserEffect.DELIVERED
+                    },
+                    changed = wasLoading,
+                )
+            }
             return scanCurrentTab(
                 null,
                 note = if (wasLoading) {
@@ -6517,6 +6879,19 @@ class BrowserSession(
         if (!agentDriven) {
             return BrowserSnapshot(tab.url, tab.title, "", false, null, tabs.value)
         }
+        if (quickBatchActive) {
+            return quickDeliveredSnapshot(
+                tab = tab, url = tab.url, title = tab.title,
+                note = if (stillLoading) {
+                    "History move is still loading; the page is " +
+                        "checked once at the end of the batch."
+                } else {
+                    null
+                },
+                effect = BrowserEffect.NAVIGATED,
+                changed = true,
+            )
+        }
         val settle = if (stillLoading) {
             SettleOutcome(false, settleTimeoutMs, probePageState(tab), reason = "navigation still loading")
         } else {
@@ -6537,7 +6912,10 @@ class BrowserSession(
         awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab() ?: return noAiTabSnapshot()
-        val settle = settleForRead(tab)
+        // Quick batch: a read step still really scans (that is
+        // its action, and it refreshes refs for later steps);
+        // only the settle wait is deferred to the batch end.
+        val settle = if (quickBatchActive) null else settleForRead(tab)
         return scanCurrentTab(null, settle = settle)
     }
 
@@ -6546,7 +6924,7 @@ class BrowserSession(
         awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab() ?: return noAiTabSnapshot()
-        val settle = settleForRead(tab)
+        val settle = if (quickBatchActive) null else settleForRead(tab)
         val scanned = try {
             scanEntries()
         } catch (e: BrowserActionError) {
@@ -6612,7 +6990,7 @@ class BrowserSession(
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab()
             ?: return noAiTabSnapshot()
-        val settle = settleForRead(tab)
+        val settle = if (quickBatchActive) null else settleForRead(tab)
         val driver = driverFor(tab)
         if (ref == null) {
             val text = try {
@@ -6625,7 +7003,8 @@ class BrowserSession(
             val note = listOfNotNull(
                 consumeNotice(),
                 when {
-                    text.isBlank() && settle != null && !settle.settled ->
+                    text.isBlank() &&
+                        ((settle != null && !settle.settled) || tab.loading) ->
                         "The page is still loading and has no readable text yet. " +
                             "Next step: wait, then read again."
                     text.isBlank() && (tab.url.isBlank() || tab.url == "about:blank") ->
@@ -6908,6 +7287,20 @@ class BrowserSession(
         stepCounter++
         _stepIndex.value = stepCounter
         auditLog.log(sessionId, "wait", mapOf("seconds" to secs.toString()))
+        if (quickBatchActive) {
+            return quickDeliveredSnapshot(
+                tab = tab, url = tab.url, title = tab.title,
+                note = listOfNotNull(
+                    "Waited $secs second(s).",
+                    if (secs != seconds) {
+                        "Wait was clamped to $secs second(s) (allowed 0-30)."
+                    } else {
+                        null
+                    },
+                ).joinToString(" "),
+                effect = BrowserEffect.READ,
+            )
+        }
         val settle = settleForRead(tab)
         return scanCurrentTab(
             "wait" to null, settle = settle,

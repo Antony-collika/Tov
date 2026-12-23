@@ -76,6 +76,7 @@ private class FakeDriver : BrowserDriver {
     /** A04 probe hook: script -> result, for settle tests. */
     var probeHook: ((String) -> String)? = null
     var probeCalls = 0
+    var scanCalls = 0
     var hangProbe = false
     var hangScan = false
     var scanReadyState = "complete"
@@ -144,6 +145,7 @@ private class FakeDriver : BrowserDriver {
     }
 
     override suspend fun scanPage(): DistilledPage {
+        scanCalls++
         if (hangScan) delay(Long.MAX_VALUE)
         return DistilledPage(pageElements, viewportWidth = scanViewportWidth, viewportHeight = scanViewportHeight, readyState = scanReadyState)
     }
@@ -305,6 +307,51 @@ class BrowserSessionTest {
     }
 
     // ---------- State machine: AgentDriving → UserDriving → CheckingChanges → AgentDriving ----------
+
+    @Test
+    fun `quick batch defers settle and snapshot to one final check`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.startTask("quick batch")
+        val opened = session.navigate("https://example.com")
+        assertTrue(opened.ok)
+        assertTrue(opened.snapshotText.contains("Search"))
+
+        fakeDriver.scanCalls = 0
+        fakeDriver.probeCalls = 0
+        session.beginQuickBatch()
+        val clicked = session.click(1)
+        val scrolled = session.scroll("down", 0)
+        val keyed = session.key("Tab")
+        // Actions delivered back to back: no settle probe and no
+        // page snapshot between steps, and each step says so.
+        assertEquals(1, fakeDriver.clicks.size)
+        assertEquals(1, fakeDriver.scrolls.size)
+        assertEquals(listOf("Tab"), fakeDriver.keysPressed)
+        assertEquals(0, fakeDriver.scanCalls)
+        assertEquals(0, fakeDriver.probeCalls)
+        assertTrue(clicked.ok)
+        assertEquals("", clicked.snapshotText)
+        assertTrue(clicked.stateLine.contains("deferred to the end of the batch"))
+        assertTrue(scrolled.ok)
+        assertTrue(keyed.ok)
+
+        val finalPage = session.settleAfterQuickBatch()
+        // Exactly one settle + snapshot for the whole batch, and
+        // it is the full final page (the click's "Done" is in it).
+        assertTrue(fakeDriver.probeCalls > 0)
+        assertEquals(1, fakeDriver.scanCalls)
+        assertTrue(finalPage.ok)
+        assertTrue(finalPage.snapshotText.contains("Done"))
+
+        // Normal mode is unchanged: the next action settles and
+        // snapshots again on its own.
+        fakeDriver.scanCalls = 0
+        val normal = session.click(1)
+        assertTrue(normal.ok)
+        assertEquals(1, fakeDriver.scanCalls)
+        assertTrue(normal.snapshotText.isNotBlank())
+    }
 
     @Test
     fun `takeover freezes mid-run and handback resumes from the recorded step`() = runBlocking {
