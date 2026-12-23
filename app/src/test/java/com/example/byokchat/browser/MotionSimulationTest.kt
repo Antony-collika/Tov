@@ -24,7 +24,7 @@ class MotionSimulationTest {
             val firstNon2 = large.strokes.indexOfFirst {
                 it.type != MotionSimulation.ScrollType.TYPE_2
             }
-            assertTrue(large.strokes.drop(firstNon2.coerceAtLeast(0)).none {
+            assertTrue(firstNon2 < 0 || large.strokes.drop(firstNon2).none {
                 it.type == MotionSimulation.ScrollType.TYPE_2
             })
         }
