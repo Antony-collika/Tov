@@ -64,6 +64,7 @@ class BrowserSessionGatewayAdapter(
             note = snapshot.note,
             effect = snapshot.effect.name.lowercase(),
             presentation = snapshot.presentation.label,
+            longBlocks = if (fromAgentTab) snapshot.longBlocks else emptyList(),
         )
     }
 
@@ -102,7 +103,11 @@ class BrowserSessionGatewayAdapter(
 
     override suspend fun getText(ref: Int?): String {
         val snapshot = session.getText(ref)
-        if (!snapshot.ok) return snapshot.error ?: "Could not read the text."
+        if (!snapshot.ok) {
+            val cause = (snapshot.error ?: "Could not read the text.")
+                .replace("\\", "\\\\").replace("\"", "'").replace("\n", " ")
+            return "ok=false effect=refused error=\"$cause\""
+        }
         return listOfNotNull(
             snapshot.stateLine.takeIf { it.isNotBlank() },
             snapshot.note,

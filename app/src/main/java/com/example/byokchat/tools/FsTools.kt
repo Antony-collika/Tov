@@ -23,6 +23,17 @@ fun fsTool(
     run: suspend (ToolEnv, JsonObject) -> String,
 ) = Tool(uid, ToolGroup.FILES, risk, name, description, schema, needsWorkspace = true, previewFn = preview, run = run)
 
+
+/**
+ * Marker continuation for fs tools, whose own `offset` parameter
+ * pages items: the character offset travels as `marker_offset`.
+ * (A marker-only call is also served by ToolRegistry directly.)
+ */
+private suspend fun markerPageFs(a: JsonObject): String? {
+    val marker = a.str("marker")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return LongContent.continuePage(marker, a.int("marker_offset") ?: a.int("offset") ?: 0)
+}
+
 /** Nhóm 1: công cụ tệp và thư mục. */
 object FsTools {
     fun build(): List<Tool> {
@@ -94,46 +105,93 @@ object FsTools {
     private fun memberTools(): List<Tool> = listOf(
         fsTool(
             "fs.list", Risk.READ, "list_dir",
-            "List the files and subfolders inside a playground folder. Leave path empty to list the playground folders.",
-            schema { str("path", "Folder path (default: playground folders).") },
+            "List the files and subfolders inside a playground folder. Leave path empty to list the playground folders. " +
+                "Long listings are paged: the result states the total and the next offset.",
+            schema {
+                str("path", "Folder path (default: playground folders).")
+                int("offset", "Skip this many items (default 0); use the next offset a partial listing names.")
+                int("limit", "Maximum items to show (default 500).")
+                str("marker", "Marker from a partial listing, to read the held remainder.")
+                int("marker_offset", "With marker, the character offset the partial result named.")
+            },
         ) { env, a ->
+            markerPageFs(a)?.let { return@fsTool it }
             val path = a.str("path").orEmpty()
             val items = env.fs.children(env.fs.dirFor(path))
-            if (items.isEmpty()) "Folder '${env.fs.display(path)}' is empty."
+            if (items.isEmpty()) "Folder '${env.fs.display(path)}' is empty (0 items)."
             else {
-                val sb = StringBuilder("Folder '${env.fs.display(path)}': ${items.size} items\n")
-                items.take(500).forEach { d ->
+                val offset = itemOffset(a)
+                if (offset >= items.size) throw ToolException(
+                    "Offset $offset is beyond the ${items.size} items in '${env.fs.display(path)}'.",
+                )
+                val limit = (a.int("limit") ?: 500).coerceIn(1, 500)
+                val slice = items.drop(offset).take(limit)
+                val body = slice.joinToString("\n") { d ->
                     val name = env.fs.nameOf(d)
-                    if (env.fs.isDir(d)) sb.append("📁 $name/\n")
-                    else sb.append("📄 $name  (${humanSize(env.fs.sizeOf(d))}, ${fmtTime(env.fs.modifiedOf(d))})\n")
+                    if (env.fs.isDir(d)) "📁 $name/"
+                    else "📄 $name  (${humanSize(env.fs.sizeOf(d))}, ${fmtTime(env.fs.modifiedOf(d))})"
                 }
-                if (items.size > 500) sb.append("… ${items.size - 500} more items\n")
-                sb.toString().trimEnd()
+                val next = offset + slice.size
+                val header = "Folder '${env.fs.display(path)}': ${items.size} items, " +
+                    "showing ${offset + 1}–$next" +
+                    if (next < items.size) "; call list_dir again with offset=$next for the rest." else " (complete)."
+                header + "\n" + LongContent.page(
+                    label = "listing of '${env.fs.display(path)}'",
+                    text = body,
+                    continuation = ContinuationCall("list_dir"),
+                    noScopeNote = "Call list_dir with a smaller limit and the next offset.",
+                )
             }
         },
 
         fsTool(
             "fs.tree", Risk.READ, "tree",
-            "Show the folder tree of the AI playground (nested subfolders).",
+            "Show the folder tree of the AI playground (nested subfolders). " +
+                "Long trees are paged by offset; the result states where it stopped.",
             schema {
                 str("path", "Root folder of the tree (default: playground folders).")
                 int("max_depth", "Maximum depth (default 3).")
+                int("offset", "Skip this many entries (default 0); use the next offset a partial tree names.")
+                str("marker", "Marker from a partial tree, to read the held remainder.")
+                int("marker_offset", "With marker, the character offset the partial result named.")
             },
         ) { env, a ->
+            markerPageFs(a)?.let { return@fsTool it }
             val path = a.str("path").orEmpty()
             val depth = (a.int("max_depth") ?: 3).coerceIn(0, 10)
+            val offset = itemOffset(a)
             val dir = env.fs.dirFor(path)
-            val sb = StringBuilder("${env.fs.display(path)}/\n")
-            var count = 0
-            var truncated = false
+            val entries = mutableListOf<String>()
+            var seen = 0
+            var more = false
             env.fs.walk(dir, "", depth) { d, _, level ->
-                sb.append("  ".repeat(level + 1)).append(env.fs.nameOf(d)).append(if (env.fs.isDir(d)) "/" else "").append('\n')
-                count++
-                if (count >= 800) truncated = true
-                count < 800
+                seen++
+                if (seen > offset) {
+                    if (entries.size < 800) {
+                        entries += "  ".repeat(level + 1) + env.fs.nameOf(d) +
+                            if (env.fs.isDir(d)) "/" else ""
+                    } else {
+                        more = true
+                    }
+                }
+                entries.size < 800 || !more
             }
-            if (truncated) sb.append("… stopped at 800 entries; narrow the path or lower max_depth.\n")
-            sb.toString().trimEnd()
+            if (offset > 0 && entries.isEmpty()) throw ToolException(
+                "Offset $offset is beyond the entries in this tree (depth $depth).",
+            )
+            val next = offset + entries.size
+            val header = "${env.fs.display(path)}/ — " +
+                (if (entries.isEmpty()) "no entries" else "showing entries ${offset + 1}–$next") + " " +
+                "(depth $depth)" +
+                if (more) "; more entries remain — call tree again with offset=$next, " +
+                    "or narrow the path or lower max_depth."
+                else " (complete at this depth)."
+            header + "\n" + LongContent.page(
+                label = "tree of '${env.fs.display(path)}'",
+                text = entries.joinToString("\n"),
+                continuation = ContinuationCall("tree"),
+                noScopeNote = "Call tree with the next offset, or narrow the path.",
+            )
         },
 
         fsTool(
@@ -266,49 +324,97 @@ object FsTools {
 
         fsTool(
             "fs.find", Risk.READ, "find_files",
-            "Find files/folders by name in the AI playground. pattern can be part of a name (case- and accent-insensitive) or a glob using * and ? (e.g. '*.csv').",
+            "Find files/folders by name in the AI playground. pattern can be part of a name (case- and accent-insensitive) or a glob using * and ? (e.g. '*.csv'). " +
+                "Results are paged by offset; the result states when more remain or the search stopped early.",
             schema {
                 str("pattern", "Name fragment or pattern to look for.", required = true)
                 str("path", "Folder to start searching from (default: playground folders).")
-                int("max_results", "Maximum number of results (default 100).")
+                int("max_results", "Maximum number of results per page (default 100).")
+                int("offset", "Skip this many matches (default 0); use the next offset a partial result names.")
+                str("marker", "Marker from a partial result, to read the held remainder.")
+                int("marker_offset", "With marker, the character offset the partial result named.")
             },
         ) { env, a ->
+            markerPageFs(a)?.let { return@fsTool it }
             val pattern = a.reqStr("pattern")
             val path = a.str("path").orEmpty()
             val max = (a.int("max_results") ?: 100).coerceIn(1, 500)
+            val offset = itemOffset(a)
             val dir = env.fs.dirFor(path)
             val isGlob = pattern.contains('*') || pattern.contains('?')
             val rx = if (isGlob) globToRegex(pattern) else null
             val needle = TextUtil.fold(pattern)
             val found = mutableListOf<String>()
+            var matches = 0
             var visited = 0
+            var stoppedEarly = false
             val base = env.fs.segments(path).joinToString("/")
             env.fs.walk(dir, base, Int.MAX_VALUE) { d, p, _ ->
                 visited++
                 val n = env.fs.nameOf(d)
                 val hit = if (rx != null) rx.matches(n) else TextUtil.fold(n).contains(needle)
-                if (hit) found.add(if (env.fs.isDir(d)) "📁 $p/" else "📄 $p")
-                found.size < max && visited < 20000
+                if (hit) {
+                    matches++
+                    if (matches > offset && found.size <= max) {
+                        found.add(if (env.fs.isDir(d)) "📁 $p/" else "📄 $p")
+                    }
+                }
+                val keepGoing = found.size <= max && visited < 20000
+                if (!keepGoing && visited >= 20000) stoppedEarly = true
+                keepGoing
             }
-            if (found.isEmpty()) "No items match '$pattern'."
-            else "Found ${found.size} items:\n" + found.joinToString("\n")
+            val pageItems = found.take(max)
+            val hasMore = found.size > max
+            if (pageItems.isEmpty()) {
+                if (matches == 0 && !stoppedEarly) "No items match '$pattern' (searched $visited items)."
+                else if (stoppedEarly) {
+                    "No matches for '$pattern' in the first $visited items searched; the search " +
+                        "stopped at the 20,000-item scan limit, so matches may exist beyond it. " +
+                        "Narrow the path or pattern."
+                } else {
+                    "Offset $offset is beyond the $matches matches for '$pattern'."
+                }
+            } else {
+                val next = offset + pageItems.size
+                val header = "Matches for '$pattern': showing ${offset + 1}–$next" +
+                    when {
+                        hasMore -> "; more remain — call find_files again with offset=$next."
+                        stoppedEarly -> "; the search stopped at the 20,000-item scan limit " +
+                            "after visiting $visited items, so more matches may exist beyond " +
+                            "the scanned part. Narrow the path or pattern."
+                        else -> " of $matches (complete; searched $visited items)."
+                    }
+                header + "\n" + LongContent.page(
+                    label = "find_files matches for '$pattern'",
+                    text = pageItems.joinToString("\n"),
+                    continuation = ContinuationCall("find_files"),
+                    noScopeNote = "Call find_files with the next offset.",
+                )
+            }
         },
 
         fsTool(
             "fs.grep", Risk.READ, "search_in_files",
-            "Search inside the text files of the AI playground. Returns 'path:line-number: line content'.",
+            "Search inside the text files of the AI playground. Returns 'path:line-number: line content'. " +
+                "Results are paged by offset; a long matching line is shown as a labelled excerpt " +
+                "with its full length, and the result states when the scan stopped early.",
             schema {
                 str("query", "Text (or regular expression if regex=true) to look for.", required = true)
                 str("path", "Folder to start searching from (default: playground folders).")
                 str("file_pattern", "Only search files whose name matches this pattern, e.g. '*.md'.")
                 bool("regex", "Treat query as a regular expression (default false).")
                 bool("case_sensitive", "Case-sensitive (default false).")
-                int("max_results", "Maximum number of matching lines (default 100).")
+                int("max_results", "Maximum number of matching lines per page (default 100).")
+                int("offset", "Skip this many matching lines (default 0); use the next offset a partial result names.")
+                str("marker", "Marker from a partial result, to read the held remainder.")
+                int("marker_offset", "With marker, the character offset the partial result named.")
             },
         ) { env, a ->
+            markerPageFs(a)?.let { return@fsTool it }
             val query = a.reqStr("query")
             val path = a.str("path").orEmpty()
             val max = (a.int("max_results") ?: 100).coerceIn(1, 500)
+            val offset = itemOffset(a)
             val caseSensitive = a.bool("case_sensitive") ?: false
             val rx = if (a.bool("regex") == true) {
                 try {
@@ -321,18 +427,18 @@ object FsTools {
             val needle = if (caseSensitive) query else TextUtil.fold(query)
             val dir = env.fs.dirFor(path)
             val base = env.fs.segments(path).joinToString("/")
-            val out = StringBuilder()
+            val lines = mutableListOf<String>()
             var hits = 0
             var filesScanned = 0
+            var stoppedEarly = false
             env.fs.walk(dir, base, Int.MAX_VALUE) { d, p, _ ->
                 env.fs.stopIfCancelled()
                 if (!env.fs.isDir(d) && (fileRx == null || fileRx.matches(env.fs.nameOf(d)))) {
-                    // Đọc một lần: nếu không phải văn bản (hoặc quá lớn) thì trả về null và bỏ qua.
                     val text = env.fs.readTextIfText(d, p, 2_000_000)
                     if (text != null) {
                         filesScanned++
                         text.lines().forEachIndexed { i, line ->
-                            if (hits < max) {
+                            if (lines.size <= max) {
                                 val match = when {
                                     rx != null -> rx.containsMatchIn(line)
                                     caseSensitive -> line.contains(needle)
@@ -340,16 +446,57 @@ object FsTools {
                                 }
                                 if (match) {
                                     hits++
-                                    out.append("$p:${i + 1}: ${line.trim().take(300)}\n")
+                                    if (hits > offset && lines.size <= max) {
+                                        val trimmed = line.trim()
+                                        lines += if (trimmed.length <= 300) {
+                                            "$p:${i + 1}: $trimmed"
+                                        } else {
+                                            "$p:${i + 1}: ${trimmed.take(300)} " +
+                                                "…[line excerpt cut for length: ${trimmed.length} " +
+                                                "characters in full; read it with text_read " +
+                                                "action 'read', path '$p', start_line=${i + 1}, " +
+                                                "end_line=${i + 1}]"
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                hits < max && filesScanned < 3000
+                val keepGoing = lines.size <= max && filesScanned < 3000
+                if (!keepGoing && filesScanned >= 3000) stoppedEarly = true
+                keepGoing
             }
-            if (hits == 0) "No matching lines (scanned $filesScanned text files)."
-            else "Found $hits matching lines (scanned $filesScanned files):\n" + out.toString().trimEnd()
+            val pageLines = lines.take(max)
+            val hasMore = lines.size > max
+            if (pageLines.isEmpty()) {
+                when {
+                    hits == 0 && !stoppedEarly ->
+                        "No matching lines (scanned $filesScanned text files)."
+                    stoppedEarly ->
+                        "No matching lines in the first $filesScanned text files scanned; " +
+                            "the scan stopped at the 3,000-file limit, so matches may exist " +
+                            "beyond it. Narrow the path or file_pattern."
+                    else -> "Offset $offset is beyond the $hits matching lines."
+                }
+            } else {
+                val next = offset + pageLines.size
+                val header = "Matching lines: showing ${offset + 1}–$next " +
+                    "(scanned $filesScanned text files)" +
+                    when {
+                        hasMore -> "; more remain — call search_in_files again with offset=$next."
+                        stoppedEarly -> "; the scan stopped at the 3,000-file limit, so more " +
+                            "matches may exist beyond the scanned files. Narrow the path " +
+                            "or file_pattern."
+                        else -> " of $hits (complete)."
+                    }
+                header + "\n" + LongContent.page(
+                    label = "search_in_files matches for '$query'",
+                    text = pageLines.joinToString("\n"),
+                    continuation = ContinuationCall("search_in_files"),
+                    noScopeNote = "Call search_in_files with the next offset.",
+                )
+            }
         },
 
         fsTool(

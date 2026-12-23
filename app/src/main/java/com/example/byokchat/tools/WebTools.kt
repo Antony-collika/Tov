@@ -29,7 +29,6 @@ import com.example.byokchat.chat.interpret
 import com.example.byokchat.data.BrowserVault
 import com.example.byokchat.data.ProviderType
 import com.example.byokchat.data.SettingsRepository
-import com.example.byokchat.util.cap
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
@@ -84,6 +83,8 @@ data class Snapshot(
     val note: String? = null,
     val effect: String = "read",
     val presentation: String = "detached",
+    /** Long blocks behind snapshot excerpts (audit item 4). */
+    val longBlocks: List<SnapshotLongBlock> = emptyList(),
 )
 
 /**
@@ -373,7 +374,11 @@ object WebTools {
             "not proof the stream is broken. A media task is done only when that line says " +
             "playing, and the line also says muted or the volume. A \"fullscreen:\" line means " +
             "the page is in fullscreen; a \"permission:\" line means a site permission request " +
-            "is waiting for the user — do not retry until they answer."
+            "is waiting for the user — do not retry until they answer. " +
+            "A long element is shown as a labelled excerpt with its full length, so it cannot " +
+            "crowd out the other elements: read it in full with web_get_text by its ref, or " +
+            "through the marker in its line for the app's stored copy. Elements beyond the " +
+            "snapshot budget are counted in an omitted line, never silently dropped."
 
     /**
      * Cell pointing on the 15x27 grid (Duy, 21/12/2026): only the
@@ -571,22 +576,22 @@ object WebTools {
                 "web.back", Risk.READ,
                 "Go back to the previous page in this tab. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {},
-            ) { _, _ -> renderSnapshot(session.back()) },
+            ) { _, _ -> renderSnapshotForModel(session.back()) },
             webTool(
                 "web.forward", Risk.READ,
                 "Go forward to the next page in this tab, after going back. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {},
-            ) { _, _ -> renderSnapshot(session.forward()) },
+            ) { _, _ -> renderSnapshotForModel(session.forward()) },
             webTool(
                 "web.reload", Risk.READ,
                 "Reload the current page. Returns the page as a list of elements with reference numbers. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {},
-            ) { _, _ -> renderSnapshot(session.reload()) },
+            ) { _, _ -> renderSnapshotForModel(session.reload()) },
             webTool(
                 "web.stop", Risk.READ,
                 "Stop loading the current page. Returns the page as it is now, with reference numbers.",
                 schema {},
-            ) { _, _ -> renderSnapshot(session.stopLoading()) },
+            ) { _, _ -> renderSnapshotForModel(session.stopLoading()) },
             webTool(
                 "web.read_page", Risk.READ,
                 "Read the current AI tab's page and return its elements with reference numbers. " +
@@ -596,25 +601,38 @@ object WebTools {
                     "call this only when the last snapshot was empty, a reference is stale, or you " +
                     "suspect the page had not finished drawing. " + SNAPSHOT_GUIDE,
                 schema {},
-            ) { _, _ -> renderSnapshot(session.readPage()) },
+            ) { _, _ -> renderSnapshotForModel(session.readPage()) },
             webTool(
                 "web.find", Risk.READ,
                 "Find elements on the current page matching a word or phrase, and return them with reference numbers.",
                 schema { str("query", "Word or phrase to look for, e.g. a button label or heading", required = true) },
-            ) { _, a -> renderSnapshot(session.find(a.reqStr("query"))) },
+            ) { _, a -> renderSnapshotForModel(session.find(a.reqStr("query"))) },
             webTool(
                 "web.get_text", Risk.READ,
-                "Read the plain text of the whole page, or of one element when a reference is given.",
-                schema { int("ref", "Reference number of the element to read. Leave empty to read the whole page.") },
-            ) { _, a -> executeGetText(session, a.int("ref")) },
+                "Read the plain text of the whole page, or of one element when a reference is given. " +
+                    "This is the content tool: long text is sent about 20,000 characters at a time, " +
+                    "the app holds the full text, and a partial result gives a marker and offset to " +
+                    "read on with this same tool. A marker from a snapshot line reads that element's " +
+                    "stored copy.",
+                schema {
+                    int("ref", "Reference number of the element to read. Leave empty to read the whole page.")
+                    str("marker", "Marker from a partial result or a snapshot line, to read the held copy.")
+                    int("offset", "With marker, the character offset the partial result named.")
+                },
+            ) { _, a -> executeGetText(session, a.int("ref"), a.str("marker"), a.int("offset") ?: 0) },
             webTool(
                 "web.read_download", Risk.READ,
                 "Read a file that finished downloading in the browser. When a download " +
                     "finishes, the snapshot includes a \"download: done\" line with its id; " +
-                    "give that id here. Text files return their text; other files report " +
+                    "give that id here. Text files return their text, about 20,000 characters " +
+                    "at a time with a marker to read on; other files report " +
                     "their name, size, type and where they are saved.",
-                schema { str("download_id", "Id from the download completion line", required = true) },
-            ) { _, a -> session.readDownload(a.reqStr("download_id")).cap() },
+                schema {
+                    str("download_id", "Id from the download completion line")
+                    str("marker", "Marker from a partial result, to read the held remainder.")
+                    int("offset", "With marker, the character offset the partial result named.")
+                },
+            ) { _, a -> executeReadDownload(session, a.str("download_id"), a.str("marker"), a.int("offset") ?: 0) },
             webTool(
                 "web.click", Risk.READ,
                 "Click by ref when the element is in the snapshot. " +
@@ -660,7 +678,7 @@ object WebTools {
                 schema {
                     str("path", "Playground path of the file to upload", required = true)
                 },
-            ) { _, a -> renderSnapshot(session.upload(a.reqStr("path"))) },
+            ) { _, a -> renderSnapshotForModel(session.upload(a.reqStr("path"))) },
             webTool(
                 "web.select", Risk.READ,
                 "Choose one or more options in a dropdown by its reference number. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
@@ -683,7 +701,7 @@ object WebTools {
                     str("direction", "Which way to scroll", required = true, enum = listOf("up", "down", "left", "right"))
                     int("amount", "How far to scroll, in pixels. Leave empty for one screen.")
                 },
-            ) { _, a -> renderSnapshot(session.scroll(a.reqStr("direction"), a.int("amount"))) },
+            ) { _, a -> renderSnapshotForModel(session.scroll(a.reqStr("direction"), a.int("amount"))) },
             webTool(
                 "web.key", Risk.READ,
                 "Press keys, for example Enter or Tab. Enter sends: it submits the focused form or clicks the composer's Send button, never just adds a new line; if no Send button exists it errors and leaves the text unchanged. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
@@ -693,7 +711,7 @@ object WebTools {
                 "web.wait", Risk.READ,
                 "Wait a number of seconds for the page to load or change.",
                 schema { int("seconds", "Seconds to wait", required = true) },
-            ) { _, a -> renderSnapshot(session.wait(a.int("seconds") ?: throw ToolException("Missing parameter 'seconds'."))) },
+            ) { _, a -> renderSnapshotForModel(session.wait(a.int("seconds") ?: throw ToolException("Missing parameter 'seconds'."))) },
             webTool(
                 "web.screenshot", Risk.READ,
                 "Screenshot the page.",
@@ -775,9 +793,26 @@ object WebTools {
             webTool(
                 "web.script", Risk.READ,
                 "Run a short JavaScript snippet on the current page. The script is checked first and the user is asked before it runs. Use it to investigate page structure and event paths when refs and coordinate clicks cannot explain or reach the target. Do not add scope or lifetime limits to the code: the app enforces the user's script scope setting (current page or current tab) and stops the script, loops included, when it leaves that scope.",
-                schema { str("code", "JavaScript code to run on the current page", required = true) },
+                schema {
+                    str("code", "JavaScript code to run on the current page")
+                    str("marker", "Marker from a partial script output, to read the held remainder without running code again.")
+                    int("offset", "With marker, the character offset the partial result named.")
+                },
             ) { _, a ->
-                executeScript(session, interpreter, audit, auditSessionId, taskProvider(), a.reqStr("code"))
+                val marker = a.str("marker")?.trim()?.takeIf { it.isNotEmpty() }
+                if (marker != null) {
+                    try {
+                        LongContent.continuePage(marker, a.int("offset") ?: 0)
+                    } catch (e: ToolException) {
+                        webError(e.message ?: "Unknown marker.")
+                    }
+                } else {
+                    val code = a.str("code")?.takeIf { it.isNotBlank() }
+                        ?: return@webTool webError(
+                            "Missing parameter 'code' (or give a marker from a partial script output).",
+                        )
+                    executeScript(session, interpreter, audit, auditSessionId, taskProvider(), code)
+                }
             }.let { tool ->
                 // The ASK dialog must not dump raw code at the user: the
                 // code stays behind "See technical details" in the script
@@ -864,6 +899,8 @@ object WebTools {
                     "wait(seconds), drag(from, to), " +
                     "swipe(from, direction). " + CELL_GUIDE + " " +
                     "The result reports every step, then the final page. " +
+                    "A get_text step shows a labelled excerpt in its step line, " +
+                    "with a marker to read its full text through web_get_text. " +
                     "Use separate calls for screenshot, zoom, upload, tabs, " +
                     "scripts.",
                 batchSchema(),
@@ -960,24 +997,30 @@ object WebTools {
     // ---------- Tab actions: own snapshot, own error (12/12/2026) ----------
 
     internal suspend fun executeNewTab(session: BrowserSessionGateway, url: String?): String =
-        renderSnapshot(session.newTab(url?.trim()?.takeIf { it.isNotEmpty() }))
+        renderSnapshotForModel(session.newTab(url?.trim()?.takeIf { it.isNotEmpty() }))
 
     internal suspend fun executeListTabs(session: BrowserSessionGateway): String {
         val snap = session.listTabs()
-        if (!snap.ok) return renderSnapshot(snap)
-        return buildString {
-            append("ok=true effect=read presentation=${snap.presentation} url=${snap.url} title=\"${snap.title}\" changed=false")
+        if (!snap.ok) return renderSnapshotForModel(snap)
+        val tabs = snap.tabs ?: emptyList()
+        val header = buildString {
+            append("ok=true effect=read presentation=${snap.presentation} url=${snap.url.take(300)} title=\"${snap.title.take(200)}\" changed=false")
             if (!snap.note.isNullOrBlank()) append("\n").append(snap.note)
             if (snap.stateLine.isNotBlank()) append("\n").append(snap.stateLine)
-            append("\n").append(renderTabs(snap.tabs ?: emptyList()))
         }
+        return header + "\n" + LongContent.page(
+            label = "AI tab list (${tabs.size} tabs)",
+            text = renderTabs(tabs),
+            continuation = ContinuationCall("web_tab", "\"action\":\"list\","),
+            noScopeNote = "Call web_tab action 'list' again.",
+        )
     }
 
     internal suspend fun executeSwitchTab(session: BrowserSessionGateway, id: String): String =
-        renderSnapshot(session.switchTab(id))
+        renderSnapshotForModel(session.switchTab(id))
 
     internal suspend fun executeCloseTab(session: BrowserSessionGateway, id: String): String =
-        renderSnapshot(session.closeTab(id))
+        renderSnapshotForModel(session.closeTab(id))
 
     // ---------- Result shapes ----------
 
@@ -995,20 +1038,69 @@ object WebTools {
             append("ok=$effectiveOk")
             append(" effect=${snapshot.effect}")
             append(" presentation=${snapshot.presentation}")
-            append(" url=${snapshot.url}")
-            append(" title=\"${snapshot.title}\"")
+            append(" url=${snapshot.url.take(300)}")
+            if (snapshot.url.length > 300) {
+                append(" [address cut for length: ${snapshot.url.length} characters in full]")
+            }
+            append(" title=\"${snapshot.title.take(200)}\"")
+            if (snapshot.title.length > 200) {
+                append(" [title cut for length: ${snapshot.title.length} characters in full]")
+            }
             if (snapshot.error != null) append(" error=\"${snapshot.error}\"")
             append(" changed=${snapshot.changed}")
             if (!snapshot.note.isNullOrBlank()) append("\n").append(snapshot.note)
             if (snapshot.stateLine.isNotBlank()) append("\n").append(snapshot.stateLine)
             append("\n")
-            append(snapshot.text)
+            append(
+                LONG_BLOCK_PLACEHOLDER.replace(snapshot.text) {
+                    "[stored copy held by the app; read it through the marker " +
+                        "in the model-facing snapshot]"
+                },
+            )
             if (effectiveTabs != null) {
                 append("\n")
                 append(renderTabs(effectiveTabs))
             }
         }
     }
+
+    /**
+     * Model-facing snapshot: long-block placeholders become real
+     * markers (audit item 4). The held copy is scoped to this
+     * conversation and agent; a placeholder whose block is missing
+     * (a removed delta line) or cannot be held says so plainly
+     * instead of leaking the placeholder token.
+     */
+    internal suspend fun renderSnapshotForModel(
+        snapshot: Snapshot,
+        tabs: List<TabInfo>? = null,
+    ): String {
+        var text = snapshot.text
+        for (block in snapshot.longBlocks) {
+            if (block.placeholder !in text) continue
+            val entry = LongContent.hold(
+                label = block.label,
+                text = block.text,
+                continuation = ContinuationCall("web_get_text"),
+                totalChars = block.totalChars,
+                notHeldNote = block.notHeldNote,
+            )
+            val replacement = if (entry != null) {
+                "[stored copy: " + entry.continuation.render(entry.marker, 0) +
+                    " to read it in full (${block.totalChars} characters)]"
+            } else {
+                "[the stored copy could not be held (no conversation scope); " +
+                    "read the page text with web_get_text]"
+            }
+            text = text.replace(block.placeholder, replacement)
+        }
+        text = LONG_BLOCK_PLACEHOLDER.replace(text) {
+            "[stored copy no longer available; read the page text with web_get_text]"
+        }
+        return renderSnapshot(snapshot.copy(text = text), tabs)
+    }
+
+    private val LONG_BLOCK_PLACEHOLDER = Regex("⟦long-block:[^⟧]*⟧")
 
     internal fun renderTabs(tabs: List<TabInfo>): String =
         BrowserGlance.render(
@@ -1066,7 +1158,7 @@ object WebTools {
         } catch (e: Exception) {
             null
         } ?: return webError("Could not read a host from '$url'.")
-        return renderSnapshot(session.navigate(url))
+        return renderSnapshotForModel(session.navigate(url))
     }
 
     /**
@@ -1094,11 +1186,81 @@ object WebTools {
 
     // ---------- web.get_text / web.fill ----------
 
-    internal suspend fun executeGetText(session: BrowserSessionGateway, ref: Int?): String {
+    /**
+     * Content tool (audit item 4): the full text is held and sent
+     * about 20,000 characters at a time. A marker reads the held
+     * copy (from a partial result or a snapshot long block) and
+     * says it is the stored copy; a ref or no ref reads the live
+     * page. Errors keep their ok=false shape and are never paged.
+     */
+    internal suspend fun executeGetText(
+        session: BrowserSessionGateway,
+        ref: Int?,
+        marker: String? = null,
+        offset: Int = 0,
+    ): String {
+        val cleanMarker = marker?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanMarker != null) {
+            return try {
+                LongContent.continuePage(cleanMarker, offset)
+            } catch (e: ToolException) {
+                webError(e.message ?: "Unknown marker.")
+            }
+        }
         if (ref != null) {
             session.currentRefs().firstOrNull { it.ref == ref } ?: return staleRefMessage(ref)
         }
-        return session.getText(ref).cap()
+        val text = session.getText(ref)
+        if (text.startsWith("ok=false") || ApprovalText.classificationOf(text) != null) {
+            return text
+        }
+        val label = if (ref != null) "text of element ref $ref" else "page text"
+        val lines = if (text.isEmpty()) 0 else text.count { it == '\n' } + 1
+        return "$label: ${text.length} characters, $lines lines.\n" + LongContent.page(
+            label = label,
+            text = text,
+            continuation = ContinuationCall("web_get_text"),
+            noScopeNote = "Read one element by ref, or scroll and read again.",
+        )
+    }
+
+    /** Downloaded text, paged like any long content (audit item 4). */
+    internal suspend fun executeReadDownload(
+        session: BrowserSessionGateway,
+        downloadId: String?,
+        marker: String? = null,
+        offset: Int = 0,
+    ): String {
+        val cleanMarker = marker?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanMarker != null) {
+            return try {
+                LongContent.continuePage(cleanMarker, offset)
+            } catch (e: ToolException) {
+                webError(e.message ?: "Unknown marker.")
+            }
+        }
+        val id = downloadId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return webError(
+                "Missing parameter 'download_id' (or give a marker from a partial result).",
+            )
+        val text = session.readDownload(id)
+        if (text.startsWith("ok=false") || ApprovalText.classificationOf(text) != null) {
+            return text
+        }
+        // Status reports are short and complete as they are.
+        if (text.startsWith("Download ") || text.startsWith("Downloaded file ") ||
+            text.startsWith("Downloads are not available") ||
+            text.startsWith("The downloaded file ") || text.startsWith("Could not read ")
+        ) {
+            return text
+        }
+        val lines = if (text.isEmpty()) 0 else text.count { it == '\n' } + 1
+        return "Downloaded text: ${text.length} characters, $lines lines.\n" + LongContent.page(
+            label = "downloaded file text",
+            text = text,
+            continuation = ContinuationCall("web_read_download"),
+            noScopeNote = "Read the download again; it does not change.",
+        )
     }
 
     /**
@@ -1142,7 +1304,7 @@ object WebTools {
         session.requestFillApproval(
             host, actionLabel, allowAlways = kind == FillFieldKind.ORDINARY,
         ).resultText()?.let { return it }
-        return renderSnapshot(session.fill(ref, text))
+        return renderSnapshotForModel(session.fill(ref, text))
     }
 
     // ---------- Sensitive-action checkpoint (click / select / Enter) ----------
@@ -1228,7 +1390,7 @@ object WebTools {
         }
         if (ref != null) {
             sensitiveCheckpoint(session, ref)?.let { return it }
-            return renderSnapshot(session.click(ref))
+            return renderSnapshotForModel(session.click(ref))
         }
         if (x == null || y == null) {
             return webError(
@@ -1261,7 +1423,7 @@ object WebTools {
             cellEcho,
             target.label.takeIf { it.isNotBlank() }?.let { "\"${it.take(120)}\"" },
         ).joinToString(" ").ifBlank { null }
-        return renderSnapshot(session.clickPoint(x, y, echo))
+        return renderSnapshotForModel(session.clickPoint(x, y, echo))
     }
 
     internal suspend fun executeSelect(
@@ -1270,7 +1432,7 @@ object WebTools {
         values: List<String>,
     ): String {
         sensitiveCheckpoint(session, ref)?.let { return it }
-        return renderSnapshot(session.select(ref, values))
+        return renderSnapshotForModel(session.select(ref, values))
     }
 
     /**
@@ -1291,7 +1453,7 @@ object WebTools {
                     ?.let { return it }
             }
         }
-        return renderSnapshot(session.key(keys))
+        return renderSnapshotForModel(session.key(keys))
     }
 
     // ---------- web.screenshot ----------
@@ -1397,7 +1559,7 @@ object WebTools {
             session, target.label,
             target.label.ifBlank { "Drag from $from to $to" },
         )?.let { return it }
-        return renderSnapshot(session.dragPoint(start.centreX, start.centreY, end.centreX, end.centreY, "from ${from.uppercase().replace(" ", "")} to ${to.uppercase().replace(" ", "")}"))
+        return renderSnapshotForModel(session.dragPoint(start.centreX, start.centreY, end.centreX, end.centreY, "from ${from.uppercase().replace(" ", "")} to ${to.uppercase().replace(" ", "")}"))
     }
 
     internal suspend fun executeSwipe(
@@ -1421,7 +1583,7 @@ object WebTools {
             session, target.label,
             target.label.ifBlank { "Swipe $dir from $from" },
         )?.let { return it }
-        return renderSnapshot(session.swipePoint(start.centreX, start.centreY, dir, from.uppercase().replace(" ", "")))
+        return renderSnapshotForModel(session.swipePoint(start.centreX, start.centreY, dir, from.uppercase().replace(" ", "")))
     }
 
     // ---------- Verification screenshot after motion ----------
@@ -1612,6 +1774,8 @@ object WebTools {
                         prop("url", "string", "navigate: page to open")
                         prop("query", "string", "find: word or phrase to look for")
                         prop("ref", "integer", "click/fill/select/get_text: reference number")
+                        prop("marker", "string", "get_text: marker of held text to read")
+                        prop("offset", "integer", "get_text: with marker, the character offset named")
                         prop("cell", "string", "click: cell containing the target object's centre, for example E11")
                         prop("text", "string", "fill: text to type")
                         put("values", buildJsonObject {
@@ -1679,7 +1843,31 @@ object WebTools {
                 webError(e.message ?: e.javaClass.simpleName)
             }
             lastResult = result
-            lines += "Step ${index + 1} $action: ${compactStepResult(result)}"
+            lines += "Step ${index + 1} $action: " +
+                if (action == "get_text" && !result.startsWith("ok=false") &&
+                    ApprovalText.classificationOf(result) == null
+                ) {
+                    // Shared long-content plumbing (audit item 4):
+                    // the step line is a labelled excerpt and the
+                    // full text is held behind a marker. The full
+                    // batch-compaction disclosure is Stage C.
+                    val entry = LongContent.hold(
+                        label = "batch get_text step ${index + 1} text",
+                        text = result,
+                        continuation = ContinuationCall("web_get_text"),
+                    )
+                    val excerpt = result.replace("\n", " ").take(300)
+                    "[excerpt of ${result.length} characters] $excerpt" +
+                        if (entry != null) {
+                            " [full text held: " +
+                                entry.continuation.render(entry.marker, 0) + "]"
+                        } else {
+                            " [full text could not be held (no conversation " +
+                                "scope); call web_get_text on its own for it]"
+                        }
+                } else {
+                    compactStepResult(result)
+                }
             // An approval denial/timeout inside a step (audit item
             // 2) stops the batch like a failure, but the result
             // stays denied/neutral — not an error for the lock.
@@ -1736,7 +1924,12 @@ object WebTools {
             "find" -> if (step.str("query").isNullOrBlank()) missing("query") else null
             "get_text" -> {
                 val ref = step.int("ref")
-                if (ref != null && ref <= 0) "ref must be a positive reference number." else null
+                val offset = step.int("offset")
+                when {
+                    ref != null && ref <= 0 -> "ref must be a positive reference number."
+                    offset != null && offset < 0 -> "offset cannot be negative."
+                    else -> null
+                }
             }
             "click" -> {
                 val ref = step.int("ref")
@@ -1822,23 +2015,25 @@ object WebTools {
         step: JsonObject,
     ): String = when (step.str("action")?.trim()?.lowercase()) {
         "navigate" -> executeNavigate(session, step.str("url"))
-        "back" -> renderSnapshot(session.back())
-        "forward" -> renderSnapshot(session.forward())
-        "reload" -> renderSnapshot(session.reload())
-        "stop" -> renderSnapshot(session.stopLoading())
-        "read_page" -> renderSnapshot(session.readPage())
-        "find" -> renderSnapshot(session.find(step.reqStr("query")))
-        "get_text" -> executeGetText(session, step.int("ref"))
+        "back" -> renderSnapshotForModel(session.back())
+        "forward" -> renderSnapshotForModel(session.forward())
+        "reload" -> renderSnapshotForModel(session.reload())
+        "stop" -> renderSnapshotForModel(session.stopLoading())
+        "read_page" -> renderSnapshotForModel(session.readPage())
+        "find" -> renderSnapshotForModel(session.find(step.reqStr("query")))
+        "get_text" -> executeGetText(
+            session, step.int("ref"), step.str("marker"), step.int("offset") ?: 0,
+        )
         "click" -> executeClick(
             session, step.int("ref"), cell = step.str("cell"),
         )
         "fill" -> executeFill(session, step.int("ref")!!, step.reqStr("text"))
         "select" -> executeSelect(session, step.int("ref")!!, step.strList("values")!!)
-        "scroll" -> renderSnapshot(
+        "scroll" -> renderSnapshotForModel(
             session.scroll(step.reqStr("direction"), step.int("amount")),
         )
         "key" -> executeKey(session, step.reqStr("keys"))
-        "wait" -> renderSnapshot(session.wait(step.int("seconds")!!))
+        "wait" -> renderSnapshotForModel(session.wait(step.int("seconds")!!))
         "drag" -> executeDrag(session, step.reqStr("from"), step.reqStr("to"))
         "swipe" -> executeSwipe(session, step.reqStr("from"), step.reqStr("direction"))
         else -> webError("That action cannot run in a batch.")
@@ -1850,8 +2045,12 @@ object WebTools {
         val head = lines.firstOrNull().orEmpty()
         if (head.startsWith("ok=false")) return head
         if (!head.startsWith("ok=true")) {
-            // Plain-text result (get_text): keep a bounded excerpt.
-            return result.replace("\n", " ").take(300)
+            // Plain-text result: a labelled excerpt, never a
+            // silent cut. (get_text steps carry a marker instead;
+            // see executeBatch.)
+            val flat = result.replace("\n", " ")
+            return if (flat.length <= 300) flat
+            else "[excerpt of ${result.length} characters] " + flat.take(300) + "…"
         }
         val extra = lines.drop(1).take(2)
             .filter { it.isNotBlank() && !it.startsWith("- ") }
@@ -1977,7 +2176,14 @@ object WebTools {
         } catch (e: TimeoutCancellationException) {
             return webError("The script timed out after ${SCRIPT_TIMEOUT_MS / 1000} seconds.")
         }
-        return "Script result: ${result.cap()}\n" + renderSnapshot(session.readPage())
+        // Script output is long content with its own budget,
+        // separate from the snapshot's (audit item 4).
+        return "Script result: ${result.length} characters.\n" + LongContent.page(
+            label = "script output",
+            text = result,
+            continuation = ContinuationCall("web_script"),
+            noScopeNote = "Run a script that returns a smaller result.",
+        ) + "\nSnapshot after the script:\n" + renderSnapshotForModel(session.readPage())
     }
 
     // ---------- Saved user scripts: create once, run without re-approval ----------
@@ -2263,8 +2469,16 @@ object WebTools {
         auditSessionId: () -> String,
         args: JsonObject,
     ): String {
+        val marker = args.str("marker")?.trim()?.takeIf { it.isNotEmpty() }
+        if (marker != null) {
+            return try {
+                LongContent.continuePage(marker, args.int("offset") ?: 0)
+            } catch (e: ToolException) {
+                webError(e.message ?: "Unknown marker.")
+            }
+        }
         val name = args.str("script")?.trim()
-            ?: return webError("Missing parameter 'script': give the saved script's name.")
+            ?: return webError("Missing parameter 'script': give the saved script's name (or a marker from a partial output).")
         val script = store.find(name) ?: run {
             val available = store.list().map { it.name }
             return webError(
@@ -2332,7 +2546,13 @@ object WebTools {
                         "${motionTimeoutMs / 1000} seconds.",
                 )
             }
-            return "$result\n" + renderSnapshot(session.readPage())
+            return "Motion \"${script.name}\" result: ${result.length} characters.\n" +
+                LongContent.page(
+                    label = "motion \"${script.name}\" output",
+                    text = result,
+                    continuation = ContinuationCall("web_run_script"),
+                    noScopeNote = "Run it again; a recording replays exactly.",
+                ) + "\nSnapshot after the motion:\n" + renderSnapshotForModel(session.readPage())
         }
         val wrapped = UserScripts.wrapCode(script, values)
         val origin = ScriptCheckpoint.normalizeOrigin(url)
@@ -2377,7 +2597,12 @@ object WebTools {
                     "${SCRIPT_TIMEOUT_MS / 1000} seconds.",
             )
         }
-        return "Saved script \"${script.name}\" result: ${result.cap()}\n" +
-            renderSnapshot(session.readPage())
+        return "Saved script \"${script.name}\" result: ${result.length} characters.\n" +
+            LongContent.page(
+                label = "saved script \"${script.name}\" output",
+                text = result,
+                continuation = ContinuationCall("web_run_script"),
+                noScopeNote = "Run the script again for its full output.",
+            ) + "\nSnapshot after the script:\n" + renderSnapshotForModel(session.readPage())
     }
 }

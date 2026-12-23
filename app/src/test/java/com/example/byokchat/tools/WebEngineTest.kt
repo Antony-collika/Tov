@@ -211,7 +211,7 @@ class WebEngineTest {
     }
 
     @Test
-    fun snapshotCapsAt50000CharsWithTruncationNote() {
+    fun snapshotCapsAt20000CharsCountingOmittedElements() {
         val refs = RefMap()
         val many = (1..2000).map { i ->
             el("e$i", role = "text", label = "Some visible text line number $i ".repeat(5), type = "text")
@@ -219,7 +219,9 @@ class WebEngineTest {
         val entries = refs.snapshot(many)
         val snap = SnapshotBuilder.build("https://example.com", "Big", entries)
         assertTrue(snap.length <= SnapshotBuilder.SNAPSHOT_MAX_CHARS)
-        assertTrue(snap.contains(SnapshotBuilder.TRUNCATION_NOTE))
+        assertEquals(20_000, SnapshotBuilder.SNAPSHOT_MAX_CHARS)
+        assertTrue(snap.contains("more element(s) in view not shown"))
+        assertTrue(snap.contains("web_get_text"))
     }
 
     @Test

@@ -225,6 +225,13 @@ fun apiErrorMessage(body: String): String? = runCatching {
 
 fun formatCount(n: Long?): String = n?.let { "%,d".format(it) } ?: "—"
 
+/** Description shown as a labelled excerpt when cut (audit item 4). */
+fun descriptionExcerpt(description: String): String {
+    val flat = description.replace("\n", " ")
+    return if (flat.length <= 300) flat
+    else flat.take(300) + " …[description excerpt cut for length: ${flat.length} characters in full]"
+}
+
 fun formatSearchResults(results: SearchResults): String {
     if (results.items.isEmpty()) return "No results found."
     val lines = mutableListOf<String>()
@@ -237,7 +244,7 @@ fun formatSearchResults(results: SearchResults): String {
                     "   Channel: ${v.channelTitle} | Published: ${v.publishedAt.substringBefore('T')} | " +
                     "Duration: ${formatDuration(v.durationSeconds)} | Views: ${formatCount(v.viewCount)} | " +
                     "Likes: ${formatCount(v.likeCount)} | Comments: ${formatCount(v.commentCount)}\n" +
-                    "   ${v.description.replace("\n", " ").take(300)}"
+                    "   ${descriptionExcerpt(v.description)}"
             }
             is SearchItem.Channel -> {
                 val c = item.channel
@@ -245,14 +252,14 @@ fun formatSearchResults(results: SearchResults): String {
                     "   https://www.youtube.com/channel/${c.channelId}\n" +
                     "   Subscribers: ${formatCount(c.subscriberCount)} | Videos: ${formatCount(c.videoCount)} | " +
                     "Views: ${formatCount(c.viewCount)}\n" +
-                    "   ${c.description.replace("\n", " ").take(300)}"
+                    "   ${descriptionExcerpt(c.description)}"
             }
             is SearchItem.Playlist -> {
                 val p = item.playlist
                 lines += "${i + 1}. [playlist] ${p.title}\n" +
                     "   https://www.youtube.com/playlist?list=${p.playlistId}\n" +
                     "   Channel: ${p.channelTitle} | Videos: ${formatCount(p.itemCount)}\n" +
-                    "   ${p.description.replace("\n", " ").take(300)}"
+                    "   ${descriptionExcerpt(p.description)}"
             }
         }
     }

@@ -57,13 +57,24 @@ object JsTools {
             schema {
                 str(
                     "code",
-                    "JavaScript code to run. The file content is available as the string variable 'input' when 'file' is given. The value of the last expression is returned as the result.",
-                    required = true,
+                    "JavaScript code to run. The file content is available as the string variable 'input' when 'file' is given. The value of the last expression is returned as the result. Long output is sent about 20,000 characters at a time with a marker to read on.",
                 )
                 str("file", "Path of the file to analyze, relative to this agent's folder. Leave empty to run code with no file.")
+                str("marker", "Marker from a partial output, to read the held remainder without running code again.")
+                int("offset", "With marker, the character offset the partial result named.")
             },
         ) { env, a ->
-            executeJs(a, timeoutMs, engine ?: AndroidJsEngine(env.app.applicationContext)) { path -> readInputFile(env, path) }
+            LongContent.markerPage(a)?.let { return@jsTool it }
+            if (a.str("code").isNullOrBlank()) {
+                throw ToolException("Missing parameter 'code' (or give a marker from a partial output).")
+            }
+            val output = executeJs(a, timeoutMs, engine ?: AndroidJsEngine(env.app.applicationContext)) { path -> readInputFile(env, path) }
+            "JavaScript output: ${output.length} characters.\n" + LongContent.page(
+                label = "JavaScript output",
+                text = output,
+                continuation = ContinuationCall("js_run"),
+                noScopeNote = "Run code that returns a smaller result (for example a summary or a slice).",
+            )
         },
     )
 

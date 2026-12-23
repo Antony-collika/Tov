@@ -166,13 +166,15 @@ object DataTools {
                     "filter shows rows matching a condition on one column (needs path, column and op; value is the comparison value, not needed for empty/not_empty); " +
                     "sort shows rows sorted by one column (needs path and column; descending reverses; the file itself is NOT modified); " +
                     "stats summarizes columns — count/min/max/sum/average for numeric columns, distinct count and most common values for text (needs path; column empty covers every column). " +
+                    "Row results page by offset and limit, and long output is sent about 20,000 characters at a time with a marker to read on. " +
                     "To change CSV data, use csv_edit instead. " + CSV_NOTE,
                 schema = schema {
                     str("action", "Which action to run: read, filter, sort or stats.", required = true,
                         enum = listOf("read", "filter", "sort", "stats"))
                     str("path", "CSV file path.")
-                    int("offset", "read: skip this many data rows from the start (default 0).")
+                    int("offset", "read/filter/sort: skip this many rows of the result (default 0); use the next offset a partial result names. With marker, the character offset instead.")
                     int("limit", "read/filter/sort: maximum number of rows to show (default 50).")
+                    str("marker", "Marker from a partial result, to read the held remainder.")
                     str("delimiter", "read: delimiter character (default: auto-detect).")
                     str("column", "filter/sort: column name or position. stats: column name or position (empty = all columns).")
                     str("op", "filter: comparison operator.", enum = listOf("eq", "ne", "contains", "gt", "ge", "lt", "le", "starts_with", "ends_with", "empty", "not_empty"))
@@ -182,13 +184,13 @@ object DataTools {
                 needsWorkspace = true,
                 actions = listOf(
                     member("csv.read").asAction("read", listOf("path"),
-                        setOf("path", "offset", "limit", "delimiter")),
+                        setOf("path", "offset", "limit", "delimiter", "marker")),
                     member("csv.filter").asAction("filter", listOf("path", "column", "op"),
-                        setOf("path", "column", "op", "value", "limit")),
+                        setOf("path", "column", "op", "value", "limit", "offset", "marker")),
                     member("csv.sort").asAction("sort", listOf("path", "column"),
-                        setOf("path", "column", "descending", "limit")),
+                        setOf("path", "column", "descending", "limit", "offset", "marker")),
                     member("csv.stats").asAction("stats", listOf("path"),
-                        setOf("path", "column")),
+                        setOf("path", "column", "marker", "offset")),
                 ),
             ),
             groupedTool(
@@ -226,18 +228,21 @@ object DataTools {
                     "validate checks whether the file is valid JSON and reports the root kind (needs path); " +
                     "get returns one value by key path such as 'users[0].name', or the whole document when pointer is empty (needs path); " +
                     "format pretty-prints the file with 2-space indentation and OVERWRITES it in place (needs path) — it is the only action here that changes the file. " +
+                    "Long values are sent about 20,000 characters at a time with a marker to read on. " +
                     "To change a value, use json_set instead.",
                 schema = schema {
                     str("action", "Which action to run: validate, format or get.", required = true,
                         enum = listOf("validate", "format", "get"))
                     str("path", "JSON file path.")
                     str("pointer", "get: key path, e.g. 'a.b[2].c'. Empty returns the whole document.")
+                    str("marker", "get: marker from a partial result, to read the held remainder.")
+                    int("offset", "get: with marker, the character offset the partial result named.")
                 },
                 needsWorkspace = true,
                 actions = listOf(
                     member("json.validate").asAction("validate", listOf("path")),
                     member("json.format").asAction("format", listOf("path")),
-                    member("json.get").asAction("get", listOf("path"), setOf("path", "pointer")),
+                    member("json.get").asAction("get", listOf("path"), setOf("path", "pointer", "marker", "offset")),
                 ),
             ),
             member("json.set"),
@@ -281,11 +286,25 @@ object DataTools {
                 int("limit", "Maximum number of data rows (default 50).")
                 str("delimiter", "Delimiter character (default: auto-detect).")
             }) { env, a ->
+            LongContent.markerPage(a)?.let { return@dataTool it }
             val f = loadCsv(env, a.reqStr("path"), a.str("delimiter"))
-            val off = (a.int("offset") ?: 0).coerceAtLeast(0)
+            val off = itemOffset(a)
+            if (off > f.data.size) throw ToolException(
+                "Offset $off is beyond the ${f.data.size} data rows in '${env.fs.display(a.reqStr("path"))}'.",
+            )
             val lim = (a.int("limit") ?: 50).coerceIn(1, 500)
             val slice = f.data.drop(off).take(lim).mapIndexed { i, r -> (off + i + 1) to r }
-            "CSV '${env.fs.display(a.reqStr("path"))}': ${f.header.size} columns, ${f.data.size} data rows; showing ${slice.size} rows starting at row ${off + 1}\n" + table(f.header, slice)
+            val next = off + slice.size
+            val header = "CSV '${env.fs.display(a.reqStr("path"))}': ${f.header.size} columns " +
+                "(${f.header.joinToString(", ")}), ${f.data.size} data rows; " +
+                "showing rows ${if (slice.isEmpty()) "none" else "${off + 1}–$next"}" +
+                if (next < f.data.size) "; call csv_analyze action 'read' with offset=$next for the rest." else " (complete)."
+            header + "\n" + LongContent.page(
+                label = "CSV rows of '${env.fs.display(a.reqStr("path"))}'",
+                text = table(f.header, slice),
+                continuation = ContinuationCall("csv_analyze", "\"action\":\"read\","),
+                noScopeNote = "Call csv_analyze with a smaller limit and the next offset.",
+            )
         },
 
         dataTool("csv.filter", Risk.READ, "csv_filter", "Filter CSV rows by a condition on one column. $CSV_NOTE",
@@ -295,7 +314,10 @@ object DataTools {
                 str("op", "Comparison operator.", required = true, enum = listOf("eq", "ne", "contains", "gt", "ge", "lt", "le", "starts_with", "ends_with", "empty", "not_empty"))
                 str("value", "Value to compare with (not needed for empty/not_empty).")
                 int("limit", "Maximum number of result rows (default 50).")
+                int("offset", "Skip this many matching rows (default 0).")
+                str("marker", "Marker from a partial result, to read the held remainder.")
             }) { env, a ->
+            LongContent.markerPage(a)?.let { return@dataTool it }
             val f = loadCsv(env, a.reqStr("path"), null)
             val ci = f.colIndex(a.reqStr("column"))
             val op = a.reqStr("op")
@@ -321,7 +343,22 @@ object DataTools {
                     else -> throw ToolException("Invalid operator '$op'.")
                 }
             }
-            "${matches.size} rows match (showing ${minOf(lim, matches.size)}):\n" + table(f.header, matches.take(lim))
+            val off = itemOffset(a)
+            if (off > matches.size) throw ToolException(
+                "Offset $off is beyond the ${matches.size} matching rows.",
+            )
+            val slice = matches.drop(off).take(lim)
+            val next = off + slice.size
+            val header = "${matches.size} rows match in '${env.fs.display(a.reqStr("path"))}' " +
+                "(${f.data.size} data rows, ${f.header.size} columns); " +
+                "showing matches ${if (slice.isEmpty()) "none" else "${off + 1}–$next"}" +
+                if (next < matches.size) "; call csv_analyze action 'filter' with offset=$next for the rest." else " (complete)."
+            header + "\n" + LongContent.page(
+                label = "CSV filter matches in '${env.fs.display(a.reqStr("path"))}'",
+                text = table(f.header, slice),
+                continuation = ContinuationCall("csv_analyze", "\"action\":\"filter\","),
+                noScopeNote = "Call csv_analyze with a smaller limit and the next offset.",
+            )
         },
 
         dataTool("csv.sort", Risk.READ, "csv_sort", "Sort CSV rows by one column and show the result (does NOT modify the file). Columns containing only numbers are sorted numerically. $CSV_NOTE",
@@ -330,7 +367,10 @@ object DataTools {
                 str("column", "Column name or position.", required = true)
                 bool("descending", "Sort descending (default false).")
                 int("limit", "Number of rows to show (default 50).")
+                int("offset", "Skip this many sorted rows (default 0).")
+                str("marker", "Marker from a partial result, to read the held remainder.")
             }) { env, a ->
+            LongContent.markerPage(a)?.let { return@dataTool it }
             val f = loadCsv(env, a.reqStr("path"), null)
             val ci = f.colIndex(a.reqStr("column"))
             val numeric = f.data.all { r -> r.getOrElse(ci) { "" }.let { it.isBlank() || it.replace(",", ".").toDoubleOrNull() != null } }
@@ -339,14 +379,34 @@ object DataTools {
             else indexed.sortedBy { (_, r) -> r.getOrElse(ci) { "" }.lowercase() }
             if (a.bool("descending") == true) sorted = sorted.reversed()
             val lim = (a.int("limit") ?: 50).coerceIn(1, 500)
-            "Sorted by '${f.header[ci]}' (${if (numeric) "numeric" else "text"}, ${if (a.bool("descending") == true) "descending" else "ascending"}), showing ${minOf(lim, sorted.size)}/${sorted.size} rows (column # is the original row number):\n" + table(f.header, sorted.take(lim))
+            val off = itemOffset(a)
+            if (off > sorted.size) throw ToolException(
+                "Offset $off is beyond the ${sorted.size} data rows.",
+            )
+            val slice = sorted.drop(off).take(lim)
+            val next = off + slice.size
+            val header = "Sorted by '${f.header[ci]}' (${if (numeric) "numeric" else "text"}, " +
+                "${if (a.bool("descending") == true) "descending" else "ascending"}) in " +
+                "'${env.fs.display(a.reqStr("path"))}': ${sorted.size} data rows; " +
+                "showing sorted rows ${if (slice.isEmpty()) "none" else "${off + 1}–$next"}" +
+                (if (next < sorted.size) "; call csv_analyze action 'sort' with offset=$next for the rest." else " (complete).") +
+                " Column # is the original row number."
+            header + "\n" + LongContent.page(
+                label = "CSV sorted rows of '${env.fs.display(a.reqStr("path"))}'",
+                text = table(f.header, slice),
+                continuation = ContinuationCall("csv_analyze", "\"action\":\"sort\","),
+                noScopeNote = "Call csv_analyze with a smaller limit and the next offset.",
+            )
         },
 
         dataTool("csv.stats", Risk.READ, "csv_stats", "CSV statistics: for numeric columns gives count/min/max/sum/average, for text columns gives the number of distinct values and the most common ones. Leave 'column' empty to cover every column. $CSV_NOTE",
             schema {
                 str("path", "CSV file path.", required = true)
                 str("column", "Column name or position (empty = all columns).")
+                str("marker", "Marker from a partial result, to read the held remainder.")
+                int("offset", "With marker, the character offset the partial result named.")
             }) { env, a ->
+            LongContent.markerPage(a)?.let { return@dataTool it }
             val f = loadCsv(env, a.reqStr("path"), null)
             val cols = a.str("column")?.let { listOf(f.colIndex(it)) } ?: f.header.indices.toList()
             val sb = StringBuilder("CSV '${env.fs.display(a.reqStr("path"))}': ${f.data.size} rows, ${f.header.size} columns\n")
@@ -362,7 +422,14 @@ object DataTools {
                     sb.append("  most common: " + top.joinToString("; ") { "${it.key} (${it.value})" } + "\n")
                 }
             }
-            sb.toString().trimEnd()
+            val body = sb.toString().trimEnd()
+            val head = body.lineSequence().firstOrNull().orEmpty()
+            head + "\n" + LongContent.page(
+                label = "CSV statistics for '${env.fs.display(a.reqStr("path"))}'",
+                text = body.removePrefix(head).removePrefix("\n"),
+                continuation = ContinuationCall("csv_analyze", "\"action\":\"stats\","),
+                noScopeNote = "Ask for one column at a time to see the rest.",
+            )
         },
 
         dataTool("csv.append_row", Risk.WRITE, "csv_add_row", "Append a row to the end of a CSV file. 'values' are the cell values in column order. $CSV_NOTE",
@@ -408,9 +475,11 @@ object DataTools {
 
         dataTool("json.validate", Risk.READ, "json_validate", "Check whether a file is valid JSON.",
             schema { str("path", "JSON file path.", required = true) }) { env, a ->
-            val el = parseJson(env.fs.readText(a.reqStr("path")), env.fs.display(a.reqStr("path")))
+            val raw = env.fs.readText(a.reqStr("path"))
+            val el = parseJson(raw, env.fs.display(a.reqStr("path")))
             val kind = when (el) { is JsonObject -> "object (${el.size} keys)"; is JsonArray -> "array (${el.size} elements)"; else -> "single value" }
-            "Valid JSON. The root is $kind."
+            "Valid JSON in '${env.fs.display(a.reqStr("path"))}' (${raw.length} characters, " +
+                "${raw.count { it == '\n' } + 1} lines). The root is $kind."
         },
 
         dataTool("json.format", Risk.WRITE, "json_format", "Reformat (pretty-print with 2-space indentation) a JSON file and overwrite it in place.",
@@ -425,10 +494,31 @@ object DataTools {
             schema {
                 str("path", "JSON file path.", required = true)
                 str("pointer", "Key path, e.g. 'a.b[2].c'.")
+                str("marker", "Marker from a partial result, to read the held remainder.")
+                int("offset", "With marker, the character offset the partial result named.")
             }) { env, a ->
-            val root = parseJson(env.fs.readText(a.reqStr("path")), env.fs.display(a.reqStr("path")))
-            val v = jsonGet(root, jsonTokens(a.str("pointer").orEmpty()))
-            jsonPretty.encodeToString(JsonElement.serializer(), v)
+            LongContent.markerPage(a)?.let { return@dataTool it }
+            val raw = env.fs.readText(a.reqStr("path"))
+            val root = parseJson(raw, env.fs.display(a.reqStr("path")))
+            val pointer = a.str("pointer").orEmpty()
+            val v = jsonGet(root, jsonTokens(pointer))
+            val rendered = jsonPretty.encodeToString(JsonElement.serializer(), v)
+            val kind = when (v) {
+                is JsonObject -> "object (${v.size} keys)"
+                is JsonArray -> "array (${v.size} elements)"
+                else -> "single value"
+            }
+            val header = "JSON '${env.fs.display(a.reqStr("path"))}'" +
+                (if (pointer.isBlank()) " (whole document)" else " at '$pointer'") +
+                ": $kind, ${rendered.length} characters rendered " +
+                "(file: ${raw.length} characters)."
+            header + "\n" + LongContent.page(
+                label = "JSON value in '${env.fs.display(a.reqStr("path"))}'" +
+                    if (pointer.isBlank()) "" else " at '$pointer'",
+                text = rendered,
+                continuation = ContinuationCall("json_read", "\"action\":\"get\","),
+                noScopeNote = "Get a narrower pointer to see the rest.",
+            )
         },
 
         dataTool("json.set", Risk.WRITE, "json_set", "Set/edit a value in a JSON file by key path (missing keys are created). 'value_json' is the value as JSON, e.g. \"abc\" (with quotes), 42, true, {\"a\":1}. The file is written back with 2-space indentation.",

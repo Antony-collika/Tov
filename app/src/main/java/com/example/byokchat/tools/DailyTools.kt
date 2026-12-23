@@ -12,7 +12,6 @@ import android.text.Html
 import com.example.byokchat.ai.Http
 import com.example.byokchat.ai.executeCancellable
 import com.example.byokchat.ai.getJson
-import com.example.byokchat.chat.ModelFacingText
 import com.example.byokchat.data.NoteEntity
 import com.example.byokchat.data.TodoEntity
 import com.example.byokchat.util.TextUtil
@@ -190,7 +189,7 @@ private val HTML_HIDDEN_BLOCK = Regex("(?is)<(script|style|noscript|svg|head)[^>
 private val HTML_LINE_BREAK = Regex("(?i)<br\\s*/?>|</p>|</div>|</li>|</h[1-6]>|</tr>")
 private val HTML_TITLE = Regex("(?is)<title[^>]*>(.*?)</title>")
 
-/** Trang dài hơn mức này thì chỉ xử lý phần đầu (công cụ chỉ trả tối đa 40 000 ký tự). */
+/** Markup beyond this is not read; fetch_url says so in its result (audit item 4). */
 private const val MAX_PAGE_CHARS = 600_000
 
 private fun htmlToText(html: String): String {
@@ -216,8 +215,11 @@ private fun requireSearchKey(provider: String, key: String) {
 /** Định dạng chung "• title\n  url\n  snippet" cho mọi engine. */
 fun formatWebSearchResults(query: String, results: List<WebSearchResult>): String =
     if (results.isEmpty()) "No results for '$query'."
-    else "Search results for '$query':\n" + results.joinToString("\n") {
-        "• ${it.title}\n  ${it.url}\n  ${it.snippet.take(300)}"
+    else "Search results for '$query' (${results.size} shown):\n" + results.joinToString("\n") {
+        val snippet = if (it.snippet.length <= 300) it.snippet
+        else it.snippet.take(300) + " …[snippet excerpt cut for length: " +
+            "${it.snippet.length} characters in full; read the page with fetch_url]"
+        "• ${it.title}\n  ${it.url}\n  $snippet"
     }
 
 /** Brave: web.results[] với title/url/description (description có thể chứa HTML). */
@@ -321,6 +323,13 @@ private suspend fun exportTodos(env: ToolEnv) {
     }
 }
 
+
+/** Marker continuation where `offset` already pages items (note/todo lists). */
+private suspend fun markerPageDaily(a: JsonObject): String? {
+    val marker = a.str("marker")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return LongContent.continuePage(marker, a.int("marker_offset") ?: a.int("offset") ?: 0)
+}
+
 /** Nhóm 4: công cụ công việc hằng ngày. */
 object DailyTools {
     fun build(): List<Tool> {
@@ -353,12 +362,15 @@ object DailyTools {
                     str("query", "list: only show notes containing this keyword (optional).")
                     str("id", "read/update/delete: note id, from the list action.")
                     bool("append", "update: append content to the end instead of replacing (default false).")
+                    int("offset", "list: skip this many notes. read: with marker, the character offset named.")
+                    int("limit", "list: maximum notes to show (default 50).")
+                    str("marker", "read/list: marker from a partial result, to read the held remainder.")
                 },
                 needsWorkspace = false,
                 actions = listOf(
                     member("note.save").asAction("save", listOf("title", "content")),
-                    member("note.list").asAction("list", emptyList(), setOf("query")),
-                    member("note.get").asAction("read", listOf("id")),
+                    member("note.list").asAction("list", emptyList(), setOf("query", "offset", "limit", "marker")),
+                    member("note.get").asAction("read", listOf("id"), setOf("id", "marker", "offset")),
                     member("note.update").asAction("update", listOf("id"),
                         setOf("id", "title", "content", "append")),
                     member("note.delete").asAction("delete", listOf("id")),
@@ -383,11 +395,14 @@ object DailyTools {
                     str("filter", "list: filter by status.", enum = listOf("all", "open", "done"))
                     str("id", "complete/delete: to-do id, from the list action.")
                     bool("done", "complete: true = done (default), false = not done.")
+                    int("offset", "list: skip this many items; with marker, the character offset named.")
+                    int("limit", "list: maximum items to show (default 100).")
+                    str("marker", "list: marker from a partial result, to read the held remainder.")
                 },
                 needsWorkspace = false,
                 actions = listOf(
                     member("todo.add").asAction("add", listOf("text")),
-                    member("todo.list").asAction("list", emptyList(), setOf("filter")),
+                    member("todo.list").asAction("list", emptyList(), setOf("filter", "offset", "limit", "marker")),
                     member("todo.complete").asAction("complete", listOf("id"), setOf("id", "done")),
                     member("todo.delete").asAction("delete", listOf("id")),
                 ),
@@ -434,37 +449,67 @@ object DailyTools {
         // 6+8): Internet access group, offered just before the Web
         // browser tools. No login, JavaScript, elements or actions.
         dailyTool("web.fetch", Risk.READ, "fetch_url",
-            "Read the public content of a web page from a link (http/https) and return it as plain text with markup removed. Long pages may be truncated. " +
+            "Read the public content of a web page from a link (http/https) and return it as plain text with markup removed. " +
+                "About 20,000 characters are sent at a time; a partial result gives a marker and offset to read on with this same tool, from the app's held copy. " +
                 "This is a quick read outside the browser: no login, no JavaScript, no page elements and no actions. " +
                 "For a real page, a login, or any action on the page, use the Web browser tools instead.",
             schema {
-                str("url", "Full link starting with http:// or https://", required = true)
-                int("max_chars", "Maximum number of characters to return (default 15000, max 40000).")
+                str("url", "Full link starting with http:// or https://")
+                int("max_chars", "Characters to send this time (default 20000, max 20000). Longer pages continue with a marker.")
+                str("marker", "Marker from a partial result, to read the held remainder instead of fetching again.")
+                int("offset", "With marker, the character offset the partial result named.")
             }, group = ToolGroup.MEDIA) { _, a ->
-            val url = a.reqStr("url").trim()
+            LongContent.markerPage(a)?.let { return@dailyTool it }
+            val url = a.str("url")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: throw ToolException("Missing parameter 'url' (or give a marker from a partial result).")
             if (!url.startsWith("http://") && !url.startsWith("https://")) throw ToolException("The link must start with http:// or https://")
-            val max = (a.int("max_chars") ?: 15000).coerceIn(500, 40000)
+            val max = (a.int("max_chars") ?: LongContentPolicy.PAGE_CHARS)
+                .coerceIn(500, LongContentPolicy.PAGE_CHARS)
             val req = try {
                 Request.Builder().url(url).header("User-Agent", "Mozilla/5.0 (Android) ByokChat").header("Accept-Language", "vi,en;q=0.8").build()
             } catch (e: IllegalArgumentException) {
                 throw ToolException("Invalid link.")
             }
-            val (type, rawBody) = try {
+            val (type, rawBody, downloadCapped) = try {
                 Http.fetchClient.executeCancellable(req) { r ->
                     if (!r.isSuccessful) throw ToolException("The page returned error ${r.code}.")
                     val src = r.body?.source() ?: throw ToolException("The page has no content.")
-                    src.request(1_500_000)
-                    val bytes = src.buffer.snapshot().toByteArray().let { if (it.size > 1_500_000) it.copyOf(1_500_000) else it }
-                    (r.header("Content-Type") ?: "") to String(bytes, Charsets.UTF_8)
+                    src.request(1_500_001)
+                    val all = src.buffer.snapshot().toByteArray()
+                    val capped = all.size > 1_500_000
+                    val bytes = if (capped) all.copyOf(1_500_000) else all
+                    Triple(r.header("Content-Type") ?: "", String(bytes, Charsets.UTF_8), capped)
                 }
             } catch (e: java.io.IOException) {
                 throw ToolException("Could not load the page: ${e.message}")
             }
-            val body = if (rawBody.length > MAX_PAGE_CHARS) rawBody.take(MAX_PAGE_CHARS) else rawBody
+            val markupCapped = rawBody.length > MAX_PAGE_CHARS
+            val body = if (markupCapped) rawBody.take(MAX_PAGE_CHARS) else rawBody
             val title = HTML_TITLE.find(body)?.groupValues?.get(1)?.let { Html.fromHtml(it, Html.FROM_HTML_MODE_LEGACY).toString().trim() }
             val text = if (type.contains("html", true) || body.trimStart().startsWith("<")) htmlToText(body) else body
-            val out = if (text.length > max) text.take(max) + ModelFacingText.truncatedNote(text.length - max) else text
-            (if (title != null) "Title: $title\n" else "") + "Source: $url\n\n" + out
+            val notHeld = if (downloadCapped || markupCapped) {
+                "The page was larger than the app reads in one fetch " +
+                    "(first 1,500,000 bytes / $MAX_PAGE_CHARS markup characters), so text " +
+                    "beyond that part was not held and is not shown. Open it with the " +
+                    "Web browser tools to read the rest."
+            } else null
+            val header = buildString {
+                if (title != null) append("Title: $title\n")
+                append("Source: $url\n")
+                append(
+                    "Content: ${text.length} characters, " +
+                        "${if (text.isEmpty()) 0 else text.count { it == '\n' } + 1} lines" +
+                        if (notHeld != null) " in the part read (the page continues beyond it)." else ".",
+                )
+            }
+            header + "\n\n" + LongContent.page(
+                label = "page at $url",
+                text = text,
+                continuation = ContinuationCall("fetch_url"),
+                pageChars = max,
+                notHeldNote = notHeld,
+                noScopeNote = "Fetch it again with a smaller max_chars, or open it with the Web browser tools.",
+            )
         },
 
         dailyTool("web.search", Risk.READ, "web_search",
@@ -472,13 +517,17 @@ object DailyTools {
                 "This is a quick lookup outside the browser: no login, no JavaScript, no page elements and no actions. " +
                 "For a real page, a login, or any action on the page, use the Web browser tools instead.",
             schema {
-                str("query", "Search keywords.", required = true)
+                str("query", "Search keywords (not needed with a marker).")
                 int("count", "Number of results (default 5, max 10).")
+                str("marker", "Marker from a partial result, to read the held remainder.")
+                int("offset", "With marker, the character offset the partial result named.")
             },
             unavailableHint = "Enter your search service API key in Settings (DuckDuckGo needs no key).",
             isAvailable = { it.settings.searchProvider.value == "DUCKDUCKGO" || it.settings.searchApiKey.value.isNotBlank() },
             group = ToolGroup.MEDIA) { env, a ->
-            val q = a.reqStr("query")
+            LongContent.markerPage(a)?.let { return@dailyTool it }
+            val q = a.str("query")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: throw ToolException("Missing parameter 'query' (or give a marker from a partial result).")
             val n = (a.int("count") ?: 5).coerceIn(1, 10)
             val key = env.settings.searchApiKey.value
             val provider = env.settings.searchProvider.value
@@ -517,7 +566,18 @@ object DailyTools {
                     parseBraveResults(Http.client.getJson(req).jsonObject)
                 }
             }
-            formatWebSearchResults(q, results)
+            val rendered = formatWebSearchResults(q, results)
+            val moreHint = if (results.size >= n && n < 10) {
+                "\nMore results may exist: call web_search with a larger count (max 10) to see more."
+            } else if (results.size >= 10) {
+                "\nShowing the maximum 10 results; narrow the query for other results."
+            } else ""
+            LongContent.page(
+                label = "web search results for '$q'",
+                text = rendered + moreHint,
+                continuation = ContinuationCall("web_search"),
+                noScopeNote = "Search again with a smaller count.",
+            )
         },
 
         // ----- Ghi chú nhớ lâu -----
@@ -537,17 +597,66 @@ object DailyTools {
         },
 
         dailyTool("note.list", Risk.READ, "list_notes",
-            "List the saved notes (id, title, first part). Can be filtered by keyword.",
-            schema { str("query", "Only show notes containing this keyword (optional).") }) { env, a ->
+            "List the saved notes (id, title, first part). Can be filtered by keyword. Long lists page by offset.",
+            schema {
+                str("query", "Only show notes containing this keyword (optional).")
+                int("offset", "Skip this many notes (default 0).")
+                int("limit", "Maximum notes to show (default 50).")
+                str("marker", "Marker from a partial list, to read the held remainder.")
+                int("marker_offset", "With marker, the character offset the partial result named.")
+            }) { env, a ->
+            markerPageDaily(a)?.let { return@dailyTool it }
             val q = a.str("query").orEmpty()
             val notes = env.db.notes().all().filter { q.isBlank() || TextUtil.findAll(it.title + "\n" + it.content, q).isNotEmpty() }
-            if (notes.isEmpty()) "No notes yet." else notes.joinToString("\n") { "• [${it.id}] ${it.title} — ${it.content.replace("\n", " ").take(80)}" }
+            if (notes.isEmpty()) {
+                if (q.isBlank()) "No notes yet." else "No notes match '$q'."
+            } else {
+                val offset = itemOffset(a)
+                if (offset >= notes.size) throw ToolException(
+                    "Offset $offset is beyond the ${notes.size} matching notes.",
+                )
+                val limit = (a.int("limit") ?: 50).coerceIn(1, 200)
+                val slice = notes.drop(offset).take(limit)
+                val next = offset + slice.size
+                val header = "${notes.size} note(s)" +
+                    (if (q.isNotBlank()) " matching '$q'" else "") +
+                    "; showing ${offset + 1}–$next" +
+                    if (next < notes.size) "; call note action 'list' with offset=$next for the rest." else " (complete)."
+                val body = slice.joinToString("\n") { note ->
+                    val flat = note.content.replace("\n", " ")
+                    val excerpt = if (flat.length <= 80) flat
+                    else flat.take(80) + " …[excerpt cut for length: ${flat.length} " +
+                        "characters in full; read it with note action 'read', id '${note.id}']"
+                    "• [${note.id}] ${note.title} — $excerpt"
+                }
+                header + "\n" + LongContent.page(
+                    label = "note list",
+                    text = body,
+                    continuation = ContinuationCall("note", "\"action\":\"list\","),
+                    noScopeNote = "Call note action 'list' with the next offset.",
+                )
+            }
         },
 
-        dailyTool("note.get", Risk.READ, "read_note", "Read a note in full by id.",
-            schema { str("id", "Note id (from the note list action).", required = true) }) { env, a ->
-            val n = env.db.notes().get(a.reqStr("id").trim()) ?: throw ToolException("No note with id '${a.reqStr("id")}'.")
-            "# ${n.title}\n\n${n.content}"
+        dailyTool("note.get", Risk.READ, "read_note",
+            "Read a note in full by id. A long note is sent about 20,000 characters at a time with a marker to read on.",
+            schema {
+                str("id", "Note id (from the note list action).")
+                str("marker", "Marker from a partial result, to read the held remainder.")
+                int("offset", "With marker, the character offset the partial result named.")
+            }) { env, a ->
+            LongContent.markerPage(a)?.let { return@dailyTool it }
+            val id = a.str("id")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: throw ToolException("Missing parameter 'id' (or give a marker from a partial result).")
+            val n = env.db.notes().get(id) ?: throw ToolException("No note with id '$id'.")
+            val body = "# ${n.title}\n\n${n.content}"
+            "Note [${n.id}]: ${body.length} characters, " +
+                "${body.count { it == '\n' } + 1} lines.\n" + LongContent.page(
+                label = "note '${n.title}'",
+                text = body,
+                continuation = ContinuationCall("note", "\"action\":\"read\","),
+                noScopeNote = "The note is held by the app; ask for it in parts via its list excerpt.",
+            )
         },
 
         dailyTool("note.update", Risk.WRITE, "update_note", "Edit a note's title or content. Set append=true to add to the end instead of replacing.",
@@ -589,11 +698,36 @@ object DailyTools {
             "To-do added (id: $id)."
         },
 
-        dailyTool("todo.list", Risk.READ, "list_todos", "Show the to-do list.",
-            schema { str("filter", "Filter by status.", enum = listOf("all", "open", "done")) }) { env, a ->
+        dailyTool("todo.list", Risk.READ, "list_todos",
+            "Show the to-do list. Long lists page by offset.",
+            schema {
+                str("filter", "Filter by status.", enum = listOf("all", "open", "done"))
+                int("offset", "Skip this many items (default 0).")
+                int("limit", "Maximum items to show (default 100).")
+                str("marker", "Marker from a partial list, to read the held remainder.")
+                int("marker_offset", "With marker, the character offset the partial result named.")
+            }) { env, a ->
+            markerPageDaily(a)?.let { return@dailyTool it }
             val f = a.str("filter") ?: "all"
             val items = env.db.todos().all().filter { f == "all" || (f == "open" && !it.done) || (f == "done" && it.done) }
-            if (items.isEmpty()) "The list is empty." else items.joinToString("\n") { "${if (it.done) "☑" else "☐"} [${it.id}] ${it.text}" }
+            if (items.isEmpty()) "The list is empty (0 items, filter '$f')."
+            else {
+                val offset = itemOffset(a)
+                if (offset >= items.size) throw ToolException(
+                    "Offset $offset is beyond the ${items.size} to-do items (filter '$f').",
+                )
+                val limit = (a.int("limit") ?: 100).coerceIn(1, 500)
+                val slice = items.drop(offset).take(limit)
+                val next = offset + slice.size
+                val header = "${items.size} to-do item(s) (filter '$f'); showing ${offset + 1}–$next" +
+                    if (next < items.size) "; call todo action 'list' with offset=$next for the rest." else " (complete)."
+                header + "\n" + LongContent.page(
+                    label = "to-do list",
+                    text = slice.joinToString("\n") { "${if (it.done) "☑" else "☐"} [${it.id}] ${it.text}" },
+                    continuation = ContinuationCall("todo", "\"action\":\"list\","),
+                    noScopeNote = "Call todo action 'list' with the next offset.",
+                )
+            }
         },
 
         dailyTool("todo.complete", Risk.WRITE, "complete_todo", "Mark a to-do as done (or not done if done=false).",

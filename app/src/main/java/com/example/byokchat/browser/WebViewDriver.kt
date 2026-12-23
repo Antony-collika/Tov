@@ -2345,7 +2345,13 @@ class WebViewDriver(
         unquoteJsResult(
             evaluateJs(
                 "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-                    "return el ? (el.innerText || el.textContent || '') : '';})()",
+                    "if (!el) return '';" +
+                    // Ordinary field content lives in value, not
+                    // innerText (audit item 4: the snapshot excerpt
+                    // points here for the full value). The session
+                    // refuses locked fields before this is called.
+                    "if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return el.value || '';" +
+                    "return el.innerText || el.textContent || '';})()",
             ),
         )
 

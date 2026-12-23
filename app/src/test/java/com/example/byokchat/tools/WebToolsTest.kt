@@ -3,6 +3,7 @@ package com.example.byokchat.tools
 import com.example.byokchat.data.BrowserVault
 import com.example.byokchat.data.BrowserVaultStore
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -83,7 +84,10 @@ class WebToolsTest {
 
         override suspend fun readPage(): Snapshot = snap()
         override suspend fun find(query: String): Snapshot = snap()
-        override suspend fun getText(ref: Int?): String = "page text"
+        var pageText: String = "page text"
+        var downloadText: String = "downloaded text"
+        override suspend fun getText(ref: Int?): String = pageText
+        override suspend fun readDownload(id: String): String = downloadText
         override suspend fun click(ref: Int): Snapshot {
             clickCalls += ref
             return if (ref == clickErrorRef) {
@@ -513,6 +517,122 @@ class WebToolsTest {
         assertTrue(result.contains("ref 99 is stale"))
     }
 
+    // ---------- Long content (audit item 4) ----------
+
+    private fun markerOf(text: String): String =
+        Regex("\"marker\":\"(lc_[0-9a-f]{32})\"").find(text)!!.groupValues[1]
+
+    @Test
+    fun getTextPagesLongPageAndMarkerReadsExactRemainder() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.pageText = "a".repeat(20_000) + "TAIL"
+        withContext(ConversationScope("chat-long", "turn-1")) {
+            val first = WebTools.executeGetText(gateway, null)
+            assertTrue(first.startsWith("page text: 20004 characters"))
+            assertTrue(first.contains("characters 1–20000 of 20004 shown"))
+            assertFalse(first.contains("TAIL"))
+            val rest = WebTools.executeGetText(gateway, null, markerOf(first), 20_000)
+            assertTrue(rest.contains("stored copy"))
+            assertTrue(rest.contains("TAIL"))
+            assertTrue(rest.contains("nothing remains"))
+        }
+    }
+
+    @Test
+    fun getTextUnknownMarkerIsStructuredError() = runBlocking {
+        val gateway = FakeGateway()
+        withContext(ConversationScope("chat-long", "turn-1")) {
+            val result = WebTools.executeGetText(
+                gateway, null, "lc_" + "0".repeat(32), 0,
+            )
+            assertTrue(result.startsWith("ok=false effect=refused"))
+            assertTrue(result.contains("Unknown marker"))
+        }
+    }
+
+    @Test
+    fun readDownloadPagesLongText() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.downloadText = "d".repeat(25_000)
+        withContext(ConversationScope("chat-long", "turn-1")) {
+            val first = WebTools.executeReadDownload(gateway, "dl1")
+            assertTrue(first.startsWith("Downloaded text: 25000 characters"))
+            assertTrue(first.contains("characters 1–20000 of 25000 shown"))
+            val rest = WebTools.executeReadDownload(gateway, null, markerOf(first), 20_000)
+            assertTrue(rest.contains("characters 20001–25000 of 25000"))
+        }
+    }
+
+    @Test
+    fun batchGetTextStepIsLabelledExcerptWithMarker() = runBlocking {
+        val gateway = FakeGateway(refs = listOf(refEntry(1, role = "button", label = "One")))
+        gateway.pageText = "b".repeat(5_000)
+        withContext(ConversationScope("chat-long", "turn-1")) {
+            val result = WebTools.executeBatch(
+                gateway,
+                batchArgs(
+                    "{\"actions\":[{\"action\":\"get_text\"},{\"action\":\"click\",\"ref\":1}]}",
+                ),
+            )
+            assertTrue(result.contains("Step 1 get_text: [excerpt of"))
+            assertTrue(result.contains("full text held: call web_get_text"))
+            val full = WebTools.executeGetText(gateway, null, markerOf(result), 0)
+            assertTrue(full.contains("b".repeat(1_000)))
+        }
+    }
+
+    @Test
+    fun snapshotLongBlockPlaceholderBecomesMarker() = runBlocking {
+        val full = "story ".repeat(1_000).trim()
+        val (text, blocks) = SnapshotBuilder.buildWithBlocks(
+            "https://example.com", "Story",
+            listOf(
+                RefEntry(
+                    1,
+                    DistilledElement(
+                        selector = "p", role = "text", label = full.take(200), type = "text",
+                        fullText = full, fullTextLength = full.length, labelLength = full.length,
+                    ),
+                ),
+            ),
+        )
+        val snapshot = Snapshot(
+            ok = true, url = "https://example.com", title = "Story",
+            error = null, changed = true, text = text, longBlocks = blocks,
+        )
+        withContext(ConversationScope("chat-long", "turn-1")) {
+            val rendered = WebTools.renderSnapshotForModel(snapshot)
+            assertFalse(rendered.contains("long-block:"))
+            assertTrue(rendered.contains("stored copy: call web_get_text"))
+            val held = WebTools.executeGetText(FakeGateway(), null, markerOf(rendered), 0)
+            assertTrue(held.contains("stored copy"))
+            assertTrue(held.contains("story story"))
+        }
+    }
+
+    @Test
+    fun scriptOutputHasItsOwnBudgetBesideSnapshot() {
+        val gateway = FakeGateway(refs = listOf(refEntry(1, role = "button", label = "Search")))
+        gateway.scriptResult = "s".repeat(25_000)
+        val interpreter = CountingInterpreter(
+            "{\"explanation\": \"Reads a value.\", \"clean\": true, \"reason\": null}",
+        )
+        val audit = tempAudit()
+        val sessionId = audit.startSession()
+        val result = runBlocking {
+            withContext(ConversationScope("chat-long", "turn-1")) {
+                WebTools.executeScript(
+                    gateway, interpreter, audit, { sessionId }, "Read it.", "1 + 1",
+                )
+            }
+        }
+        assertTrue(result.startsWith("Script result: 25000 characters."))
+        assertTrue(result.contains("characters 1–20000 of 25000 shown"))
+        // The snapshot still arrives in full after the paged output.
+        assertTrue(result.contains("Snapshot after the script:"))
+        assertTrue(result.contains("ok=true effect=read"))
+    }
+
     // ---------- Sensitive-action checkpoint ----------
 
     @Test
@@ -759,7 +879,7 @@ class WebToolsTest {
         assertEquals(1, gateway.approvalCalls.size)
         assertTrue(gateway.approvalCalls.single().verdictClean)
         assertEquals(listOf("document.querySelector('button').textContent"), gateway.scriptCalls)
-        assertTrue(result.startsWith("Script result: 42\n"))
+        assertTrue(result.startsWith("Script result: 2 characters.\n42\nSnapshot after the script:\n"))
         assertTrue(result.contains("ok=true effect=read presentation=detached url=https://example.com"))
         assertTrue(logFile.readText().contains("\"event\":\"script.approved\""))
     }

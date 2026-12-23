@@ -56,16 +56,19 @@ object YouTubeTools {
                 int("max_results", "Results per page, 1-50, default 20.")
                 str("order", "relevance (default), date, viewCount, rating, title, videoCount.", enum = listOf("relevance", "date", "viewCount", "rating", "title", "videoCount"))
                 str("page_token", "Next page token from a previous search.")
+                str("marker", "Marker from a partial result, to read the held remainder.")
+                int("offset", "With marker, the character offset the partial result named.")
             },
             isAvailable = { it.settings.youtubeApiKey.value.isNotBlank() },
             preview = { _, a -> "Search YouTube: ${a.str("q")?.takeIf { it.isNotBlank() } ?: a.str("channel_id")?.let { "channel $it" } ?: ""}" },
         ) { env, a ->
+            LongContent.markerPage(a)?.let { return@youtubeTool it }
             val api = requireApi(env)
             val q = a.str("q")?.trim().orEmpty()
             val max = (a.int("max_results") ?: 20).coerceIn(1, 50)
             val order = a.str("order") ?: "relevance"
             val pageToken = a.str("page_token")
-            when (val link = parseYouTubeLink(q)) {
+            val rendered = when (val link = parseYouTubeLink(q)) {
                 is YouTubeLink.Video -> {
                     val video = api.videoById(link.videoId)
                         ?: return@youtubeTool "No YouTube video was found with ID '${link.videoId}'. It may have been removed."
@@ -95,29 +98,44 @@ object YouTubeTools {
                     } else formatSearchResults(results)
                 }
             }
+            LongContent.page(
+                label = "YouTube search results",
+                text = rendered,
+                continuation = ContinuationCall("youtube_search"),
+                noScopeNote = "Search again with fewer max_results.",
+            )
         },
 
         youtubeTool(
             "youtube_comments", ToolGroup.MEDIA, Risk.READ, "youtube_comments",
             "Read the comments of a YouTube video: author, text, like count, date, with up to 5 replies per thread. Default 20 threads per call, at most 100. If comments are disabled on the video, the tool says so.",
             schema {
-                str("video", "Video ID or full YouTube link.", required = true)
+                str("video", "Video ID or full YouTube link.")
                 int("max_results", "Comment threads per call, 1-100, default 20.")
                 str("order", "relevance (best comments, default) or time (newest).", enum = listOf("relevance", "time"))
                 str("page_token", "Next page token from a previous call.")
                 str("search_terms", "Only show comments containing this text.")
+                str("marker", "Marker from a partial result, to read the held remainder.")
+                int("offset", "With marker, the character offset the partial result named.")
             },
             isAvailable = { it.settings.youtubeApiKey.value.isNotBlank() },
             preview = { _, a -> "Comments for: ${a.reqStr("video")}" },
         ) { env, a ->
+            LongContent.markerPage(a)?.let { return@youtubeTool it }
             val api = requireApi(env)
-            val videoId = parseVideoId(a.reqStr("video"))
+            val videoId = parseVideoId(a.str("video")?.takeIf { it.isNotBlank() }
+                ?: throw ToolException("Missing parameter 'video' (or give a marker from a partial result)."))
                 ?: throw ToolException("Give a YouTube video ID or link, e.g. 'https://www.youtube.com/watch?v=...'.")
             val max = (a.int("max_results") ?: 20).coerceIn(1, 100)
             val result: CommentsResult = api.comments(
                 videoId, max, a.str("order") ?: "relevance", a.str("page_token"), a.str("search_terms"),
             )
-            formatComments(result)
+            LongContent.page(
+                label = "YouTube comments",
+                text = formatComments(result),
+                continuation = ContinuationCall("youtube_comments"),
+                noScopeNote = "Call again with fewer max_results, or use search_terms.",
+            )
         },
 
         youtubeTool(

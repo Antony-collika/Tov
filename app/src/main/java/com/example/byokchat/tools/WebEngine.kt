@@ -69,6 +69,19 @@ data class DistilledElement(
     val href: String? = null,
     /** Nearest card/section heading around the element, for duplicates. */
     val context: String = "",
+    /**
+     * Full text behind a cut label (audit item 4): present only when
+     * the label was cut for length. The snapshot shows an excerpt;
+     * this copy is held behind a marker so the agent can read the
+     * element in full. Never set for locked fields.
+     */
+    val fullText: String? = null,
+    /** Full length of that text, even when [fullText] is only a prefix. */
+    val fullTextLength: Int = 0,
+    /** Full length of an ordinary field's value ([value] is an excerpt). */
+    val valueLength: Int = 0,
+    /** Full label length before excerpting (compact below items). */
+    val labelLength: Int = 0,
 )
 
 /**
@@ -135,6 +148,8 @@ data class DistilledPage(
     val mediaVolumePercent: Int? = null,
     /** Page is in DOM fullscreen right now. */
     val fullscreen: Boolean = false,
+    /** True when more visible text blocks existed than the scan collects. */
+    val textBlocksCapped: Boolean = false,
 )
 
 /**
@@ -214,6 +229,7 @@ data class BelowCandidate(
     /** Short text fragments near the link (channel, views, duration...). */
     val cardMeta: List<String> = emptyList(),
     val href: String? = null,
+    val labelLength: Int = 0,
 )
 
 /**
@@ -256,7 +272,8 @@ object BelowFoldMerger {
                 .filter { it.isNotEmpty() && it != title && !title.contains(it) }
                 .distinct()
                 .take(3)
-            val label = (listOf(title) + meta).joinToString(" · ").take(MAX_COMPACT_LABEL)
+            val joined = (listOf(title) + meta).joinToString(" · ")
+            val label = joined.take(MAX_COMPACT_LABEL)
             items += DistilledElement(
                 selector = main.selector,
                 role = main.role,
@@ -266,6 +283,7 @@ object BelowFoldMerger {
                 compact = true,
                 href = main.href,
                 context = title,
+                labelLength = maxOf(joined.length, main.labelLength),
             )
         }
         return items to total
@@ -405,7 +423,9 @@ object BrowserGlance {
     fun line(id: String, url: String, title: String, isActive: Boolean): String {
         val active = if (isActive) " [active]" else ""
         if (isBlank(url)) return "- Blank AI tab (no page open yet) [tab_id=$id]$active"
-        val name = title.trim().ifBlank { domainOf(url).ifBlank { "Untitled" } }
+        val rawName = title.trim().ifBlank { domainOf(url).ifBlank { "Untitled" } }
+        val name = if (rawName.length <= 200) rawName
+        else rawName.take(200) + "… [title cut for length: ${rawName.length} characters in full]"
         val domain = domainOf(url)
         val where = if (domain.isNotBlank() && name != domain) " · $domain" else ""
         return "- \"$name\"$where [tab_id=$id]$active"
@@ -494,10 +514,28 @@ object WebDomDistiller {
         (function() {
           var MAX_ELEMENTS = 2000;
           var MAX_LABEL = 200;
+          var MAX_LONG_TEXT = 100000;
+          var longTextBudget = 500000;
           var out = [];
           function clean(s) {
             if (!s) return '';
             return s.replace(/\s+/g, ' ').trim().slice(0, MAX_LABEL);
+          }
+          function cleanFull(s) {
+            if (!s) return '';
+            return s.replace(/\s+/g, ' ').trim();
+          }
+          // Full text behind a cut label, bounded per element and
+          // per scan. The snapshot shows an excerpt and holds this
+          // copy behind a marker (audit item 4); when the budget
+          // runs out the full length is still reported, so the cut
+          // is never silent.
+          function longText(raw) {
+            var full = cleanFull(raw);
+            if (full.length <= MAX_LABEL) return null;
+            var take = Math.min(full.length, MAX_LONG_TEXT, longTextBudget);
+            longTextBudget -= take;
+            return { text: take > 0 ? full.slice(0, take) : null, length: full.length };
           }
           function isRendered(el) {
             var r = el.getBoundingClientRect();
@@ -605,7 +643,7 @@ object WebDomDistiller {
             }
             return 'generic';
           }
-          function labelOf(el, role) {
+          function labelRawOf(el, role, sens) {
             var l = el.getAttribute('aria-label') || el.getAttribute('title') || '';
             if (!l) {
               var ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/);
@@ -630,17 +668,20 @@ object WebDomDistiller {
                 if (wrap) l = wrap.innerText || wrap.textContent || '';
               }
             }
-            if (!l && el.tagName === 'INPUT') l = el.value || '';
+            if (!l && el.tagName === 'INPUT' && !sens) l = el.value || '';
             if (!l) {
               var img = el.querySelector ? el.querySelector('img[alt]') : null;
               if (img) l = img.getAttribute('alt') || '';
             }
             if (!l && el.tagName === 'IFRAME') l = el.getAttribute('title') || el.src || 'embedded frame';
             if (!l) l = (el.innerText || el.textContent || '');
-            return clean(l);
+            return l;
+          }
+          function labelOf(el, role, sens) {
+            return clean(labelRawOf(el, role, sens));
           }
           function fieldState(el, sens) {
-            var st = { value: null, checked: null, selected: null,
+            var st = { value: null, valueLength: 0, checked: null, selected: null,
               disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true',
               href: (el.tagName === 'A' && el.href) ? el.href : null, context: '' };
             if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
@@ -654,12 +695,23 @@ object WebDomDistiller {
                 for (var i = 0; i < el.options.length; i++) {
                   if (el.options[i].selected) opts.push(el.options[i].text || el.options[i].value);
                 }
-                if (opts.length) { st.value = clean(opts.join(', ')); st.selected = true; }
+                if (opts.length) {
+                  var joinedOpts = cleanFull(opts.join(', '));
+                  st.value = joinedOpts.slice(0, 120);
+                  st.valueLength = joinedOpts.length;
+                  st.selected = true;
+                }
               } else if (el.tagName === 'TEXTAREA' || el.isContentEditable) {
                 var v = el.isContentEditable ? (el.innerText || '') : (el.value || '');
-                if (v) st.value = clean(v).slice(0, 120);
+                if (v) {
+                  var fullV = cleanFull(v);
+                  st.value = fullV.slice(0, 120);
+                  st.valueLength = fullV.length;
+                }
               } else if (el.tagName === 'INPUT' && el.type !== 'checkbox' && el.type !== 'radio' && el.value) {
-                st.value = clean(el.value).slice(0, 120);
+                var fullInput = cleanFull(el.value);
+                st.value = fullInput.slice(0, 120);
+                st.valueLength = fullInput.length;
               }
             }
             try {
@@ -755,6 +807,7 @@ object WebDomDistiller {
                   var ctx = cardContext(card);
                   below.push({
                     selector: selPrefix + selPath(el), role: roleB, label: labelOf(el, roleB),
+                    labelLength: cleanFull(labelRawOf(el, roleB, sensitive(el))).length,
                     cardKey: selPrefix + selPath(card), cardHeading: ctx.heading, cardMeta: ctx.meta,
                     href: (el.tagName === 'A' && el.href) ? el.href : null
                   });
@@ -764,7 +817,9 @@ object WebDomDistiller {
             }
             var sens = sensitive(el);
             var role = roleOf(el);
-            var label = labelOf(el, role);
+            var rawLabel = labelRawOf(el, role, sens);
+            var label = clean(rawLabel);
+            var long = sens ? null : longText(rawLabel);
             if (!label && role !== 'textbox' && role !== 'checkbox' && role !== 'radio' && role !== 'img' && role !== 'canvas' && role !== 'iframe' && !media) continue;
             var r = el.getBoundingClientRect();
             var fst = fieldState(el, sens);
@@ -780,8 +835,12 @@ object WebDomDistiller {
               mediaVolumePercent: media ? media.volume : null,
               mediaTimeSec: media ? media.time : null,
               mediaDurationSec: media ? media.duration : null,
-              value: fst.value, checked: fst.checked, selected: fst.selected,
-              disabled: fst.disabled, href: fst.href, context: fst.context
+              value: fst.value, valueLength: fst.valueLength,
+              checked: fst.checked, selected: fst.selected,
+              disabled: fst.disabled, href: fst.href, context: fst.context,
+              fullText: long ? long.text : null,
+              fullTextLength: long ? long.length : 0,
+              labelLength: cleanFull(rawLabel).length
             });
           }
           // Identical selector paths (duplicate cards beyond the
@@ -800,18 +859,24 @@ object WebDomDistiller {
           markDuplicates(below);
           var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
           var seenText = 0;
-          while (walker.nextNode() && out.length < MAX_ELEMENTS && seenText < 500) {
+          var textBlocksCapped = false;
+          while (walker.nextNode() && out.length < MAX_ELEMENTS) {
             var t = walker.currentNode;
             var parent = t.parentElement;
             if (!parent || parent.closest('script,style,svg,noscript,template')) continue;
             if (parent.closest(INTERACTIVE + ',h1,h2,h3,h4,h5,h6')) continue;
             if (!isVisible(parent)) continue;
+            if (seenText >= 500) { textBlocksCapped = true; break; }
             var txt = clean(t.textContent);
             if (txt.length < 2) continue;
             seenText++;
+            var longNode = longText(t.textContent);
             out.push({ selector: selPath(parent), role: 'text', label: txt, type: 'text',
               isPassword: false, isLocked: false, sensitiveKind: null, valuePresent: false,
-              depth: depthOf(parent), bounds: { x: 0, y: 0, width: 0, height: 0 } });
+              depth: depthOf(parent), bounds: { x: 0, y: 0, width: 0, height: 0 },
+              fullText: longNode ? longNode.text : null,
+              fullTextLength: longNode ? longNode.length : 0,
+              labelLength: cleanFull(t.textContent).length });
           }
           // Overlay covering the page? Sample a 3x3 grid: at each
           // point, climb from the topmost element to a large
@@ -897,7 +962,8 @@ object WebDomDistiller {
             viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
             readyState: document.readyState,
             overlayCoverage: overlayHits / 9, overlayVideo: overlayVideo,
-            fullscreen: !!document.fullscreenElement
+            fullscreen: !!document.fullscreenElement,
+            textBlocksCapped: textBlocksCapped
           };
           for (var mk in mediaInfo) result[mk] = mediaInfo[mk];
           return JSON.stringify(result);
@@ -1032,14 +1098,35 @@ class RefMap {
 }
 
 /**
- * Dựng snapshot text cho model, kiểu Playwright-MCP: một dòng mỗi phần tử,
- * `- role "label" [ref=n]`, thụt theo độ sâu lồng nhau, cộng text trang.
- * Cap 50.000 ký tự (theo Anthropic read_page, brief §3) + ghi chú cắt ngắn
- * để model thu hẹp query thay vì đoán.
+ * One long block behind a snapshot excerpt (audit item 4): the
+ * snapshot line shows the excerpt plus [placeholder]; the tool
+ * layer holds [text] in the long-content store and substitutes a
+ * marker call for the placeholder, so the agent can read the block
+ * in full without it crowding out the other elements.
+ */
+data class SnapshotLongBlock(
+    val placeholder: String,
+    val label: String,
+    val text: String,
+    val totalChars: Int,
+    val notHeldNote: String? = null,
+)
+
+/**
+ * Operation snapshot (audit item 4): one line per element, each
+ * element's content excerpted on its own so one long element (a
+ * whole story in one block) cannot crowd out the others, under a
+ * total budget of about 20,000 characters. Every cut is labelled
+ * with the full length and the way to read it in full: a ref for
+ * live re-reading, plus a held copy behind a marker for long text
+ * blocks (including ref-less text). Elements beyond the budget are
+ * counted in an explicit omitted line, never silently dropped.
  */
 object SnapshotBuilder {
-    const val SNAPSHOT_MAX_CHARS = 50_000
-    const val TRUNCATION_NOTE = "…truncated — narrow your query"
+    const val SNAPSHOT_MAX_CHARS = 20_000
+    const val TRUNCATION_NOTE =
+        "…snapshot cut for length — the omitted elements are counted above; " +
+            "scroll, use web_find, or read the page text with web_get_text"
 
     fun build(
         pageUrl: String,
@@ -1048,31 +1135,95 @@ object SnapshotBuilder {
         maxChars: Int = SNAPSHOT_MAX_CHARS,
         belowEntries: List<RefEntry> = emptyList(),
         belowTotal: Int = belowEntries.size,
-    ): String {
-        val lines = ArrayList<String>(entries.size + belowEntries.size + 4)
-        lines += "Page: $pageTitle ($pageUrl)"
-        if (belowEntries.isNotEmpty()) lines += "In view:"
-        for ((ref, el) in entries) {
-            val indent = "  ".repeat(el.depth.coerceIn(0, 10))
-            lines += indent + renderLine(ref, el)
+        textBlocksCapped: Boolean = false,
+    ): String = buildWithBlocks(
+        pageUrl, pageTitle, entries, maxChars, belowEntries, belowTotal,
+        textBlocksCapped, placeholders = false,
+    ).first
+
+    fun buildWithBlocks(
+        pageUrl: String,
+        pageTitle: String,
+        entries: List<RefEntry>,
+        maxChars: Int = SNAPSHOT_MAX_CHARS,
+        belowEntries: List<RefEntry> = emptyList(),
+        belowTotal: Int = belowEntries.size,
+        textBlocksCapped: Boolean = false,
+        placeholders: Boolean = true,
+    ): Pair<String, List<SnapshotLongBlock>> {
+        val renderer = Renderer(placeholders)
+        val header = "Page: ${excerpt(pageTitle, 200)} (${excerpt(pageUrl, 300)})" +
+            cutNote("title", pageTitle.length, 200) + cutNote("address", pageUrl.length, 300)
+        val inViewLines = entries.map { (ref, el) ->
+            "  ".repeat(el.depth.coerceIn(0, 10)) + renderer.renderLine(ref, el)
         }
-        if (belowEntries.isNotEmpty()) {
+        val belowLines = belowEntries.map { (ref, el) -> renderer.renderCompactLine(ref, el) }
+        val belowRemaining = (belowTotal - belowEntries.size).coerceAtLeast(0)
+
+        // Reserve room for the below section and the closing notes
+        // so in-view lines cannot push them out unseen.
+        val belowText = if (belowLines.isEmpty()) "" else
+            "Below (compact, click ref to open):\n" + belowLines.joinToString("\n") +
+                if (belowRemaining > 0) "\n+$belowRemaining more below" else ""
+        val reserve = minOf(belowText.length, 4_000) + 400
+        val lines = mutableListOf(header)
+        if (belowLines.isNotEmpty()) lines += "In view:"
+        var used = lines.sumOf { it.length + 1 }
+        // A placeholder grows by roughly 90 characters when the
+        // tool layer substitutes the marker call; budget for it.
+        fun effective(line: String): Int =
+            line.length + 1 + if ("⟦long-block:" in line) 90 else 0
+        var shownInView = 0
+        for (line in inViewLines) {
+            if (used + effective(line) > maxChars - reserve && shownInView > 0) break
+            lines += line
+            used += effective(line)
+            shownInView++
+        }
+        val omittedInView = inViewLines.size - shownInView
+        var shownBelow = 0
+        if (belowLines.isNotEmpty()) {
             lines += "Below (compact, click ref to open):"
-            for ((ref, el) in belowEntries) lines += renderCompactLine(ref, el)
-            val remaining = belowTotal - belowEntries.size
-            if (remaining > 0) lines += "+$remaining more below"
+            used += lines.last().length + 1
+            for (line in belowLines) {
+                if (used + effective(line) > maxChars - 400 && shownBelow > 0) break
+                lines += line
+                used += effective(line)
+                shownBelow++
+            }
+            val notShownBelow = belowRemaining + (belowLines.size - shownBelow)
+            if (notShownBelow > 0) lines += "+$notShownBelow more below"
         }
-        val full = lines.joinToString("\n")
-        if (full.length <= maxChars) return full
-        // Cắt sao cho tổng (kể cả ghi chú) vẫn trong cap.
-        val cut = (maxChars - TRUNCATION_NOTE.length - 1).coerceAtLeast(0)
-        return full.take(cut) + "\n" + TRUNCATION_NOTE
+        if (omittedInView > 0) {
+            lines += "… $omittedInView more element(s) in view not shown " +
+                "(snapshot budget of about $maxChars characters). " +
+                "Scroll, use web_find, or read the page text with web_get_text."
+        }
+        if (textBlocksCapped) {
+            lines += "… more visible text blocks exist than the scan collects; " +
+                "read the page text with web_get_text for the full text."
+        }
+        var text = lines.joinToString("\n")
+        if (text.length > maxChars) {
+            // A single line can still exceed the budget (a huge
+            // excerpt chain): cut at a line boundary where possible
+            // and say so, counting what was dropped.
+            val cut = text.lastIndexOf('\n', maxChars - TRUNCATION_NOTE.length - 1)
+                .takeIf { it > 0 } ?: (maxChars - TRUNCATION_NOTE.length - 1).coerceAtLeast(0)
+            val droppedLines = text.substring(cut).count { it == '\n' }
+            text = text.substring(0, cut) +
+                "\n… $droppedLines more snapshot line(s) not shown.\n" + TRUNCATION_NOTE
+        }
+        return text to renderer.blocks
     }
 
-    /**
-     * Một dòng snapshot. Entry khóa chỉ hiện nhãn chung, KHÔNG giá trị:
-     * mật khẩu → "Password", OTP → "One-time code", thanh toán → "Payment".
-     */
+    private fun excerpt(text: String, max: Int): String =
+        if (text.length <= max) text else text.take(max) + "…"
+
+    private fun cutNote(what: String, fullLength: Int, shown: Int): String =
+        if (fullLength <= shown) ""
+        else " [$what cut for length: $fullLength characters in full]"
+
     /** Bucketed seconds as m:ss (or h:mm:ss past an hour). */
     internal fun formatMediaTime(totalSeconds: Int): String {
         val s = totalSeconds.coerceAtLeast(0)
@@ -1086,61 +1237,134 @@ object SnapshotBuilder {
         }
     }
 
-    /** One compact below-viewport item: ref first, semantic label after. */
     internal fun renderCompactLine(ref: Int, el: DistilledElement): String =
-        "- [ref=$ref] ${el.label.replace("\n", " ")}"
+        Renderer(placeholders = false).renderCompactLine(ref, el)
 
-    internal fun renderLine(ref: Int, el: DistilledElement): String {
-        if (el.isLocked) {
-            val generic = when (el.sensitiveKind) {
-                "otp" -> "One-time code"
-                "payment" -> "Payment"
-                else -> "Password"
+    internal fun renderLine(ref: Int, el: DistilledElement): String =
+        Renderer(placeholders = false).renderLine(ref, el)
+
+    private class Renderer(private val placeholders: Boolean) {
+        val blocks = mutableListOf<SnapshotLongBlock>()
+
+        private fun block(label: String, text: String, totalChars: Int): String {
+            if (!placeholders) {
+                return "[stored copy of the full $totalChars characters is held " +
+                    "by the app when this snapshot reaches the agent]"
             }
-            return """- textbox "$generic" [ref=$ref] [locked]"""
+            val placeholder = "⟦long-block:${blocks.size}:$totalChars:" +
+                Integer.toHexString(text.hashCode()) + "⟧"
+            blocks += SnapshotLongBlock(
+                placeholder = placeholder,
+                label = label,
+                text = text,
+                totalChars = totalChars,
+                notHeldNote = if (totalChars > text.length) {
+                    "The held copy is the first ${text.length} of $totalChars " +
+                        "characters; read the live page with web_get_text for the rest."
+                } else null,
+            )
+            return placeholder
         }
-        if (el.role == "text") return "- text: ${el.label}"
-        if (el.mediaState != null || el.role == "video" || el.role == "audio") {
-            // C3: state asked straight from the element, times in
-            // coarse buckets — e.g. - video [ref=4] [playing 1:20 / 3:40]
+
+        fun renderCompactLine(ref: Int, el: DistilledElement): String {
+            val cut = if (el.labelLength > el.label.length) {
+                " …[label cut for length: ${el.labelLength} characters in full; " +
+                    "read it with web_get_text ref=$ref]"
+            } else ""
+            return "- [ref=$ref] ${el.label.replace("\n", " ")}$cut"
+        }
+
+        fun renderLine(ref: Int, el: DistilledElement): String {
+            if (el.isLocked) {
+                val generic = when (el.sensitiveKind) {
+                    "otp" -> "One-time code"
+                    "payment" -> "Payment"
+                    else -> "Password"
+                }
+                return """- textbox "$generic" [ref=$ref] [locked]"""
+            }
+            if (el.role == "text") {
+                val total = maxOf(el.fullTextLength, el.labelLength)
+                if (total <= el.label.length) return "- text: ${el.label}"
+                val held = el.fullText?.let {
+                    " " + block("text block on the page", it, total)
+                } ?: " [the full text was not held; read the page with web_get_text]"
+                return "- text: ${el.label} …[text cut for length: $total " +
+                    "characters in full.$held]"
+            }
+            if (el.mediaState != null || el.role == "video" || el.role == "audio") {
+                val label = el.label.replace("\"", "'")
+                val name = if (label.isEmpty()) "- ${el.role} [ref=$ref]"
+                else "- ${el.role} \"$label\" [ref=$ref]"
+                val state = el.mediaState ?: return name + longLabelNote(ref, el)
+                val time = mediaBucketSeconds(el.mediaTimeSec?.toDouble())
+                val duration = mediaBucketSeconds(el.mediaDurationSec?.toDouble())
+                val times = when {
+                    time != null && duration != null ->
+                        " ${formatMediaTime(time)} / ${formatMediaTime(duration)}"
+                    time != null -> " ${formatMediaTime(time)}"
+                    else -> ""
+                }
+                val sound = when {
+                    el.mediaMuted -> ", muted"
+                    el.mediaVolumePercent != null -> ", volume ${el.mediaVolumePercent}%"
+                    else -> ""
+                }
+                return "$name [$state$sound$times]" + longLabelNote(ref, el)
+            }
             val label = el.label.replace("\"", "'")
-            val name = if (label.isEmpty()) "- ${el.role} [ref=$ref]" else "- ${el.role} \"$label\" [ref=$ref]"
-            val state = el.mediaState ?: return name
-            val time = mediaBucketSeconds(el.mediaTimeSec?.toDouble())
-            val duration = mediaBucketSeconds(el.mediaDurationSec?.toDouble())
-            val times = when {
-                time != null && duration != null -> " ${formatMediaTime(time)} / ${formatMediaTime(duration)}"
-                time != null -> " ${formatMediaTime(time)}"
-                else -> ""
+            val base = if (label.isEmpty()) {
+                "- ${el.role} [ref=$ref]"
+            } else {
+                """- ${el.role} "$label" [ref=$ref]"""
             }
-            val sound = when {
-                el.mediaMuted -> ", muted"
-                el.mediaVolumePercent != null -> ", volume ${el.mediaVolumePercent}%"
-                else -> ""
+            val state = buildString {
+                if (el.context.isNotBlank() && el.context != el.label) {
+                    val shownContext = el.context.replace("\"", "'").take(80)
+                    append(" (in: $shownContext")
+                    if (el.context.length > 80) {
+                        append(" …[context cut for length: ${el.context.length} characters in full]")
+                    }
+                    append(")")
+                }
+                el.value?.takeIf { it.isNotEmpty() }?.let { value ->
+                    val total = maxOf(el.valueLength, value.length)
+                    append(" [value=\"${value.replace("\"", "'").take(80)}\"")
+                    if (total > 80) {
+                        append(
+                            " cut for length: $total characters in full; " +
+                                "read it with web_get_text ref=$ref",
+                        )
+                    }
+                    append("]")
+                }
+                el.checked?.let { append(if (it) " [checked]" else " [unchecked]") }
+                el.selected?.let { if (it) append(" [selected]") }
+                if (el.disabled) append(" [disabled]")
+                el.href?.takeIf { it.isNotBlank() }?.let { href ->
+                    if (href.length <= 120) {
+                        append(" [href=$href]")
+                    } else {
+                        append(
+                            " [href=${href.take(120)}… cut for length: " +
+                                "${href.length} characters in full. " +
+                                block("link address", href, href.length) + "]",
+                        )
+                    }
+                }
             }
-            return "$name [$state$sound$times]"
+            return base + state + longLabelNote(ref, el)
         }
-        val label = el.label.replace("\"", "'")
-        val base = if (label.isEmpty()) {
-            "- ${el.role} [ref=$ref]"
-        } else {
-            """- ${el.role} "$label" [ref=$ref]"""
+
+        private fun longLabelNote(ref: Int, el: DistilledElement): String {
+            val total = maxOf(el.fullTextLength, el.labelLength)
+            if (total <= el.label.length) return ""
+            val held = el.fullText?.let {
+                " " + block("${el.role} element text", it, total)
+            } ?: ""
+            return " [label cut for length: $total characters in full; " +
+                "read it in full with web_get_text ref=$ref.$held]"
         }
-        val state = buildString {
-            if (el.context.isNotBlank() && el.context != el.label) {
-                append(" (in: ${el.context.replace("\"", "'").take(80)})")
-            }
-            el.value?.takeIf { it.isNotEmpty() }?.let {
-                append(" [value=\"${it.replace("\"", "'").take(80)}\"]")
-            }
-            el.checked?.let { append(if (it) " [checked]" else " [unchecked]") }
-            el.selected?.let { if (it) append(" [selected]") }
-            if (el.disabled) append(" [disabled]")
-            el.href?.takeIf { it.isNotBlank() }?.let {
-                append(" [href=${it.take(120)}]")
-            }
-        }
-        return base + state
     }
 }
 

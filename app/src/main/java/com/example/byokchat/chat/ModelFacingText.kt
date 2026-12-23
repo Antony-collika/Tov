@@ -18,8 +18,8 @@ object ModelFacingText {
     /** Kết quả tool khi user bấm Dừng (hoặc gửi lượt mới) giữa lúc tool đang chạy (ChatEngine). Không phải lỗi: model chỉ cần biết là user ngắt, để làm tiếp theo câu mới của user. */
     const val INTERRUPTED = "Interrupted by the user."
 
-    /** Ghi chú khi kết quả tool bị cắt ngắn (cap, tối đa 30 000 ký tự). */
-    fun truncatedNote(moreChars: Int): String = "\n…[truncated, $moreChars more characters]"
+    // No truncatedNote any more (audit item 4): partial sends are
+    // marked by LongContent with a marker to read the rest.
 
     /** AI gọi tên công cụ không có, hoặc công cụ đã tắt. */
     fun noSuchTool(name: String): String = "There is no tool named '$name', or it is turned off."

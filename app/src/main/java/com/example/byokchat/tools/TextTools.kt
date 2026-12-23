@@ -43,7 +43,8 @@ object TextTools {
                 description = "Read text files in the AI playground. " +
                     "Pick exactly one action: " +
                     "read reads one file, whole or a range of lines (needs path; start_line/end_line select the range, and a ranged result includes line numbers); " +
-                    "read_many reads several files at once, each in full and truncated if too long (needs paths, at most 20 files). " +
+                    "read_many reads several files at once (needs paths, at most 20 files) under one shared budget of about 20,000 characters: its manifest states for every file whether it is complete, partial or not delivered, with a marker to read the rest — no file silently vanishes. " +
+                    "Long content is sent about 20,000 characters at a time; a partial result names the exact marker and offset to read on with this same tool. " +
                     "Use read when you need one file or part of a long file; use read_many to compare or gather several whole files. " +
                     FILE_NOTE,
                 schema = schema {
@@ -54,12 +55,14 @@ object TextTools {
                     int("end_line", "read: last line (inclusive).")
                     bool("line_numbers", "read: whether to number the lines (default: yes when a line range is given).")
                     strArray("paths", "read_many: list of file paths.")
+                    str("marker", "read: marker from a partial result, to read the held remainder instead of a file.")
+                    int("offset", "read: with marker, the character offset the partial result named.")
                 },
                 needsWorkspace = true,
                 actions = listOf(
                     member("txt.read").asAction(
                         "read", listOf("path"),
-                        setOf("path", "start_line", "end_line", "line_numbers"),
+                        setOf("path", "start_line", "end_line", "line_numbers", "marker", "offset"),
                     ),
                     member("txt.read_many").asAction("read_many", listOf("paths")),
                 ),
@@ -102,43 +105,50 @@ object TextTools {
     private fun memberTools(): List<Tool> = listOf(
         textTool(
             "txt.read", Risk.READ, "read_file",
-            "Read a text file, either the whole file or a range of lines. $FILE_NOTE When a line range is given, the result includes line numbers.",
+            "Read a text file, either the whole file or a range of lines. $FILE_NOTE When a line range is given, the result includes line numbers. " +
+                "Long content is sent about 20,000 characters at a time; a partial result gives a marker and offset to read on with this same tool.",
             schema {
-                str("path", "File path.", required = true)
+                str("path", "File path.")
                 int("start_line", "First line (1-based).")
                 int("end_line", "Last line (inclusive).")
                 bool("line_numbers", "Whether to number the lines (default: yes when a line range is given).")
+                str("marker", "Marker from a partial result, to read the held remainder instead of a file.")
+                int("offset", "With marker, the character offset the partial result named.")
             },
         ) { env, a ->
-            val path = a.reqStr("path")
-            val doc = TextDoc.parse(env.fs.readText(path))
+            LongContent.markerPage(a)?.let { return@textTool it }
+            val path = a.str("path")?.takeIf { it.isNotBlank() }
+                ?: throw ToolException("Missing parameter 'path' (or give a marker from a partial result).")
+            val raw = env.fs.readText(path)
+            val doc = TextDoc.parse(raw)
             val total = doc.lines.size
-            if (total == 0) return@textTool "File '${env.fs.display(path)}' is empty (0 lines)."
+            if (total == 0) return@textTool "File '${env.fs.display(path)}' is empty (0 lines, 0 characters)."
             val (s, e) = lineRange(a, total)
             val ranged = a.int("start_line") != null || a.int("end_line") != null
             val withNumbers = a.bool("line_numbers") ?: ranged
             val slice = doc.lines.subList(s - 1, e)
-            val header = "File '${env.fs.display(path)}' — $total lines" + if (ranged) ", showing lines $s–$e" else ""
-            header + "\n" + if (withNumbers) numbered(slice, s) else slice.joinToString("\n")
+            val body = if (withNumbers) numbered(slice, s) else slice.joinToString("\n")
+            val header = "File '${env.fs.display(path)}' — $total lines, ${raw.length} characters" +
+                if (ranged) ", showing lines $s–$e" else ""
+            header + "\n" + LongContent.page(
+                label = "file '${env.fs.display(path)}'" + if (ranged) " lines $s–$e" else "",
+                text = body,
+                continuation = ContinuationCall("text_read", "\"action\":\"read\","),
+                noScopeNote = "Read it again with a line range (start_line/end_line) to see the rest.",
+            )
         },
 
         textTool(
             "txt.read_many", Risk.READ, "read_many_files",
-            "Read several text files at once (each file is read in full and truncated if too long). $FILE_NOTE",
+            "Read several text files at once under one shared budget of about 20,000 characters. " +
+                "The manifest states for every file whether it is complete, partial or not delivered, " +
+                "with a marker to read the rest through text_read. $FILE_NOTE",
             schema { strArray("paths", "List of file paths.", required = true) },
         ) { env, a ->
             val paths = a.strList("paths").orEmpty()
             if (paths.isEmpty()) throw ToolException("No paths given.")
             if (paths.size > 20) throw ToolException("At most 20 files per call.")
-            paths.joinToString("\n\n") { p ->
-                try {
-                    val text = env.fs.readText(p)
-                    val body = if (text.length > 15000) text.take(15000) + "\n…[truncated; use text_read action 'read' with a line range to continue]" else text
-                    "===== ${env.fs.display(p)} =====\n$body"
-                } catch (e: ToolException) {
-                    "===== ${env.fs.display(p)} =====\n[Error] ${e.message}"
-                }
-            }
+            readMany(env, paths)
         },
 
         textTool(
@@ -287,18 +297,36 @@ object TextTools {
                 bool("regex", "Treat 'find' as a regular expression (default false).")
                 bool("case_sensitive", "Case-sensitive (default true).")
                 bool("dry_run", "Only report, do not modify files (default false).")
+                str("marker", "Marker from a partial report, to read the held remainder.")
+                int("offset", "With marker, the character offset the partial result named.")
             },
-            preview = { env, a -> findReplaceMany(env, a, forceDry = true) },
-        ) { env, a -> findReplaceMany(env, a, forceDry = false) },
+            preview = { env, a -> previewText(findReplaceMany(env, a, forceDry = true), maxLines = 40, maxChars = 4000) },
+        ) { env, a ->
+            LongContent.markerPage(a)?.let { return@textTool it }
+            val report = findReplaceMany(env, a, forceDry = false)
+            val head = report.lineSequence().firstOrNull().orEmpty()
+            val body = report.removePrefix(head).removePrefix("\n")
+            if (body.isEmpty()) head
+            else head + "\n" + LongContent.page(
+                label = "find-and-replace report",
+                text = body,
+                continuation = ContinuationCall("find_replace_many"),
+                noScopeNote = "Run it again with dry_run=true on a narrower folder to see the rest.",
+            )
+        },
 
         textTool(
             "txt.diff", Risk.READ, "compare_files",
-            "Compare two text files line by line and list the differing lines ('-' only in file A, '+' only in file B).",
+            "Compare two text files line by line and list the differing lines ('-' only in file A, '+' only in file B). " +
+                "A long difference list is sent about 20,000 characters at a time with a marker to read on.",
             schema {
-                str("path_a", "First file.", required = true)
-                str("path_b", "Second file.", required = true)
+                str("path_a", "First file.")
+                str("path_b", "Second file.")
+                str("marker", "Marker from a partial result, to read the held remainder.")
+                int("offset", "With marker, the character offset the partial result named.")
             },
         ) { env, a ->
+            LongContent.markerPage(a)?.let { return@textTool it }
             val la = TextDoc.parse(env.fs.readText(a.reqStr("path_a"))).lines
             val lb = TextDoc.parse(env.fs.readText(a.reqStr("path_b"))).lines
             if (la.size.toLong() * lb.size > 6_000_000L) throw ToolException("The two files are too large to compare in detail.")
@@ -321,7 +349,16 @@ object TextTools {
                 }
             }
             if (diffs == 0) "The two files are identical."
-            else "$diffs lines differ (A=${env.fs.display(a.reqStr("path_a"))}, B=${env.fs.display(a.reqStr("path_b"))}):\n" + out.toString().trimEnd()
+            else {
+                val body = out.toString().trimEnd()
+                "$diffs lines differ (A=${env.fs.display(a.reqStr("path_a"))}, B=${env.fs.display(a.reqStr("path_b"))}; " +
+                    "${body.length} characters of differences):\n" + LongContent.page(
+                    label = "differences between '${env.fs.display(a.reqStr("path_a"))}' and '${env.fs.display(a.reqStr("path_b"))}'",
+                    text = body,
+                    continuation = ContinuationCall("compare_files"),
+                    noScopeNote = "Compare narrower files, or read the differing line ranges with text_read.",
+                )
+            }
         },
 
         textTool(
@@ -335,6 +372,109 @@ object TextTools {
             "File '${env.fs.display(a.reqStr("path"))}': $lines lines, $words words, ${text.length} characters, ${text.toByteArray().size} bytes."
         },
     )
+
+
+    /**
+     * read_many under one shared content budget (audit item 4): a
+     * manifest first — every requested file is complete, partial,
+     * not delivered, or an error with its cause; none vanishes —
+     * then the bodies. Partial and undelivered files are held
+     * whole behind markers, readable through text_read from the
+     * exact character where this send stopped.
+     */
+    private suspend fun readMany(env: ToolEnv, paths: List<String>): String {
+        data class Loaded(val path: String, val text: String?, val error: String?)
+        val loaded = paths.map { p ->
+            try {
+                Loaded(p, env.fs.readText(p), null)
+            } catch (e: ToolException) {
+                Loaded(p, null, e.message ?: "could not be read")
+            }
+        }
+        val lengths = loaded.map { it.text?.length ?: 0 }
+        val allocated = allocateReadMany(lengths, LongContentPolicy.PAGE_CHARS)
+        // Never split a surrogate pair at a file's stopping point.
+        val shown = loaded.mapIndexed { i, file ->
+            file.text?.let { LongContent.sliceEnd(it, 0, allocated[i]) } ?: 0
+        }
+        val manifest = StringBuilder()
+        manifest.append(
+            "Read ${paths.size} file(s) under a shared budget of about " +
+                "${LongContentPolicy.PAGE_CHARS} characters of content:\n",
+        )
+        val bodies = StringBuilder()
+        loaded.forEachIndexed { i, file ->
+            val display = env.fs.display(file.path)
+            when {
+                file.error != null ->
+                    manifest.append("- $display: ERROR — ${file.error}\n")
+                file.text!!.length <= shown[i] ->
+                    manifest.append(
+                        "- $display: complete (${file.text.length} characters, " +
+                            "${TextDoc.parse(file.text).lines.size} lines)\n",
+                    )
+                else -> {
+                    val entry = LongContent.hold(
+                        label = "file '$display'",
+                        text = file.text,
+                        continuation = ContinuationCall("text_read", "\"action\":\"read\","),
+                    )
+                    val state = if (shown[i] == 0) "not delivered" else "partial"
+                    manifest.append(
+                        "- $display: $state (shown ${shown[i]} of ${file.text.length} " +
+                            "characters, ${TextDoc.parse(file.text).lines.size} lines" +
+                            if (entry != null) {
+                                "; to read on, " + entry.continuation.render(entry.marker, shown[i])
+                            } else {
+                                "; the app could not hold the rest (no conversation " +
+                                    "scope) — read this file on its own with text_read"
+                            } + ")\n",
+                    )
+                }
+            }
+            if (file.text != null && (shown[i] > 0 || file.text.isEmpty())) {
+                if (bodies.isNotEmpty()) bodies.append("\n\n")
+                bodies.append("===== $display =====\n")
+                bodies.append(if (file.text.isEmpty()) "(empty file)" else file.text.substring(0, shown[i]))
+                if (shown[i] < file.text.length) {
+                    bodies.append(
+                        "\n[Partial file: characters 1–${shown[i]} of " +
+                            "${file.text.length} shown; see the manifest marker to read on.]",
+                    )
+                }
+            }
+        }
+        val head = manifest.toString().trimEnd()
+        return if (bodies.isEmpty()) head else head + "\n\n" + bodies.toString()
+    }
+
+    /**
+     * Share one content budget across files: equal shares with
+     * redistribution, so small files complete and one huge file
+     * cannot crowd out the rest. Order is preserved in the result.
+     */
+    internal fun allocateReadMany(lengths: List<Int>, budget: Int): List<Int> {
+        val shown = IntArray(lengths.size)
+        var remaining = budget.coerceAtLeast(0)
+        var open = lengths.indices.filter { lengths[it] > 0 }.toMutableList()
+        while (remaining > 0 && open.isNotEmpty()) {
+            val share = maxOf(1, remaining / open.size)
+            val next = mutableListOf<Int>()
+            var spent = 0
+            for (i in open) {
+                val give = minOf(share, lengths[i] - shown[i], remaining - spent)
+                if (give > 0) {
+                    shown[i] += give
+                    spent += give
+                }
+                if (shown[i] < lengths[i]) next += i
+            }
+            remaining -= spent
+            if (spent == 0) break
+            open = next
+        }
+        return shown.toList()
+    }
 
     private fun findReplaceMany(env: ToolEnv, a: JsonObject, forceDry: Boolean): String {
         val find = a.reqStr("find")

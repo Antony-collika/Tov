@@ -10,7 +10,6 @@ import com.example.byokchat.chat.ToolOutcome
 import com.example.byokchat.chat.ToolRuntime
 import com.example.byokchat.data.normalizeWriteSubfolder
 import com.example.byokchat.util.ApprovalWaitTracker
-import com.example.byokchat.util.cap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -429,6 +428,43 @@ class ToolRegistry(
             return ToolOutcome(tool.uid, ModelFacingText.invalidArgsJson(e.message), true)
         }
 
+        // Long-content continuation (audit item 4): a call carrying
+        // only a marker (plus the grouped action and offset) reads
+        // the next held page instead of running the tool again — no
+        // re-fetch, no re-run, no second approval for content the
+        // agent was already sent the start of. The marker is scoped
+        // to this conversation and agent; a foreign, unknown or
+        // expired marker fails with that exact cause. A call with
+        // other parameters runs the tool normally (content tools
+        // also handle a marker themselves).
+        val marker = args.str("marker")?.trim()?.takeIf { it.isNotEmpty() }
+        if (marker != null && args.keys.all { it in setOf("action", "marker", "offset") }) {
+            val scope = (conversationId ?: currentConversationId())?.let { cid ->
+                LongContentScope(cid, currentCallerAgentId() ?: "main",
+                    currentRunKey() ?: "main:$turnId")
+            }
+            return try {
+                if (scope == null) throw ToolException(
+                    "Marker \"$marker\" cannot be read here: this call has no " +
+                        "conversation scope, so the app cannot tell whose held " +
+                        "content it is. Re-read the source instead.",
+                )
+                ToolOutcome(tool.uid, LongContent.continuePageWithScope(
+                    scope, marker, args.int("offset") ?: 0,
+                ))
+            } catch (e: ToolException) {
+                val cause = e.message ?: "Unknown marker."
+                ToolOutcome(
+                    tool.uid,
+                    if (tool.uid.startsWith("web.")) {
+                        "ok=false effect=refused error=\"" +
+                            cause.replace("\\", "\\\\").replace("\"", "'") + "\""
+                    } else cause,
+                    true,
+                )
+            }
+        }
+
         // Grouped sets (21/12/2026): an unknown action or a parameter
         // belonging to another action is refused with the specific
         // cause BEFORE any checkpoint — the user is never asked to
@@ -488,7 +524,9 @@ class ToolRegistry(
             // card never shows FAILED and the error lock ignores it.
             approval.resultText()?.let { deniedText ->
                 return ToolOutcome(
-                    tool.uid, deniedText, false,
+                    tool.uid,
+                    safetyCap(tool, args, displayName, conversationId, turnId, deniedText),
+                    false,
                     classification = approval.classification,
                 )
             }
@@ -503,7 +541,8 @@ class ToolRegistry(
                     WorkspaceFs.agentWorkspaceRoot.asContextElement(jailScope) +
                     ToolProgressScope(call.id) + imageScope +
                     if (conversationId != null) ConversationScope(conversationId, turnId) else EmptyCoroutineContext
-            val resultText = withContext(runContext) { tool.run(env, args) }.cap()
+            val resultText = safetyCap(tool, args, displayName, conversationId, turnId,
+                withContext(runContext) { tool.run(env, args) })
             // A browser approval denial/timeout returns its plain
             // outcome text (audit item 2): denied/neutral, never an
             // error, never a success for the error lock.
@@ -526,9 +565,11 @@ class ToolRegistry(
         } catch (e: CancellationException) {
             throw e
         } catch (e: ToolException) {
-            ToolOutcome(tool.uid, e.message ?: "Unknown error.", true)
+            ToolOutcome(tool.uid, safetyCap(tool, args, displayName, conversationId, turnId,
+                e.message ?: "Unknown error."), true)
         } catch (e: Exception) {
-            ToolOutcome(tool.uid, ModelFacingText.toolError(e.message ?: e.javaClass.simpleName), true)
+            ToolOutcome(tool.uid, safetyCap(tool, args, displayName, conversationId, turnId,
+                ModelFacingText.toolError(e.message ?: e.javaClass.simpleName)), true)
         } finally {
             // The call ended: its progress must not linger on the card.
             env.progress.clear(call.id)
@@ -536,5 +577,49 @@ class ToolRegistry(
         } finally {
             activityStatus.finish(statusId)
         }
+    }
+
+    /**
+     * Overall safety cap (audit item 4): protects the context from
+     * a result no tool paged, but never truncates silently — the
+     * overflow is held behind a marker and the footer says exactly
+     * how to read on through the same tool. The head of the result
+     * is kept verbatim, so ok=false and denial prefixes (audit
+     * item 2 classification) survive untouched.
+     */
+    private suspend fun safetyCap(
+        tool: Tool,
+        args: JsonObject,
+        displayName: String,
+        conversationId: String?,
+        turnId: String,
+        text: String,
+    ): String {
+        if (text.length <= LongContentPolicy.RESULT_SAFETY_CHARS) return text
+        val end = LongContent.sliceEnd(text, 0, LongContentPolicy.PAGE_CHARS)
+        val scope = (conversationId ?: currentConversationId())?.let { cid ->
+            LongContentScope(cid, currentCallerAgentId() ?: "main",
+                currentRunKey() ?: "main:$turnId")
+        }
+        if (scope == null) {
+            return text.substring(0, end) +
+                "\n[Partial result: characters 1–$end of ${text.length} shown; " +
+                "${text.length - end} not shown. The app could not hold the rest " +
+                "because this call has no conversation scope. Re-run with a " +
+                "narrower request to see the rest.]"
+        }
+        val action = args.str("action")?.trim()?.lowercase()
+        val continuation = ContinuationCall(
+            displayName,
+            if (action.isNullOrEmpty()) "" else "\"action\":\"$action\",",
+        )
+        val entry = LongContent.store.put(
+            scope, "result of $displayName", text, continuation = continuation,
+        )
+        return text.substring(0, end) +
+            "\n[Partial result: characters 1–$end of ${text.length} shown; " +
+            "${text.length - end} not shown yet. The app holds the full result. " +
+            "To read on from character ${end + 1}, " +
+            continuation.render(entry.marker, end) + ".]"
     }
 }

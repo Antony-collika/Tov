@@ -108,15 +108,22 @@ object SubAgentTools {
             schema = stopSchema(teamProvider()),
             schemaProvider = { stopSchema(teamProvider()) },
         ) { _, args ->
+            LongContent.markerPage(args)?.let { return@Tool it }
             val runner = subRunner() ?: throw ToolException("Sub-agents are not available right now.")
-            val agentId = args.reqStr("agent")
+            val agentId = args.str("agent")?.takeIf { it.isNotBlank() }
+                ?: throw ToolException("Missing parameter 'agent' (or give a marker from a partial report).")
             val agentName = teamProvider().firstOrNull { it.id == agentId }?.name ?: agentId
             val conversationId = currentConversationId() ?: throw ToolException("No conversation is open.")
             // One meaning only: stop immediately. To let a sub-agent
             // finish, simply do not call this tool.
             val result = runner.stopAgent(conversationId, agentId, SubStopSource.MAIN)
                 ?: throw ToolException("Sub-agent '$agentName' is not running right now.")
-            result.detailed
+            LongContent.page(
+                label = "partial report from '$agentName'",
+                text = result.detailed,
+                continuation = ContinuationCall("stop_subagent"),
+                noScopeNote = "The full report is stored; read it with get_completed_subagent_run.",
+            )
         },
         Tool(
             uid = RECALL_TOOL_UID,
@@ -127,8 +134,10 @@ object SubAgentTools {
             schema = recallSchema(teamProvider()),
             schemaProvider = { recallSchema(teamProvider()) },
         ) { env, args ->
+            LongContent.markerPage(args)?.let { return@Tool it }
             val conversationId = currentConversationId() ?: throw ToolException("No conversation is open.")
-            val agentId = args.reqStr("agent")
+            val agentId = args.str("agent")?.takeIf { it.isNotBlank() }
+                ?: throw ToolException("Missing parameter 'agent' (or give a marker from a partial result).")
             val turn = args.int("turn") ?: throw ToolException("Missing parameter 'turn'.")
             // The caller's current turn number, for the same-turn check in
             // recallSubRun: a recall of a run delegated in this very turn
@@ -136,13 +145,19 @@ object SubAgentTools {
             val callerTurnNo = currentTurnId()?.let { turnId ->
                 env.db.messages().getTurn(conversationId, turnId).firstOrNull()?.turnNo
             }
-            recallSubRun(
+            val recalled = recallSubRun(
                 lookup = { cid, agent, turnNo -> env.db.subRuns().get(cid, agent, turnNo) },
                 conversationId = conversationId,
                 agentId = agentId,
                 turnNo = turn,
                 activeRun = subRunner()?.activeRun(conversationId, agentId),
                 callerTurnNo = callerTurnNo,
+            )
+            LongContent.page(
+                label = "stored sub-agent run result",
+                text = recalled,
+                continuation = ContinuationCall("get_completed_subagent_run"),
+                noScopeNote = "Call get_completed_subagent_run again; the stored result does not change.",
             )
         },
         Tool(
@@ -406,8 +421,10 @@ object SubAgentTools {
             "Which sub-agent ran the task. Available: " + enabled.joinToString("; ") { "${it.id} — ${it.description}" }
         }
         return schema {
-            str("agent", agentDesc, required = true, enum = enabled.map { it.id }.takeIf { it.isNotEmpty() })
-            int("turn", "The turn number from the delegate receipt, e.g. 3.", required = true)
+            str("agent", agentDesc, enum = enabled.map { it.id }.takeIf { it.isNotEmpty() })
+            int("turn", "The turn number from the delegate receipt, e.g. 3.")
+            str("marker", "Marker from a partial result, to read the held remainder.")
+            int("offset", "With marker, the character offset the partial result named.")
         }
     }
 
@@ -426,7 +443,9 @@ object SubAgentTools {
             "Which running sub-agent to stop. Available: " + enabled.joinToString("; ") { "${it.id} — ${it.description}" }
         }
         return schema {
-            str("agent", agentDesc, required = true, enum = enabled.map { it.id }.takeIf { it.isNotEmpty() })
+            str("agent", agentDesc, enum = enabled.map { it.id }.takeIf { it.isNotEmpty() })
+            str("marker", "Marker from a partial report, to read the held remainder without stopping anything.")
+            int("offset", "With marker, the character offset the partial result named.")
         }
     }
 

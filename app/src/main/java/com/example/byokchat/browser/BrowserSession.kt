@@ -29,6 +29,7 @@ import com.example.byokchat.tools.RefEntry
 import com.example.byokchat.tools.RefMap
 import com.example.byokchat.tools.ScriptCheckpoint
 import com.example.byokchat.tools.SnapshotBuilder
+import com.example.byokchat.tools.SnapshotLongBlock
 import com.example.byokchat.tools.WorkspaceFs
 import com.example.byokchat.util.awaitingUser
 import kotlinx.coroutines.CancellationException
@@ -336,6 +337,12 @@ data class BrowserSnapshot(
     val presentation: BrowserPresentation = BrowserPresentation.DETACHED,
     /** Only tab-listing/switching results carry the tab inventory to the model. */
     val includeTabs: Boolean = false,
+    /**
+     * Long blocks behind snapshot excerpts (audit item 4): the
+     * snapshot text carries placeholders; the tool layer holds
+     * these copies behind markers for the agent.
+     */
+    val longBlocks: List<SnapshotLongBlock> = emptyList(),
 ) {
     val ok: Boolean get() = error == null
 }
@@ -4329,8 +4336,9 @@ class BrowserSession(
 
     /**
      * Read a finished download back for the agent (web_read_download):
-     * text-like files return their text (capped, truncation stated);
-     * anything else reports name/size/type and where it lives.
+     * text-like files return their text for the tool layer to page
+     * (audit item 4); anything else reports name/size/type and
+     * where it lives.
      */
     suspend fun readDownload(id: String): String {
         val entry = store?.downloads()?.firstOrNull { it.id == id }
@@ -4358,7 +4366,8 @@ class BrowserSession(
                         "${entry.mimeType.ifBlank { "unknown type" }}) is saved at ${entry.path}. " +
                         "It is not a text file, so its content is not shown here."
                 }
-                val cap = 200_000
+                val cap = 2_000_000
+                var readBytes = 0
                 val text = try {
                     val stream = if (entry.path.startsWith("content://")) {
                         ctx.contentResolver.openInputStream(Uri.parse(entry.path))
@@ -4374,15 +4383,19 @@ class BrowserSession(
                             if (read < 0) break
                             filled += read
                         }
+                        readBytes = filled
                         String(buffer, 0, filled, Charsets.UTF_8)
                     }
                 } catch (e: Exception) {
                     return "Could not read \"${entry.fileName}\": " +
                         (e.message ?: e.javaClass.simpleName)
                 }
-                if (text.length > cap) {
-                    text.substring(0, cap) +
-                        "\n[truncated at $cap characters; full file at ${entry.path}]"
+                if (readBytes > cap) {
+                    text.take(cap) +
+                        "\n[The downloaded file is larger than the app holds " +
+                        "(${entry.downloadedBytes} bytes); only the first $cap " +
+                        "bytes were read and the rest was not held. " +
+                        "The full file is at ${entry.path}.]"
                 } else {
                     text
                 }
@@ -4787,6 +4800,7 @@ class BrowserSession(
         /** Fullscreen / permission-pending lines, when they apply. */
         val extraStateLines: List<String> = emptyList(),
         val presentation: BrowserPresentation = BrowserPresentation.OFFSCREEN_LAYOUT,
+        val textBlocksCapped: Boolean = false,
     ) {
         val allEntries: List<RefEntry> get() = entries + belowEntries
     }
@@ -4885,6 +4899,7 @@ class BrowserSession(
                 }
             },
             presentation = presentation,
+            textBlocksCapped = page.textBlocksCapped,
         )
     }
 
@@ -5053,9 +5068,10 @@ class BrowserSession(
             return errorSnapshot(cause)
         } ?: return noAiTabSnapshot()
         val tab = agentTab() ?: return noAiTabSnapshot()
-        val fullText = SnapshotBuilder.build(
+        val (fullText, longBlocks) = SnapshotBuilder.buildWithBlocks(
             scanned.url, scanned.title, scanned.entries,
             belowEntries = scanned.belowEntries, belowTotal = scanned.belowTotal,
+            textBlocksCapped = scanned.textBlocksCapped,
         )
         val delivery = SnapshotDelta.deliver(previousDelivered, fullText, forceFull)
         val changed = delivery.changed
@@ -5121,6 +5137,7 @@ class BrowserSession(
                 effect = if (deliveredAction) BrowserEffect.DELIVERED
                     else BrowserEffect.REFUSED,
                 presentation = presentation,
+                longBlocks = longBlocks,
             )
         }
         val stateLine = buildString {
@@ -5168,6 +5185,7 @@ class BrowserSession(
             scanned.url, scanned.title, delivery.text, changed, null, tabs.value,
             stateLine = stateLine, note = effectiveNote, tabId = tab.id,
             effect = effect, presentation = presentation,
+            longBlocks = longBlocks,
         )
         _currentSnapshot.value = snap
         updateTabsFlow()
@@ -6539,13 +6557,15 @@ class BrowserSession(
         val matchBelow = matches.filter { it.element.compact }
         // No matches is a normal read result, never a failure
         // for the circuit breaker (Duy, 20/12/2026).
-        val text = if (matches.isEmpty()) {
-            "No matches for \"$query\" in element labels, nearby text, field values or links on this page. " +
-                "Do not repeat the same find unchanged; read the page text or try different words."
+        val (text, findBlocks) = if (matches.isEmpty()) {
+            ("No matches for \"$query\" in element labels, nearby text, field values or links on this page. " +
+                "Do not repeat the same find unchanged; read the page text or try different words.") to
+                emptyList()
         } else {
-            SnapshotBuilder.build(
+            SnapshotBuilder.buildWithBlocks(
                 scanned.url, scanned.title, matchInView,
                 belowEntries = matchBelow, belowTotal = matchBelow.size,
+                textBlocksCapped = scanned.textBlocksCapped,
             )
         }
         val pageState = scanned.pageState
@@ -6582,6 +6602,7 @@ class BrowserSession(
             tabId = tab.id,
             effect = BrowserEffect.READ,
             presentation = scanned.presentation,
+            longBlocks = findBlocks,
         )
     }
 

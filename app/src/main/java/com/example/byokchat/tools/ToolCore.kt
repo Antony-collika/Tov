@@ -277,5 +277,5 @@ fun previewText(s: String, maxLines: Int = 12, maxChars: Int = 800): String {
     val lines = s.lines()
     var out = lines.take(maxLines).joinToString("\n")
     if (lines.size > maxLines) out += "\n… (${lines.size - maxLines} more lines)"
-    return if (out.length > maxChars) out.take(maxChars) + "…" else out
+    return if (out.length > maxChars) out.take(maxChars) + "\n…[preview cut for length]" else out
 }

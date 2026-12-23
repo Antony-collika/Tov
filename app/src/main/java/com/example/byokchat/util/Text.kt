@@ -1,6 +1,5 @@
 package com.example.byokchat.util
 
-import com.example.byokchat.chat.ModelFacingText
 import java.text.SimpleDateFormat
 import java.text.Normalizer
 import java.util.Date
@@ -66,8 +65,9 @@ fun humanSize(bytes: Long): String = when {
     else -> String.format(Locale.US, "%.2f GB", bytes / 1073741824.0)
 }
 
-fun String.cap(max: Int = 30000): String =
-    if (length <= max) this else take(max) + ModelFacingText.truncatedNote(length - max)
+// No String.cap() any more (audit item 4): long model-facing
+// content goes through LongContent paging with a marker, never a
+// silent cut.
 
 fun fmtTime(ms: Long): String =
     if (ms <= 0) "?" else SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(ms))
