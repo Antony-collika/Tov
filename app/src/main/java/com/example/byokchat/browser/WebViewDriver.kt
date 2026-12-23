@@ -122,6 +122,8 @@ data class DriverScreenshot(
     val transitionRetakes: Int = 0,
     /** Browser screen phase at capture: settled | entering | ... */
     val transitionPhase: String = "settled",
+    /** Visible cross-origin frames whose fields could not be checked. */
+    val uninspectableFrameCount: Int = 0,
 )
 
 /** Real page events from the WebView — the session's source of truth for tab state. */
@@ -215,6 +217,8 @@ class JsDialogAsk(
     val defaultValue: String?,
     val confirm: (String?) -> Unit,
     val cancel: () -> Unit,
+    /** Host of the page that opened the dialog, shown in the box. */
+    val host: String = "",
 ) {
     /** Tab that asked; set by the session before publishing. */
     var tabId: String? = null
@@ -1732,6 +1736,8 @@ class WebViewDriver(
     private var keptScreenshot: Bitmap? = null
     @Volatile
     private var keptMaskedFieldCount: Int = 0
+    @Volatile
+    private var keptUninspectableFrameCount: Int = 0
 
     override fun discardKeptScreenshot() {
         val old = keptScreenshot
@@ -1740,13 +1746,18 @@ class WebViewDriver(
     }
 
     /** Keep a copy of [bitmap] as the zoom source, replacing any old one. */
-    private fun keepScreenshotOriginal(bitmap: Bitmap, maskedFieldCount: Int) {
+    private fun keepScreenshotOriginal(
+        bitmap: Bitmap,
+        maskedFieldCount: Int,
+        uninspectableFrameCount: Int = 0,
+    ) {
         val copy = runCatching {
             bitmap.copy(Bitmap.Config.ARGB_8888, false)
         }.getOrNull() ?: return
         val old = keptScreenshot
         keptScreenshot = copy
         keptMaskedFieldCount = maskedFieldCount
+        keptUninspectableFrameCount = uninspectableFrameCount
         if (old != null && old !== copy && !old.isRecycled) old.recycle()
     }
 
@@ -2282,13 +2293,13 @@ class WebViewDriver(
 
             override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
                 val ask = onJsDialogAsk ?: return false
-                ask(JsDialogAsk("alert", message, null, { result.confirm() }, { result.cancel() }))
+                ask(JsDialogAsk("alert", message, null, { result.confirm() }, { result.cancel() }, AddressInput.hostOf(url)))
                 return true
             }
 
             override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean {
                 val ask = onJsDialogAsk ?: return false
-                ask(JsDialogAsk("confirm", message, null, { result.confirm() }, { result.cancel() }))
+                ask(JsDialogAsk("confirm", message, null, { result.confirm() }, { result.cancel() }, AddressInput.hostOf(url)))
                 return true
             }
 
@@ -2305,6 +2316,7 @@ class WebViewDriver(
                         "prompt", message, defaultValue,
                         { value -> result.confirm(value ?: "") },
                         { result.cancel() },
+                        AddressInput.hostOf(url),
                     ),
                 )
                 return true
@@ -2312,7 +2324,7 @@ class WebViewDriver(
 
             override fun onJsBeforeUnload(view: WebView, url: String, message: String, result: JsResult): Boolean {
                 val ask = onJsDialogAsk ?: return false
-                ask(JsDialogAsk("beforeunload", message, null, { result.confirm() }, { result.cancel() }))
+                ask(JsDialogAsk("beforeunload", message, null, { result.confirm() }, { result.cancel() }, AddressInput.hostOf(url)))
                 return true
             }
 
@@ -4289,7 +4301,9 @@ class WebViewDriver(
                 // standardising/gridding: zoom crops this, never a
                 // recapture. Only agent screenshots (drawGrid) are
                 // kept; the user's own screenshot replaces nothing.
-                if (drawGrid) keepScreenshotOriginal(bitmap, masked)
+                if (drawGrid) keepScreenshotOriginal(
+                    bitmap, masked, metrics.optInt("uninspectableFrames", 0),
+                )
                 val shotBitmap = if (drawGrid) {
                     val page = standardiseScreenshot(bitmap)
                     spreadsheetGridImage(page, CellGrid.COLS, CellGrid.ROWS)
@@ -4313,6 +4327,8 @@ class WebViewDriver(
                     horizontalScrollCss = metrics.optInt("scrollX", 0),
                     transitionRetakes = transitionRetakes,
                     transitionPhase = transitionPhase,
+                    uninspectableFrameCount =
+                        metrics.optInt("uninspectableFrames", 0),
                 )
             } finally {
                 bitmap.recycle()
@@ -4768,7 +4784,9 @@ class WebViewDriver(
                     masked++
                 }
             }
-            if (drawGrid) keepScreenshotOriginal(frame, masked)
+            if (drawGrid) keepScreenshotOriginal(
+                frame, masked, metrics.optInt("uninspectableFrames", 0),
+            )
             val shotFrame = if (drawGrid) {
                 val page = standardiseScreenshot(frame)
                 spreadsheetGridImage(page, CellGrid.COLS, CellGrid.ROWS)
@@ -4788,6 +4806,8 @@ class WebViewDriver(
                 waitedMs = System.currentTimeMillis() - started,
                 captureMethod = "virtual",
                 loadingImageCount = metrics.optInt("imgLoading", 0),
+                uninspectableFrameCount =
+                    metrics.optInt("uninspectableFrames", 0),
                 imageRetakes = imageRetakes,
                 horizontalScrollCss = metrics.optInt("scrollX", 0),
             )
@@ -4825,6 +4845,7 @@ class WebViewDriver(
         val tiles = mutableListOf<FullPageScreenshot.Tile>()
         val images = mutableListOf<ByteArray>()
         var maskedTotal = 0
+        var uninspectableMax = 0
         var captureMethod = ""
         var composite: Bitmap? = null
         var compositeCanvas: Canvas? = null
@@ -4855,6 +4876,7 @@ class WebViewDriver(
                 }
                 if (captureMethod.isEmpty()) captureMethod = shot.captureMethod
                 maskedTotal += shot.maskedFieldCount
+                uninspectableMax = maxOf(uninspectableMax, shot.uninspectableFrameCount)
                 val frame = BitmapFactory.decodeByteArray(shot.bytes, 0, shot.bytes.size)
                     ?: throw IllegalStateException(
                         "A captured page segment could not be decoded, so the full-page " +
@@ -4941,6 +4963,7 @@ class WebViewDriver(
             originalYCss = originalY,
             finalYCss = restored?.scrollY ?: readScrollPosition().scrollY,
             maskedFieldCount = maskedTotal,
+            uninspectableFrameCount = uninspectableMax,
             captureMethod = captureMethod.ifBlank { "unknown" },
         )
     }
@@ -5083,6 +5106,7 @@ class WebViewDriver(
                 viewportCssHeight = 0,
                 maskedFieldCount = keptMaskedFieldCount,
                 captureMethod = "zoom",
+                uninspectableFrameCount = keptUninspectableFrameCount,
             )
         } finally {
             crop.recycle()
@@ -5558,32 +5582,108 @@ class WebViewDriver(
          */
         const val SCREENSHOT_METRICS_JS = """
             (function() {
+              function foldText(s) {
+                return (s || '').toLowerCase().normalize('NFD').split('')
+                  .filter(function(c) { var n = c.charCodeAt(0); return n < 768 || n > 879; })
+                  .join('').replace(/đ/g, 'd');
+              }
+              function labelOf(el) {
+                var l = el.getAttribute('aria-label') || el.getAttribute('title') ||
+                  el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || '';
+                if (!l && el.id) {
+                  var root = el.getRootNode ? el.getRootNode() : document;
+                  var lab = root.querySelector ? root.querySelector('label[for="' + el.id + '"]') : null;
+                  if (lab) l = lab.textContent || '';
+                }
+                if (!l) {
+                  var wrap = el.closest ? el.closest('label') : null;
+                  if (wrap) l = wrap.textContent || '';
+                }
+                return l;
+              }
+              // Mirrors SensitiveFieldClassifier (chunk 2), including
+              // card/CVV/expiry and identity fields in plain text
+              // inputs and a labelled contenteditable.
               function sensitive(el) {
-                if (el.tagName !== 'INPUT') return false;
+                var tag = el.tagName;
                 var type = (el.getAttribute('type') || '').toLowerCase();
-                var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-                var nameId = ((el.getAttribute('name') || '') + ' ' + (el.id || '')).toLowerCase();
-                if (type === 'password' || ac === 'current-password' || ac === 'new-password' ||
-                    nameId.indexOf('password') !== -1) return true;
-                if (ac === 'one-time-code') return true;
+                var editable = !!el.isContentEditable || tag === 'TEXTAREA' ||
+                  tag === 'SELECT' || (tag === 'INPUT' &&
+                    ['button','submit','checkbox','radio','file','image','reset'].indexOf(type) === -1);
+                if (!editable) return false;
+                var ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
+                var nameId = foldText((el.getAttribute('name') || '') + ' ' + (el.id || ''));
+                var joined = nameId.replace(/[^a-z0-9]/g, '');
+                var lab = foldText(labelOf(el));
+                if (type === 'password' || ac.indexOf('current-password') !== -1 ||
+                    ac.indexOf('new-password') !== -1 ||
+                    nameId.indexOf('password') !== -1 || nameId.indexOf('passwd') !== -1 ||
+                    lab.indexOf('password') !== -1 || lab.indexOf('mat khau') !== -1) return true;
+                if (ac.indexOf('one-time-code') !== -1) return true;
                 var im = (el.getAttribute('inputmode') || '').toLowerCase();
                 if (im === 'numeric' && /(otp|code|verify|pin)/.test(nameId)) return true;
-                if (ac === 'cc-number' || ac === 'cc-exp' || ac === 'cc-csc') return true;
+                if (/(one-time code|one time code|otp|verification code|ma xac thuc|ma otp)/.test(lab) ||
+                    /(^|[^a-z])otp([^a-z]|$)/.test(nameId)) return true;
+                for (var i = 0; i < ac.length; i++) {
+                  if (ac[i].indexOf('cc-') === 0) return true;
+                }
+                if (/(card number|credit card|debit card|payment card|so the|the tin dung|the ghi no|the thanh toan|cvv|cvc|security code|ma bao mat the|card expiry|card expiration|expiry date|expiration date|exp date|han the|ngay het han|het han the)/.test(lab) ||
+                    /(cardnumber|ccnumber|ccnum|cardnum|cvv|cvc|ccexp|cardexpiry|expiry|expdate)/.test(joined)) return true;
+                if (/(national id|identity card|id card number|identity number|passport|ho chieu|can cuoc|cccd|cmnd|chung minh nhan dan|ma dinh danh ca nhan)/.test(lab) ||
+                    /(cccd|cmnd|passport|nationalid|identitynumber)/.test(joined)) return true;
                 return false;
               }
-              var rects = [];
-              var inputs = document.querySelectorAll('input');
-              for (var i = 0; i < inputs.length; i++) {
-                var el = inputs[i];
-                if (!sensitive(el) || !el.value) continue;
-                var r = el.getBoundingClientRect();
-                if (r.width <= 0 || r.height <= 0) continue;
-                if (r.bottom <= 0 || r.top >= window.innerHeight) continue;
-                if (r.right <= 0 || r.left >= window.innerWidth) continue;
-                var cs = window.getComputedStyle(el);
-                if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-                rects.push({ x: r.x, y: r.y, w: r.width, h: r.height });
+              function hasValue(el) {
+                if (el.isContentEditable) return !!(el.innerText || '').trim();
+                return !!el.value;
               }
+              var rects = [];
+              var uninspectable = 0;
+              // Top document, open shadow roots and same-origin
+              // iframes (rect offset by the frame's own rect).
+              // Cross-origin frames and closed shadow roots cannot
+              // be inspected; visible cross-origin frames are
+              // counted so the caption can state the limit.
+              function collect(root, offsetX, offsetY, depth) {
+                if (!root || depth > 4) return;
+                var fields;
+                try {
+                  fields = root.querySelectorAll(
+                    'input,textarea,select,[contenteditable]:not([contenteditable="false"])');
+                } catch (e) { return; }
+                for (var i = 0; i < fields.length; i++) {
+                  var el = fields[i];
+                  if (!sensitive(el) || !hasValue(el)) continue;
+                  var r = el.getBoundingClientRect();
+                  if (r.width <= 0 || r.height <= 0) continue;
+                  var x = r.x + offsetX, y = r.y + offsetY;
+                  if (y + r.height <= 0 || y >= window.innerHeight) continue;
+                  if (x + r.width <= 0 || x >= window.innerWidth) continue;
+                  var cs = window.getComputedStyle(el);
+                  if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+                  rects.push({ x: x, y: y, w: r.width, h: r.height });
+                }
+                var all;
+                try { all = root.querySelectorAll('*'); } catch (e) { return; }
+                for (var j = 0; j < all.length && j < 3000; j++) {
+                  var host = all[j];
+                  if (host.shadowRoot) collect(host.shadowRoot, offsetX, offsetY, depth + 1);
+                  if (host.tagName === 'IFRAME') {
+                    var fr = host.getBoundingClientRect();
+                    var visible = fr.width > 0 && fr.height > 0 &&
+                      fr.bottom > 0 && fr.top < window.innerHeight &&
+                      fr.right > 0 && fr.left < window.innerWidth;
+                    var doc = null;
+                    try { doc = host.contentDocument; } catch (e) { doc = null; }
+                    if (doc) {
+                      collect(doc, offsetX + fr.x, offsetY + fr.y, depth + 1);
+                    } else if (visible) {
+                      uninspectable++;
+                    }
+                  }
+                }
+              }
+              collect(document, 0, 0, 0);
               // Images inside the viewport still loading: the
               // screenshot readiness criterion (Duy, 17/12/2026).
               // Whiteness proves nothing — many sites are white —
@@ -5621,6 +5721,7 @@ class WebViewDriver(
                 scrollY: window.scrollY || 0,
                 docW: de ? de.scrollWidth : window.innerWidth,
                 imgLoading: imgLoading,
+                uninspectableFrames: uninspectable,
                 rects: rects
               });
             })()

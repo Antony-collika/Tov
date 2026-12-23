@@ -414,3 +414,253 @@ object SafeBrowsingText {
             "Going back is the safe choice."
     }
 }
+
+/**
+ * Sensitive-field classification (chunk 2): which editable fields
+ * are locked — value never shown to the model, never filled by it,
+ * covered in screenshots. Covers password, one-time code, payment
+ * (card number / CVV / expiry in an ordinary text field, by
+ * autocomplete cc-* or by label/name) and identity documents
+ * (national id, CCCD/CMND, passport), including a contenteditable
+ * whose label says so. Pure Kotlin; the distiller and screenshot
+ * JS mirror these patterns in the page.
+ */
+object SensitiveFieldClassifier {
+
+    /** Fold case and diacritics so Vietnamese labels match plainly. */
+    fun fold(text: String): String {
+        val decomposed = java.text.Normalizer.normalize(
+            text.lowercase(), java.text.Normalizer.Form.NFD,
+        )
+        return decomposed.replace(Regex("\\p{Mn}+"), "")
+            .replace('đ', 'd')
+    }
+
+    private fun tokensOf(vararg parts: String): Set<String> =
+        parts.flatMap { part ->
+            fold(part.replace(Regex("([a-z0-9])([A-Z])"), "$1 $2"))
+                .split(Regex("[^a-z0-9]+"))
+                .filter { it.isNotEmpty() }
+        }.toSet()
+
+    private val PAYMENT_PHRASES = listOf(
+        "card number", "credit card", "debit card", "payment card",
+        "so the", "the tin dung", "the ghi no", "the thanh toan",
+        "cvv", "cvc", "security code", "ma bao mat the",
+        "card expiry", "card expiration", "expiry date", "expiration date",
+        "exp date", "han the", "ngay het han", "het han the",
+    )
+    private val IDENTITY_PHRASES = listOf(
+        "national id", "identity card", "id card number",
+        "identity number", "passport", "ho chieu",
+        "can cuoc", "cccd", "cmnd", "chung minh nhan dan",
+        "ma dinh danh ca nhan",
+    )
+    private val OTP_PHRASES = listOf(
+        "one-time code", "one time code", "otp", "verification code",
+        "ma xac thuc", "ma otp",
+    )
+    private val PAYMENT_TOKENS = setOf(
+        "cardnumber", "ccnumber", "ccnum", "cardnum", "cvv", "cvc",
+        "cvv2", "cvc2", "ccexp", "cardexpiry", "expiry", "expdate",
+    )
+    private val IDENTITY_TOKENS = setOf(
+        "cccd", "cmnd", "passport", "passportnumber", "nationalid",
+        "identitynumber",
+    )
+
+    /**
+     * "password" | "otp" | "payment" | "identity" | null.
+     * Only editable fields classify: a button or heading that
+     * mentions a card or passport is page text, not a secret field.
+     */
+    fun classify(
+        tag: String,
+        type: String,
+        autocomplete: String,
+        name: String,
+        id: String,
+        label: String,
+        contentEditable: Boolean = false,
+    ): String? {
+        val t = type.lowercase().trim()
+        val editable = contentEditable ||
+            tag.lowercase() in setOf("textarea", "select") ||
+            (tag.lowercase() == "input" &&
+                t !in setOf("button", "submit", "checkbox", "radio", "file", "image", "reset"))
+        if (!editable) return null
+        val acTokens = autocomplete.lowercase().split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+        if (t == "password" || acTokens.any {
+                it == "current-password" || it == "new-password"
+            }
+        ) return "password"
+        if (acTokens.any { it == "one-time-code" }) return "otp"
+        if (acTokens.any { it.startsWith("cc-") }) return "payment"
+        val foldedLabel = fold(label)
+        val nameTokens = tokensOf(name, id)
+        val joinedName = nameTokens.joinToString("")
+        if ("password" in nameTokens || "passwd" in nameTokens ||
+            "mat khau" in foldedLabel || "password" in foldedLabel
+        ) return "password"
+        if (OTP_PHRASES.any { it in foldedLabel } || "otp" in nameTokens) {
+            return "otp"
+        }
+        if (PAYMENT_PHRASES.any { it in foldedLabel } ||
+            nameTokens.any { it in PAYMENT_TOKENS } ||
+            joinedName in PAYMENT_TOKENS ||
+            // name="card_number" / id="cc-num": joined tokens spell it.
+            joinedName.contains("cardnumber") || joinedName.contains("ccnumber")
+        ) return "payment"
+        if (IDENTITY_PHRASES.any { it in foldedLabel } ||
+            nameTokens.any { it in IDENTITY_TOKENS } ||
+            joinedName in IDENTITY_TOKENS ||
+            joinedName.contains("passport") || joinedName.contains("nationalid")
+        ) return "identity"
+        return null
+    }
+}
+
+/** One field of a possible sign-in form, as the scan reports it. */
+data class AutofillFieldInfo(
+    val selector: String,
+    val type: String = "",
+    val autocomplete: String = "",
+    val label: String = "",
+    val hidden: Boolean = false,
+    /** Form identity (selector of the form), blank when formless. */
+    val formKey: String = "",
+    /** Document order among the reported fields. */
+    val order: Int = 0,
+)
+
+/**
+ * Saved-login autofill policy (chunk 2): fill only on the exact
+ * HTTPS origin the login was saved for, port included; never guess
+ * the username field is the first text box — only an autocomplete
+ * username/email field or a type=email field near the password;
+ * anything unusual (HTTP, a different origin, more than one
+ * password form, hidden sign-in fields) asks the user instead of
+ * filling. Pure, so every rule is unit-tested.
+ */
+object AutofillPolicy {
+
+    sealed interface Decision {
+        data class Fill(
+            val usernameSelector: String?,
+            val passwordSelector: String,
+        ) : Decision
+
+        /** Do not fill; show [reason] and let the user decide/type. */
+        data class Ask(val reason: String) : Decision
+
+        /** No sign-in password field on the page. */
+        data object NoForm : Decision
+    }
+
+    /** host[:port] of an HTTPS URL, default port dropped; null otherwise. */
+    fun httpsOriginHost(url: String): String? {
+        val uri = try {
+            java.net.URI(url.trim())
+        } catch (e: Exception) {
+            return null
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true)) return null
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return null
+        if (host.isBlank()) return null
+        val port = uri.port
+        return if (port == -1 || port == 443) host else "$host:$port"
+    }
+
+    /** Saved host with a default :443 dropped, for exact comparison. */
+    fun normalizeSavedHost(savedHost: String): String {
+        var host = savedHost.trim().lowercase()
+        host = host.removePrefix("https://").removePrefix("http://")
+        host = host.substringBefore('/').trimEnd('.')
+        if (host.endsWith(":443")) host = host.removeSuffix(":443")
+        return host
+    }
+
+    fun decide(
+        url: String,
+        savedHost: String,
+        fields: List<AutofillFieldInfo>,
+    ): Decision {
+        val passwords = fields.filter { isPasswordField(it) }
+        if (passwords.isEmpty()) return Decision.NoForm
+        val origin = httpsOriginHost(url)
+            ?: return Decision.Ask(
+                "This page is not on HTTPS, so the saved login was not filled.",
+            )
+        if (origin != normalizeSavedHost(savedHost)) {
+            return Decision.Ask(
+                "This page's origin ($origin) is not the origin the login " +
+                    "was saved for (${normalizeSavedHost(savedHost)}), so " +
+                    "the saved login was not filled.",
+            )
+        }
+        if (passwords.any { it.hidden }) {
+            return Decision.Ask(
+                "This page has a hidden password field, so the saved " +
+                    "login was not filled automatically.",
+            )
+        }
+        val visiblePasswords = passwords.filter { !it.hidden }
+        if (visiblePasswords.size > 1) {
+            return Decision.Ask(
+                "This page has more than one password field, so the " +
+                    "saved login was not filled automatically.",
+            )
+        }
+        val password = visiblePasswords.single()
+        if (password.autocomplete.lowercase().split(Regex("\\s+"))
+                .any { it == "new-password" }
+        ) {
+            return Decision.Ask(
+                "This looks like a new-password form, not a sign-in " +
+                    "form, so the saved login was not filled.",
+            )
+        }
+        val usernameLike = fields.filter { isUsernameField(it) }
+        if (usernameLike.any { it.hidden }) {
+            return Decision.Ask(
+                "This page has a hidden username field, so the saved " +
+                    "login was not filled automatically.",
+            )
+        }
+        val candidates = usernameLike.filter { field ->
+            !field.hidden &&
+                (field.formKey.isBlank() || password.formKey.isBlank() ||
+                    field.formKey == password.formKey)
+        }
+        if (candidates.isEmpty()) {
+            // Password only: the username is never guessed from the
+            // first text box on the page.
+            return Decision.Fill(null, password.selector)
+        }
+        val nearest = candidates.minByOrNull {
+            kotlin.math.abs(it.order - password.order)
+        }!!
+        val nearestDistance = kotlin.math.abs(nearest.order - password.order)
+        if (candidates.count {
+                kotlin.math.abs(it.order - password.order) == nearestDistance
+            } > 1
+        ) {
+            return Decision.Ask(
+                "This page has more than one possible username field, " +
+                    "so the saved login was not filled automatically.",
+            )
+        }
+        return Decision.Fill(nearest.selector, password.selector)
+    }
+
+    private fun isPasswordField(field: AutofillFieldInfo): Boolean =
+        field.type.lowercase() == "password" ||
+            field.autocomplete.lowercase().split(Regex("\\s+"))
+                .any { it == "current-password" || it == "new-password" }
+
+    private fun isUsernameField(field: AutofillFieldInfo): Boolean =
+        field.autocomplete.lowercase().split(Regex("\\s+"))
+            .any { it == "username" || it == "email" } ||
+            field.type.lowercase() == "email"
+}

@@ -10,25 +10,49 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * Các key mà giá trị của chúng KHÔNG BAO GIỜ được ghi ra log
- * (brief §5 layer 8 + layer 2: mật khẩu/token không lọt vào log).
- * So khớp không phân biệt hoa/thường, theo tên key chính xác.
+ * Agent log (chunk 2): what the agent did, kept 30 days with a
+ * size cap, readable and clearable in Browser settings > Agent >
+ * Agent log. Secrets are masked before anything is written and
+ * sensitive content itself is never recorded — only the action,
+ * the site and counts.
  */
-private val SECRET_KEYS = setOf(
+
+private val SECRET_KEY_PARTS = listOf(
     "password", "passwd", "token", "secret", "otp", "authorization",
+    "cookie", "api_key", "apikey", "cvv", "cvc", "card", "passport",
+    "cccd", "cmnd", "national_id", "private_key",
+)
+
+private val BEARER_VALUE = Regex("""(?i)\bBearer\s+\S+""")
+private val CARD_VALUE = Regex("""\b(?:\d[ -]?){12,18}\d\b""")
+private val QUERY_SECRET = Regex(
+    """(?i)([?&](?:token|key|secret|password|otp|auth|session)=)[^&\s]+""",
 )
 
 /**
- * Che giá trị của các key nhạy cảm trong một map detail: giá trị thật
- * thành "***", các key khác giữ nguyên. Dùng cho mọi thứ ghi ra audit
- * log và mọi thứ gửi lên model — mật khẩu/token không bao giờ lọt ra.
+ * Mask secret values in a detail map: secret-named keys become
+ * "***", and bearer tokens, card numbers and secret query
+ * parameters inside other values are masked too. Values are
+ * capped in length so page text cannot flood the log.
  */
 fun redactDetail(detail: Map<String, String>): Map<String, String> =
     detail.mapValues { (key, value) ->
-        if (key.lowercase() in SECRET_KEYS) "***" else value
+        val lower = key.lowercase()
+        if (SECRET_KEY_PARTS.any { it in lower }) {
+            "***"
+        } else {
+            var out = BEARER_VALUE.replace(value, "Bearer ***")
+            out = QUERY_SECRET.replace(out) { "${it.groupValues[1]}***" }
+            out = CARD_VALUE.replace(out) { match ->
+                val digits = match.value.filter { it.isDigit() }
+                if (digits.length in 13..19) "•••• ${digits.takeLast(4)}"
+                else match.value
+            }
+            if (out.length > 300) out.take(300) + "…" else out
+        }
     }
 
-/** Một dòng trong audit log: một event JSON trên một dòng. */
+/** One line in the log file: one JSON event per line. */
 @Serializable
 private data class AuditEvent(
     val ts: Long,
@@ -37,30 +61,49 @@ private data class AuditEvent(
     val detail: Map<String, String> = emptyMap(),
 )
 
-/**
- * Audit log append-only theo phiên duyệt web (11/12/2026, web-session
- * MVP, brief §5 layer 8): ghi mọi browser action, lần chạy script và
- * mọi thứ gửi lên model — một dòng JSON cho một event, một file cho
- * một phiên, trong thư mục riêng của app (filesDir/browser_audit).
- * Đọc lại log không thuộc phạm vi MVP.
- *
- * Ghi log không bao giờ được làm crash app: lỗi I/O được nuốt lặng.
- */
-class BrowserAuditLog(private val dir: File) {
-    private val json = Json { encodeDefaults = true }
+/** One log entry as the settings screen shows it. */
+data class AgentLogEntry(
+    val ts: Long,
+    val event: String,
+    val detail: Map<String, String>,
+) {
+    /** One readable line: time, event, then detail pairs. */
+    fun displayLine(): String {
+        val time = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+            .format(Date(ts))
+        val pairs = detail.entries.joinToString(" · ") { (k, v) -> "$k: $v" }
+        return if (pairs.isBlank()) "$time  $event"
+        else "$time  $event  ·  $pairs"
+    }
+}
 
-    /** Bắt đầu một phiên mới, trả về session id (dùng cho mọi lần log sau). */
+/**
+ * Append-only agent log, one file per session in the app's private
+ * folder (filesDir/browser_audit). Retention: entries older than
+ * [retentionMs] (30 days) are deleted and the whole log is capped
+ * at [maxTotalBytes] — oldest files first, then oldest lines of
+ * the remaining file. Pruning runs when a session starts and on
+ * writes, so the log bounds itself without a background job.
+ * Logging never crashes the app: I/O errors are swallowed.
+ */
+class BrowserAuditLog(
+    private val dir: File,
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val retentionMs: Long = RETENTION_MS,
+    private val maxTotalBytes: Long = MAX_TOTAL_BYTES,
+) {
+    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+    private var lastPruneMs = 0L
+
+    /** Start a new session; returns its id for later log calls. */
     fun startSession(): String {
         val sessionId = UUID.randomUUID().toString().take(8)
-        // Tạo file ngay để phiên có log rỗng vẫn để lại dấu vết.
         runCatching { sessionFile(sessionId).createNewFile() }
+        prune(force = true)
         return sessionId
     }
 
-    /**
-     * Ghi một event. [detail] được [redactDetail] trước khi ghi nên
-     * mật khẩu/token/secret không bao giờ lọt vào file.
-     */
+    /** Record one event; [detail] is masked by [redactDetail] first. */
     @Synchronized
     fun log(sessionId: String, event: String, detail: Map<String, String> = emptyMap()) {
         runCatching {
@@ -68,25 +111,150 @@ class BrowserAuditLog(private val dir: File) {
             val line = json.encodeToString(
                 AuditEvent.serializer(),
                 AuditEvent(
-                    ts = System.currentTimeMillis(),
+                    ts = nowMs(),
                     session = sessionId,
                     event = event,
                     detail = redactDetail(detail),
                 ),
             )
             file.appendText(line + "\n")
+            prune(keepFile = file)
         }
     }
 
-    /** File của một phiên: browser_<ngày>_<sessionId>.jsonl. */
+    /** The file of one session: browser_<date>_<sessionId>.jsonl. */
     fun sessionFile(sessionId: String): File {
         if (!dir.exists()) dir.mkdirs()
-        val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val date = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            .format(Date(nowMs()))
         return File(dir, "browser_${date}_$sessionId.jsonl")
     }
 
+    private fun logFiles(): List<File> =
+        dir.listFiles { f -> f.isFile && f.name.endsWith(".jsonl") }
+            ?.toList().orEmpty()
+
+    /**
+     * Delete entries past retention and enforce the size cap.
+     * A file whose newest entry is too old goes whole; a mixed
+     * file keeps only its in-retention lines. Then, while the
+     * total exceeds the cap, oldest files go first and finally
+     * the oldest lines of the last remaining file.
+     */
+    @Synchronized
+    fun prune(keepFile: File? = null, force: Boolean = false) {
+        // Writes prune at most once a minute unless over the cap:
+        // retention is in days, the check need not run per action.
+        val now = nowMs()
+        if (!force && now - lastPruneMs < 60_000 &&
+            totalBytes() <= maxTotalBytes
+        ) {
+            return
+        }
+        lastPruneMs = now
+        runCatching {
+            if (!dir.exists()) return
+            val cutoff = nowMs() - retentionMs
+            for (file in logFiles()) {
+                val lines = runCatching { file.readLines() }.getOrNull()
+                    ?: continue
+                if (lines.isEmpty()) {
+                    if (file != keepFile && file.lastModified() < cutoff) {
+                        file.delete()
+                    }
+                    continue
+                }
+                val kept = lines.filter { line ->
+                    val ts = parseTs(line)
+                    // Unparseable lines carry no date: drop them
+                    // rather than keep undated content forever.
+                    ts != null && ts >= cutoff
+                }
+                when {
+                    kept.isEmpty() -> if (file != keepFile) file.delete()
+                    kept.size < lines.size ->
+                        file.writeText(kept.joinToString("\n") + "\n")
+                }
+            }
+            // Size cap: oldest files first (the file being written
+            // is last), then oldest lines of what remains.
+            var files = logFiles().sortedBy { it.lastModified() }
+            var total = files.sumOf { it.length() }
+            for (file in files) {
+                if (total <= maxTotalBytes) break
+                if (file == keepFile && files.size > 1) continue
+                if (files.size == 1) break
+                total -= file.length()
+                file.delete()
+                files = files - file
+            }
+            val remaining = logFiles().sortedBy { it.lastModified() }
+            total = remaining.sumOf { it.length() }
+            if (total > maxTotalBytes) {
+                for (file in remaining) {
+                    if (total <= maxTotalBytes) break
+                    val lines = runCatching { file.readLines() }
+                        .getOrNull().orEmpty()
+                    var kept = lines
+                    while (kept.isNotEmpty() &&
+                        total - (lines.sumOf { it.length + 1 } -
+                            kept.sumOf { it.length + 1 }) > maxTotalBytes
+                    ) {
+                        kept = kept.drop(1)
+                    }
+                    if (kept.size < lines.size) {
+                        file.writeText(
+                            if (kept.isEmpty()) ""
+                            else kept.joinToString("\n") + "\n",
+                        )
+                        total = logFiles().sumOf { it.length() }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun parseTs(line: String): Long? = runCatching {
+        json.decodeFromString(AuditEvent.serializer(), line).ts
+    }.getOrNull()
+
+    /** Newest entries first, at most [limit], across all sessions. */
+    @Synchronized
+    fun readRecent(limit: Int = 200): List<AgentLogEntry> {
+        prune(force = true)
+        val entries = mutableListOf<AgentLogEntry>()
+        for (file in logFiles()) {
+            val lines = runCatching { file.readLines() }.getOrNull()
+                ?: continue
+            for (line in lines) {
+                val event = runCatching {
+                    json.decodeFromString(AuditEvent.serializer(), line)
+                }.getOrNull() ?: continue
+                entries += AgentLogEntry(event.ts, event.event, event.detail)
+            }
+        }
+        return entries.sortedByDescending { it.ts }.take(limit)
+    }
+
+    /** Delete the whole log. The current session file is recreated empty. */
+    @Synchronized
+    fun clearAll() {
+        runCatching {
+            logFiles().forEach { it.delete() }
+        }
+    }
+
+    /** Total bytes on disk, for the settings screen. */
+    fun totalBytes(): Long = logFiles().sumOf { it.length() }
+
     companion object {
-        /** Bản dùng trong app: log nằm trong filesDir/browser_audit. */
+        /** Kept 30 days. */
+        const val RETENTION_MS: Long = 30L * 24 * 60 * 60 * 1000
+
+        /** Whole-log size cap: 5 MB, oldest entries rotated out. */
+        const val MAX_TOTAL_BYTES: Long = 5L * 1024 * 1024
+
+        /** The in-app instance: filesDir/browser_audit. */
         fun create(context: Context): BrowserAuditLog =
             BrowserAuditLog(File(context.filesDir, "browser_audit"))
     }

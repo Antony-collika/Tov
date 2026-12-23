@@ -452,13 +452,14 @@ object DailyTools {
             "Read the public content of a web page from a link (http/https) and return it as plain text with markup removed. " +
                 "About 20,000 characters are sent at a time; a partial result gives a marker and offset to read on with this same tool, from the app's held copy. " +
                 "This is a quick read outside the browser: no login, no JavaScript, no page elements and no actions. " +
-                "For a real page, a login, or any action on the page, use the Web browser tools instead.",
+                "For a real page, a login, or any action on the page, use the Web browser tools instead. " +
+                UntrustedContent.TOOL_RULE,
             schema {
                 str("url", "Full link starting with http:// or https://")
                 int("max_chars", "Characters to send this time (default 20000, max 20000). Longer pages continue with a marker.")
                 str("marker", "Marker from a partial result, to read the held remainder instead of fetching again.")
                 int("offset", "With marker, the character offset the partial result named.")
-            }, group = ToolGroup.MEDIA) { _, a ->
+            }, group = ToolGroup.MEDIA) { env, a ->
             LongContent.markerPage(a)?.let { return@dailyTool it }
             val url = a.str("url")?.trim()?.takeIf { it.isNotEmpty() }
                 ?: throw ToolException("Missing parameter 'url' (or give a marker from a partial result).")
@@ -502,6 +503,15 @@ object DailyTools {
                         if (notHeld != null) " in the part read (the page continues beyond it)." else ".",
                 )
             }
+            BrowserAuditLog.create(env.app).log(
+                "agent", "fetch_url",
+                mapOf(
+                    "host" to (runCatching {
+                        java.net.URI(url).host ?: ""
+                    }.getOrDefault("")),
+                    "characters" to text.length.toString(),
+                ),
+            )
             header + "\n\n" + LongContent.page(
                 label = "page at $url",
                 text = text,
@@ -509,13 +519,15 @@ object DailyTools {
                 pageChars = max,
                 notHeldNote = notHeld,
                 noScopeNote = "Fetch it again with a smaller max_chars, or open it with the Web browser tools.",
+                untrusted = UntrustedKind.WEB,
             )
         },
 
         dailyTool("web.search", Risk.READ, "web_search",
             "Search the public web and return a list of results (title, link, description). Use fetch_url to read a result in detail. " +
                 "This is a quick lookup outside the browser: no login, no JavaScript, no page elements and no actions. " +
-                "For a real page, a login, or any action on the page, use the Web browser tools instead.",
+                "For a real page, a login, or any action on the page, use the Web browser tools instead. " +
+                UntrustedContent.TOOL_RULE,
             schema {
                 str("query", "Search keywords (not needed with a marker).")
                 int("count", "Number of results (default 5, max 10).")
@@ -577,6 +589,7 @@ object DailyTools {
                 text = rendered + moreHint,
                 continuation = ContinuationCall("web_search"),
                 noScopeNote = "Search again with a smaller count.",
+                untrusted = UntrustedKind.WEB,
             )
         },
 

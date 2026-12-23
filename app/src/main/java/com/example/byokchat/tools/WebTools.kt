@@ -103,6 +103,8 @@ data class ScreenshotCapture(
     val stateLine: String = "",
     val captureMethod: String = "redraw",
     val snapshotText: String = "",
+    /** Visible cross-origin frames whose fields could not be checked. */
+    val uninspectableFrameCount: Int = 0,
 )
 
 /**
@@ -119,6 +121,8 @@ data class FullPageScreenshotCapture(
     val originalYCss: Int,
     val finalYCss: Int,
     val maskedFieldCount: Int,
+    /** Visible cross-origin frames whose fields could not be checked. */
+    val uninspectableFrameCount: Int = 0,
 )
 
 /** Fresh quick-batch check of one ref; see [BrowserSessionGateway.freshRef]. */
@@ -197,7 +201,10 @@ interface BrowserSessionGateway {
      * detected by the checkpoint in web.click / web.select / web.key.
      * Approved only when the user approved [actionLabel]; denial carries the optional reason, timeout/cancellation are their own outcomes.
      */
-    suspend fun requestSensitiveApproval(actionLabel: String): ApprovalOutcome =
+    suspend fun requestSensitiveApproval(
+        actionLabel: String,
+        detail: String = "",
+    ): ApprovalOutcome =
         ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
 
     /**
@@ -210,6 +217,7 @@ interface BrowserSessionGateway {
         host: String,
         actionLabel: String,
         allowAlways: Boolean,
+        detail: String = "",
     ): ApprovalOutcome =
         ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
 
@@ -218,7 +226,11 @@ interface BrowserSessionGateway {
      * Allow once / Always allow / Don't allow. Truly sensitive
      * actions use [requestSensitiveApproval] and ask every time.
      */
-    suspend fun requestSendApproval(host: String, actionLabel: String): ApprovalOutcome =
+    suspend fun requestSendApproval(
+        host: String,
+        actionLabel: String,
+        detail: String = "",
+    ): ApprovalOutcome =
         ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
 
     suspend fun readPage(): Snapshot
@@ -456,7 +468,8 @@ object WebTools {
             "A long element is shown as a labelled excerpt with its full length, so it cannot " +
             "crowd out the other elements: read it in full with web_get_text by its ref, or " +
             "through the marker in its line for the app's stored copy. Elements beyond the " +
-            "snapshot budget are counted in an omitted line, never silently dropped."
+            "snapshot budget are counted in an omitted line, never silently dropped. " +
+            UntrustedContent.PAGE_AS_DATA_RULE
 
     /**
      * Cell pointing on the 15x27 grid (Duy, 21/12/2026): only the
@@ -493,7 +506,7 @@ object WebTools {
             "page y range; small text in the tiles is not readable, and tile positions " +
             "cannot be clicked. To act on something in a tile, scroll with web_scroll " +
             "target_y set to that tile's y, then call web_screenshot for detail and " +
-            "click coordinates."
+            "click coordinates. " + UntrustedContent.IMAGE_RULE
 
     const val POPUP_LINE: String =
         "If the page opens a popup, the result includes a \"popup:\" line with the new " +
@@ -704,7 +717,8 @@ object WebTools {
             ) { _, _ -> renderSnapshotForModel(session.readPage()) },
             webTool(
                 "web.find", Risk.READ,
-                "Find elements on the current page matching a word or phrase, and return them with reference numbers.",
+                "Find elements on the current page matching a word or phrase, and return them with reference numbers. " +
+                    UntrustedContent.TOOL_RULE,
                 schema { str("query", "Word or phrase to look for, e.g. a button label or heading", required = true) },
             ) { _, a -> renderSnapshotForModel(session.find(a.reqStr("query"))) },
             webTool(
@@ -713,7 +727,7 @@ object WebTools {
                     "This is the content tool: long text is sent about 20,000 characters at a time, " +
                     "the app holds the full text, and a partial result gives a marker and offset to " +
                     "read on with this same tool. A marker from a snapshot line reads that element's " +
-                    "stored copy.",
+                    "stored copy. " + UntrustedContent.TOOL_RULE,
                 schema {
                     int("ref", "Reference number of the element to read. Leave empty to read the whole page.")
                     str("marker", "Marker from a partial result or a snapshot line, to read the held copy.")
@@ -726,7 +740,8 @@ object WebTools {
                     "finishes, the snapshot includes a \"download: done\" line with its id; " +
                     "give that id here. Text files return their text, about 20,000 characters " +
                     "at a time with a marker to read on; other files report " +
-                    "their name, size, type and where they are saved.",
+                    "their name, size, type and where they are saved. " +
+                    UntrustedContent.TOOL_RULE,
                 schema {
                     str("download_id", "Id from the download completion line")
                     str("marker", "Marker from a partial result, to read the held remainder.")
@@ -817,7 +832,7 @@ object WebTools {
             ) { _, a -> renderSnapshotForModel(session.wait(a.int("seconds") ?: throw ToolException("Missing parameter 'seconds'."))) },
             webTool(
                 "web.screenshot", Risk.READ,
-                "Screenshot the page.",
+                "Screenshot the page. " + UntrustedContent.IMAGE_RULE,
                 schema {},
             ) { env, _ ->
                 executeScreenshot(
@@ -839,7 +854,7 @@ object WebTools {
             },
             webTool(
                 "web.zoom", Risk.READ,
-                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. Pass a cell like A4, or an area like D3:H7 (start and end cells, any size). The region is enlarged with only its own main-grid labels (D3:H7 shows columns D-H and rows 3-7); there is no sub-grid, so afterwards name a plain main cell. Screenshot first if you have not seen the page yet. " + CELL_GUIDE,
+                "Zoom into one cell or an area from the latest screenshot when you need to see a very small target clearly. " + UntrustedContent.IMAGE_RULE + " Pass a cell like A4, or an area like D3:H7 (start and end cells, any size). The region is enlarged with only its own main-grid labels (D3:H7 shows columns D-H and rows 3-7); there is no sub-grid, so afterwards name a plain main cell. Screenshot first if you have not seen the page yet. " + CELL_GUIDE,
                 schema { str("cell", "Cell or area to zoom into, for example A4 or A1:F5", required = true) },
             ) { env, a ->
                 executeZoom(
@@ -906,7 +921,7 @@ object WebTools {
             // any code executes; nothing runs without the user.
             webTool(
                 "web.script", Risk.READ,
-                "Run a short JavaScript snippet on the current page. The script is checked first and the user is asked before it runs. Use it to investigate page structure and event paths when refs and coordinate clicks cannot explain or reach the target. Do not add scope or lifetime limits to the code: the app enforces the user's script scope setting (current page or current tab) and stops the script, loops included, when it leaves that scope.",
+                "Run a short JavaScript snippet on the current page. The script is checked first and the user is asked before it runs. Use it to investigate page structure and event paths when refs and coordinate clicks cannot explain or reach the target. Do not add scope or lifetime limits to the code: the app enforces the user's script scope setting (current page or current tab) and stops the script, loops included, when it leaves that scope. " + UntrustedContent.TOOL_RULE,
                 schema {
                     str("code", "JavaScript code to run on the current page")
                     str("marker", "Marker from a partial script output, to read the held remainder without running code again.")
@@ -976,7 +991,7 @@ object WebTools {
                     "coordinate. If no saved entry fits, use the normal web " +
                     "tools; new ad-hoc code still goes through web_script and its approval. " +
                     "The app enforces the user's script scope setting (current page or " +
-                    "current tab) for every entry and stops it when it leaves that scope.",
+                    "current tab) for every entry and stops it when it leaves that scope. " + UntrustedContent.TOOL_RULE,
                 runScriptSchema(userScripts),
             ) { _, a ->
                 executeRunScript(session, userScripts, audit, auditSessionId, a)
@@ -1029,7 +1044,7 @@ object WebTools {
                     "each step, and a failure names its step. Use " +
                     "separate calls when you need to inspect the page " +
                     "between actions, and for screenshot, zoom, upload, " +
-                    "tabs, scripts.",
+                    "tabs, scripts. " + UntrustedContent.TOOL_RULE,
                 batchSchema(),
             ) { _, a -> executeBatch(session, a) },
         )
@@ -1140,6 +1155,7 @@ object WebTools {
             text = renderTabs(tabs),
             continuation = ContinuationCall("web_tab", "\"action\":\"list\","),
             noScopeNote = "Call web_tab action 'list' again.",
+            untrusted = UntrustedKind.WEB,
         )
     }
 
@@ -1169,7 +1185,15 @@ object WebTools {
             if (snapshot.url.length > 300) {
                 append(" [address cut for length: ${snapshot.url.length} characters in full]")
             }
-            append(" title=\"${snapshot.title.take(200)}\"")
+            // Title and address are page-controlled: keep them on
+            // the header line, quotes and tag-like text escaped.
+            append(
+                " title=\"" + UntrustedContent.escape(
+                    snapshot.title.take(200)
+                        .replace("\\", "\\\\").replace("\"", "'")
+                        .replace("\n", " ").replace("\r", " "),
+                ) + "\"",
+            )
             if (snapshot.title.length > 200) {
                 append(" [title cut for length: ${snapshot.title.length} characters in full]")
             }
@@ -1178,16 +1202,25 @@ object WebTools {
             if (!snapshot.note.isNullOrBlank()) append("\n").append(snapshot.note)
             if (snapshot.stateLine.isNotBlank()) append("\n").append(snapshot.stateLine)
             append("\n")
-            append(
-                LONG_BLOCK_PLACEHOLDER.replace(snapshot.text) {
-                    "[stored copy held by the app; read it through the marker " +
-                        "in the model-facing snapshot]"
-                },
-            )
-            if (effectiveTabs != null) {
-                append("\n")
-                append(renderTabs(effectiveTabs))
+            // The snapshot body (elements, page text, tab titles)
+            // is page content: wrapped as untrusted data. The
+            // header, note and state lines above are app text.
+            val body = buildString {
+                append(
+                    LONG_BLOCK_PLACEHOLDER.replace(snapshot.text) {
+                        "[stored copy held by the app; read it through the marker " +
+                            "in the model-facing snapshot]"
+                    },
+                )
+                if (effectiveTabs != null) {
+                    if (isNotEmpty()) append("\n")
+                    append(renderTabs(effectiveTabs))
+                }
             }
+            append(
+                if (body.isBlank()) body
+                else UntrustedContent.wrap(UntrustedKind.WEB, body),
+            )
         }
     }
 
@@ -1211,6 +1244,7 @@ object WebTools {
                 continuation = ContinuationCall("web_get_text"),
                 totalChars = block.totalChars,
                 notHeldNote = block.notHeldNote,
+                untrusted = UntrustedKind.WEB,
             )
             val replacement = if (entry != null) {
                 "[stored copy: " + entry.continuation.render(entry.marker, 0) +
@@ -1253,12 +1287,29 @@ object WebTools {
     internal fun lockedLabel(kind: String): String = when (kind) {
         "otp" -> "One-time code"
         "payment" -> "Payment"
+        "identity" -> "Identity document"
         else -> "Password"
     }
+
+    /** Masking note for a capture caption, limit stated plainly. */
+    internal fun maskingNote(masked: Int, uninspectableFrames: Int): String =
+        buildString {
+            if (masked > 0) {
+                append(" $masked sensitive field(s) were covered before capture.")
+            }
+            if (uninspectableFrames > 0) {
+                append(
+                    " $uninspectableFrames embedded frame(s) from another " +
+                        "site could not be checked for sensitive fields, " +
+                        "so a sensitive field inside one would not be covered.",
+                )
+            }
+        }
 
     internal fun lockedDescription(kind: String): String = when (kind) {
         "otp" -> "Locked one-time-code field"
         "payment" -> "Locked payment field"
+        "identity" -> "Locked identity-document field"
         else -> "Locked password field"
     }
 
@@ -1348,6 +1399,7 @@ object WebTools {
             text = text,
             continuation = ContinuationCall("web_get_text"),
             noScopeNote = "Read one element by ref, or scroll and read again.",
+            untrusted = UntrustedKind.WEB,
         )
     }
 
@@ -1387,6 +1439,7 @@ object WebTools {
             text = text,
             continuation = ContinuationCall("web_read_download"),
             noScopeNote = "Read the download again; it does not change.",
+            untrusted = UntrustedKind.DOWNLOAD,
         )
     }
 
@@ -1433,6 +1486,7 @@ object WebTools {
         }
         session.requestFillApproval(
             host, actionLabel, allowAlways = kind == FillFieldKind.ORDINARY,
+            detail = ApprovalContent.fillDetail(host, label, text),
         ).resultText()?.let { return it }
         return renderSnapshotForModel(session.fill(ref, text))
     }
@@ -1449,7 +1503,11 @@ object WebTools {
      * proceed (not sensitive, approved, or ref unknown — an unknown
      * ref is left for the session, which reports it as before).
      */
-    private suspend fun sensitiveCheckpoint(session: BrowserSessionGateway, ref: Int): String? {
+    private suspend fun sensitiveCheckpoint(
+        session: BrowserSessionGateway,
+        ref: Int,
+        extraLine: String? = null,
+    ): String? {
         val fresh = session.freshRef(ref)
         if (fresh != null && !fresh.exists) return staleRefMessage(ref)
         val entry = fresh?.entry
@@ -1458,7 +1516,7 @@ object WebTools {
         // A blank label can still be sensitive on a payment page
         // ("Continue"-style submit); show the role rather than "".
         val actionLabel = label.ifBlank { describeElement(entry.element) }
-        return approvalCheckpoint(session, label, actionLabel)
+        return approvalCheckpoint(session, label, actionLabel, extraLine)
     }
 
     /**
@@ -1471,14 +1529,24 @@ object WebTools {
         session: BrowserSessionGateway,
         label: String,
         actionLabel: String,
-    ): String? = when (SensitiveAction.classify(label, url = session.currentUrl())) {
-        SensitiveAction.Kind.NONE -> null
-        SensitiveAction.Kind.SENSITIVE ->
-            session.requestSensitiveApproval(actionLabel).resultText()
-        SensitiveAction.Kind.SEND_SUBMIT -> {
-            val host = runCatching { URI(session.currentUrl()).host?.lowercase() }
-                .getOrNull().orEmpty()
-            session.requestSendApproval(host, actionLabel).resultText()
+        extraLine: String? = null,
+    ): String? {
+        val kind = SensitiveAction.classify(label, url = session.currentUrl())
+        if (kind == SensitiveAction.Kind.NONE) return null
+        val host = runCatching { URI(session.currentUrl()).host?.lowercase() }
+            .getOrNull().orEmpty()
+        // The box shows the content behind the action (recipient,
+        // amount, main content, consequence), extracted from the
+        // page fields and masked where sensitive.
+        val detail = ApprovalContent.actionDetail(
+            host, actionLabel, session.currentRefs(), extraLine,
+        )
+        return when (kind) {
+            SensitiveAction.Kind.SENSITIVE ->
+                session.requestSensitiveApproval(actionLabel, detail).resultText()
+            SensitiveAction.Kind.SEND_SUBMIT ->
+                session.requestSendApproval(host, actionLabel, detail).resultText()
+            SensitiveAction.Kind.NONE -> null
         }
     }
 
@@ -1564,7 +1632,12 @@ object WebTools {
         ref: Int,
         values: List<String>,
     ): String {
-        sensitiveCheckpoint(session, ref)?.let { return it }
+        sensitiveCheckpoint(
+            session, ref,
+            extraLine = "Choice: " + ApprovalContent.maskSensitiveText(
+                values.joinToString(", "),
+            ),
+        )?.let { return it }
         return renderSnapshotForModel(session.select(ref, values))
     }
 
@@ -1578,11 +1651,14 @@ object WebTools {
             val host = runCatching { URI(session.currentUrl()).host?.lowercase() }
                 .getOrNull().orEmpty()
             val actionLabel = "Press Enter to submit on ${host.ifBlank { "this site" }}"
+            val detail = ApprovalContent.actionDetail(
+                host, actionLabel, session.currentRefs(),
+            )
             if (SensitiveAction.isSensitive("", url = session.currentUrl())) {
-                session.requestSensitiveApproval(actionLabel).resultText()
+                session.requestSensitiveApproval(actionLabel, detail).resultText()
                     ?.let { return it }
             } else {
-                session.requestSendApproval(host, actionLabel).resultText()
+                session.requestSendApproval(host, actionLabel, detail).resultText()
                     ?.let { return it }
             }
         }
@@ -1669,7 +1745,8 @@ object WebTools {
             return webError("Could not take a screenshot: the image could not be attached to the tool result.")
         }
         return buildString {
-            append("Screenshot attached. Columns A-O across the top, ")
+            append("Screenshot attached. " + UntrustedContent.IMAGE_RULE + " ")
+            append("Columns A-O across the top, ")
             append("rows 1-27 down the left; name a cell by column and row, ")
             append("for example C10.\n")
             append("Use the screenshot to understand the page context unless a visual target ")
@@ -1681,9 +1758,7 @@ object WebTools {
             append("centre really belongs to the selected cell.\n")
             append("Example: {\"cell\":\"E11\"}. ")
             append("Zoom takes one cell or an area like A1:F5. Zoom only when the target is very small.")
-            if (capture.maskedFieldCount > 0) {
-                append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
-            }
+            append(maskingNote(capture.maskedFieldCount, capture.uninspectableFrameCount))
         }
     }
 
@@ -1731,6 +1806,7 @@ object WebTools {
         return buildString {
             append(
                 "Full-page overview attached: ${capture.images.size} image(s), " +
+                    UntrustedContent.IMAGE_RULE + " " +
                     "${capture.tiles.size} numbered tile(s), page height " +
                     "${capture.pageHeightCss} CSS px, captured to y=${capture.capturedToYCss}. ",
             )
@@ -1760,9 +1836,7 @@ object WebTools {
                         "(it was y=${capture.originalYCss} before capture).",
                 )
             }
-            if (capture.maskedFieldCount > 0) {
-                append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
-            }
+            append(maskingNote(capture.maskedFieldCount, capture.uninspectableFrameCount))
         }
     }
 
@@ -1790,14 +1864,16 @@ object WebTools {
         } else {
             "${region.rowLabels.first()}-${region.rowLabels.last()}"
         }
-        return "Zoomed ${region.label} attached, enlarged. Columns $colRange " +
+        return "Zoomed ${region.label} attached, enlarged. " +
+            UntrustedContent.IMAGE_RULE + " Columns $colRange " +
             "across the top, rows $rowRange down the left — the same main " +
             "grid labels as the screenshot, no sub-grid.\n" +
             "Step 1: locate the target object's centre point.\n" +
             "Step 2: select the grid cell containing that point.\n" +
             "Step 3: before calling the tool, check once more that the object's " +
             "centre really belongs to the selected cell.\n" +
-            "Example: {\"cell\":\"${region.centreName}\"}. "
+            "Example: {\"cell\":\"${region.centreName}\"}. " +
+            maskingNote(capture.maskedFieldCount, capture.uninspectableFrameCount).trim()
     }
 
     internal suspend fun executeDrag(
@@ -1977,13 +2053,10 @@ object WebTools {
             "page may still be changing after $waited seconds"
         }
         return result + "\nVerification screenshot attached ($quietLine; " +
-            "columns A-O, rows 1-27). Use it to verify this motion result " +
+            "columns A-O, rows 1-27). " + UntrustedContent.IMAGE_RULE +
+            " Use it to verify this motion result " +
             "instead of calling web_screenshot again." +
-            if (capture.maskedFieldCount > 0) {
-                " ${capture.maskedFieldCount} sensitive field(s) were covered before capture."
-            } else {
-                ""
-            }
+            maskingNote(capture.maskedFieldCount, capture.uninspectableFrameCount)
     }
 
 
@@ -2264,7 +2337,7 @@ object WebTools {
                 continuation = ContinuationCall("web_get_text"),
             )
             val excerpt = result.replace("\n", " ").take(300)
-            return head + "[excerpt of ${result.length} characters] " +
+            return head + "[untrusted excerpt of ${result.length} characters] " +
                 excerpt + if (entry != null) {
                     " [full text held: " +
                         entry.continuation.render(entry.marker, 0) + "]"
@@ -2463,7 +2536,9 @@ object WebTools {
         }
         val extra = lines.drop(1)
             .takeWhile { line ->
-                !line.startsWith("Page: ") &&
+                !line.startsWith("[Untrusted ") &&
+                    !line.startsWith("<untrusted") &&
+                    !line.startsWith("Page: ") &&
                     !line.startsWith("Page delta since") &&
                     !line.startsWith("No change since the previous snapshot")
             }
@@ -2605,6 +2680,7 @@ object WebTools {
             text = result,
             continuation = ContinuationCall("web_script"),
             noScopeNote = "Run a script that returns a smaller result.",
+            untrusted = UntrustedKind.SCRIPT_OUTPUT,
         ) + "\nSnapshot after the script:\n" + renderSnapshotForModel(session.readPage())
     }
 
@@ -2974,6 +3050,7 @@ object WebTools {
                     text = result,
                     continuation = ContinuationCall("web_run_script"),
                     noScopeNote = "Run it again; a recording replays exactly.",
+                    untrusted = UntrustedKind.SCRIPT_OUTPUT,
                 ) + "\nSnapshot after the motion:\n" + renderSnapshotForModel(session.readPage())
         }
         val wrapped = UserScripts.wrapCode(script, values)
@@ -3025,6 +3102,7 @@ object WebTools {
                 text = result,
                 continuation = ContinuationCall("web_run_script"),
                 noScopeNote = "Run the script again for its full output.",
+                untrusted = UntrustedKind.SCRIPT_OUTPUT,
             ) + "\nSnapshot after the script:\n" + renderSnapshotForModel(session.readPage())
     }
 }

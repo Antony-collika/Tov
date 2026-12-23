@@ -100,6 +100,8 @@ class LongContentStore(
         val notHeldNote: String?,
         val continuation: ContinuationCall,
         var lastAccessMs: Long,
+        /** Untrusted kind of the held text; read-on pages re-wrap. */
+        val untrusted: UntrustedKind? = null,
     )
 
     sealed interface Lookup {
@@ -126,6 +128,7 @@ class LongContentStore(
         totalChars: Int = text.length,
         notHeldNote: String? = null,
         continuation: ContinuationCall,
+        untrusted: UntrustedKind? = null,
     ): Entry {
         val stored = if (text.length > maxEntryChars) text.substring(0, maxEntryChars) else text
         val note = when {
@@ -139,7 +142,7 @@ class LongContentStore(
         while (entries.containsKey(marker) || tombstones.containsKey(marker)) marker = newMarker()
         val entry = Entry(
             marker, scope, label, stored, maxOf(totalChars, stored.length),
-            note, continuation, nowMs(),
+            note, continuation, nowMs(), untrusted,
         )
         entries[marker] = entry
         // this.: the totalChars parameter shadows the store counter.
@@ -240,8 +243,10 @@ object LongContent {
         notHeldNote: String? = null,
         noScopeNote: String =
             "Re-run this read with a narrower range to see the rest.",
+        untrusted: UntrustedKind? = null,
     ): String = pageWithScope(
-        currentScope(), label, text, continuation, pageChars, totalChars, notHeldNote, noScopeNote,
+        currentScope(), label, text, continuation, pageChars, totalChars,
+        notHeldNote, noScopeNote, untrusted = untrusted,
     )
 
     fun pageWithScope(
@@ -255,6 +260,7 @@ object LongContent {
         noScopeNote: String =
             "Re-run this read with a narrower range to see the rest.",
         store: LongContentStore = this.store,
+        untrusted: UntrustedKind? = null,
     ): String {
         val size = pageChars.coerceIn(1, LongContentPolicy.PAGE_CHARS)
         if (text.length <= size) {
@@ -266,19 +272,21 @@ object LongContent {
                 "Only the first ${text.length} of $totalChars characters " +
                     "were held and shown; the remainder was not held."
             } else null
-            return if (note == null) text else text + "\n[" + note + "]"
+            val body = if (untrusted != null) UntrustedContent.wrap(untrusted, text) else text
+            return if (note == null) body else body + "\n[" + note + "]"
         }
         val end = sliceEnd(text, 0, size)
         if (scope == null) {
             // No conversation to scope a marker to: say so plainly
             // instead of holding content nobody may read back.
+            val slice = text.substring(0, end)
             return "[Partial content: characters 1–$end of $totalChars shown; " +
                 "${totalChars - end} not shown. The app could not hold the rest " +
                 "because this call has no conversation scope. $noScopeNote]\n" +
-                text.substring(0, end) +
+                (if (untrusted != null) UntrustedContent.wrap(untrusted, slice) else slice) +
                 "\n[End of partial content: characters 1–$end of $totalChars.]"
         }
-        val entry = store.put(scope, label, text, totalChars, notHeldNote, continuation)
+        val entry = store.put(scope, label, text, totalChars, notHeldNote, continuation, untrusted)
         return renderSlice(entry, 0, end, first = true)
     }
 
@@ -365,9 +373,10 @@ object LongContent {
         continuation: ContinuationCall,
         totalChars: Int = text.length,
         notHeldNote: String? = null,
+        untrusted: UntrustedKind? = null,
     ): LongContentStore.Entry? {
         val scope = currentScope() ?: return null
-        return store.put(scope, label, text, totalChars, notHeldNote, continuation)
+        return store.put(scope, label, text, totalChars, notHeldNote, continuation, untrusted)
     }
 
     private fun renderSlice(
@@ -401,7 +410,9 @@ object LongContent {
                 "[End of held content: characters ${start + 1}–$end of $total; " +
                     "nothing remains.]"
         }
-        return head + "\n" + entry.text.substring(start, end) + "\n" + tail
+        val slice = entry.text.substring(start, end)
+        val body = entry.untrusted?.let { UntrustedContent.wrap(it, slice) } ?: slice
+        return head + "\n" + body + "\n" + tail
     }
 
     /** End of a slice, never splitting a surrogate pair. */

@@ -85,17 +85,26 @@ class BrowserSessionGatewayAdapter(
     override suspend fun stopLoading(): Snapshot =
         toSnapshot(session.stopLoading())
 
-    override suspend fun requestSensitiveApproval(actionLabel: String): ApprovalOutcome =
-        session.requestSensitiveApproval(actionLabel)
+    override suspend fun requestSensitiveApproval(
+        actionLabel: String,
+        detail: String,
+    ): ApprovalOutcome =
+        session.requestSensitiveApproval(actionLabel, detail)
 
     override suspend fun requestFillApproval(
         host: String,
         actionLabel: String,
         allowAlways: Boolean,
-    ): ApprovalOutcome = session.requestFillApproval(host, actionLabel, allowAlways)
+        detail: String,
+    ): ApprovalOutcome =
+        session.requestFillApproval(host, actionLabel, allowAlways, detail)
 
-    override suspend fun requestSendApproval(host: String, actionLabel: String): ApprovalOutcome =
-        session.requestSendApproval(host, actionLabel)
+    override suspend fun requestSendApproval(
+        host: String,
+        actionLabel: String,
+        detail: String,
+    ): ApprovalOutcome =
+        session.requestSendApproval(host, actionLabel, detail)
 
     override suspend fun readPage(): Snapshot =
         toSnapshot(session.readPage())
@@ -186,6 +195,7 @@ class BrowserSessionGatewayAdapter(
             stateLine = shot.stateLine,
             captureMethod = shot.captureMethod,
             snapshotText = shot.snapshotText,
+            uninspectableFrameCount = shot.uninspectableFrameCount,
         )
     }
 
@@ -200,6 +210,7 @@ class BrowserSessionGatewayAdapter(
             originalYCss = shot.originalYCss,
             finalYCss = shot.finalYCss,
             maskedFieldCount = shot.maskedFieldCount,
+            uninspectableFrameCount = shot.uninspectableFrameCount,
         )
     }
 
@@ -207,7 +218,8 @@ class BrowserSessionGatewayAdapter(
         val shot = session.zoomForAgentRegion(col0, row0, col1, row1)
         return ScreenshotCapture(shot.bytes, shot.viewportCssWidth, shot.viewportCssHeight,
             shot.maskedFieldCount, shot.presentation.label, shot.attempts, shot.waitedMs,
-            shot.stateLine, shot.captureMethod, shot.snapshotText)
+            shot.stateLine, shot.captureMethod, shot.snapshotText,
+            shot.uninspectableFrameCount)
     }
 
     override suspend fun dragPoint(fromX: Int, fromY: Int, toX: Int, toY: Int, target: String?): Snapshot =

@@ -19,6 +19,7 @@ import com.example.byokchat.tools.BelowFoldMerger
 import com.example.byokchat.tools.BrowserAuditLog
 import com.example.byokchat.tools.CheckpointResult
 import com.example.byokchat.tools.FindMatcher
+import com.example.byokchat.tools.LoginFieldInfo
 import com.example.byokchat.tools.FreshRef
 import com.example.byokchat.tools.MediaStatusLine
 import com.example.byokchat.tools.SnapshotReadiness
@@ -243,6 +244,8 @@ data class TabInfo(
 /** A sensitive-action approval waiting for the user (pay/order/send/delete...). */
 data class SensitiveApprovalRequest(
     val actionLabel: String,
+    /** Content behind the action for the box; never logged. */
+    val detail: String = "",
     val result: CompletableDeferred<ApprovalOutcome> = CompletableDeferred(),
     /** Ordinary-field fill on this host: the dialog may offer Always allow. */
     val fillHost: String? = null,
@@ -395,6 +398,12 @@ data class LoginNeededEvent(
     val maskedUsername: String?,
     val hasVaultLogin: Boolean,
     val isLookalike: Boolean,
+    /**
+     * Why the saved login cannot be filled here (chunk 2 autofill
+     * policy: not HTTPS, different origin, unusual form). When set,
+     * the sheet offers typing it manually instead of filling.
+     */
+    val warning: String? = null,
 )
 
 /** What hand-back found (brief §7): the page before takeover vs now, in plain language. */
@@ -473,6 +482,8 @@ private class TabState(val id: String, var mode: TabMode = TabMode.USER) {
     }
     val refMap = RefMap()
     var lastEntries: List<RefEntry> = emptyList()
+    /** Sign-in fields from the last scan, hidden ones included. */
+    var lastLoginFields: List<LoginFieldInfo> = emptyList()
     var lastSnapshotText: String? = null
     var lastDeliveredSnapshotText: String? = null
     var lastActionKey: Pair<String, Int?>? = null
@@ -561,6 +572,15 @@ class BrowserSession(
 
     /** The audit log's current session id (one file per browser task); read live — it changes per task. */
     val auditSessionId: String get() = sessionId
+
+    /** Agent log entries for Browser settings, newest first. */
+    fun agentLogEntries(limit: Int = 200) = auditLog.readRecent(limit)
+
+    /** Agent log size on disk, for Browser settings. */
+    fun agentLogBytes(): Long = auditLog.totalBytes()
+
+    /** Clear the agent log (Browser settings > Agent > Agent log). */
+    fun clearAgentLog() = auditLog.clearAll()
 
     private val _ownership = MutableStateFlow(BrowserOwnership.UserDriving)
     val ownership: StateFlow<BrowserOwnership> = _ownership.asStateFlow()
@@ -4779,6 +4799,7 @@ class BrowserSession(
      * where it lives.
      */
     suspend fun readDownload(id: String): String {
+        auditLog.log(sessionId, "read_download", mapOf("download" to id))
         val entry = store?.downloads()?.firstOrNull { it.id == id }
             ?: return "ok=false effect=refused error=\"No download with id $id. " +
                 "Downloads report their id when they finish.\""
@@ -5239,6 +5260,7 @@ class BrowserSession(
         val extraStateLines: List<String> = emptyList(),
         val presentation: BrowserPresentation = BrowserPresentation.OFFSCREEN_LAYOUT,
         val textBlocksCapped: Boolean = false,
+        val loginFields: List<LoginFieldInfo> = emptyList(),
     ) {
         val allEntries: List<RefEntry> get() = entries + belowEntries
     }
@@ -5296,6 +5318,7 @@ class BrowserSession(
         val (belowItems, belowTotal) = BelowFoldMerger.mergeWithTotal(page.below)
         val all = tab.refMap.snapshot(page.elements + belowItems)
         tab.lastEntries = all
+        tab.lastLoginFields = page.loginFields
         val pageState = PageStateInfo(
             readyState = page.readyState,
             quietMs = 0,
@@ -5338,6 +5361,7 @@ class BrowserSession(
             },
             presentation = presentation,
             textBlocksCapped = page.textBlocksCapped,
+            loginFields = page.loginFields,
         )
     }
 
@@ -5631,7 +5655,7 @@ class BrowserSession(
         )
         _currentSnapshot.value = snap
         updateTabsFlow()
-        detectLogin(scanned.allEntries, scanned.url)
+        detectLogin(scanned.allEntries, scanned.url, scanned.loginFields)
         return snap
     }
 
@@ -5679,7 +5703,11 @@ class BrowserSession(
      * When the login field is gone, a pending gate completes as Skipped
      * — the loop must never wait on a form that no longer exists.
      */
-    private suspend fun detectLogin(entries: List<RefEntry>, url: String) {
+    private suspend fun detectLogin(
+        entries: List<RefEntry>,
+        url: String,
+        loginFields: List<LoginFieldInfo> = emptyList(),
+    ) {
         val locked = entries.firstOrNull { it.element.isLocked || it.element.isPassword }
         if (locked == null) {
             if (loginGate != null) {
@@ -5694,14 +5722,35 @@ class BrowserSession(
         val formKind = locked.element.sensitiveKind ?: "password"
         val key = loginResolvedKey(url, formKind)
         if (key in loginResolvedKeys) return
-        val login = vault.getLogin(host)
+        // Exact HTTPS origin, port included (chunk 2): the saved
+        // login for example.com never fills example.com:8443 or an
+        // HTTP page. A login saved for another origin is still
+        // found so the sheet can say why it was not filled.
+        val originHost = AutofillPolicy.httpsOriginHost(url)
+        val login = originHost?.let { vault.getLogin(it) } ?: vault.getLogin(host)
+        val fields = autofillFields(entries, loginFields)
+        val decision = login?.let {
+            AutofillPolicy.decide(url, it.host, fields)
+        }
+        val warning = when (decision) {
+            is AutofillPolicy.Decision.Ask -> decision.reason
+            AutofillPolicy.Decision.NoForm ->
+                "No sign-in password field was found on this page, " +
+                    "so the saved login was not filled."
+            else -> null
+        }
         val lookalike = isLookalikeHost(host, hostPolicy.approvedHosts())
         val masked = login?.username?.let { maskUsername(it) }
         val agentRunning = _ownership.value == BrowserOwnership.AgentDriving && _taskBrief.value != null
-        if (agentRunning && isHostApproved(host) && login != null) {
-            if (fillLoginHarness(login, entries)) {
+        if (agentRunning && isHostApproved(host) && login != null &&
+            decision is AutofillPolicy.Decision.Fill
+        ) {
+            if (fillLoginHarness(login, decision)) {
                 loginResolvedKeys += key
-                auditLog.log(sessionId, "vault_fill", mapOf("host" to host, "username" to (masked ?: "***")))
+                auditLog.log(
+                    sessionId, "vault_fill",
+                    mapOf("host" to (originHost ?: host), "username" to (masked ?: "***")),
+                )
                 return
             }
             // Fill failed (form changed under us) — fall through to asking the user.
@@ -5709,8 +5758,12 @@ class BrowserSession(
         // Manual browsing never gets a login sheet: the user can see
         // the form themselves. Only an agent task pauses for login.
         if (!agentRunning) return
-        if (_loginNeeded.value?.host != host) {
-            _loginNeeded.value = LoginNeededEvent(host, masked, login != null, lookalike)
+        val displayHost = originHost ?: host
+        val current = _loginNeeded.value
+        if (current?.host != displayHost || current.warning != warning) {
+            _loginNeeded.value = LoginNeededEvent(
+                displayHost, masked, login != null, lookalike, warning,
+            )
         }
         if (loginGate == null) {
             loginGate = CompletableDeferred()
@@ -5718,22 +5771,53 @@ class BrowserSession(
     }
 
     /**
-     * Harness-only fill of the username + password fields (brief §5
-     * vault fill note): plain `evaluateJavascript` assignment through
-     * the driver, NEVER through model code. The values are passed only
-     * to the driver and never logged. Returns false when the form is
-     * not as expected (caller falls back to asking the user).
+     * Sign-in fields for [AutofillPolicy]: the scan's login fields
+     * (hidden ones included) when present; otherwise synthesized
+     * from snapshot entries, where only a type=email field can be
+     * the username — never the first text box.
      */
-    private suspend fun fillLoginHarness(login: BrowserLogin, entries: List<RefEntry>): Boolean {
+    private fun autofillFields(
+        entries: List<RefEntry>,
+        loginFields: List<LoginFieldInfo>,
+    ): List<AutofillFieldInfo> =
+        if (loginFields.isNotEmpty()) {
+            loginFields.map {
+                AutofillFieldInfo(
+                    selector = it.selector, type = it.type,
+                    autocomplete = it.autocomplete, label = it.label,
+                    hidden = it.hidden, formKey = it.formKey, order = it.order,
+                )
+            }
+        } else {
+            entries.mapIndexedNotNull { index, entry ->
+                val el = entry.element
+                when {
+                    el.isPassword || el.sensitiveKind == "password" ->
+                        AutofillFieldInfo(el.selector, "password", order = index)
+                    el.type == "email" ->
+                        AutofillFieldInfo(el.selector, "email", order = index)
+                    else -> null
+                }
+            }
+        }
+
+    /**
+     * Harness-only fill of the fields [AutofillPolicy] chose
+     * (brief §5 vault fill note): through the driver, NEVER through
+     * model code. The values are passed only to the driver and
+     * never logged. False when the form changed under us.
+     */
+    private suspend fun fillLoginHarness(
+        login: BrowserLogin,
+        decision: AutofillPolicy.Decision.Fill,
+    ): Boolean {
         val tab = agentTab() ?: return false
         val driver = driverFor(tab)
-        val passwordEl = entries.firstOrNull {
-            it.element.isPassword || (it.element.isLocked && it.element.sensitiveKind == "password")
-        } ?: return false
-        val usernameEl = entries.firstOrNull { !it.element.isLocked && it.element.role == "textbox" }
         return try {
-            if (usernameEl != null) driver.fillField(usernameEl.element.selector, login.username)
-            driver.fillField(passwordEl.element.selector, login.password)
+            if (decision.usernameSelector != null) {
+                driver.fillField(decision.usernameSelector, login.username)
+            }
+            driver.fillField(decision.passwordSelector, login.password)
             true
         } catch (e: CancellationException) {
             throw e
@@ -5809,11 +5893,29 @@ class BrowserSession(
     /** Fills the saved login for the host in [loginNeeded] (harness-only) and resumes the loop with a fresh snapshot. */
     suspend fun fillLoginFromVault(): BrowserSnapshot {
         val event = _loginNeeded.value ?: return _currentSnapshot.value ?: blankSnapshot()
-        val login = vault.getLogin(event.host)
-            ?: return errorSnapshot("No saved login for ${event.host}.")
         val tab = agentTab() ?: return errorSnapshot("No AI tab is open.")
-        if (!fillLoginHarness(login, tab.lastEntries)) {
-            return errorSnapshot("Could not fill the sign-in form on this page.")
+        val login = vault.getLogin(event.host)
+            ?: vault.getLogin(hostOf(tab.url))
+            ?: return errorSnapshot("No saved login for ${event.host}.")
+        // The user's tap does not widen the policy: exact HTTPS
+        // origin and a recognisable sign-in form, or no fill.
+        val decision = AutofillPolicy.decide(
+            tab.url, login.host,
+            autofillFields(tab.lastEntries, tab.lastLoginFields),
+        )
+        when (decision) {
+            is AutofillPolicy.Decision.Ask ->
+                return errorSnapshot(decision.reason)
+            AutofillPolicy.Decision.NoForm ->
+                return errorSnapshot(
+                    "No sign-in password field was found on this page, " +
+                        "so the saved login was not filled.",
+                )
+            is AutofillPolicy.Decision.Fill -> {
+                if (!fillLoginHarness(login, decision)) {
+                    return errorSnapshot("Could not fill the sign-in form on this page.")
+                }
+            }
         }
         auditLog.log(sessionId, "vault_fill", mapOf("host" to event.host, "username" to maskUsername(login.username)))
         completeLoginGate(LoginResolution.Filled, tab.url)
@@ -6033,8 +6135,11 @@ class BrowserSession(
     }
 
     /** Sensitive-action checkpoint: always asks the user, even in Tool Auto. */
-    suspend fun requestSensitiveApproval(actionLabel: String): ApprovalOutcome =
-        requestApproval(actionLabel, fillHost = null)
+    suspend fun requestSensitiveApproval(
+        actionLabel: String,
+        detail: String = "",
+    ): ApprovalOutcome =
+        requestApproval(actionLabel, fillHost = null, detail = detail)
 
     /**
      * Fill permission (Duy, 20/12/2026): an ordinary field asks
@@ -6049,6 +6154,7 @@ class BrowserSession(
         host: String,
         actionLabel: String,
         allowAlways: Boolean,
+        detail: String = "",
     ): ApprovalOutcome {
         val norm = normalizeBrowserHost(host)
         if (allowAlways && norm.isNotBlank() && HostFamily.matches(
@@ -6062,6 +6168,7 @@ class BrowserSession(
         return requestApproval(
             actionLabel,
             fillHost = if (allowAlways && norm.isNotBlank()) norm else null,
+            detail = detail,
         )
     }
 
@@ -6072,7 +6179,11 @@ class BrowserSession(
      * Truly sensitive actions never reach here — they ask every time
      * through [requestSensitiveApproval].
      */
-    suspend fun requestSendApproval(host: String, actionLabel: String): ApprovalOutcome {
+    suspend fun requestSendApproval(
+        host: String,
+        actionLabel: String,
+        detail: String = "",
+    ): ApprovalOutcome {
         val norm = normalizeBrowserHost(host)
         if (norm.isNotBlank() && HostFamily.matches(
                 norm,
@@ -6086,6 +6197,7 @@ class BrowserSession(
             actionLabel,
             fillHost = null,
             sendHost = norm.ifBlank { null },
+            detail = detail,
         )
     }
 
@@ -6093,6 +6205,7 @@ class BrowserSession(
         actionLabel: String,
         fillHost: String?,
         sendHost: String? = null,
+        detail: String = "",
     ): ApprovalOutcome {
         // A08: queued with its own label; approving one action never
         // approves a different action waiting behind it.
@@ -6103,7 +6216,10 @@ class BrowserSession(
         val outcome = withTimeoutOrNull(approvalTimeoutMs) {
             approvalMutex.withLock {
                 if (generation != taskGeneration) return@withLock ApprovalOutcome.Cancelled
-                val req = SensitiveApprovalRequest(actionLabel, fillHost = fillHost, sendHost = sendHost)
+                val req = SensitiveApprovalRequest(
+                    actionLabel, detail = detail,
+                    fillHost = fillHost, sendHost = sendHost,
+                )
                 _pendingSensitiveApproval.value = req
                 auditLog.log(sessionId, "sensitive_approval_requested", mapOf("label" to actionLabel))
                 try {
@@ -7137,6 +7253,14 @@ class BrowserSession(
         )
     }
 
+    /** Agent-log line for a read/capture: action and host, never content. */
+    private fun auditRead(event: String, url: String, extra: Map<String, String> = emptyMap()) {
+        auditLog.log(
+            sessionId, event,
+            mapOf("host" to hostOf(url), "url" to urlWithoutQuery(url)) + extra,
+        )
+    }
+
     /** Fresh snapshot of the current page (read-only: never gated by the login pause). */
     suspend fun readPage(): BrowserSnapshot {
         awaitAgentDriving()?.let { return errorSnapshot(it) }
@@ -7146,6 +7270,7 @@ class BrowserSession(
         // its action, and it refreshes refs for later steps);
         // only the settle wait is deferred to the batch end.
         val settle = if (quickBatchActive) null else settleForRead(tab)
+        auditRead("read_page", tab.url)
         return scanCurrentTab(null, settle = settle)
     }
 
@@ -7197,6 +7322,10 @@ class BrowserSession(
             popupEvents.drainLines().forEach { append("\n").append(it) }
         }
         val actionable = matches.count { FindMatcher.isActionable(it.element) }
+        auditRead(
+            "find", scanned.url,
+            mapOf("matches" to matches.size.toString()),
+        )
         return BrowserSnapshot(
             scanned.url, scanned.title, text, false, null, tabs.value,
             stateLine = stateLine,
@@ -7247,6 +7376,10 @@ class BrowserSession(
             ).joinToString("\n").ifBlank { null }
             val presentation = runCatching { driver.presentation() }
                 .getOrDefault(BrowserPresentation.DETACHED)
+            auditRead(
+                "get_text", tab.url,
+                mapOf("characters" to text.length.toString()),
+            )
             return BrowserSnapshot(
                 tab.url, tab.title, text.ifBlank { "(no readable text)" },
                 false, null, tabs.value,
@@ -7284,6 +7417,13 @@ class BrowserSession(
         } catch (e: Exception) {
             return errorSnapshot("Could not read that element: ${e.message ?: e.javaClass.simpleName}")
         }
+        auditRead(
+            "get_text", tab.url,
+            mapOf(
+                "ref" to ref.toString(),
+                "characters" to text.length.toString(),
+            ),
+        )
         return BrowserSnapshot(
             tab.url, tab.title, text.ifBlank { "(that element has no readable text)" },
             false, null, tabs.value, tabId = tab.id,
@@ -7653,6 +7793,10 @@ class BrowserSession(
         } else {
             driverFor(tab).screenshotVirtual()
         }
+        auditRead(
+            "screenshot", tab.url,
+            mapOf("masked_fields" to shot.maskedFieldCount.toString()),
+        )
         // Exactly one kept image per session: the new screenshot
         // replaces any kept original on other tabs too.
         drivers.forEach { (id, driver) ->
@@ -7708,11 +7852,19 @@ class BrowserSession(
         settleForRead(tab)
         val presentation = runCatching { driverFor(tab).presentation() }
             .getOrDefault(BrowserPresentation.DETACHED)
-        return if (presentation == BrowserPresentation.FULL) {
+        val shot = if (presentation == BrowserPresentation.FULL) {
             withPageOverlaysHidden { driverFor(tab).screenshotFullPage() }
         } else {
             driverFor(tab).screenshotFullPage()
         }
+        auditRead(
+            "screenshot_full_page", tab.url,
+            mapOf(
+                "images" to shot.images.size.toString(),
+                "masked_fields" to shot.maskedFieldCount.toString(),
+            ),
+        )
+        return shot
     }
 
     suspend fun zoomForAgent(col: Int, row: Int): DriverScreenshot = zoomForAgentRegion(col, row, col, row)
@@ -7731,6 +7883,7 @@ class BrowserSession(
         }
         // Crop of the kept screenshot only — no recapture, so no
         // overlay hiding and no virtual screen here.
+        auditRead("zoom", tab.url)
         return driverFor(tab).screenshotZoomRegion(col0, row0, col1, row1)
     }
 

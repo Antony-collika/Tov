@@ -105,6 +105,78 @@ class BrowserAuditLogTest {
     }
 
     @Test
+    fun `entries older than 30 days are pruned`() {
+        var now = 1_700_000_000_000L
+        val timed = BrowserAuditLog(dir, nowMs = { now })
+        val sessionId = timed.startSession()
+        timed.log(sessionId, "old_event")
+        now += 31L * 24 * 60 * 60 * 1000
+        timed.log(sessionId, "new_event")
+        val entries = timed.readRecent()
+        assertEquals(listOf("new_event"), entries.map { it.event })
+        assertFalse(
+            dir.listFiles().orEmpty().any {
+                it.readText().contains("old_event")
+            },
+        )
+    }
+
+    @Test
+    fun `size cap removes oldest entries first`() {
+        var now = 1_700_000_000_000L
+        val capped = BrowserAuditLog(
+            dir, nowMs = { now }, maxTotalBytes = 2_000,
+        )
+        val sessionId = capped.startSession()
+        repeat(60) { i ->
+            now += 1_000
+            capped.log(
+                sessionId, "event_$i",
+                mapOf("host" to "example.com", "note" to "x".repeat(40)),
+            )
+        }
+        assertTrue(capped.totalBytes() <= 2_000)
+        val events = capped.readRecent(100).map { it.event }
+        assertTrue("event_59" in events)
+        assertFalse("event_0" in events)
+    }
+
+    @Test
+    fun `readRecent is newest first and clearAll empties the log`() {
+        val sessionId = audit.startSession()
+        audit.log(sessionId, "first")
+        audit.log(sessionId, "second")
+        assertEquals(
+            listOf("second", "first"),
+            audit.readRecent().map { it.event },
+        )
+        assertTrue(audit.totalBytes() > 0)
+        audit.clearAll()
+        assertEquals(0, audit.readRecent().size)
+        assertEquals(0L, audit.totalBytes())
+    }
+
+    @Test
+    fun `redact masks cookies keys cards and secret query values`() {
+        val redacted = redactDetail(
+            mapOf(
+                "cookie" to "session=abc",
+                "api_key" to "k-123",
+                "cvv" to "123",
+                "note" to "card 4111 1111 1111 1111",
+                "url" to "https://example.com/?token=abc123&x=1",
+                "auth" to "Bearer abc.def",
+            ),
+        )
+        assertEquals("***", redacted["cookie"])
+        assertEquals("***", redacted["api_key"])
+        assertEquals("***", redacted["cvv"])
+        assertFalse(redacted["note"]!!.contains("4111 1111"))
+        assertFalse(redacted["url"]!!.contains("abc123"))
+        assertFalse(redacted["auth"]!!.contains("abc.def"))
+    }
+
+    @Test
     fun `different sessions write different files`() {
         val first = audit.startSession()
         val second = audit.startSession()

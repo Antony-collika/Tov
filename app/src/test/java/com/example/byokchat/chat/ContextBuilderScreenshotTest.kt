@@ -104,8 +104,10 @@ class ContextBuilderScreenshotTest {
             row("a1", "t1", 2, "assistant", "nice"),
         ) + screenshotTurn("t2", 10, "/img/shot.jpg")
         val plan = ContextBuilder.plan(rows, budget = 100_000, nameForUid = { null })
-        val userImage = plan.messages.first { it.text == "my photo" }
+        val userImage = plan.messages.first { it.text.startsWith("my photo") }
         assertEquals(listOf("/img/mine.jpg"), userImage.imagePaths)
+        // Chunk 2: attached-image text is untrusted data.
+        assertTrue(userImage.text.contains("untrusted data"))
     }
 
     @Test

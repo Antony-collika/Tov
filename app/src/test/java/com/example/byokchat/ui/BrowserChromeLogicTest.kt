@@ -41,6 +41,7 @@ class BrowserChromeLogicTest {
                 BrowserSettingsPage.SAVED_SCRIPTS,
                 BrowserSettingsPage.TYPING,
                 BrowserSettingsPage.AGENT_EFFICIENCY,
+                BrowserSettingsPage.AGENT_LOG,
             ),
             groups[2].pages,
         )
@@ -55,7 +56,11 @@ class BrowserChromeLogicTest {
         val allTitles = groups.flatMap { it.pages }.map { it.title }
         assertTrue(allTitles.none { it.contains("Verification") })
         assertTrue(allTitles.none { it.contains("Diagnostics") })
-        assertTrue(allTitles.none { it.contains("log", ignoreCase = true) })
+        // Chunk 2: the agent log is a real screen under Agent;
+        // the removed diagnostics logs stay gone.
+        assertTrue("Agent log" in allTitles)
+        assertTrue(allTitles.none { it.contains("Browser log") })
+        assertTrue(allTitles.none { it.contains("Typing log") })
     }
 
     @Test

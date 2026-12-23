@@ -88,4 +88,6 @@ data class DriverFullPageScreenshot(
     val finalYCss: Int,
     val maskedFieldCount: Int,
     val captureMethod: String,
+    /** Visible cross-origin frames whose fields could not be checked. */
+    val uninspectableFrameCount: Int = 0,
 )

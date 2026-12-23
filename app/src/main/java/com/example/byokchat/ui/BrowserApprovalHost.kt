@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -405,6 +406,18 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(req.actionLabel)
+                    if (req.detail.isNotBlank()) {
+                        // The content behind the action: recipient,
+                        // amount, text to fill/send, consequence.
+                        Text(
+                            req.detail,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState()),
+                        )
+                    }
                     if (req.fillHost != null || req.sendHost != null) {
                         Text(
                             if (req.fillHost != null) {
@@ -617,7 +630,14 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    if (event.hasVaultLogin) {
+                    if (event.warning != null) {
+                        Text(
+                            event.warning,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (event.hasVaultLogin && event.warning == null) {
                         Button(
                             onClick = {
                                 scope.launch {
@@ -840,14 +860,22 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
             properties = AgentPromptDialogProperties,
             title = {
                 Text(
-                    when (ask.kind) {
-                        "beforeunload" -> "Leave this page?"
+                    when {
+                        ask.kind == "beforeunload" -> "Leave this page?"
+                        ask.host.isNotBlank() -> "Message from ${ask.host}"
                         else -> "Message from the page"
                     },
                 )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (ask.host.isNotBlank()) {
+                        Text(
+                            "Site: ${ask.host}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Text(
                         ask.message.ifBlank {
                             if (ask.kind == "beforeunload") {
