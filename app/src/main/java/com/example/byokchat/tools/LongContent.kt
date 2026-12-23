@@ -257,11 +257,16 @@ object LongContent {
         store: LongContentStore = this.store,
     ): String {
         val size = pageChars.coerceIn(1, LongContentPolicy.PAGE_CHARS)
-        if (text.length <= size && totalChars <= text.length) {
-            // The held text fits, but the source had more that was
-            // never held: that must still be said, never silent.
-            return if (notHeldNote == null) text
-            else text + "\n[" + notHeldNote + "]"
+        if (text.length <= size) {
+            // Everything held fits in this send, so no marker is
+            // needed. But when the source had more that was never
+            // held (totalChars beyond the held text), that must
+            // still be said, never silent.
+            val note = notHeldNote ?: if (totalChars > text.length) {
+                "Only the first ${text.length} of $totalChars characters " +
+                    "were held and shown; the remainder was not held."
+            } else null
+            return if (note == null) text else text + "\n[" + note + "]"
         }
         val end = sliceEnd(text, 0, size)
         if (scope == null) {

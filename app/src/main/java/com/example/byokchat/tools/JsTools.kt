@@ -57,7 +57,7 @@ object JsTools {
             schema {
                 str(
                     "code",
-                    "JavaScript code to run. The file content is available as the string variable 'input' when 'file' is given. The value of the last expression is returned as the result. Long output is sent about 20,000 characters at a time with a marker to read on.",
+                    "JavaScript code to run (required unless 'marker' is given). The file content is available as the string variable 'input' when 'file' is given. The value of the last expression is returned as the result. Long output is sent about 20,000 characters at a time with a marker to read on.",
                 )
                 str("file", "Path of the file to analyze, relative to this agent's folder. Leave empty to run code with no file.")
                 str("marker", "Marker from a partial output, to read the held remainder without running code again.")

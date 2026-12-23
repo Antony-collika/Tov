@@ -114,7 +114,7 @@ class WebSearchEnginesTest {
             WebSearchResult("Kotlin docs", "https://kotlinlang.org/", "Kotlin is a programming language."),
         ))
         assertEquals(
-            "Search results for 'kotlin':\n• Kotlin docs\n  https://kotlinlang.org/\n  Kotlin is a programming language.",
+            "Search results for 'kotlin' (1 shown):\n• Kotlin docs\n  https://kotlinlang.org/\n  Kotlin is a programming language.",
             out,
         )
     }

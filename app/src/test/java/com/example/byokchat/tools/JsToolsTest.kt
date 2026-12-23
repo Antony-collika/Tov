@@ -4,7 +4,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -45,15 +44,30 @@ class JsToolsTest {
             tool.defaultDescription,
         )
         assertEquals(
-            "JavaScript code to run. The file content is available as the string variable 'input' when 'file' is given. The value of the last expression is returned as the result.",
+            "JavaScript code to run (required unless 'marker' is given). The file content is available as the string variable 'input' when 'file' is given. The value of the last expression is returned as the result. Long output is sent about 20,000 characters at a time with a marker to read on.",
             paramDescription(tool, "code"),
         )
         assertEquals(
             "Path of the file to analyze, relative to this agent's folder. Leave empty to run code with no file.",
             paramDescription(tool, "file"),
         )
-        val required = tool.schema["required"]!!.jsonArray.map { it.jsonPrimitive.content }
-        assertEquals(listOf("code"), required)
+        assertEquals(
+            "Marker from a partial output, to read the held remainder without running code again.",
+            paramDescription(tool, "marker"),
+        )
+        assertEquals(
+            "With marker, the character offset the partial result named.",
+            paramDescription(tool, "offset"),
+        )
+        // Continuation is the alternative to a normal call, so no
+        // parameter is unconditionally required; 'code' states its
+        // conditional requirement above and the handler refuses a
+        // normal call without it by name.
+        assertEquals(null, tool.schema["required"])
+        assertEquals(
+            setOf("code", "file", "marker", "offset"),
+            tool.schema["properties"]!!.jsonObject.keys,
+        )
     }
 
     @Test

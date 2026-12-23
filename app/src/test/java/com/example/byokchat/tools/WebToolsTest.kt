@@ -1630,7 +1630,7 @@ class WebToolsTest {
             gateway, storeWithSeek(), audit, { audit.startSession() },
             runArgs("""{"script":"YouTube seek","params":{"seconds":90}}"""),
         )
-        assertTrue(result.startsWith("Saved script \"YouTube seek\" result: 90\n"))
+        assertTrue(result.startsWith("Saved script \"YouTube seek\" result: 2 characters.\n90\n"))
         // No approval of any kind was asked on the run path.
         assertTrue(gateway.approvalCalls.isEmpty())
         assertTrue(gateway.userScriptCalls.isEmpty())

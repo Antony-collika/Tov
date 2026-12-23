@@ -54,7 +54,12 @@ class ToolErrorBlocker(private val maxConsecutiveErrors: Int) {
         fun actionOf(argsJson: String): String? {
             val args = runCatching { Json.parseToJsonElement(argsJson) as? JsonObject }
                 .getOrNull() ?: return null
-            val raw = (args["action"] as? JsonPrimitive)?.contentOrNull ?: return null
+            val primitive = args["action"] as? JsonPrimitive ?: return null
+            // contentOrNull also stringifies numbers/booleans ({"action":3}
+            // -> "3"); only a real string names an action, anything else
+            // is the missing/invalid-action shape and locks only itself.
+            if (!primitive.isString) return null
+            val raw = primitive.contentOrNull ?: return null
             return raw.trim().lowercase().ifBlank { null }
         }
     }

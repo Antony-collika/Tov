@@ -94,10 +94,20 @@ class SubAgentToolsTest {
         assertEquals(listOf("research", "review"), enumOf(schema))
     }
 
-    @Test fun stopSchemaHasRequiredAgentParamOnly() {
+    @Test fun stopSchemaRequiresAgentUnlessMarker() {
         val schema = SubAgentTools.stopSchema(listOf(testAgent()))
-        val required = (schema["required"] as JsonArray).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-        assertEquals(listOf("agent"), required)
+        // A marker call reads the held remainder without stopping
+        // anything, so 'agent' is conditionally required: stated in
+        // its description, enforced by the handler with that cause,
+        // and not declared unconditionally required. Marker/offset
+        // are the optional continuation parameters.
+        assertNull(schema["required"])
+        val props = schema["properties"] as JsonObject
+        assertEquals(setOf("agent", "marker", "offset"), props.keys)
+        val agentDesc = (agentParam(schema)["description"] as JsonPrimitive).content
+        assertTrue(agentDesc.endsWith("Required unless 'marker' is given."))
+        assertEquals("string", ((props["marker"] as JsonObject)["type"] as JsonPrimitive).content)
+        assertEquals("integer", ((props["offset"] as JsonObject)["type"] as JsonPrimitive).content)
     }
 
     @Test fun recallSchemaListsEnabledAgentsOnly() {
@@ -110,13 +120,24 @@ class SubAgentToolsTest {
         assertNull(enumOf(SubAgentTools.recallSchema(emptyList())))
     }
 
-    @Test fun recallSchemaHasRequiredTurnParam() {
+    @Test fun recallSchemaRequiresAgentAndTurnUnlessMarker() {
         val schema = SubAgentTools.recallSchema(listOf(testAgent()))
         val props = schema["properties"] as JsonObject
+        assertEquals(setOf("agent", "turn", "marker", "offset"), props.keys)
         val turn = props["turn"] as JsonObject
         assertEquals("integer", (turn["type"] as JsonPrimitive).content)
-        val required = (schema["required"] as JsonArray).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-        assertEquals(listOf("agent", "turn"), required)
+        // Agent + turn are required for a normal recall; a marker
+        // call is the alternative. The conditional requirement is
+        // stated in both descriptions and enforced by the handler.
+        assertNull(schema["required"])
+        val agentDesc = (agentParam(schema)["description"] as JsonPrimitive).content
+        assertTrue(agentDesc.endsWith("Required unless 'marker' is given."))
+        assertEquals(
+            "The turn number from the delegate receipt, e.g. 3. Required unless 'marker' is given.",
+            (turn["description"] as JsonPrimitive).content,
+        )
+        assertEquals("string", ((props["marker"] as JsonObject)["type"] as JsonPrimitive).content)
+        assertEquals("integer", ((props["offset"] as JsonObject)["type"] as JsonPrimitive).content)
     }
 
     @Test fun wakeSchemaOffersMainPlusEnabledAgents() {
