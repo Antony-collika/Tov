@@ -5652,6 +5652,12 @@ fun BrowserScreen(
                                                     } else {
                                                         "Off"
                                                     }
+                                                BrowserSettingsPage.AGENT_ACTION_CHECKER ->
+                                                    if (draft.actionCheckerEnabled) {
+                                                        "On"
+                                                    } else {
+                                                        "Off"
+                                                    }
                                                 BrowserSettingsPage.AGENT_EFFICIENCY ->
                                                     "Image " +
                                                         (if (draft.autoScreenshotAfterMotionEnabled) {
@@ -6497,6 +6503,41 @@ fun BrowserScreen(
                                         ),
                                     )
                                 }
+                            }
+                        }
+                        BrowserSettingsPage.AGENT_ACTION_CHECKER -> {
+                            SectionTitle("Action checker")
+                            BrowserSettingsCard {
+                                BrowserToggleRow(
+                                    title = "Check unclear actions with AI",
+                                    description = "When a send, submit or " +
+                                        "button cannot be classified from " +
+                                        "its label and context (unknown " +
+                                        "label, icon with no text, " +
+                                        "unfamiliar language), an AI " +
+                                        "checker judges it from a short " +
+                                        "summary: site, label and context " +
+                                        "only, never a password, code, " +
+                                        "card value, cookie or clipboard " +
+                                        "content. It can say ordinary, " +
+                                        "ask you, or block. It never grants " +
+                                        "rights: a new site still asks you " +
+                                        "before sending, and payment, " +
+                                        "delete and other sensitive " +
+                                        "actions always ask. Off: every " +
+                                        "unclear action asks you directly.",
+                                    checked = draft.actionCheckerEnabled,
+                                ) { enabled ->
+                                    saveSettings(
+                                        draft.copy(
+                                            actionCheckerEnabled = enabled,
+                                        ),
+                                    )
+                                }
+                                BrowserSettingsFootnote(
+                                    "Checker verdicts are written to " +
+                                        "the agent log.",
+                                )
                             }
                         }
                         BrowserSettingsPage.AGENT_LOG -> {

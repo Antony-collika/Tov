@@ -273,7 +273,23 @@ fun relativePointToVisualCss(
 data class AgentTapIndicator(val tabId: String, val x: Int, val y: Int, val seq: Long, val atMs: Long)
 
 /** What a point tap would land on (C4): its label for the sensitive-action checkpoint, and whether it is a locked field. Never a field value. */
-data class TapTarget(val label: String, val locked: Boolean)
+/**
+ * What a coordinate tap would hit. The extra fields are the
+ * chunk 3 action-safety context (role/type, form destination
+ * host + path, money nearby, same-form field kinds); they carry
+ * no field value, ever.
+ */
+data class TapTarget(
+    val label: String,
+    val locked: Boolean,
+    val role: String = "",
+    val type: String = "",
+    val autocomplete: String = "",
+    val formAction: String = "",
+    val nearbyAmount: String = "",
+    val sameFormFieldKinds: Set<String> = emptySet(),
+    val inForm: Boolean = false,
+)
 
 /**
  * Fresh targeted probe of one ref's element (quick batch,
@@ -452,6 +468,13 @@ data class BrowserSettings(
      * parameters from navigations.
      */
     val privacyMode: PrivacyMode = PrivacyMode.NORMAL,
+    /**
+     * AI action checker for gray send/submit/click actions
+     * (chunk 3): on by default. Off sends every gray action
+     * straight to the user approval box instead. The checker
+     * never grants rights either way.
+     */
+    val actionCheckerEnabled: Boolean = true,
 )
 
 /** Normalized view of the verification-screenshot settings. */

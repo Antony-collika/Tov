@@ -170,7 +170,12 @@ object AutoRunScripts {
             variants += setOf("https://www.$site") to "https://www.$site"
             variants += setOf("http://$site") to "http://$site"
             variants += setOf("http://www.$site") to "http://www.$site"
-            variants += setOf("https://*.$site", "http://*.$site") to ""
+            // The wildcard-subdomain variant exists only when
+            // the separate subdomain tick was approved; by
+            // default the exact host (and www pair) is the scope.
+            if (script.includeSubdomains) {
+                variants += setOf("https://*.$site", "http://*.$site") to ""
+            }
         }
         return variants
     }
@@ -262,9 +267,11 @@ object AutoRunScripts {
     if (!host) return "skipped:no-host";
     var bare = host.replace(/^www\./, "");
     var allSites = ${script.allSites};
+    var includeSubdomains = ${script.includeSubdomains};
     var sites = [$sites];
     var inScope = allSites || sites.some(function (s) {
-      return bare === s || bare.endsWith("." + s);
+      return bare === s ||
+        (includeSubdomains && bare.endsWith("." + s));
     });
     if (!inScope) return "skipped:scope";
     if (allSites) {

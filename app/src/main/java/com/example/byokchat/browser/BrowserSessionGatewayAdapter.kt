@@ -106,6 +106,12 @@ class BrowserSessionGatewayAdapter(
     ): ApprovalOutcome =
         session.requestSendApproval(host, actionLabel, detail)
 
+    override fun hasSendGrant(host: String): Boolean =
+        session.hasSendGrant(host)
+
+    override fun actionCheckerEnabled(): Boolean =
+        session.actionCheckerEnabled()
+
     override suspend fun readPage(): Snapshot =
         toSnapshot(session.readPage())
 
@@ -263,8 +269,10 @@ class BrowserSessionGatewayAdapter(
         code: String,
         continuationSites: List<String>,
         continuationAllSites: Boolean,
+        continuationIncludeSubdomains: Boolean,
     ): String = session.runScriptApproved(
         code, continuationSites, continuationAllSites,
+        continuationIncludeSubdomains,
     )
 
     override suspend fun runMotion(
@@ -289,5 +297,8 @@ class BrowserSessionGatewayAdapter(
 
     override suspend fun requestUserScriptApproval(
         draft: UserScriptDraft,
-    ): UserScriptApprovalOutcome = session.requestUserScriptApproval(draft)
+        explanation: String,
+        verdictClean: Boolean,
+    ): UserScriptApprovalOutcome =
+        session.requestUserScriptApproval(draft, explanation, verdictClean)
 }

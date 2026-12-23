@@ -984,6 +984,9 @@ class BrowserStore(context: Context) : UserScriptStore {
                 defaults.quickBatchActionEnabled,
             ),
             privacyMode = PrivacyMode.fromName(o.optString("privacyMode")),
+            actionCheckerEnabled = o.optBoolean(
+                "actionCheckerEnabled", defaults.actionCheckerEnabled,
+            ),
         )
     }
 
@@ -1033,6 +1036,7 @@ class BrowserStore(context: Context) : UserScriptStore {
             )
             .put("quickBatchActionEnabled", s.quickBatchActionEnabled)
             .put("privacyMode", s.privacyMode.name)
+            .put("actionCheckerEnabled", s.actionCheckerEnabled)
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }
 
