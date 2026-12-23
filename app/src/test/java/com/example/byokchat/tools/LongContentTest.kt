@@ -167,6 +167,34 @@ class LongContentTest {
     }
 
     @Test
+    fun totalCharsBoundEvictsOldestByStoredLength() {
+        // The store counter must grow on put (the put parameter of
+        // the same name must not swallow it), and it counts stored
+        // characters, not the source totalChars a caller reports.
+        val store = LongContentStore(maxTotalChars = 25)
+        val markers = (1..3).map { i ->
+            store.put(
+                scope, "item $i", "x".repeat(10),
+                totalChars = 1_000_000, continuation = call,
+            ).marker
+        }
+        try {
+            LongContent.continuePageWithScope(scope, markers.first(), 0, store)
+            fail("entry evicted by the total-chars bound must fail")
+        } catch (e: ToolException) {
+            assertTrue(e.message!!.contains("has expired"))
+        }
+        assertTrue(
+            LongContent.continuePageWithScope(scope, markers[1], 0, store)
+                .contains("item 2"),
+        )
+        assertTrue(
+            LongContent.continuePageWithScope(scope, markers.last(), 0, store)
+                .contains("item 3"),
+        )
+    }
+
+    @Test
     fun offsetBeyondHeldContentFailsWithThatCause() {
         val store = LongContentStore()
         val first = LongContent.pageWithScope(

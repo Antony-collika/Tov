@@ -142,7 +142,8 @@ class LongContentStore(
             note, continuation, nowMs(),
         )
         entries[marker] = entry
-        totalChars += stored.length
+        // this.: the totalChars parameter shadows the store counter.
+        this.totalChars += stored.length
         evictOverflow(keep = marker)
         return entry
     }

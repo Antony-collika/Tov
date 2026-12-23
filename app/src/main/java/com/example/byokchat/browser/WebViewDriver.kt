@@ -3000,7 +3000,7 @@ class WebViewDriver(
             "else label=el.getAttribute('placeholder')||'';}" +
             "if(!label&&tag!=='input'&&tag!=='textarea'&&tag!=='select')" +
             "label=(el.innerText||el.textContent||'');" +
-            "label=label.replace(/\s+/g,' ').trim().slice(0,200);" +
+            "label=label.replace(/\\s+/g,' ').trim().slice(0,200);" +
             "return JSON.stringify({exists:true,label:label,type:type," +
             "locked:kind!==null,sensitiveKind:kind});})()"
         val result = try {
