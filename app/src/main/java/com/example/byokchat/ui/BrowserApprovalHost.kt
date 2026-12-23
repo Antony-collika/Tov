@@ -165,7 +165,17 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
 
     pendingScript?.let { req ->
         var showDetails by remember(req) { mutableStateOf(false) }
-        AlertDialog(
+        // Skip opens the optional reason box (audit item 2); Cancel
+        // there returns to this approval. A risky verdict has no
+        // Run path — its button only closes the system block, so it
+        // never asks for a denial reason.
+        var denying by remember(req) { mutableStateOf(false) }
+        if (denying) {
+            DenialReasonDialog(
+                onSend = { reason -> session.resolveScriptApproval(false, reason) },
+                onCancel = { denying = false },
+            )
+        } else AlertDialog(
             onDismissRequest = { /* must choose a button */ },
             properties = AgentPromptDialogProperties,
             text = {
@@ -214,8 +224,14 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { session.resolveScriptApproval(false) }) {
-                    Text("Skip this step")
+                if (BrowserUiText.isScriptRunAllowed(req.verdictClean)) {
+                    TextButton(onClick = { denying = true }) {
+                        Text("Skip this step")
+                    }
+                } else {
+                    TextButton(onClick = { session.resolveScriptApproval(false) }) {
+                        Text("Close")
+                    }
                 }
             },
         )
@@ -356,7 +372,17 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
 
     pendingSensitive?.let { req ->
         var includeSubdomains by remember(req) { mutableStateOf(false) }
-        AlertDialog(
+        // Don't allow opens the optional reason box (audit item 2);
+        // Cancel there returns to this approval.
+        var denying by remember(req) { mutableStateOf(false) }
+        if (denying) {
+            DenialReasonDialog(
+                onSend = { reason ->
+                    session.resolveSensitiveApproval(false, denialReason = reason)
+                },
+                onCancel = { denying = false },
+            )
+        } else AlertDialog(
             onDismissRequest = { /* must choose a button */ },
             properties = AgentPromptDialogProperties,
             title = { Text("Allow this step?") },
@@ -411,7 +437,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text("Always allow on this site") }
                             TextButton(
-                                onClick = { session.resolveSensitiveApproval(false) },
+                                onClick = { denying = true },
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text("Don't allow") }
                         }
@@ -427,7 +453,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
             },
             dismissButton = {
                 if (req.fillHost == null && req.sendHost == null) {
-                    TextButton(onClick = { session.resolveSensitiveApproval(false) }) {
+                    TextButton(onClick = { denying = true }) {
                         Text("Don't allow")
                     }
                 }
@@ -444,7 +470,15 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         val invalidSites = if (allSites) emptyList() else UserScripts.invalidSites(rawSites)
         val scopeValid = allSites ||
             (invalidSites.isEmpty() && UserScripts.normalizeSites(rawSites).isNotEmpty())
-        AlertDialog(
+        // Don't save opens the optional reason box (audit item 2);
+        // Cancel there returns to this approval, scope edits kept.
+        var denying by remember(req) { mutableStateOf(false) }
+        if (denying) {
+            DenialReasonDialog(
+                onSend = { reason -> session.resolveUserScriptApproval(null, reason) },
+                onCancel = { denying = false },
+            )
+        } else AlertDialog(
             onDismissRequest = { /* must choose a button */ },
             properties = AgentPromptDialogProperties,
             title = { Text("Save this script?") },
@@ -538,7 +572,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                 ) { Text("Save script") }
             },
             dismissButton = {
-                TextButton(onClick = { session.resolveUserScriptApproval(null) }) {
+                TextButton(onClick = { denying = true }) {
                     Text("Don't save")
                 }
             },

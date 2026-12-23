@@ -41,8 +41,8 @@ class WebToolsTest {
         var url: String = "https://example.com",
         var title: String = "Example",
         var snapshotText: String = "- button \"Search\" [ref=1]",
-        var approvalAnswer: Boolean = true,
-        var sensitiveAnswer: Boolean = true,
+        var approvalAnswer: ApprovalOutcome = ApprovalOutcome.Approved,
+        var sensitiveAnswer: ApprovalOutcome = ApprovalOutcome.Approved,
         var scriptResult: String = "42",
         var tabs: List<TabInfo> = listOf(TabInfo("t1", url, title)),
     ) : BrowserSessionGateway {
@@ -55,9 +55,9 @@ class WebToolsTest {
         val keyCalls = mutableListOf<String>()
         val sensitiveCalls = mutableListOf<String>()
         val fillApprovalCalls = mutableListOf<Triple<String, String, Boolean>>()
-        var fillApprovalAnswer: Boolean = true
+        var fillApprovalAnswer: ApprovalOutcome = ApprovalOutcome.Approved
         val sendApprovalCalls = mutableListOf<Pair<String, String>>()
-        var sendApprovalAnswer: Boolean = true
+        var sendApprovalAnswer: ApprovalOutcome = ApprovalOutcome.Approved
         var clickErrorRef: Int? = null
         val fillCalls = mutableListOf<Pair<Int, String>>()
         val scriptCalls = mutableListOf<String>()
@@ -65,9 +65,11 @@ class WebToolsTest {
         val approvalCalls = mutableListOf<ApprovalCall>()
         val userScriptCalls =
             mutableListOf<com.example.byokchat.browser.UserScriptDraft>()
-        var userScriptDecision: com.example.byokchat.browser.UserScriptApprovalDecision? =
-            com.example.byokchat.browser.UserScriptApprovalDecision(
-                sites = listOf("youtube.com"), allSites = false,
+        var userScriptDecision: com.example.byokchat.browser.UserScriptApprovalOutcome =
+            com.example.byokchat.browser.UserScriptApprovalOutcome.Approved(
+                com.example.byokchat.browser.UserScriptApprovalDecision(
+                    sites = listOf("youtube.com"), allSites = false,
+                ),
             )
 
         private fun snap(ok: Boolean = true, error: String? = null, changed: Boolean = false) =
@@ -103,7 +105,7 @@ class WebToolsTest {
             return tapTarget
         }
 
-        override suspend fun requestSensitiveApproval(actionLabel: String): Boolean {
+        override suspend fun requestSensitiveApproval(actionLabel: String): ApprovalOutcome {
             sensitiveCalls += actionLabel
             return sensitiveAnswer
         }
@@ -112,12 +114,12 @@ class WebToolsTest {
             host: String,
             actionLabel: String,
             allowAlways: Boolean,
-        ): Boolean {
+        ): ApprovalOutcome {
             fillApprovalCalls += Triple(host, actionLabel, allowAlways)
             return fillApprovalAnswer
         }
 
-        override suspend fun requestSendApproval(host: String, actionLabel: String): Boolean {
+        override suspend fun requestSendApproval(host: String, actionLabel: String): ApprovalOutcome {
             sendApprovalCalls += host to actionLabel
             return sendApprovalAnswer
         }
@@ -201,14 +203,14 @@ class WebToolsTest {
             verdictClean: Boolean,
             reason: String?,
             code: String,
-        ): Boolean {
+        ): ApprovalOutcome {
             approvalCalls += ApprovalCall(explanation, verdictClean, reason, code)
             return approvalAnswer
         }
 
         override suspend fun requestUserScriptApproval(
             draft: com.example.byokchat.browser.UserScriptDraft,
-        ): com.example.byokchat.browser.UserScriptApprovalDecision? {
+        ): com.example.byokchat.browser.UserScriptApprovalOutcome {
             userScriptCalls += draft
             return userScriptDecision
         }
@@ -402,9 +404,10 @@ class WebToolsTest {
     @Test
     fun fillDeniedDoesNotFill() = runBlocking {
         val gateway = FakeGateway(refs = listOf(refEntry(1)))
-        gateway.fillApprovalAnswer = false
+        gateway.fillApprovalAnswer = ApprovalOutcome.Denied()
         val result = WebTools.executeFill(gateway, 1, "hello")
-        assertTrue(result.startsWith("ok=false"))
+        // Denied is not an error (audit item 2).
+        assertEquals("User denied.", result)
         assertTrue(gateway.fillCalls.isEmpty())
     }
 
@@ -516,11 +519,11 @@ class WebToolsTest {
     fun sensitiveClickDeniedDoesNotClick() = runBlocking {
         val gateway = FakeGateway(
             refs = listOf(refEntry(1, role = "button", label = "Pay now")),
-            sensitiveAnswer = false,
+            sensitiveAnswer = ApprovalOutcome.Denied(),
         )
         val result = WebTools.executeClick(gateway, 1)
         assertEquals(listOf("Pay now"), gateway.sensitiveCalls)
-        assertTrue(result.contains("did not approve"))
+        assertEquals("User denied.", result)
         assertTrue(gateway.clickCalls.isEmpty())
     }
 
@@ -528,7 +531,7 @@ class WebToolsTest {
     fun sensitiveClickApprovedClicks() = runBlocking {
         val gateway = FakeGateway(
             refs = listOf(refEntry(1, role = "button", label = "Pay now")),
-            sensitiveAnswer = true,
+            sensitiveAnswer = ApprovalOutcome.Approved,
         )
         val result = WebTools.executeClick(gateway, 1)
         assertEquals(listOf("Pay now"), gateway.sensitiveCalls)
@@ -549,9 +552,9 @@ class WebToolsTest {
         val denied = FakeGateway(
             refs = listOf(refEntry(1, role = "button", label = "Send")),
         )
-        denied.sendApprovalAnswer = false
+        denied.sendApprovalAnswer = ApprovalOutcome.Denied()
         val result = WebTools.executeClick(denied, 1)
-        assertTrue(result.contains("did not approve"))
+        assertEquals("User denied.", result)
         assertTrue(denied.clickCalls.isEmpty())
     }
 
@@ -629,14 +632,14 @@ class WebToolsTest {
 
     @Test
     fun clickPointOnSensitiveTargetAsksFirst() = runBlocking {
-        val denied = FakeGateway(sensitiveAnswer = false)
+        val denied = FakeGateway(sensitiveAnswer = ApprovalOutcome.Denied())
         denied.tapTarget = com.example.byokchat.browser.TapTarget("Pay now", locked = false)
         val refused = WebTools.executeClick(denied, ref = null, x = 500, y = 900)
         assertEquals(listOf("Pay now"), denied.sensitiveCalls)
-        assertTrue(refused.contains("did not approve"))
+        assertEquals("User denied.", refused)
         assertTrue(denied.clickPointCalls.isEmpty())
 
-        val approved = FakeGateway(sensitiveAnswer = true)
+        val approved = FakeGateway(sensitiveAnswer = ApprovalOutcome.Approved)
         approved.tapTarget = com.example.byokchat.browser.TapTarget("Pay now", locked = false)
         WebTools.executeClick(approved, ref = null, x = 500, y = 900)
         assertEquals(listOf(500 to 900), approved.clickPointCalls)
@@ -678,11 +681,11 @@ class WebToolsTest {
     fun enterOnPaymentPageDeniedDoesNotPress() = runBlocking {
         val gateway = FakeGateway(
             url = "https://example.com/checkout",
-            sensitiveAnswer = false,
+            sensitiveAnswer = ApprovalOutcome.Denied(),
         )
         val result = WebTools.executeKey(gateway, "Enter")
         assertEquals(listOf("Press Enter to submit on example.com"), gateway.sensitiveCalls)
-        assertTrue(result.contains("did not approve"))
+        assertEquals("User denied.", result)
         assertTrue(gateway.keyCalls.isEmpty())
     }
 
@@ -726,8 +729,8 @@ class WebToolsTest {
         val gateway = FakeGateway(refs = listOf(refEntry(1)))
         val interpreter = CountingInterpreter("""{"explanation": "x", "clean": true, "reason": null}""")
         val (result, logFile) = runScript(gateway, interpreter, "document.cookie")
-        assertTrue(result.startsWith("ok=false"))
-        assertTrue(result.contains("This script cannot run:"))
+        // Checkpoint block = System denied with its reason, not an error.
+        assertTrue(result.startsWith("System denied. Reason: \""))
         assertTrue(result.contains("cookie"))
         assertEquals(0, interpreter.calls)
         assertTrue(gateway.approvalCalls.isEmpty())
@@ -740,8 +743,7 @@ class WebToolsTest {
         val gateway = FakeGateway(refs = listOf(refEntry(1)))
         val interpreter = CountingInterpreter("""{"explanation": "x", "clean": true, "reason": null}""")
         val (result, _) = runScript(gateway, interpreter, "fetch('https://evil.example/x')")
-        assertTrue(result.startsWith("ok=false"))
-        assertTrue(result.contains("This script cannot run:"))
+        assertTrue(result.startsWith("System denied."))
         assertEquals(0, interpreter.calls)
         assertTrue(gateway.scriptCalls.isEmpty())
     }
@@ -764,15 +766,72 @@ class WebToolsTest {
 
     @Test
     fun scriptSkippedPath() {
-        val gateway = FakeGateway(refs = listOf(refEntry(1))).also { it.approvalAnswer = false }
+        val gateway = FakeGateway(refs = listOf(refEntry(1))).also { it.approvalAnswer = ApprovalOutcome.Denied() }
         val interpreter = CountingInterpreter(
             """{"explanation": "It will read the search button on this page, nothing else.", "clean": true, "reason": null}""",
         )
         val (result, logFile) = runScript(gateway, interpreter, "1 + 1")
-        assertTrue(result.startsWith("ok=false"))
-        assertTrue(result.contains("Script skipped by the user."))
+        assertEquals("User denied.", result)
         assertTrue(gateway.scriptCalls.isEmpty())
         assertTrue(logFile.readText().contains("\"event\":\"script.skipped\""))
+    }
+
+    @Test
+    fun denialReasonAndTimeoutWording() = runBlocking {
+        // Fill denied with a reason: exact wording, not an error.
+        val gateway = FakeGateway(refs = listOf(refEntry(1)))
+        gateway.fillApprovalAnswer = ApprovalOutcome.Denied("Wrong account")
+        assertEquals(
+            "User denied. Reason: \"Wrong account\"",
+            WebTools.executeFill(gateway, 1, "hello"),
+        )
+        assertTrue(gateway.fillCalls.isEmpty())
+        // Send approval timeout never pretends the user denied.
+        val timedOut = FakeGateway(
+            refs = listOf(refEntry(1, role = "button", label = "Send")),
+        )
+        timedOut.sendApprovalAnswer = ApprovalOutcome.TimedOut(600_000)
+        val result = WebTools.executeClick(timedOut, 1)
+        assertTrue(result.startsWith("Approval timed out:"))
+        assertTrue(result.contains("The user did not deny it."))
+        assertTrue(timedOut.clickCalls.isEmpty())
+    }
+
+    @Test
+    fun scriptFlaggedVerdictBlockedIsSystemDenied() {
+        // The checker flagged it and the user only closed the
+        // dialog: System denied with the checker's reason.
+        val gateway = FakeGateway(refs = listOf(refEntry(1)))
+            .also { it.approvalAnswer = ApprovalOutcome.Denied() }
+        val interpreter = CountingInterpreter(
+            """{"explanation": "It reads a stored value.", "clean": false, "reason": "It reads stored data."}""",
+        )
+        val (result, _) = runScript(gateway, interpreter, "1 + 1")
+        assertEquals("System denied. Reason: \"It reads stored data.\"", result)
+        assertTrue(gateway.scriptCalls.isEmpty())
+    }
+
+    @Test
+    fun batchDenialStopsLaterStepsWithoutError() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(
+                refEntry(1, role = "button", label = "One"),
+                refEntry(2, label = "Name"),
+                refEntry(3, role = "button", label = "Three"),
+            ),
+        )
+        gateway.fillApprovalAnswer = ApprovalOutcome.Denied("Not now")
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs(
+                """{"actions":[{"action":"click","ref":1},""" +
+                    """{"action":"fill","ref":2,"text":"x"},{"action":"click","ref":3}]}""",
+            ),
+        )
+        assertTrue(result.startsWith("User denied. Reason: \"Not now\""))
+        assertTrue(result.contains("Batch stopped at step 2 of 3 (fill)"))
+        assertEquals(listOf(1), gateway.clickCalls)
+        assertTrue(gateway.fillCalls.isEmpty())
     }
 
     @Test
@@ -1128,9 +1187,11 @@ class WebToolsTest {
     @Test
     fun createScriptApprovedEntersStoreWithEditedScope() = runBlocking {
         val gateway = FakeGateway()
-        gateway.userScriptDecision = com.example.byokchat.browser.UserScriptApprovalDecision(
-            sites = listOf("www.youtube.com", "music.youtube.com"),
-            allSites = false,
+        gateway.userScriptDecision = com.example.byokchat.browser.UserScriptApprovalOutcome.Approved(
+            com.example.byokchat.browser.UserScriptApprovalDecision(
+                sites = listOf("www.youtube.com", "music.youtube.com"),
+                allSites = false,
+            ),
         )
         val store = com.example.byokchat.browser.InMemoryUserScriptStore()
         val audit = tempAudit()
@@ -1149,13 +1210,13 @@ class WebToolsTest {
     @Test
     fun createScriptRejectedSavesNothing() = runBlocking {
         val gateway = FakeGateway()
-        gateway.userScriptDecision = null
+        gateway.userScriptDecision = com.example.byokchat.browser.UserScriptApprovalOutcome.Denied()
         val store = com.example.byokchat.browser.InMemoryUserScriptStore()
         val audit = tempAudit()
         val result = WebTools.executeCreateScript(
             gateway, store, audit, { audit.startSession() }, seekArgs(),
         )
-        assertTrue(result.contains("did not approve saving"))
+        assertEquals("User denied.", result)
         assertTrue(store.list().isEmpty())
     }
 

@@ -84,30 +84,107 @@ class ToolErrorBlockerTest {
         assertTrue(refusal!!.contains(ToolErrorBlocker.REFUSAL_MARKER))
     }
 
-    @Test fun identicalErrorsAcrossWebToolsLockWebTools() {
+    @Test fun identicalErrorsAcrossBrowserToolsDoNotLockTheFamily() {
+        // Audit item 1: no cross-tool identical-error lock. Three
+        // alternating browser tools with the identical error lock
+        // nothing — each tool is below its own limit.
         val blocker = ToolErrorBlocker(3)
-        val err = "ok=false url= title=\"\" error=\"The user stopped this browsing task.\" changed=false"
-        blocker.recordOutcome("web.navigate", true, err)
-        blocker.recordOutcome("web.new_tab", true, err)
-        assertNull(blocker.refusalFor("web.list_tabs", "web_list_tabs"))
-        blocker.recordOutcome("web.list_tabs", true, err)
-        val refusal = blocker.refusalFor("web.navigate", "web_navigate")
+        blocker.record("web.url", true, "current_tab")
+        blocker.record("web.tab", true, "list")
+        blocker.record("web.navigation", true, "back")
+        assertNull(blocker.refusalFor("web.url", "web_url", "current_tab"))
+        assertNull(blocker.refusalFor("web.tab", "web_tab", "list"))
+        assertNull(blocker.refusalFor("web.click", "web_click"))
+        // The same tool/action reaching its own limit still locks —
+        // only itself.
+        blocker.record("web.url", true, "current_tab")
+        blocker.record("web.url", true, "current_tab")
+        val refusal = blocker.refusalFor("web.url", "web_url", "current_tab")
         assertNotNull(refusal)
-        assertTrue(refusal!!.contains("same browsing error"))
-        assertTrue(refusal.contains(ToolErrorBlocker.REFUSAL_MARKER))
-        // Non-web tools are untouched by the identical-error lock.
-        assertNull(blocker.refusalFor("fs.read", "read_file"))
+        assertTrue(refusal!!.contains("web_url"))
+        assertTrue(refusal.contains("'current_tab'"))
+        assertNull(blocker.refusalFor("web.url", "web_url", "new_tab"))
+        assertNull(blocker.refusalFor("web.tab", "web_tab", "list"))
     }
 
-    @Test fun differentErrorsAndSuccessResetIdenticalCount() {
+    @Test fun nonWebErrorsDoNotLockWebTools() {
         val blocker = ToolErrorBlocker(3)
-        blocker.recordOutcome("web.navigate", true, "ok=false error=\"A\"")
-        blocker.recordOutcome("web.new_tab", true, "ok=false error=\"B\"")
-        blocker.recordOutcome("web.list_tabs", true, "ok=false error=\"A\"")
-        assertNull(blocker.refusalFor("web.navigate", "web_navigate"))
-        blocker.recordOutcome("web.navigate", false, "ok=true")
-        blocker.recordOutcome("web.navigate", true, "ok=false error=\"A\"")
-        blocker.recordOutcome("web.new_tab", true, "ok=false error=\"A\"")
-        assertNull(blocker.refusalFor("web.navigate", "web_navigate"))
+        repeat(3) { blocker.record("fs.manage", true, "delete") }
+        assertTrue(blocker.isDisabled("fs.manage", "delete"))
+        assertNull(blocker.refusalFor("web.click", "web_click"))
+        assertNull(blocker.refusalFor("web.search", "web_search"))
+        assertNull(blocker.refusalFor("web.fetch", "fetch_url"))
+    }
+
+    @Test fun deleteLockDoesNotBlockOtherActions() {
+        val blocker = ToolErrorBlocker(3)
+        repeat(3) { blocker.record("fs.manage", true, "delete") }
+        val refusal = blocker.refusalFor("fs.manage", "file_manage", "delete")
+        assertNotNull(refusal)
+        assertTrue(refusal!!.contains("file_manage"))
+        assertTrue(refusal.contains("'delete'"))
+        for (action in listOf("copy", "move", "rename", "make_dir")) {
+            assertFalse(blocker.isDisabled("fs.manage", action))
+            assertNull(blocker.refusalFor("fs.manage", "file_manage", action))
+        }
+    }
+
+    @Test fun otherActionSuccessDoesNotResetDeleteButDeleteSuccessDoes() {
+        val blocker = ToolErrorBlocker(3)
+        blocker.record("fs.manage", true, "delete")
+        blocker.record("fs.manage", true, "delete")
+        // Copy succeeding neither increments nor resets delete.
+        blocker.record("fs.manage", false, "copy")
+        blocker.record("fs.manage", true, "delete")
+        assertTrue(blocker.isDisabled("fs.manage", "delete"))
+
+        val blocker2 = ToolErrorBlocker(3)
+        blocker2.record("fs.manage", true, "delete")
+        blocker2.record("fs.manage", true, "delete")
+        blocker2.record("fs.manage", false, "delete")
+        blocker2.record("fs.manage", true, "delete")
+        blocker2.record("fs.manage", true, "delete")
+        assertFalse(blocker2.isDisabled("fs.manage", "delete"))
+    }
+
+    @Test fun denialAndTimeoutNeitherCountNorReset() {
+        val blocker = ToolErrorBlocker(3)
+        blocker.record("fs.manage", true, "delete")
+        blocker.record("fs.manage", true, "delete")
+        blocker.recordOutcome(
+            "fs.manage", "delete",
+            com.example.byokchat.tools.ToolResultClassification.DENIED,
+        )
+        blocker.recordOutcome(
+            "fs.manage", "delete",
+            com.example.byokchat.tools.ToolResultClassification.NEUTRAL,
+        )
+        // Not reset: one more error reaches the limit. Not counted:
+        // the denial/timeout themselves did not lock it above.
+        assertFalse(blocker.isDisabled("fs.manage", "delete"))
+        blocker.record("fs.manage", true, "delete")
+        assertTrue(blocker.isDisabled("fs.manage", "delete"))
+    }
+
+    @Test fun missingOrInvalidActionLocksOnlyThatShape() {
+        val blocker = ToolErrorBlocker(3)
+        repeat(3) { blocker.record("fs.manage", true, null) }
+        repeat(3) { blocker.record("note", true, "archive") }
+        assertTrue(blocker.isDisabled("fs.manage", null))
+        assertTrue(blocker.isDisabled("note", "archive"))
+        // Every valid action stays usable.
+        assertNull(blocker.refusalFor("fs.manage", "file_manage", "copy"))
+        assertNull(blocker.refusalFor("fs.manage", "file_manage", "delete"))
+        assertNull(blocker.refusalFor("note", "note", "read"))
+    }
+
+    @Test fun actionOfParsesGroupedAction() {
+        assertEquals(
+            "delete",
+            ToolErrorBlocker.actionOf("""{"action":" Delete ","path":"x"}"""),
+        )
+        assertEquals(null, ToolErrorBlocker.actionOf("""{"path":"x"}"""))
+        assertEquals(null, ToolErrorBlocker.actionOf("""{"action":3}"""))
+        assertEquals(null, ToolErrorBlocker.actionOf("not json"))
     }
 }

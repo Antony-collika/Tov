@@ -52,13 +52,14 @@ import com.example.byokchat.chat.ModelFacingText
 import com.example.byokchat.chat.ActiveToolPhase
 import com.example.byokchat.chat.AgentActivityStatus
 import com.example.byokchat.container
+import com.example.byokchat.tools.ApprovalText
 import kotlinx.coroutines.delay
 import com.example.byokchat.data.images
 import com.example.byokchat.util.workedElapsedMs
 import java.io.File
 
 /** Status of one work step, derived exactly like the old per-tool cards did. */
-internal enum class StepStatus { RUNNING, WAITING, DONE, FAILED, INTERRUPTED }
+internal enum class StepStatus { RUNNING, WAITING, DONE, FAILED, INTERRUPTED, DENIED }
 
 /**
  * The collapsed line's status for one burst, from its per-step statuses
@@ -166,6 +167,9 @@ internal fun WorkStream(
             running -> StepStatus.RUNNING
             res == null -> StepStatus.DONE
             res.text == ModelFacingText.INTERRUPTED -> StepStatus.INTERRUPTED
+            // Denied is not FAILED (audit item 2) and not DONE either.
+            ApprovalText.isDenial(res.text) ||
+                res.text == ModelFacingText.DENIED_ACTION -> StepStatus.DENIED
             res.toolIsError -> StepStatus.FAILED
             else -> StepStatus.DONE
         }
@@ -237,6 +241,7 @@ internal fun WorkStream(
     val collapsedLabel = when {
         waitingForName != null -> "Đã xong · đang chờ $waitingForName nói xong"
         segmentStatus == StepStatus.FAILED -> failedStepLabel(segment.toolSteps, toolStatuses, agentNameFor) ?: "Lỗi"
+        segmentStatus == StepStatus.DENIED -> "Denied"
         segmentStatus == StepStatus.INTERRUPTED -> "Đã dừng"
         else -> {
             val elapsedMs = workedElapsedMs(segment.startedAt, segment.lastActivityAt, segment.approvalWaitMs)
@@ -275,7 +280,7 @@ internal fun WorkStream(
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     StepStatus.FAILED ->
                         Icon(Icons.Default.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                    StepStatus.INTERRUPTED ->
+                    StepStatus.INTERRUPTED, StepStatus.DENIED ->
                         Icon(Icons.Default.Close, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                     StepStatus.DONE ->
                         Icon(Icons.Default.CheckCircle, contentDescription = null, tint = agentColor, modifier = Modifier.size(16.dp))
@@ -312,7 +317,8 @@ internal fun WorkStream(
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     segmentStatus == StepStatus.FAILED ->
                         Icon(Icons.Default.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                    segmentStatus == StepStatus.INTERRUPTED ->
+                    segmentStatus == StepStatus.INTERRUPTED ||
+                        segmentStatus == StepStatus.DENIED ->
                         Icon(Icons.Default.Close, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                     else ->
                         Icon(Icons.Default.CheckCircle, contentDescription = null, tint = agentColor, modifier = Modifier.size(16.dp))
@@ -381,7 +387,7 @@ private fun WorkStepLine(
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
             StepStatus.FAILED ->
                 Icon(Icons.Default.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-            StepStatus.INTERRUPTED ->
+            StepStatus.INTERRUPTED, StepStatus.DENIED ->
                 Icon(Icons.Default.Close, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
             StepStatus.DONE ->
                 if (isWeb) {
@@ -488,6 +494,7 @@ private fun WorkStepDetail(
                         StepStatus.RUNNING -> "Đang chạy…" to MaterialTheme.colorScheme.onSurfaceVariant
                         StepStatus.FAILED -> "Lỗi" to MaterialTheme.colorScheme.error
                         StepStatus.INTERRUPTED -> "Đã dừng" to MaterialTheme.colorScheme.onSurfaceVariant
+                        StepStatus.DENIED -> "Denied" to MaterialTheme.colorScheme.onSurfaceVariant
                         StepStatus.DONE -> "Xong" to MaterialTheme.colorScheme.primary
                     }
                     Text(stepPhrase(step, agentNameFor), style = MaterialTheme.typography.titleMedium)

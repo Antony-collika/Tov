@@ -63,11 +63,14 @@ class ToolRegistry(
     /** Wake Main with a message (peer mode, 19/11/2026): set by AppContainer to the engine's text-wake entry. Null = Main cannot be woken. Read lazily by the wake tool, like [subRunner]. */
     var onMainWakeText: ((String, String) -> Unit)? = null
 
-    val all: List<Tool> = FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, agentStore = agentStore, allTools = { all }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList()) + (browserDeps?.let { WebTools.build(
+    // One offer order for picker and model request alike (audit
+    // item 8): group order, Internet access ending in web_search /
+    // fetch_url immediately before the Web browser family.
+    val all: List<Tool> = orderToolsForOffer(FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, agentStore = agentStore, allTools = { all }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList()) + (browserDeps?.let { WebTools.build(
                 it.session, it.interpreter, it.vault, it.audit,
                 userScripts = it.userScripts
                     ?: com.example.byokchat.browser.InMemoryUserScriptStore(),
-            ) } ?: emptyList())
+            ) } ?: emptyList()))
     private val byUid = all.associateBy { it.uid }
 
     fun tool(uid: String): Tool? = byUid[uid]
@@ -476,11 +479,19 @@ class ToolRegistry(
             } ?: "Main"
             val roundId = currentRunKey() ?: "main:$turnId"
             activityStatus.setPhase(statusId, ActiveToolPhase.WAITING_APPROVAL)
-            val allowed = confirmations.ask(
+            val approval = confirmations.ask(
                 ConfirmRequest(displayName, tool.uid, tool.riskFor(args), detail, turnId, agentName = agentName, roundId = roundId),
             )
             activityStatus.setPhase(statusId, ActiveToolPhase.RUNNING)
-            if (!allowed) return ToolOutcome(tool.uid, ModelFacingText.DENIED_ACTION, true)
+            // Denied is not an error (audit item 2): "User denied."
+            // plus the optional reason, isError=false so the work
+            // card never shows FAILED and the error lock ignores it.
+            approval.resultText()?.let { deniedText ->
+                return ToolOutcome(
+                    tool.uid, deniedText, false,
+                    classification = approval.classification,
+                )
+            }
         }
 
         return try {
@@ -493,13 +504,22 @@ class ToolRegistry(
                     ToolProgressScope(call.id) + imageScope +
                     if (conversationId != null) ConversationScope(conversationId, turnId) else EmptyCoroutineContext
             val resultText = withContext(runContext) { tool.run(env, args) }.cap()
+            // A browser approval denial/timeout returns its plain
+            // outcome text (audit item 2): denied/neutral, never an
+            // error, never a success for the error lock.
+            val approvalClass = ApprovalText.classificationOf(resultText)
+            val isError = approvalClass == null &&
+                tool.uid.startsWith("web.") && resultText.startsWith("ok=false")
             val outcome = ToolOutcome(
                 tool.uid,
                 resultText,
                 // Web snapshots report failure as ok=false in the text
                 // (12/12/2026): that is a real error, so the error
                 // blocker and the work pill must see it as one.
-                tool.uid.startsWith("web.") && resultText.startsWith("ok=false"),
+                isError,
+                classification = approvalClass
+                    ?: if (isError) ToolResultClassification.ERROR
+                    else ToolResultClassification.SUCCESS,
                 imagePaths = imageScope.imagePaths,
             )
             outcome

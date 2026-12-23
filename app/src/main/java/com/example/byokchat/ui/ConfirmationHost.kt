@@ -16,6 +16,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -37,6 +40,16 @@ fun ConfirmationHost() {
     val broker = container.confirmations
     val pending by broker.pending.collectAsState()
     val req = pending.firstOrNull() ?: return
+    // Deny opens the optional reason box first (audit item 2);
+    // Cancel there returns to this approval, Send confirms denial.
+    var denying by remember(req.id) { mutableStateOf(false) }
+    if (denying) {
+        DenialReasonDialog(
+            onSend = { reason -> broker.resolve(req, false, reason) },
+            onCancel = { denying = false },
+        )
+        return
+    }
     val danger = req.risk == Risk.DELETE
     AlertDialog(
         onDismissRequest = { /* must choose a button */ },
@@ -77,7 +90,7 @@ fun ConfirmationHost() {
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("Always allow this tool") }
                     }
-                    TextButton(onClick = { broker.resolve(req, false) }, modifier = Modifier.fillMaxWidth()) { Text("Deny") }
+                    TextButton(onClick = { denying = true }, modifier = Modifier.fillMaxWidth()) { Text("Deny") }
                 }
                 if (!danger) {
                     Text(

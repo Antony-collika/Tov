@@ -16,7 +16,7 @@ import com.example.byokchat.browser.InMemoryUserScriptStore
 import com.example.byokchat.browser.CellGrid
 import com.example.byokchat.browser.TapTarget
 import com.example.byokchat.browser.UserScript
-import com.example.byokchat.browser.UserScriptApprovalDecision
+import com.example.byokchat.browser.UserScriptApprovalOutcome
 import com.example.byokchat.browser.UserScriptDraft
 import com.example.byokchat.browser.UserScriptParam
 import com.example.byokchat.browser.UserScriptStore
@@ -175,9 +175,10 @@ interface BrowserSessionGateway {
     /**
      * User approval for a sensitive action (payment, delete, send, …)
      * detected by the checkpoint in web.click / web.select / web.key.
-     * Returns true only when the user approved [actionLabel].
+     * Approved only when the user approved [actionLabel]; denial carries the optional reason, timeout/cancellation are their own outcomes.
      */
-    suspend fun requestSensitiveApproval(actionLabel: String): Boolean = false
+    suspend fun requestSensitiveApproval(actionLabel: String): ApprovalOutcome =
+        ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
 
     /**
      * Fill permission for one field on [host]. Ordinary fields may
@@ -189,14 +190,16 @@ interface BrowserSessionGateway {
         host: String,
         actionLabel: String,
         allowAlways: Boolean,
-    ): Boolean = false
+    ): ApprovalOutcome =
+        ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
 
     /**
      * Send/submit permission for [host]: first time per site asks
      * Allow once / Always allow / Don't allow. Truly sensitive
      * actions use [requestSensitiveApproval] and ask every time.
      */
-    suspend fun requestSendApproval(host: String, actionLabel: String): Boolean = false
+    suspend fun requestSendApproval(host: String, actionLabel: String): ApprovalOutcome =
+        ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
 
     suspend fun readPage(): Snapshot
     suspend fun find(query: String): Snapshot
@@ -292,26 +295,27 @@ interface BrowserSessionGateway {
      * User approval for a script (brief §4 step 5): the UI wave shows
      * the dialog — plain-language [explanation] + interpreter verdict
      * ([verdictClean], [reason]) with Run / Skip; raw [code] stays
-     * behind "See technical details". Returns true only when the user
-     * pressed Run.
+     * behind "See technical details". Approved only when the user
+     * pressed Run; Skip is a denial with an optional reason.
      */
     suspend fun requestScriptApproval(
         explanation: String,
         verdictClean: Boolean,
         reason: String?,
         code: String,
-    ): Boolean
+    ): ApprovalOutcome
 
     /**
      * User approval for saving a user script (16/12/2026): the dialog
      * shows the draft's name, description, declared parameters and
      * proposed scope (editable); code stays behind technical details.
-     * Returns the approved scope, or null when rejected. Default
-     * rejects (fail-closed) so test fakes keep compiling.
+     * Returns the approved scope, or the denial/timeout outcome.
+     * Default denies (fail-closed) so test fakes keep compiling.
      */
     suspend fun requestUserScriptApproval(
         draft: UserScriptDraft,
-    ): UserScriptApprovalDecision? = null
+    ): UserScriptApprovalOutcome =
+        UserScriptApprovalOutcome.Denied("Approval is not available in this browser session.")
 }
 
 /**
@@ -869,9 +873,10 @@ object WebTools {
         val grouped = listOf(
             groupedTool(
                 uid = "web.url",
+                example = "{\"action\":\"current_tab\",\"url\":\"https://example.com\"}",
                 group = ToolGroup.WEB,
                 name = "web_url",
-                description = "Open a web page by URL. Pick exactly one action: " +
+                description = "Open a web page by URL in the browser — the real page, with login, JavaScript, elements and actions (web_search/fetch_url only read quick public content outside the browser). Pick exactly one action: " +
                     "current_tab opens the page in the current AI tab, replacing what is there (needs url); " +
                     "new_tab opens a new AI tab so the current page stays open (url optional; leave it empty for a blank tab). " +
                     "Start here when no page is open yet; the browsing session opens automatically on your first web tool call. " +
@@ -892,6 +897,7 @@ object WebTools {
             ),
             groupedTool(
                 uid = "web.navigation",
+                example = "{\"action\":\"back\"}",
                 group = ToolGroup.WEB,
                 name = "web_navigation",
                 description = "Move within the current tab's history and loading state. " +
@@ -923,6 +929,7 @@ object WebTools {
         }
         val webTab = groupedTool(
             uid = "web.tab",
+            example = "{\"action\":\"list\"}",
             group = ToolGroup.WEB,
             name = "web_tab",
             description = "Work with the AI tabs shared with you. Pick exactly one action: " +
@@ -1132,26 +1139,13 @@ object WebTools {
                 "Fill personal field \"$label\" on ${host.ifBlank { "this site" }}"
             else -> "Fill field \"$label\" (type ${entry.element.type})"
         }
-        if (!session.requestFillApproval(
-                host, actionLabel, allowAlways = kind == FillFieldKind.ORDINARY,
-            )
-        ) {
-            return sensitiveRefusalMessage(actionLabel)
-        }
+        session.requestFillApproval(
+            host, actionLabel, allowAlways = kind == FillFieldKind.ORDINARY,
+        ).resultText()?.let { return it }
         return renderSnapshot(session.fill(ref, text))
     }
 
     // ---------- Sensitive-action checkpoint (click / select / Enter) ----------
-
-    /**
-     * Readable refusal when the user does not approve a sensitive
-     * action. Plain text, not a snapshot: nothing happened on the page,
-     * and the model must not retry the same action on its own.
-     */
-    internal fun sensitiveRefusalMessage(actionLabel: String): String = webError(
-        "The user did not approve this action (\"$actionLabel\"), so it was not done. " +
-            "Do not retry it; ask the user or choose a different approach.",
-    )
 
     /**
      * Checkpoint shared by web.click and web.select: resolve the ref
@@ -1185,13 +1179,11 @@ object WebTools {
     ): String? = when (SensitiveAction.classify(label, url = session.currentUrl())) {
         SensitiveAction.Kind.NONE -> null
         SensitiveAction.Kind.SENSITIVE ->
-            if (session.requestSensitiveApproval(actionLabel)) null
-            else sensitiveRefusalMessage(actionLabel)
+            session.requestSensitiveApproval(actionLabel).resultText()
         SensitiveAction.Kind.SEND_SUBMIT -> {
             val host = runCatching { URI(session.currentUrl()).host?.lowercase() }
                 .getOrNull().orEmpty()
-            if (session.requestSendApproval(host, actionLabel)) null
-            else sensitiveRefusalMessage(actionLabel)
+            session.requestSendApproval(host, actionLabel).resultText()
         }
     }
 
@@ -1292,11 +1284,11 @@ object WebTools {
                 .getOrNull().orEmpty()
             val actionLabel = "Press Enter to submit on ${host.ifBlank { "this site" }}"
             if (SensitiveAction.isSensitive("", url = session.currentUrl())) {
-                if (!session.requestSensitiveApproval(actionLabel)) {
-                    return sensitiveRefusalMessage(actionLabel)
-                }
-            } else if (!session.requestSendApproval(host, actionLabel)) {
-                return sensitiveRefusalMessage(actionLabel)
+                session.requestSensitiveApproval(actionLabel).resultText()
+                    ?.let { return it }
+            } else {
+                session.requestSendApproval(host, actionLabel).resultText()
+                    ?.let { return it }
             }
         }
         return renderSnapshot(session.key(keys))
@@ -1688,6 +1680,21 @@ object WebTools {
             }
             lastResult = result
             lines += "Step ${index + 1} $action: ${compactStepResult(result)}"
+            // An approval denial/timeout inside a step (audit item
+            // 2) stops the batch like a failure, but the result
+            // stays denied/neutral — not an error for the lock.
+            if (ApprovalText.classificationOf(result) != null) {
+                return buildString {
+                    append(result)
+                    append(
+                        "\nBatch stopped at step ${index + 1} of ${steps.size} " +
+                            "($action); later steps were not run.",
+                    )
+                    if (lines.size > 1) {
+                        append("\n").append(lines.dropLast(1).joinToString("\n"))
+                    }
+                }
+            }
             if (result.startsWith("ok=false")) {
                 val cause = batchErrorCause(result)
                 return buildString {
@@ -1880,7 +1887,7 @@ object WebTools {
      *     checkpoint hard-rule violation has no Run path (unreachable
      *     here: (a) already returned — kept as a defensive check);
      * (f) on Run, execute with a 30s timeout and return the result +
-     *     a fresh snapshot; on Skip, "Script skipped by the user."
+     *     a fresh snapshot; on Skip, "User denied." (+ optional reason); a blocked verdict is "System denied."
      * Every attempt (blocked/approved/skipped) goes to the audit log.
      * The raw code is never written to the log — it may contain data
      * the model read off the page.
@@ -1899,7 +1906,7 @@ object WebTools {
         val checkpointBlocked = when (val check = ScriptCheckpoint.check(code, origin)) {
             is CheckpointResult.Blocked -> {
                 audit.log(auditSessionId(), "script.blocked", mapOf("url" to url, "reason" to check.reason))
-                return webError("This script cannot run: ${check.reason}")
+                return ApprovalText.systemDenied(check.reason)
             }
             CheckpointResult.Allowed -> false
         }
@@ -1939,15 +1946,26 @@ object WebTools {
         // ((a) already returned), kept so a future reorder cannot skip it.
         if (!verdict.clean && checkpointBlocked) {
             audit.log(auditSessionId(), "script.blocked", mapOf("url" to url, "reason" to (verdict.reason ?: "")))
-            return webError("This script cannot run: ${verdict.reason ?: "It was not verified as safe."}")
+            return ApprovalText.systemDenied(verdict.reason ?: "It was not verified as safe.")
         }
-        val approved = session.requestScriptApproval(verdict.explanation, verdict.clean, verdict.reason, code)
-        if (!approved) {
+        val approval = session.requestScriptApproval(verdict.explanation, verdict.clean, verdict.reason, code)
+        if (!approval.isApproved) {
             audit.log(
                 auditSessionId(), "script.skipped",
                 mapOf("url" to url, "clean" to verdict.clean.toString(), "reason" to (verdict.reason ?: "")),
             )
-            return webError("Script skipped by the user.")
+            // A verdict that is not clean is the script-checking
+            // agent blocking the script (audit item 2): the dialog
+            // only lets the user close it, so the result is System
+            // denied with the checker's reason — never User denied,
+            // whatever button or timeout closed the dialog. A clean
+            // verdict the user skips is User denied (+ their reason);
+            // a timeout/cancellation says so specifically.
+            return if (!verdict.clean) {
+                ApprovalText.systemDenied(verdict.reason ?: "It was not verified as safe.")
+            } else {
+                approval.resultText() ?: ApprovalText.userDenied(null)
+            }
         }
         audit.log(
             auditSessionId(), "script.approved",
@@ -2172,16 +2190,29 @@ object WebTools {
         if (parseError != null) return webError(parseError)
         draft!!
         UserScripts.validateDraft(draft, store.list().map { it.name })?.let { return webError(it) }
-        val decision = session.requestUserScriptApproval(draft)
-        if (decision == null) {
-            audit.log(
-                auditSessionId(), "user_script.rejected",
-                mapOf("name" to draft.name),
-            )
-            return webError(
-                "The user did not approve saving the script \"${draft.name}\", so it was " +
-                    "not saved. Do not retry saving it without asking the user.",
-            )
+        val decision = when (val outcome = session.requestUserScriptApproval(draft)) {
+            is UserScriptApprovalOutcome.Approved -> outcome.decision
+            is UserScriptApprovalOutcome.Denied -> {
+                audit.log(
+                    auditSessionId(), "user_script.rejected",
+                    mapOf("name" to draft.name),
+                )
+                return ApprovalText.userDenied(outcome.reason)
+            }
+            is UserScriptApprovalOutcome.TimedOut -> {
+                audit.log(
+                    auditSessionId(), "user_script.rejected",
+                    mapOf("name" to draft.name),
+                )
+                return ApprovalText.timedOut(outcome.waitMs)
+            }
+            is UserScriptApprovalOutcome.Cancelled -> {
+                audit.log(
+                    auditSessionId(), "user_script.rejected",
+                    mapOf("name" to draft.name),
+                )
+                return ApprovalText.cancelled()
+            }
         }
         val sites = if (decision.allSites) emptyList()
         else UserScripts.normalizeSites(decision.sites)

@@ -1,5 +1,6 @@
 package com.example.byokchat.browser
 
+import com.example.byokchat.tools.ApprovalOutcome
 import com.example.byokchat.tools.BrowserSessionGateway
 import com.example.byokchat.tools.RefEntry
 import com.example.byokchat.tools.ScreenshotCapture
@@ -81,16 +82,16 @@ class BrowserSessionGatewayAdapter(
     override suspend fun stopLoading(): Snapshot =
         toSnapshot(session.stopLoading())
 
-    override suspend fun requestSensitiveApproval(actionLabel: String): Boolean =
+    override suspend fun requestSensitiveApproval(actionLabel: String): ApprovalOutcome =
         session.requestSensitiveApproval(actionLabel)
 
     override suspend fun requestFillApproval(
         host: String,
         actionLabel: String,
         allowAlways: Boolean,
-    ): Boolean = session.requestFillApproval(host, actionLabel, allowAlways)
+    ): ApprovalOutcome = session.requestFillApproval(host, actionLabel, allowAlways)
 
-    override suspend fun requestSendApproval(host: String, actionLabel: String): Boolean =
+    override suspend fun requestSendApproval(host: String, actionLabel: String): ApprovalOutcome =
         session.requestSendApproval(host, actionLabel)
 
     override suspend fun readPage(): Snapshot =
@@ -231,9 +232,9 @@ class BrowserSessionGatewayAdapter(
         verdictClean: Boolean,
         reason: String?,
         code: String,
-    ): Boolean = session.requestScriptApproval(explanation, verdictClean, reason, code)
+    ): ApprovalOutcome = session.requestScriptApproval(explanation, verdictClean, reason, code)
 
     override suspend fun requestUserScriptApproval(
         draft: UserScriptDraft,
-    ): UserScriptApprovalDecision? = session.requestUserScriptApproval(draft)
+    ): UserScriptApprovalOutcome = session.requestUserScriptApproval(draft)
 }

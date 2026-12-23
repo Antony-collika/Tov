@@ -3,6 +3,7 @@ package com.example.byokchat.tools
 import com.example.byokchat.data.BrowserVault
 import com.example.byokchat.data.BrowserVaultStore
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -66,7 +67,7 @@ class ToolNamesTest {
             verdictClean: Boolean,
             reason: String?,
             code: String,
-        ) = true
+        ) = ApprovalOutcome.Approved
     }
 
     private fun tempAudit(): BrowserAuditLog {
@@ -75,7 +76,7 @@ class ToolNamesTest {
         return BrowserAuditLog(dir)
     }
 
-    /** Same groups, same order as ToolRegistry.all — no registry object needed. */
+    /** Same assembly + offer order as ToolRegistry.all — no registry object needed. */
     private fun allTools(): List<Tool> {
         val web = WebTools.build(
             FakeGateway(),
@@ -83,9 +84,11 @@ class ToolNamesTest {
             BrowserVault(FakeVaultStore()),
             tempAudit(),
         )
-        return FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() +
-            DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() +
-            SubAgentTools.build({ null }) + AskUserTools.build(AskUserBroker()) + web
+        return orderToolsForOffer(
+            FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() +
+                DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() +
+                SubAgentTools.build({ null }) + AskUserTools.build(AskUserBroker()) + web,
+        )
     }
 
     // ---------- Tests ----------
@@ -109,5 +112,71 @@ class ToolNamesTest {
         assertEquals(WebTools.WEB_TOOL_UIDS, web.map { it.uid })
         assertEquals(WebTools.WEB_TOOL_UIDS.map { it.replace('.', '_') }, web.map { it.defaultName })
         assertTrue(web.all { '.' !in it.defaultName })
+    }
+
+    @Test
+    fun groupLabelsAndOfferOrder() {
+        // Audit item 8: Media -> Internet access, Web -> Web
+        // browser, Agents before Internet access, quick web tools
+        // immediately before the Web browser family. Picker order
+        // (ToolGroup.entries + registry order inside a group) and
+        // model request order (registry order) are the same list.
+        assertEquals("Internet access", ToolGroup.MEDIA.label)
+        assertEquals("Web browser", ToolGroup.WEB.label)
+        val tools = allTools()
+        val ordinals = tools.map { it.group.ordinal }
+        assertEquals(ordinals.sorted(), ordinals)
+        val internet = tools.filter { it.group == ToolGroup.MEDIA }.map { it.uid }
+        assertEquals(
+            listOf(
+                "local.media.play",
+                "youtube_search", "youtube_comments", "youtube_download",
+                "youtube.media.play",
+                "web.search", "web.fetch",
+            ),
+            internet,
+        )
+        val fetchIndex = tools.indexOfFirst { it.uid == "web.fetch" }
+        assertEquals(ToolGroup.WEB, tools[fetchIndex + 1].group)
+        val agentsLast = tools.indexOfLast { it.group == ToolGroup.AGENTS }
+        val internetFirst = tools.indexOfFirst { it.group == ToolGroup.MEDIA }
+        assertTrue(agentsLast < internetFirst)
+        // Saved selections are by uid: no uid changed.
+        assertTrue(tools.any { it.uid == "web.search" && it.defaultName == "web_search" })
+        assertTrue(tools.any { it.uid == "web.fetch" && it.defaultName == "fetch_url" })
+    }
+
+    @Test
+    fun quickWebDescriptionsStateBoundary() {
+        val tools = allTools()
+        val search = tools.first { it.uid == "web.search" }
+        // Audit item 6: "Use web fetch" -> fetch_url.
+        assertTrue(search.defaultDescription.contains("Use fetch_url"))
+        assertFalse(search.defaultDescription.contains("Use web fetch"))
+        for (uid in listOf("web.search", "web.fetch")) {
+            val desc = tools.first { it.uid == uid }.defaultDescription
+            assertTrue("$uid boundary", desc.contains("outside the browser"))
+            assertTrue("$uid boundary", desc.contains("no login"))
+            assertTrue("$uid boundary", desc.contains("Web browser tools"))
+        }
+        val webUrl = tools.first { it.uid == "web.url" }
+        assertTrue(webUrl.defaultDescription.contains("real page"))
+        assertTrue(webUrl.defaultDescription.contains("web_search/fetch_url"))
+    }
+
+    @Test
+    fun webGroupedSetsCarryExample() {
+        val grouped = allTools().filter { it.isGrouped }
+        assertEquals(13, grouped.size)
+        for (tool in grouped) {
+            assertTrue(
+                "${tool.defaultName} example",
+                tool.defaultDescription.contains(" Example: {\"action\":\""),
+            )
+            assertTrue(
+                "${tool.defaultName} shape",
+                tool.defaultDescription.contains("never nulls for other actions"),
+            )
+        }
     }
 }

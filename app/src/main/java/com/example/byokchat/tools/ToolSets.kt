@@ -16,7 +16,14 @@ import kotlinx.serialization.json.JsonObject
  *   any checkpoint, so the model can correct itself in one round.
  * - A parameter that belongs to another action is refused by name,
  *   with the parameters this action actually takes — silently
- *   ignoring it would let the model believe it took effect.
+ *   ignoring it would let the model believe it took effect. That
+ *   includes a foreign null or empty value: it is named, never
+ *   silently dropped (audit item 3, 23/12/2026).
+ * - Every set's description carries one compact few-shot example
+ *   (~10-20 tokens) teaching the shape: fill only the chosen
+ *   action's parameters, never nulls for the other actions. One
+ *   wrong call plus a retry resends the whole history, so the
+ *   example is far cheaper than the error it prevents.
  * - Risk and checkpoint are per action, never per set: a delete
  *   action always asks, even when the set is set to Auto, and an
  *   "allow all in this round" never covers it (ToolRegistry and
@@ -97,6 +104,8 @@ fun groupedTool(
     needsWorkspace: Boolean,
     actions: List<ToolAction>,
     errorResult: ((String) -> String)? = null,
+    /** One compact example call, e.g. {"action":"delete","path":"a.txt"}. */
+    example: String,
 ): Tool {
     val risk = when {
         actions.any { it.risk == Risk.WRITE } -> Risk.WRITE
@@ -109,7 +118,8 @@ fun groupedTool(
         group = group,
         risk = risk,
         defaultName = name,
-        defaultDescription = description,
+        defaultDescription = description +
+            " Example: $example Only that action's parameters — never nulls for other actions.",
         schema = schema,
         needsWorkspace = needsWorkspace,
         previewFn = { env, args ->

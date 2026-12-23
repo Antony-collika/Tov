@@ -624,20 +624,24 @@ class BrowserSessionTest {
     @Test
     fun `script approval times out as not approved`() = runBlocking {
         val session = newSession(approvalTimeoutMs = 200L)
-        val approved = session.requestScriptApproval(
+        val outcome = session.requestScriptApproval(
             explanation = "It will read the quote table.",
             verdictClean = true,
             reason = null,
             code = "document.title",
         )
-        assertFalse(approved)
+        // Timeout is its own outcome, never a user denial.
+        assertEquals(
+            com.example.byokchat.tools.ApprovalOutcome.TimedOut(200L), outcome,
+        )
+        assertTrue(outcome.resultText()!!.startsWith("Approval timed out:"))
         assertNull(session.pendingScriptApproval.value)
     }
 
     @Test
     fun `script approval resolves through the ui answer`() = runBlocking {
         val session = newSession()
-        var result: Boolean? = null
+        var result: com.example.byokchat.tools.ApprovalOutcome? = null
         val job = launch {
             result = session.requestScriptApproval("It will read the quote table.", true, null, "document.title")
         }
@@ -646,7 +650,7 @@ class BrowserSessionTest {
         session.resolveScriptApproval(true)
         withTimeoutOrNull(2000) { job.join() }
         assertTrue(job.isCompleted)
-        assertEquals(true, result)
+        assertEquals(com.example.byokchat.tools.ApprovalOutcome.Approved, result)
     }
 
     @Test
@@ -1334,8 +1338,8 @@ class BrowserSessionTest {
     @Test
     fun `concurrent script approvals queue with their own content`() = runBlocking {
         val session = newSession()
-        var first: Boolean? = null
-        var second: Boolean? = null
+        var first: com.example.byokchat.tools.ApprovalOutcome? = null
+        var second: com.example.byokchat.tools.ApprovalOutcome? = null
         val job1 = launch {
             first = session.requestScriptApproval("first", true, null, "document.title")
         }
@@ -1348,19 +1352,21 @@ class BrowserSessionTest {
         assertEquals("document.title", session.pendingScriptApproval.value?.code)
         session.resolveScriptApproval(true)
         delay(200)
-        assertEquals(true, first)
+        assertEquals(com.example.byokchat.tools.ApprovalOutcome.Approved, first)
         assertNull("second must not inherit the first answer", second)
         assertEquals("document.body.innerText", session.pendingScriptApproval.value?.code)
-        session.resolveScriptApproval(false)
+        session.resolveScriptApproval(false, "Not this one")
         withTimeoutOrNull(2000) { job1.join(); job2.join() }
-        assertEquals(false, second)
+        assertEquals(
+            com.example.byokchat.tools.ApprovalOutcome.Denied("Not this one"), second,
+        )
     }
 
     @Test
     fun `concurrent sensitive approvals queue with their own label`() = runBlocking {
         val session = newSession()
-        var first: Boolean? = null
-        var second: Boolean? = null
+        var first: com.example.byokchat.tools.ApprovalOutcome? = null
+        var second: com.example.byokchat.tools.ApprovalOutcome? = null
         val job1 = launch { first = session.requestSensitiveApproval("Pay now") }
         delay(150)
         val job2 = launch { second = session.requestSensitiveApproval("Delete account") }
@@ -1368,12 +1374,14 @@ class BrowserSessionTest {
         assertEquals("Pay now", session.pendingSensitiveApproval.value?.actionLabel)
         session.resolveSensitiveApproval(true)
         delay(200)
-        assertEquals(true, first)
+        assertEquals(com.example.byokchat.tools.ApprovalOutcome.Approved, first)
         assertNull(second)
         assertEquals("Delete account", session.pendingSensitiveApproval.value?.actionLabel)
-        session.resolveSensitiveApproval(false)
+        session.resolveSensitiveApproval(false, denialReason = "Too risky")
         withTimeoutOrNull(2000) { job1.join(); job2.join() }
-        assertEquals(false, second)
+        assertEquals(
+            com.example.byokchat.tools.ApprovalOutcome.Denied("Too risky"), second,
+        )
     }
 
     @Test

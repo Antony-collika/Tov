@@ -45,8 +45,9 @@ fun dailyTool(
     unavailableHint: String? = null,
     isAvailable: (ToolEnv) -> Boolean = { true },
     preview: (suspend (ToolEnv, JsonObject) -> String)? = null,
+    group: ToolGroup = ToolGroup.DAILY,
     run: suspend (ToolEnv, JsonObject) -> String,
-) = Tool(uid, ToolGroup.DAILY, risk, name, description, schema, false, unavailableHint, isAvailable, preview, null, run = run)
+) = Tool(uid, group, risk, name, description, schema, false, unavailableHint, isAvailable, preview, null, run = run)
 
 // ---------- Máy tính ----------
 private class Calc(private val s: String) {
@@ -325,13 +326,15 @@ object DailyTools {
     fun build(): List<Tool> {
         val members = memberTools()
         fun member(uid: String) = members.first { it.uid == uid }
-        // Keep the original offer order: calculator/time/fetch/search,
-        // then the note and todo sets, then alarm/calendar/clipboard.
+        // Member order here is not the offer order: ToolRegistry
+        // sorts by group (orderToolsForOffer), which moves
+        // web_search/fetch_url to the end of Internet access.
         val head = members.takeWhile { it.uid != "note.save" }
         val tail = members.dropWhile { it.uid != "alarm.set" }
         return head + listOf(
             groupedTool(
                 uid = "note",
+                example = "{\"action\":\"read\",\"id\":\"abc123\"}",
                 group = ToolGroup.DAILY,
                 name = "note",
                 description = "Work with the user's long-term notes, which persist across conversations. " +
@@ -363,6 +366,7 @@ object DailyTools {
             ),
             groupedTool(
                 uid = "todo",
+                example = "{\"action\":\"add\",\"text\":\"Buy milk\"}",
                 group = ToolGroup.DAILY,
                 name = "todo",
                 description = "Work with the user's to-do list. " +
@@ -426,12 +430,17 @@ object DailyTools {
                 "• Calendar form: ${p.years} years ${p.months} months ${p.days} days"
         },
 
+        // Quick public lookup, outside the browser (audit items
+        // 6+8): Internet access group, offered just before the Web
+        // browser tools. No login, JavaScript, elements or actions.
         dailyTool("web.fetch", Risk.READ, "fetch_url",
-            "Read the content of a web page from a link (http/https) and return it as plain text with markup removed. Long pages may be truncated.",
+            "Read the public content of a web page from a link (http/https) and return it as plain text with markup removed. Long pages may be truncated. " +
+                "This is a quick read outside the browser: no login, no JavaScript, no page elements and no actions. " +
+                "For a real page, a login, or any action on the page, use the Web browser tools instead.",
             schema {
                 str("url", "Full link starting with http:// or https://", required = true)
                 int("max_chars", "Maximum number of characters to return (default 15000, max 40000).")
-            }) { _, a ->
+            }, group = ToolGroup.MEDIA) { _, a ->
             val url = a.reqStr("url").trim()
             if (!url.startsWith("http://") && !url.startsWith("https://")) throw ToolException("The link must start with http:// or https://")
             val max = (a.int("max_chars") ?: 15000).coerceIn(500, 40000)
@@ -459,13 +468,16 @@ object DailyTools {
         },
 
         dailyTool("web.search", Risk.READ, "web_search",
-            "Search the web and return a list of results (title, link, description). Use web fetch to read a result in detail.",
+            "Search the public web and return a list of results (title, link, description). Use fetch_url to read a result in detail. " +
+                "This is a quick lookup outside the browser: no login, no JavaScript, no page elements and no actions. " +
+                "For a real page, a login, or any action on the page, use the Web browser tools instead.",
             schema {
                 str("query", "Search keywords.", required = true)
                 int("count", "Number of results (default 5, max 10).")
             },
             unavailableHint = "Enter your search service API key in Settings (DuckDuckGo needs no key).",
-            isAvailable = { it.settings.searchProvider.value == "DUCKDUCKGO" || it.settings.searchApiKey.value.isNotBlank() }) { env, a ->
+            isAvailable = { it.settings.searchProvider.value == "DUCKDUCKGO" || it.settings.searchApiKey.value.isNotBlank() },
+            group = ToolGroup.MEDIA) { env, a ->
             val q = a.reqStr("query")
             val n = (a.int("count") ?: 5).coerceIn(1, 10)
             val key = env.settings.searchApiKey.value

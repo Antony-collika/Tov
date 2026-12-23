@@ -22,7 +22,7 @@ class ToolPickerSheetTest {
     )
 
     private val tools = listOf(
-        tool("web.search", ToolGroup.DAILY),
+        tool("web.search", ToolGroup.MEDIA),
         tool("fs.list", ToolGroup.FILES),
         tool("fs.tree", ToolGroup.FILES),
         tool("csv.analyze", ToolGroup.DATA),
@@ -32,13 +32,16 @@ class ToolPickerSheetTest {
     @Test
     fun groupsFollowRegistryOrderAndRegistryOrderInside() {
         val grouped = groupTools(tools)
+        // Audit item 8: web_search lives in Internet access
+        // (MEDIA), after Daily tools and Agents in group order.
         assertEquals(
-            listOf(ToolGroup.FILES, ToolGroup.DATA, ToolGroup.DAILY),
+            listOf(ToolGroup.FILES, ToolGroup.DATA, ToolGroup.DAILY, ToolGroup.MEDIA),
             grouped.map { it.first },
         )
         assertEquals(listOf("fs.list", "fs.tree"), grouped[0].second.map { it.uid })
         assertEquals(listOf("csv.analyze"), grouped[1].second.map { it.uid })
-        assertEquals(listOf("web.search", "time.now"), grouped[2].second.map { it.uid })
+        assertEquals(listOf("time.now"), grouped[2].second.map { it.uid })
+        assertEquals(listOf("web.search"), grouped[3].second.map { it.uid })
     }
 
     @Test

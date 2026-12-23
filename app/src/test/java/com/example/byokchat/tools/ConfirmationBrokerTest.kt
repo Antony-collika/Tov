@@ -23,9 +23,9 @@ class ConfirmationBrokerTest {
         val answer = async { b.ask(first) }
         yield()
         b.allowAllInRound(first)
-        assertTrue(answer.await())
+        assertTrue(answer.await().isApproved)
         // a later write request in the same round is allowed without asking
-        assertTrue(b.ask(req(Risk.WRITE)))
+        assertTrue(b.ask(req(Risk.WRITE)).isApproved)
         assertTrue(b.pending.value.isEmpty())
     }
 
@@ -38,8 +38,8 @@ class ConfirmationBrokerTest {
         yield()
         assertEquals(2, b.pending.value.size)
         b.allowAllInRound(first)
-        assertTrue(a1.await())
-        assertTrue(a2.await())
+        assertTrue(a1.await().isApproved)
+        assertTrue(a2.await().isApproved)
     }
 
     @Test fun deleteIsNeverCoveredAndAlwaysAsked() = runBlocking {
@@ -56,7 +56,7 @@ class ConfirmationBrokerTest {
         assertFalse(a2.isCompleted)
         assertEquals(1, b.pending.value.size)
         b.resolve(del, false)
-        assertFalse(a2.await())
+        assertEquals(ApprovalOutcome.Denied(), a2.await())
     }
 
     @Test fun otherRoundsAreNotCovered() = runBlocking {
@@ -75,7 +75,7 @@ class ConfirmationBrokerTest {
         yield()
         assertFalse(a2.isCompleted)
         b.resolve(other, true)
-        assertTrue(a2.await())
+        assertTrue(a2.await().isApproved)
     }
 
     @Test fun otherAgentsAreNotCovered() = runBlocking {
@@ -91,7 +91,7 @@ class ConfirmationBrokerTest {
         yield()
         assertFalse(a2.isCompleted)
         b.resolve(other, true)
-        assertTrue(a2.await())
+        assertTrue(a2.await().isApproved)
     }
 
     @Test fun endTurnForgetsThePermission() = runBlocking {
@@ -108,7 +108,7 @@ class ConfirmationBrokerTest {
         yield()
         assertFalse(a2.isCompleted)
         b.resolve(again, false)
-        assertFalse(a2.await())
+        assertEquals(ApprovalOutcome.Denied(), a2.await())
     }
 
     @Test fun endRunForgetsThePermission() = runBlocking {
@@ -125,7 +125,22 @@ class ConfirmationBrokerTest {
         yield()
         assertFalse(a2.isCompleted)
         b.resolve(again, false)
-        assertFalse(a2.await())
+        assertEquals(ApprovalOutcome.Denied(), a2.await())
+    }
+
+    @Test fun denialCarriesOptionalReason() = runBlocking {
+        val b = ConfirmationBroker()
+        val req = req(Risk.WRITE)
+        val answer = async { b.ask(req) }
+        yield()
+        b.resolve(req, false, "Wrong folder")
+        assertEquals(ApprovalOutcome.Denied("Wrong folder"), answer.await())
+        assertEquals(
+            "User denied. Reason: \"Wrong folder\"",
+            ApprovalOutcome.Denied("Wrong folder").resultText(),
+        )
+        assertEquals("User denied.", ApprovalOutcome.Denied().resultText())
+        assertEquals("User denied.", ApprovalOutcome.Denied("  ").resultText())
     }
 
     @Test fun requestNamesTheAskingAgent() {

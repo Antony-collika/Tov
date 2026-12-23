@@ -697,11 +697,12 @@ class SubAgentRunner(
                                 // it. execute() only adds context elements, so
                                 // the scope survives into the tool's run.
                                 val toolUid = call.uid ?: tools.uidForName(call.name, exposed) ?: call.name
-                                val result = errorBlocker.refusalFor(toolUid, call.name)?.let { refusal ->
+                                val callAction = ToolErrorBlocker.actionOf(call.argsJson)
+                                val result = errorBlocker.refusalFor(toolUid, call.name, callAction)?.let { refusal ->
                                     ToolOutcome(toolUid, refusal, false)
                                 } ?: withContext(CallerScope(agent.id) + RunScope(runKey)) {
                                     tools.execute(call, turnId, exposed, conversationId)
-                                }.also { errorBlocker.recordOutcome(toolUid, it.isError, it.resultText) }
+                                }.also { errorBlocker.recordOutcome(toolUid, callAction, it.classification) }
                                 runCatching {
                                     writeSubToolResult(conversationId, turnId, turnNo, call, result, runReasoningEpoch)
                                 }

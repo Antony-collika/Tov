@@ -759,10 +759,11 @@ class ChatEngine(
                 // it only refreshes the heads-up dismiss clock.
                 browserNarration?.toolStarting(conversationId)
                 val outcome = try {
-                    errorBlocker.refusalFor(toolUid, call.name)?.let { refusal ->
+                    val callAction = ToolErrorBlocker.actionOf(call.argsJson)
+                    errorBlocker.refusalFor(toolUid, call.name, callAction)?.let { refusal ->
                         ToolOutcome(toolUid, refusal, false)
                     } ?: tools.execute(call, turnId, exposed, conversationId)
-                        .also { errorBlocker.recordOutcome(toolUid, it.isError, it.resultText) }
+                        .also { errorBlocker.recordOutcome(toolUid, callAction, it.classification) }
                 } catch (e: CancellationException) {
                     browserNarration?.toolFinished(conversationId, "main", completed = false)
                     // The user stopped the turn mid-tool: mark every call of
@@ -850,7 +851,7 @@ class ChatEngine(
             msgDao.upsert(
                 toolResultEntity(
                     msgDao, conversationId, turnId, turnNo, call,
-                    outcome.copy(resultText = ModelFacingText.subResultNotRecorded(call.name), isError = true),
+                    outcome.copy(resultText = ModelFacingText.subResultNotRecorded(call.name), isError = true, classification = com.example.byokchat.tools.ToolResultClassification.ERROR),
                     reasoningEpoch,
                 ),
             )

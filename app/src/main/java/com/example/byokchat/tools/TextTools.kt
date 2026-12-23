@@ -37,6 +37,7 @@ object TextTools {
         return listOf(
             groupedTool(
                 uid = "txt.read_set",
+                example = "{\"action\":\"read\",\"path\":\"folder_01/a.txt\"}",
                 group = ToolGroup.TEXT,
                 name = "text_read",
                 description = "Read text files in the AI playground. " +
@@ -68,6 +69,7 @@ object TextTools {
             member("txt.append"),
             groupedTool(
                 uid = "txt.edit_lines",
+                example = "{\"action\":\"insert\",\"path\":\"folder_01/a.txt\",\"line\":3,\"text\":\"hi\"}",
                 group = ToolGroup.TEXT,
                 name = "text_edit_lines",
                 description = "Edit a text file by line position. " +

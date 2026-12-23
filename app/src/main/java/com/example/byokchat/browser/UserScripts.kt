@@ -79,16 +79,29 @@ data class UserScriptDraft(
     val kind: String = MotionScripts.KIND_INTENT,
 )
 
-/** The scope the user approved in the dialog (possibly edited). Null decision = rejected. */
+/** The scope the user approved in the dialog (possibly edited). */
 data class UserScriptApprovalDecision(
     val sites: List<String>,
     val allSites: Boolean,
 )
 
+/**
+ * The answer to a create-script approval (audit item 2): approved
+ * with its scope, denied by the user with an optional reason, timed
+ * out with no answer (never reported as a denial), or cancelled
+ * because the task ended first.
+ */
+sealed interface UserScriptApprovalOutcome {
+    data class Approved(val decision: UserScriptApprovalDecision) : UserScriptApprovalOutcome
+    data class Denied(val reason: String? = null) : UserScriptApprovalOutcome
+    data class TimedOut(val waitMs: Long) : UserScriptApprovalOutcome
+    data object Cancelled : UserScriptApprovalOutcome
+}
+
 /** A create-script approval waiting for the user. Resolved via [BrowserSession.resolveUserScriptApproval]. */
 data class UserScriptApprovalRequest(
     val draft: UserScriptDraft,
-    val result: CompletableDeferred<UserScriptApprovalDecision?> = CompletableDeferred(),
+    val result: CompletableDeferred<UserScriptApprovalOutcome> = CompletableDeferred(),
 )
 
 /**

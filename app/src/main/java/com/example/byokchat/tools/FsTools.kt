@@ -34,6 +34,7 @@ object FsTools {
             member("fs.info"),
             groupedTool(
                 uid = "fs.manage",
+                example = "{\"action\":\"delete\",\"path\":\"folder_01/a.txt\"}",
                 group = ToolGroup.FILES,
                 name = "file_manage",
                 description = "Manage one file or folder in the AI playground. " +
@@ -66,6 +67,7 @@ object FsTools {
             member("fs.grep"),
             groupedTool(
                 uid = "fs.archive",
+                example = "{\"action\":\"unzip\",\"source\":\"folder_01/a.zip\",\"dest_dir\":\"folder_01/out\"}",
                 group = ToolGroup.FILES,
                 name = "file_archive",
                 description = "Pack or unpack a zip archive in the AI playground. " +

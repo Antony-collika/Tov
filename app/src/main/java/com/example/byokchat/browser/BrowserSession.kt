@@ -14,6 +14,7 @@ import com.example.byokchat.data.BrowserVault
 import com.example.byokchat.data.SettingsRepository
 import com.example.byokchat.data.isLookalikeHost
 import com.example.byokchat.data.normalizeBrowserHost
+import com.example.byokchat.tools.ApprovalOutcome
 import com.example.byokchat.tools.BelowFoldMerger
 import com.example.byokchat.tools.BrowserAuditLog
 import com.example.byokchat.tools.CheckpointResult
@@ -240,7 +241,7 @@ data class TabInfo(
 /** A sensitive-action approval waiting for the user (pay/order/send/delete...). */
 data class SensitiveApprovalRequest(
     val actionLabel: String,
-    val result: CompletableDeferred<Boolean> = CompletableDeferred(),
+    val result: CompletableDeferred<ApprovalOutcome> = CompletableDeferred(),
     /** Ordinary-field fill on this host: the dialog may offer Always allow. */
     val fillHost: String? = null,
     /** Send/submit on this host: the dialog may offer Always allow. */
@@ -345,7 +346,7 @@ data class ScriptApprovalRequest(
     val verdictClean: Boolean,
     val reason: String?,
     val code: String,
-    val result: CompletableDeferred<Boolean> = CompletableDeferred(),
+    val result: CompletableDeferred<ApprovalOutcome> = CompletableDeferred(),
 )
 
 /** A new-site approval dialog waiting for the user (brief §5 layer 5). The UI resolves it via [BrowserSession.resolveSiteApproval]. */
@@ -5386,7 +5387,8 @@ class BrowserSession(
     /**
      * Asks the user to approve a script (brief §4). Suspends until the
      * UI wave answers via [resolveScriptApproval], or 10 minutes pass
-     * (then false). A flagged verdict (`verdictClean = false`) is still
+     * (then TimedOut, never a pretend denial). A flagged verdict
+     * (`verdictClean = false`) is still
      * shown — the dialog shows it blocked with only Skip — so the
      * caller must present the request either way; the Run button is the
      * UI's to disable.
@@ -5396,15 +5398,15 @@ class BrowserSession(
         verdictClean: Boolean,
         reason: String?,
         code: String,
-    ): Boolean {
+    ): ApprovalOutcome {
         // A08: every request queues for its OWN dialog with its own
         // code/explanation. A different script waiting behind this
         // one never inherits this answer.
         val generation = taskGeneration
         val deadline = System.currentTimeMillis() + approvalTimeoutMs
-        val approved = withTimeoutOrNull(approvalTimeoutMs) {
+        val outcome = withTimeoutOrNull(approvalTimeoutMs) {
             approvalMutex.withLock {
-                if (generation != taskGeneration) return@withLock false
+                if (generation != taskGeneration) return@withLock ApprovalOutcome.Cancelled
                 val req = ScriptApprovalRequest(explanation, verdictClean, reason, code)
                 _pendingScriptApproval.value = req
                 auditLog.log(sessionId, "script_approval_requested", mapOf("clean" to verdictClean.toString()))
@@ -5416,13 +5418,21 @@ class BrowserSession(
                 }
             }
         }
-        auditLog.log(sessionId, "script_approval_answered", mapOf("approved" to (approved == true).toString()))
-        return approved == true
+        val answered = outcome ?: ApprovalOutcome.TimedOut(approvalTimeoutMs)
+        auditLog.log(sessionId, "script_approval_answered", mapOf("approved" to answered.isApproved.toString()))
+        return answered
     }
 
-    /** The UI wave's answer to [pendingScriptApproval]: true = Run, false = Skip. No-op when nothing is pending. */
-    fun resolveScriptApproval(approved: Boolean) {
-        _pendingScriptApproval.value?.result?.complete(approved)
+    /**
+     * The UI wave's answer to [pendingScriptApproval]: true = Run,
+     * false = Skip, with the optional denial reason. No-op when
+     * nothing is pending.
+     */
+    fun resolveScriptApproval(approved: Boolean, denialReason: String? = null) {
+        _pendingScriptApproval.value?.result?.complete(
+            if (approved) ApprovalOutcome.Approved
+            else ApprovalOutcome.Denied(denialReason),
+        )
     }
 
     /**
@@ -5550,7 +5560,7 @@ class BrowserSession(
     }
 
     /** Sensitive-action checkpoint: always asks the user, even in Tool Auto. */
-    suspend fun requestSensitiveApproval(actionLabel: String): Boolean =
+    suspend fun requestSensitiveApproval(actionLabel: String): ApprovalOutcome =
         requestApproval(actionLabel, fillHost = null)
 
     /**
@@ -5566,7 +5576,7 @@ class BrowserSession(
         host: String,
         actionLabel: String,
         allowAlways: Boolean,
-    ): Boolean {
+    ): ApprovalOutcome {
         val norm = normalizeBrowserHost(host)
         if (allowAlways && norm.isNotBlank() && HostFamily.matches(
                 norm,
@@ -5574,7 +5584,7 @@ class BrowserSession(
                 store?.fillGrantSubdomainRoots() ?: emptySet(),
             )
         ) {
-            return true
+            return ApprovalOutcome.Approved
         }
         return requestApproval(
             actionLabel,
@@ -5589,7 +5599,7 @@ class BrowserSession(
      * Truly sensitive actions never reach here — they ask every time
      * through [requestSensitiveApproval].
      */
-    suspend fun requestSendApproval(host: String, actionLabel: String): Boolean {
+    suspend fun requestSendApproval(host: String, actionLabel: String): ApprovalOutcome {
         val norm = normalizeBrowserHost(host)
         if (norm.isNotBlank() && HostFamily.matches(
                 norm,
@@ -5597,7 +5607,7 @@ class BrowserSession(
                 store?.sendGrantSubdomainRoots() ?: emptySet(),
             )
         ) {
-            return true
+            return ApprovalOutcome.Approved
         }
         return requestApproval(
             actionLabel,
@@ -5610,16 +5620,16 @@ class BrowserSession(
         actionLabel: String,
         fillHost: String?,
         sendHost: String? = null,
-    ): Boolean {
+    ): ApprovalOutcome {
         // A08: queued with its own label; approving one action never
         // approves a different action waiting behind it.
         val generation = taskGeneration
         val deadline = System.currentTimeMillis() + approvalTimeoutMs
         var approvedAlways = false
         var includeSubdomains = false
-        val approved = withTimeoutOrNull(approvalTimeoutMs) {
+        val outcome = withTimeoutOrNull(approvalTimeoutMs) {
             approvalMutex.withLock {
-                if (generation != taskGeneration) return@withLock false
+                if (generation != taskGeneration) return@withLock ApprovalOutcome.Cancelled
                 val req = SensitiveApprovalRequest(actionLabel, fillHost = fillHost, sendHost = sendHost)
                 _pendingSensitiveApproval.value = req
                 auditLog.log(sessionId, "sensitive_approval_requested", mapOf("label" to actionLabel))
@@ -5633,7 +5643,7 @@ class BrowserSession(
                 }
             }
         }
-        if (approved == true && approvedAlways && fillHost != null) {
+        if (outcome?.isApproved == true && approvedAlways && fillHost != null) {
             store?.setFillGrantHost(fillHost, true)
             if (includeSubdomains) store?.setFillGrantSubdomains(fillHost, true)
             auditLog.log(
@@ -5641,7 +5651,7 @@ class BrowserSession(
                 mapOf("host" to fillHost, "subdomains" to includeSubdomains.toString()),
             )
         }
-        if (approved == true && approvedAlways && sendHost != null) {
+        if (outcome?.isApproved == true && approvedAlways && sendHost != null) {
             store?.setSendGrantHost(sendHost, true)
             if (includeSubdomains) store?.setSendGrantSubdomains(sendHost, true)
             auditLog.log(
@@ -5649,19 +5659,24 @@ class BrowserSession(
                 mapOf("host" to sendHost, "subdomains" to includeSubdomains.toString()),
             )
         }
-        auditLog.log(sessionId, "sensitive_approval_answered", mapOf("approved" to (approved == true).toString()))
-        return approved == true
+        val answered = outcome ?: ApprovalOutcome.TimedOut(approvalTimeoutMs)
+        auditLog.log(sessionId, "sensitive_approval_answered", mapOf("approved" to answered.isApproved.toString()))
+        return answered
     }
 
     fun resolveSensitiveApproval(
         approved: Boolean,
         approvedAlways: Boolean = false,
         includeSubdomains: Boolean = false,
+        denialReason: String? = null,
     ) {
         _pendingSensitiveApproval.value?.let { req ->
             req.approvedAlways = approved && approvedAlways
             req.includeSubdomains = includeSubdomains
-            req.result.complete(approved)
+            req.result.complete(
+                if (approved) ApprovalOutcome.Approved
+                else ApprovalOutcome.Denied(denialReason),
+            )
         }
     }
 
@@ -5677,12 +5692,12 @@ class BrowserSession(
      */
     suspend fun requestUserScriptApproval(
         draft: UserScriptDraft,
-    ): UserScriptApprovalDecision? {
+    ): UserScriptApprovalOutcome {
         val generation = taskGeneration
         val deadline = System.currentTimeMillis() + approvalTimeoutMs
-        val decision = withTimeoutOrNull(approvalTimeoutMs) {
+        val outcome = withTimeoutOrNull(approvalTimeoutMs) {
             approvalMutex.withLock {
-                if (generation != taskGeneration) return@withLock null
+                if (generation != taskGeneration) return@withLock UserScriptApprovalOutcome.Cancelled
                 val req = UserScriptApprovalRequest(draft)
                 _pendingUserScriptApproval.value = req
                 auditLog.log(
@@ -5699,16 +5714,29 @@ class BrowserSession(
                 }
             }
         }
+        val answered = outcome ?: UserScriptApprovalOutcome.TimedOut(approvalTimeoutMs)
         auditLog.log(
             sessionId, "user_script_approval_answered",
-            mapOf("name" to draft.name, "approved" to (decision != null).toString()),
+            mapOf(
+                "name" to draft.name,
+                "approved" to (answered is UserScriptApprovalOutcome.Approved).toString(),
+            ),
         )
-        return decision
+        return answered
     }
 
-    /** The UI's answer to [pendingUserScriptApproval]: approved scope, or null = don't save. */
-    fun resolveUserScriptApproval(decision: UserScriptApprovalDecision?) {
-        _pendingUserScriptApproval.value?.result?.complete(decision)
+    /**
+     * The UI's answer to [pendingUserScriptApproval]: approved
+     * scope, or null = don't save, with the optional denial reason.
+     */
+    fun resolveUserScriptApproval(
+        decision: UserScriptApprovalDecision?,
+        denialReason: String? = null,
+    ) {
+        _pendingUserScriptApproval.value?.result?.complete(
+            if (decision != null) UserScriptApprovalOutcome.Approved(decision)
+            else UserScriptApprovalOutcome.Denied(denialReason),
+        )
     }
 
     // ---------- Page actions ----------
@@ -7941,15 +7969,15 @@ class BrowserSession(
         loginGate = null
         _loginNeeded.value = null
         _loginManualTyping.value = false
-        _pendingScriptApproval.value?.result?.complete(false)
+        _pendingScriptApproval.value?.result?.complete(ApprovalOutcome.Cancelled)
         _pendingScriptApproval.value = null
         _pendingSiteApproval.value?.result?.complete(SiteApproval.Denied)
         _pendingSiteApproval.value = null
-        _pendingSensitiveApproval.value?.result?.complete(false)
+        _pendingSensitiveApproval.value?.result?.complete(ApprovalOutcome.Cancelled)
         _pendingSensitiveApproval.value = null
         _pendingDownloadApproval.value?.result?.complete(SiteApproval.Denied)
         _pendingDownloadApproval.value = null
-        _pendingUserScriptApproval.value?.result?.complete(null)
+        _pendingUserScriptApproval.value?.result?.complete(UserScriptApprovalOutcome.Cancelled)
         _pendingUserScriptApproval.value = null
         timerJob?.cancel()
         _takeoverExpired.value = false
@@ -8013,15 +8041,15 @@ class BrowserSession(
         loginGate = null
         _loginNeeded.value = null
         _loginManualTyping.value = false
-        _pendingScriptApproval.value?.result?.complete(false)
+        _pendingScriptApproval.value?.result?.complete(ApprovalOutcome.Cancelled)
         _pendingScriptApproval.value = null
         _pendingSiteApproval.value?.result?.complete(SiteApproval.Denied)
         _pendingSiteApproval.value = null
-        _pendingSensitiveApproval.value?.result?.complete(false)
+        _pendingSensitiveApproval.value?.result?.complete(ApprovalOutcome.Cancelled)
         _pendingSensitiveApproval.value = null
         _pendingDownloadApproval.value?.result?.complete(SiteApproval.Denied)
         _pendingDownloadApproval.value = null
-        _pendingUserScriptApproval.value?.result?.complete(null)
+        _pendingUserScriptApproval.value?.result?.complete(UserScriptApprovalOutcome.Cancelled)
         _pendingUserScriptApproval.value = null
         // Agent stopped for any reason: takeover ends with the task.
         // There is no Hand back when nobody is working; the next

@@ -32,7 +32,7 @@ class ConfirmRequest(
 ) {
     /** The scope key "Allow all in this round" covers. */
     val scopeKey: String get() = roundId.ifBlank { turnId }
-    val result = CompletableDeferred<Boolean>()
+    val result = CompletableDeferred<ApprovalOutcome>()
     val id: Int = nextId.incrementAndGet()
 
     private companion object {
@@ -56,8 +56,8 @@ class ConfirmationBroker {
     // One entry per agent per run — never applies to Risk.DELETE.
     private val roundAllowed: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    suspend fun ask(req: ConfirmRequest): Boolean {
-        if (req.risk != Risk.DELETE && req.scopeKey.isNotEmpty() && req.scopeKey in roundAllowed) return true
+    suspend fun ask(req: ConfirmRequest): ApprovalOutcome {
+        if (req.risk != Risk.DELETE && req.scopeKey.isNotEmpty() && req.scopeKey in roundAllowed) return ApprovalOutcome.Approved
         _pending.update { it + req }
         onRequested?.invoke(req)
         try {
@@ -70,8 +70,16 @@ class ConfirmationBroker {
         }
     }
 
-    fun resolve(req: ConfirmRequest, allowed: Boolean) {
-        req.result.complete(allowed)
+    /**
+     * Answer one request. Denying carries the optional reason from
+     * the denial reason box (audit item 2); the notification Deny
+     * button denies with no reason.
+     */
+    fun resolve(req: ConfirmRequest, allowed: Boolean, denialReason: String? = null) {
+        req.result.complete(
+            if (allowed) ApprovalOutcome.Approved
+            else ApprovalOutcome.Denied(denialReason),
+        )
     }
 
     /**

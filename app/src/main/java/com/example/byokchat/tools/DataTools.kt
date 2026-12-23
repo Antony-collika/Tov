@@ -157,6 +157,7 @@ object DataTools {
         return listOf(
             groupedTool(
                 uid = "csv.analyze",
+                example = "{\"action\":\"read\",\"path\":\"folder_01/a.csv\"}",
                 group = ToolGroup.DATA,
                 name = "csv_analyze",
                 description = "Look at a CSV file without changing it. " +
@@ -192,6 +193,7 @@ object DataTools {
             ),
             groupedTool(
                 uid = "csv.edit",
+                example = "{\"action\":\"add_row\",\"path\":\"folder_01/a.csv\",\"values\":[\"a\",\"b\"]}",
                 group = ToolGroup.DATA,
                 name = "csv_edit",
                 description = "Change the data in a CSV file. " +
@@ -216,6 +218,7 @@ object DataTools {
             ),
             groupedTool(
                 uid = "json.read",
+                example = "{\"action\":\"get\",\"path\":\"folder_01/a.json\",\"pointer\":\"a.b\"}",
                 group = ToolGroup.DATA,
                 name = "json_read",
                 description = "Inspect a JSON file. " +
@@ -240,6 +243,7 @@ object DataTools {
             member("json.set"),
             groupedTool(
                 uid = "convert.format",
+                example = "{\"action\":\"csv_to_json\",\"path\":\"folder_01/a.csv\"}",
                 group = ToolGroup.DATA,
                 name = "convert_format",
                 description = "Convert a file from one format to another; the action name is the direction. " +

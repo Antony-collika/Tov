@@ -3,11 +3,20 @@ package com.example.byokchat.chat
 import com.example.byokchat.ai.AiToolCall
 import com.example.byokchat.ai.ToolDef
 import com.example.byokchat.tools.ParsedTool
+import com.example.byokchat.tools.ToolResultClassification
 
 data class ToolOutcome(
     val uid: String,
     val resultText: String,
     val isError: Boolean = false,
+    /**
+     * Denied / neutral outcomes (audit item 2): a denial is not an
+     * error (isError stays false, so the work card never shows
+     * FAILED) and not a success either — the error lock neither
+     * counts it nor lets it reset a counter.
+     */
+    val classification: ToolResultClassification =
+        if (isError) ToolResultClassification.ERROR else ToolResultClassification.SUCCESS,
     /**
      * Images the tool attached to its result (C2: a page screenshot),
      * as saved image paths. The runner stores them on the tool-result

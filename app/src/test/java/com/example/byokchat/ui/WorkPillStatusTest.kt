@@ -82,6 +82,18 @@ class WorkPillStatusTest {
         )
     }
 
+    @Test fun deniedLastStepIsDeniedNotFailed() {
+        // Audit item 2: a denial is its own outcome on the work card.
+        assertEquals(
+            StepStatus.DENIED,
+            computeSegmentStatus(listOf(StepStatus.DONE, StepStatus.DENIED), generating = false),
+        )
+        assertEquals(
+            StepStatus.DONE,
+            computeSegmentStatus(listOf(StepStatus.DENIED, StepStatus.DONE), generating = false),
+        )
+    }
+
     @Test fun reasoningOnlySegmentIsRunningWhileGenerating() {
         assertEquals(StepStatus.RUNNING, computeSegmentStatus(emptyList(), generating = true))
         assertEquals(StepStatus.DONE, computeSegmentStatus(emptyList(), generating = false))

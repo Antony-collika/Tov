@@ -296,4 +296,21 @@ class WorkSegmentsTest {
         val refused = row("r1", "t1", 1, role = "tool", toolCallId = "c0", text = refusal)
         assertFalse(isSuccessfulWriteResult(refused))
     }
+    @Test fun deniedWriteHasNoCardAndIsNotAnError() {
+        // Audit item 2: denial carries isError=false (work card
+        // never shows FAILED) but the write never ran, so no card.
+        for (text in listOf(
+            "User denied.",
+            "User denied. Reason: \"Wrong folder\"",
+            "System denied. Reason: \"Blocked.\"",
+            "Approval timed out: no answer within 10 minutes, so this was not done. The user did not deny it.",
+            ModelFacingText.DENIED_ACTION,
+        )) {
+            val denied = row(
+                "r1", "t1", 1, role = "tool", toolCallId = "c0",
+                text = text, toolIsError = false,
+            )
+            assertFalse(text, isSuccessfulWriteResult(denied))
+        }
+    }
 }

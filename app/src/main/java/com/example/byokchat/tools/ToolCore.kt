@@ -13,8 +13,35 @@ enum class ToolMode(val label: String) {
     AUTO("Auto"), ASK("Ask first"), OFF("Off")
 }
 
+/**
+ * Tool groups in offer order (audit item 8, 23/12/2026): the picker
+ * shows groups in this order and the model request lists tools in
+ * the same order, with the quick web tools (web_search / fetch_url,
+ * at the end of Internet access) immediately before the Web browser
+ * family. Enum names are unchanged, so saved selections by uid are
+ * preserved; only labels and order moved.
+ */
 enum class ToolGroup(val label: String) {
-    FILES("Files & folders"), TEXT("Text files"), DATA("Data processing"), DAILY("Daily tools"), MEDIA("Media"), AGENTS("Agents"), WEB("Web")
+    FILES("Files & folders"), TEXT("Text files"), DATA("Data processing"), DAILY("Daily tools"), AGENTS("Agents"), MEDIA("Internet access"), WEB("Web browser")
+}
+
+/**
+ * The one offer order shared by the tool picker and the model
+ * request: group order first, then registry order inside the group
+ * — except Internet access, which is always local media first, then
+ * YouTube, then web_search and fetch_url last, immediately before
+ * the Web browser tools. Stable, so every other group keeps its
+ * registry order.
+ */
+fun orderToolsForOffer(tools: List<Tool>): List<Tool> =
+    tools.sortedWith(compareBy({ it.group.ordinal }, { internetAccessRank(it) }))
+
+private fun internetAccessRank(tool: Tool): Int = when {
+    tool.group != ToolGroup.MEDIA -> 0
+    tool.uid == "local.media.play" -> 0
+    tool.uid == "web.search" -> 2
+    tool.uid == "web.fetch" -> 3
+    else -> 1 // YouTube tools, incl. youtube.media.play
 }
 
 class ToolException(message: String) : Exception(message)

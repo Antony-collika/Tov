@@ -116,6 +116,42 @@ class ToolSetsTest {
     }
 
     @Test
+    fun everySetDescriptionCarriesCompactExample() {
+        // Audit item 3: one few-shot example per set teaching
+        // "only that action's parameters, never nulls".
+        for (tool in groupedTools()) {
+            assertTrue(
+                "${tool.defaultName} description has no example",
+                tool.defaultDescription.contains(" Example: {\"action\":\""),
+            )
+            assertTrue(
+                "${tool.defaultName} example does not teach the shape",
+                tool.defaultDescription.contains(
+                    "Only that action's parameters — never nulls for other actions.",
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun foreignNullAndEmptyAreRefusedByName() {
+        // Audit item 3: a foreign null/empty is never silently
+        // ignored — the error names the wrong field and the fields
+        // this action actually takes.
+        val manage = groupedTools().first { it.uid == "fs.manage" }
+        val nullCause = manage.validateArgs!!.invoke(
+            args("""{"action":"delete","path":"folder_01/a.txt","new_name":null}"""),
+        )!!
+        assertTrue(nullCause.contains("'new_name'"))
+        assertTrue(nullCause.contains("it takes only: path"))
+        val emptyCause = manage.validateArgs!!.invoke(
+            args("""{"action":"delete","path":"folder_01/a.txt","dest":""}"""),
+        )!!
+        assertTrue(emptyCause.contains("'dest'"))
+        assertTrue(emptyCause.contains("it takes only: path"))
+    }
+
+    @Test
     fun riskIsPerActionAndDeleteAlwaysAsks() {
         val manage = groupedTools().first { it.uid == "fs.manage" }
         assertEquals(Risk.DELETE, manage.riskFor(args("""{"action":"delete"}""")))
