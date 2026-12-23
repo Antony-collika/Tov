@@ -228,6 +228,10 @@ import com.example.byokchat.browser.UserScript
 import com.example.byokchat.browser.UserScripts
 import com.example.byokchat.browser.SiteApproval
 import com.example.byokchat.browser.SitePermissionKind
+import com.example.byokchat.browser.GrantExpiry
+import com.example.byokchat.browser.HostFamily
+import com.example.byokchat.browser.PrivacyMode
+import com.example.byokchat.browser.TimedGrant
 import com.example.byokchat.browser.TabMode
 import com.example.byokchat.browser.TouchLockPolicy
 import com.example.byokchat.browser.TypingPlanner
@@ -979,6 +983,7 @@ private fun AgentSiteListCard(
     hosts: Collection<String>,
     subdomainHosts: Set<String>,
     onRemove: (String) -> Unit,
+    expiryByHost: Map<String, String> = emptyMap(),
 ) {
     BrowserSettingsCard {
         BrowserSettingsFootnote(footnote)
@@ -999,6 +1004,17 @@ private fun AgentSiteListCard(
                             "Including subdomains",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    expiryByHost[host]?.let { label ->
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if ("expiring soon" in label) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                         )
                     }
                 }
@@ -5079,6 +5095,14 @@ fun BrowserScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (req.warning != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        req.warning,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Spacer(Modifier.height(16.dp))
                 HorizontalDivider()
                 Row(
@@ -5518,6 +5542,39 @@ fun BrowserScreen(
         val popupAllowSites = remember(libraryTick) {
             session.popupAllowSites()
         }
+        val popupGrantEntries = remember(libraryTick) {
+            session.popupAllowGrantEntries()
+        }
+        val strictWhitelist = remember(libraryTick) {
+            session.strictWhitelistHosts()
+        }
+        val currentSiteHost = remember(libraryTick) {
+            session.currentSiteHost()
+        }
+        val historyHosts = remember(libraryTick) { session.historyHosts() }
+        var clearSiteText by remember { mutableStateOf("") }
+        var clearSiteConfirm by remember { mutableStateOf<String?>(null) }
+        var whitelistAddText by remember { mutableStateOf("") }
+        fun expiryLabels(entries: List<TimedGrant>): Map<String, String> {
+            val now = System.currentTimeMillis()
+            return entries.filter { it.grantedAt > 0 }
+                .flatMap { entry ->
+                    val label = GrantExpiry.expiryLabel(entry.grantedAt, now)
+                    listOf(entry.host to label, "www.${entry.host}" to label)
+                }.toMap()
+        }
+        val agentUseExpiry = remember(libraryTick) {
+            expiryLabels(session.agentUseGrantEntries())
+        }
+        val fillExpiry = remember(libraryTick) {
+            expiryLabels(session.fillGrantEntries())
+        }
+        val sendExpiry = remember(libraryTick) {
+            expiryLabels(session.sendGrantEntries())
+        }
+        val downloadExpiry = remember(libraryTick) {
+            expiryLabels(session.downloadGrantEntries())
+        }
         val fillGrants = remember(libraryTick) { session.fillGrants() }
         val fillGrantHosts = fillGrants.first
             .map { it.removePrefix("www.") }.toSortedSet()
@@ -5568,6 +5625,8 @@ fun BrowserScreen(
                                             when (page) {
                                                 BrowserSettingsPage.SEARCH_ENGINE ->
                                                     draft.searchEngine.label
+                                                BrowserSettingsPage.PRIVACY ->
+                                                    draft.privacyMode.label
                                                 BrowserSettingsPage.DOWNLOADS ->
                                                     settingsFolder?.label ?: ""
                                                 BrowserSettingsPage.HOMEPAGE ->
@@ -5625,6 +5684,225 @@ fun BrowserScreen(
                             }
                         }
                         BrowserSettingsPage.PRIVACY -> {
+                            SectionTitle("Privacy mode")
+                            BrowserSettingsCard {
+                                BrowserChoiceRow(
+                                    "Normal",
+                                    selected = draft.privacyMode == PrivacyMode.NORMAL,
+                                ) {
+                                    saveSettings(
+                                        draft.copy(privacyMode = PrivacyMode.NORMAL),
+                                    )
+                                }
+                                BrowserSettingsFootnote(
+                                    "Standard browsing. The toggles below apply.",
+                                )
+                                SettingsRowDivider()
+                                BrowserChoiceRow(
+                                    "Strict",
+                                    selected = draft.privacyMode == PrivacyMode.STRICT,
+                                ) {
+                                    saveSettings(
+                                        draft.copy(privacyMode = PrivacyMode.STRICT),
+                                    )
+                                }
+                                BrowserSettingsFootnote(
+                                    "Cookies from other sites are blocked, HTTP " +
+                                        "addresses are upgraded to HTTPS where " +
+                                        "possible (pages that stay on HTTP show a " +
+                                        "warning), mixed content is blocked, the " +
+                                        "Global Privacy Control signal is sent, and " +
+                                        "tracking parameters are removed from " +
+                                        "addresses. Sites on the whitelist below " +
+                                        "keep Normal rules. Some sites may not " +
+                                        "work correctly in Strict mode.",
+                                )
+                            }
+                            SectionTitle("Strict mode whitelist")
+                            BrowserSettingsCard {
+                                BrowserSettingsFootnote(
+                                    "These sites use Normal rules even in Strict mode.",
+                                )
+                                if (currentSiteHost.isNotBlank()) {
+                                    val currentBare = HostFamily.bare(currentSiteHost)
+                                    val whitelisted = currentBare in strictWhitelist
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            "Current site: $currentBare",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(onClick = {
+                                            session.setStrictWhitelistHost(
+                                                currentBare, !whitelisted,
+                                            )
+                                            libraryTick++
+                                        }) {
+                                            Text(
+                                                if (whitelisted) {
+                                                    "Remove"
+                                                } else {
+                                                    "Add to whitelist"
+                                                },
+                                            )
+                                        }
+                                    }
+                                    SettingsRowDivider()
+                                }
+                                Column(
+                                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = whitelistAddText,
+                                        onValueChange = { whitelistAddText = it },
+                                        label = { Text("Site, for example example.com") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val host = HostFamily.bare(
+                                                AddressInput.hostOf(
+                                                    whitelistAddText.trim(),
+                                                ).ifBlank { whitelistAddText.trim() },
+                                            )
+                                            if (host.isNotBlank()) {
+                                                session.setStrictWhitelistHost(host, true)
+                                                whitelistAddText = ""
+                                                libraryTick++
+                                            }
+                                        },
+                                        enabled = whitelistAddText.isNotBlank(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text("Add site") }
+                                }
+                                if (strictWhitelist.isEmpty()) {
+                                    BrowserSettingsFootnote("No whitelist sites yet.")
+                                }
+                                strictWhitelist.forEachIndexed { index, host ->
+                                    if (index > 0) SettingsRowDivider()
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            host,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(onClick = {
+                                            session.setStrictWhitelistHost(host, false)
+                                            libraryTick++
+                                        }) { Text("Remove") }
+                                    }
+                                }
+                            }
+                            SectionTitle("Safe Browsing")
+                            BrowserSettingsCard {
+                                BrowserSettingsFootnote(
+                                    session.safeBrowsingStatusText(),
+                                )
+                            }
+                            SectionTitle("Clear site data")
+                            BrowserSettingsCard {
+                                BrowserSettingsFootnote(
+                                    "Delete cookies and site data for one site. " +
+                                        "You will be signed out of that site; other " +
+                                        "sites keep their data.",
+                                )
+                                Column(
+                                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = clearSiteText,
+                                        onValueChange = { clearSiteText = it },
+                                        label = { Text("Site, for example example.com") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    if (currentSiteHost.isNotBlank()) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                clearSiteText =
+                                                    HostFamily.bare(currentSiteHost)
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) { Text("Use current site") }
+                                    }
+                                    Button(
+                                        onClick = {
+                                            val host = HostFamily.bare(
+                                                AddressInput.hostOf(
+                                                    clearSiteText.trim(),
+                                                ).ifBlank { clearSiteText.trim() },
+                                            )
+                                            if (host.isNotBlank()) {
+                                                clearSiteConfirm = host
+                                            }
+                                        },
+                                        enabled = clearSiteText.isNotBlank(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text("Clear site data") }
+                                }
+                                if (historyHosts.isNotEmpty()) {
+                                    BrowserSettingsFootnote("Recent sites:")
+                                    historyHosts.forEach { host ->
+                                        Row(
+                                            Modifier.fillMaxWidth()
+                                                .clickable { clearSiteText = host }
+                                                .padding(
+                                                    horizontal = 16.dp, vertical = 8.dp,
+                                                ),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                host,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text(
+                                                "Select",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            clearSiteConfirm?.let { host ->
+                                AlertDialog(
+                                    onDismissRequest = { clearSiteConfirm = null },
+                                    title = { Text("Clear data for $host?") },
+                                    text = {
+                                        Text(
+                                            "Cookies and site data for $host will " +
+                                                "be deleted and you will be signed " +
+                                                "out of that site.",
+                                        )
+                                    },
+                                    confirmButton = {
+                                        Button(onClick = {
+                                            session.clearSiteData(host)
+                                            clearSiteConfirm = null
+                                            clearSiteText = ""
+                                            libraryTick++
+                                            toast(context, "Site data cleared for $host")
+                                        }) { Text("Clear") }
+                                    },
+                                    dismissButton = {
+                                        TextButton(
+                                            onClick = { clearSiteConfirm = null },
+                                        ) { Text("Cancel") }
+                                    },
+                                )
+                            }
                             BrowserSettingsCard {
                                 BrowserToggleRow(
                                     "Cookies from other sites",
@@ -5706,6 +5984,26 @@ fun BrowserScreen(
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
+                                                    if (permission.allowed &&
+                                                        permission.grantedAt > 0
+                                                    ) {
+                                                        val label = GrantExpiry.expiryLabel(
+                                                            permission.grantedAt,
+                                                            System.currentTimeMillis(),
+                                                        )
+                                                        Text(
+                                                            label,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = if (
+                                                                "expiring soon" in label
+                                                            ) {
+                                                                MaterialTheme.colorScheme.error
+                                                            } else {
+                                                                MaterialTheme.colorScheme
+                                                                    .onSurfaceVariant
+                                                            },
+                                                        )
+                                                    }
                                                 }
                                                 TextButton(onClick = {
                                                     session.store?.removeSitePermission(
@@ -5731,20 +6029,39 @@ fun BrowserScreen(
                                             "pop-up card to always allow a site.",
                                     )
                                 }
-                                popupAllowSites.forEachIndexed { index, host ->
+                                popupGrantEntries.forEachIndexed { index, entry ->
                                     if (index > 0) SettingsRowDivider()
                                     Row(
                                         Modifier.fillMaxWidth()
                                             .padding(horizontal = 16.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(
-                                            host,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            modifier = Modifier.weight(1f),
-                                        )
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                entry.host,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                            if (entry.grantedAt > 0) {
+                                                val label = GrantExpiry.expiryLabel(
+                                                    entry.grantedAt,
+                                                    System.currentTimeMillis(),
+                                                )
+                                                Text(
+                                                    label,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (
+                                                        "expiring soon" in label
+                                                    ) {
+                                                        MaterialTheme.colorScheme.error
+                                                    } else {
+                                                        MaterialTheme.colorScheme
+                                                            .onSurfaceVariant
+                                                    },
+                                                )
+                                            }
+                                        }
                                         TextButton(onClick = {
-                                            session.revokePopupAllow(host)
+                                            session.revokePopupAllow(entry.host)
                                             libraryTick++
                                         }) { Text("Remove") }
                                     }
@@ -5906,7 +6223,8 @@ fun BrowserScreen(
                         BrowserSettingsPage.AGENT_USE_SITES -> {
                             AgentSiteListCard(
                                 footnote = "The agent may use these sites without asking. " +
-                                    "Remove a site to be asked again.",
+                                    "Always allow lasts 90 days, then you are " +
+                                    "asked again. Remove a site to be asked again.",
                                 emptyText = "No sites approved yet.",
                                 hosts = approved,
                                 subdomainHosts = subdomainHosts,
@@ -5914,6 +6232,7 @@ fun BrowserScreen(
                                     session.revokeHostApproval(host)
                                     libraryTick++
                                 },
+                                expiryByHost = agentUseExpiry,
                             )
                             BrowserSettingsCard {
                                 // Whitelist as text: paste to import,
@@ -5980,6 +6299,7 @@ fun BrowserScreen(
                                     session.revokeFillGrant(host)
                                     libraryTick++
                                 },
+                                expiryByHost = fillExpiry,
                             )
                         }
                         BrowserSettingsPage.AGENT_SEND_SITES -> {
@@ -5995,11 +6315,14 @@ fun BrowserScreen(
                                     session.revokeSendGrant(host)
                                     libraryTick++
                                 },
+                                expiryByHost = sendExpiry,
                             )
                         }
                         BrowserSettingsPage.AGENT_DOWNLOAD_SITES -> {
                             AgentSiteListCard(
-                                footnote = "The agent may download from these sites without asking.",
+                                footnote = "The agent may download from these sites without asking. " +
+                                    "Always allow lasts 90 days, then you are asked again. " +
+                                    "Risky files still warn every time.",
                                 emptyText = "No download sites approved yet. The agent asks before each download.",
                                 hosts = grantHosts,
                                 subdomainHosts = downloadGrants.second,
@@ -6007,6 +6330,7 @@ fun BrowserScreen(
                                     session.revokeDownloadGrant(host)
                                     libraryTick++
                                 },
+                                expiryByHost = downloadExpiry,
                             )
                         }
                         BrowserSettingsPage.AGENT_DOWNLOADS -> {

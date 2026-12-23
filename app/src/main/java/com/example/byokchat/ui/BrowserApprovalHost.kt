@@ -44,6 +44,7 @@ import com.example.byokchat.browser.DownloadFolder
 import com.example.byokchat.browser.DownloadFolderKind
 import com.example.byokchat.browser.DownloadOwner
 import com.example.byokchat.browser.GeolocationAsk
+import com.example.byokchat.browser.SafeBrowsingText
 import com.example.byokchat.browser.LoginResolution
 import com.example.byokchat.browser.PermissionAsk
 import com.example.byokchat.browser.FileChooserAsk
@@ -86,6 +87,8 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
     val fileChooserAsk by session.fileChooserAsk.collectAsState()
     val jsDialogAsk by session.jsDialogAsk.collectAsState()
     val externalLink by session.externalLink.collectAsState()
+    val safeBrowsingAsk by session.safeBrowsingAsk.collectAsState()
+    val downloadWarningAsk by session.downloadWarningAsk.collectAsState()
 
     // System pickers/permissions for the prompts below. Cancelling a
     // system picker is an explicit system choice; the folder ask
@@ -244,7 +247,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
             properties = AgentPromptDialogProperties,
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Let the web agent use ${req.host}?")
+                    Text("Let the web agent use ${req.host}? Always allow lasts 90 days.")
                     if (req.isLookalike) {
                         Text(
                             "This address looks very similar to a site you already trust. Double-check it before allowing it.",
@@ -308,7 +311,20 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
             properties = AgentPromptDialogProperties,
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Let the web agent download from ${req.host}?")
+                    Text("Let the web agent download from ${req.host}? Always allow lasts 90 days.")
+                    if (req.warning != null) {
+                        Text(
+                            req.warning,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Text(
+                            "This warning shows every time for this kind " +
+                                "of file, even on an always-allowed site.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Text(
                         buildString {
                             append(req.fileName)
@@ -392,12 +408,12 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                     if (req.fillHost != null || req.sendHost != null) {
                         Text(
                             if (req.fillHost != null) {
-                                "Always allow covers ordinary fields on ${req.fillHost} only. " +
+                                "Always allow lasts 90 days and covers ordinary fields on ${req.fillHost} only. " +
                                     "Password, one-time-code and payment fields stay locked, " +
                                     "personal fields still ask, and submitting still asks " +
                                     "separately. You can undo it in Browser settings."
                             } else {
-                                "Always allow covers sending and submitting on ${req.sendHost} only. " +
+                                "Always allow lasts 90 days and covers sending and submitting on ${req.sendHost} only. " +
                                     "Payment, delete and other sensitive actions still ask " +
                                     "every time. You can undo it in Browser settings."
                             },
@@ -734,14 +750,23 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
             title = { Text("Allow $host to use your ${plainNames.joinToString(" and ")}?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (ask.incognito) {
+                        Text(
+                            "Incognito: this choice is not saved.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Button(
                         onClick = { allow(remember = false) },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Allow once") }
-                    Button(
-                        onClick = { allow(remember = true) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Always allow") }
+                    if (!ask.incognito) {
+                        Button(
+                            onClick = { allow(remember = true) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Always allow") }
+                    }
                     TextButton(
                         onClick = {
                             session.resolvePermissionAsk(remember = false, allowed = false)
@@ -778,14 +803,23 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
             title = { Text("Allow $host to see your location?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (ask.incognito) {
+                        Text(
+                            "Incognito: this choice is not saved.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Button(
                         onClick = { allow(remember = false) },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Allow once") }
-                    Button(
-                        onClick = { allow(remember = true) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Always allow") }
+                    if (!ask.incognito) {
+                        Button(
+                            onClick = { allow(remember = true) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Always allow") }
+                    }
                     TextButton(
                         onClick = {
                             session.resolveGeolocationAsk(remember = false, allowed = false)
@@ -850,6 +884,48 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                     TextButton(onClick = { session.resolveJsDialog(false) }) {
                         Text(if (ask.kind == "beforeunload") "Stay" else "Cancel")
                     }
+                }
+            },
+        )
+    }
+
+    // ---------- Safe Browsing warning ----------
+    safeBrowsingAsk?.let { ask ->
+        AlertDialog(
+            onDismissRequest = { /* must choose a button */ },
+            properties = AgentPromptDialogProperties,
+            title = { Text("This page was reported as unsafe") },
+            text = {
+                Text(SafeBrowsingText.warningText(ask.url, ask.threatType))
+            },
+            confirmButton = {
+                Button(onClick = { session.resolveSafeBrowsingAsk(false) }) {
+                    Text("Go back")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { session.resolveSafeBrowsingAsk(true) }) {
+                    Text("Continue anyway")
+                }
+            },
+        )
+    }
+
+    // ---------- Download risk warning (retry) ----------
+    downloadWarningAsk?.let { ask ->
+        AlertDialog(
+            onDismissRequest = { /* must choose a button */ },
+            properties = AgentPromptDialogProperties,
+            title = { Text("Download ${ask.fileName}?") },
+            text = { Text(ask.warning) },
+            confirmButton = {
+                Button(onClick = { session.resolveDownloadWarning(true) }) {
+                    Text("Download anyway")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { session.resolveDownloadWarning(false) }) {
+                    Text("Cancel")
                 }
             },
         )

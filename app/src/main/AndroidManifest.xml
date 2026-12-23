@@ -26,6 +26,14 @@
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.ByokChat">
 
+        <!-- Safe Browsing on for every WebView (privacy &
+             security chunk 1); the driver also enables it per
+             WebView where the platform supports it, and
+             onSafeBrowsingHit warns before a reported page. -->
+        <meta-data
+            android:name="android.webkit.WebView.EnableSafeBrowsing"
+            android:value="true" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
