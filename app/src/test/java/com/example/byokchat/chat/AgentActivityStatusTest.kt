@@ -9,7 +9,7 @@ class AgentActivityStatusTest {
 
     @Test
     fun vocabularyCoversEveryToolWithTwoPhrases() {
-        assertEquals(67, AgentActivityStatus.TOOL_PHRASES.size)
+        assertEquals(68, AgentActivityStatus.TOOL_PHRASES.size)
         for ((tool, phrases) in AgentActivityStatus.TOOL_PHRASES) {
             assertEquals(tool, 2, phrases.size)
             for (phrase in phrases) {

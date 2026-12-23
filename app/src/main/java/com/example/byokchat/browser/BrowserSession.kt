@@ -7253,8 +7253,8 @@ class BrowserSession(
 
     suspend fun scroll(direction: String, amount: Int = 0): BrowserSnapshot {
         val dir = direction.lowercase()
-        if (dir !in setOf("up", "down", "left", "right")) {
-            return errorSnapshot("Scroll direction must be up, down, left or right.")
+        if (dir !in setOf("up", "down")) {
+            return errorSnapshot("Scroll direction must be up or down.")
         }
         var position: ScrollPosition? = null
         return act(
@@ -7264,6 +7264,22 @@ class BrowserSession(
             targetNote = { position?.render(dir) },
         ) { tab ->
             position = driverFor(tab).scroll(dir, amount)
+        }
+    }
+
+    /** Scroll to an absolute page y; the driver computes direction and distance. */
+    suspend fun scrollToY(targetY: Int): BrowserSnapshot {
+        if (targetY < 0) {
+            return errorSnapshot("Scroll target_y cannot be negative.")
+        }
+        var position: ScrollPosition? = null
+        return act(
+            "scroll", null,
+            auditDetail = { mapOf("target_y" to targetY.toString()) },
+            actionParams = "target_y=$targetY",
+            targetNote = { position?.render("down") },
+        ) { tab ->
+            position = driverFor(tab).scrollToY(targetY)
         }
     }
 
@@ -7436,6 +7452,37 @@ class BrowserSession(
                 }
             },
         )
+    }
+
+    /**
+     * Full-page overview for the agent (Duy, 23/12/2026): same AI
+     * tab rule as [screenshotForAgent] — the user's own and
+     * incognito tabs are never captured. The kept viewport
+     * screenshot and zoom are untouched; this is its own result.
+     */
+    suspend fun screenshotFullPageForAgent(): DriverFullPageScreenshot {
+        awaitAgentDriving()?.let { throw IllegalStateException(it) }
+        ensureAgentTask(createTabIfMissing = false)
+        val tab = agentTab()
+            ?: throw IllegalStateException(
+                "No AI tab is open, so there is no page to screenshot; the user's own " +
+                    "tab was not captured. Next step: web_url (action 'current_tab' or 'new_tab') to " +
+                    "open an AI tab, or ask the user to enable With AI on their tab.",
+            )
+        if ((tab.url.isBlank() || tab.url == "about:blank") && tab.pendingRestoreUrl == null) {
+            throw IllegalStateException(
+                "This AI tab is blank: no page is open in it yet, so there is nothing " +
+                    "to screenshot. Next step: web_url action 'current_tab' to open a page.",
+            )
+        }
+        settleForRead(tab)
+        val presentation = runCatching { driverFor(tab).presentation() }
+            .getOrDefault(BrowserPresentation.DETACHED)
+        return if (presentation == BrowserPresentation.FULL) {
+            withPageOverlaysHidden { driverFor(tab).screenshotFullPage() }
+        } else {
+            driverFor(tab).screenshotFullPage()
+        }
     }
 
     suspend fun zoomForAgent(col: Int, row: Int): DriverScreenshot = zoomForAgentRegion(col, row, col, row)

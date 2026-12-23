@@ -58,6 +58,18 @@ class MotionSimulationTest {
         }
     }
 
+    @Test fun type4CountWeightedTowardFewer() {
+        // 0-3 weighted 40/30/20/10 (Duy, 23/12/2026).
+        val random = Random(42)
+        val counts = IntArray(4)
+        repeat(20_000) { counts[MotionSimulation.chooseType4Count(random)]++ }
+        val shares = counts.map { it / 20_000.0 }
+        assertTrue("0 share ${shares[0]}", shares[0] in 0.37..0.43)
+        assertTrue("1 share ${shares[1]}", shares[1] in 0.27..0.33)
+        assertTrue("2 share ${shares[2]}", shares[2] in 0.17..0.23)
+        assertTrue("3 share ${shares[3]}", shares[3] in 0.07..0.13)
+    }
+
     @Test fun planVeryShortDistanceAndGaps() {
         val random = Random(5)
         val tiny = MotionSimulation.planScroll(60.0, random)

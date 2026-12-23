@@ -198,12 +198,63 @@ object MotionSimulation {
         (random.nextDouble() + random.nextDouble() + random.nextDouble() - 1.5) * 2.0
 
     /**
+     * Type 4 stroke count: 0-3, weighted toward fewer strokes
+     * (Duy, 23/12/2026) — 40% / 30% / 20% / 10% for 0, 1, 2, 3.
+     * Type 4 is the slow reading pace, so three of them in one
+     * scroll must stay rare.
+     */
+    internal fun chooseType4Count(random: Random): Int {
+        val roll = random.nextDouble()
+        return when {
+            roll < 0.40 -> 0
+            roll < 0.70 -> 1
+            roll < 0.90 -> 2
+            else -> 3
+        }
+    }
+
+    /**
+     * One type 1 stroke planned on its own, for the full-page
+     * screenshot pass: the page advances about one screen per
+     * stroke and the segment is captured in the rest gap.
+     */
+    fun type1Stroke(random: Random, density: Double = 1.0): PlannedStroke {
+        val median = medianTravelCss(ScrollType.TYPE_1)
+        val fingerShare = random.nextDouble(0.20, 0.26)
+        val fingerCss = median * fingerShare
+        val exponent = random.nextDouble(1.30, 1.65)
+        val releaseVelocity = (1450.0 * exp(0.22 * gaussian(random)))
+            .coerceAtMost(1700.0)
+        val durationMs = (exponent * fingerCss / releaseVelocity * 1000.0)
+            .roundToInt().coerceIn(90, 260).toLong()
+        val gapAfter = random.nextLong(640, 936)
+        val profile = Profile(
+            durationMs = durationMs,
+            holdBeforeMs = random.nextLong(25, 71),
+            settleHoldMs = 0,
+            contactPx = contact(random, density),
+            curvePx = random.nextDouble(5.0, 34.0).toFloat(),
+            touchShare = fingerShare,
+            behaviour = ScrollBehaviour.FAST,
+            scrollType = ScrollType.TYPE_1,
+            restMs = gapAfter,
+            jitterPx = random.nextDouble(0.7, 4.0).toFloat(),
+            curveExponent = exponent,
+        )
+        return PlannedStroke(
+            ScrollType.TYPE_1, fingerCss, profile, releaseVelocity,
+            gapAfter, random.nextDouble(0.3, 0.7),
+        )
+    }
+
+    /**
      * Plan a whole scroll before it runs (Duy, 23/12/2026).
      *
      * Participation by distance: up to 1000 CSS px only type 4 and
      * type 3 take part, above 1000 type 1 joins, above 10000 type 2
      * joins. With n participating types, the n-1 slower types get a
-     * random stroke count (type 4 capped at 0-3 because it is slow);
+     * random stroke count (type 4 capped at 0-3 and weighted
+     * 40/30/20/10 toward fewer, because it is slow);
      * the fastest participating type compensates the remaining room,
      * count = room / its median travel, rounded. Residual error,
      * expected and actual, is left as it falls.
@@ -238,7 +289,11 @@ object MotionSimulation {
                     ScrollType.TYPE_1 -> 6
                     ScrollType.TYPE_2 -> 0
                 }
-                var count = random.nextInt(cap + 1)
+                var count = if (type == ScrollType.TYPE_4) {
+                    chooseType4Count(random)
+                } else {
+                    random.nextInt(cap + 1)
+                }
                 // Random counts never consume the whole room: the
                 // compensating type must keep a non-negative room.
                 while (count > 0 && expected + count * medianTravelCss(type) > distance) count--

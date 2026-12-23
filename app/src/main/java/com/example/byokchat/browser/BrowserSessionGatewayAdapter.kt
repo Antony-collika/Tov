@@ -3,6 +3,7 @@ package com.example.byokchat.browser
 import com.example.byokchat.tools.ApprovalOutcome
 import com.example.byokchat.tools.BrowserSessionGateway
 import com.example.byokchat.tools.FreshRef
+import com.example.byokchat.tools.FullPageScreenshotCapture
 import com.example.byokchat.tools.RefEntry
 import com.example.byokchat.tools.ScreenshotCapture
 import com.example.byokchat.tools.Snapshot
@@ -140,6 +141,9 @@ class BrowserSessionGatewayAdapter(
     override suspend fun scroll(direction: String, amount: Int?): Snapshot =
         toSnapshot(session.scroll(direction, amount ?: 0))
 
+    override suspend fun scrollToY(targetY: Int): Snapshot =
+        toSnapshot(session.scrollToY(targetY))
+
     override suspend fun key(keys: String): Snapshot =
         toSnapshot(session.key(keys))
 
@@ -182,6 +186,20 @@ class BrowserSessionGatewayAdapter(
             stateLine = shot.stateLine,
             captureMethod = shot.captureMethod,
             snapshotText = shot.snapshotText,
+        )
+    }
+
+    override suspend fun screenshotFullPage(): FullPageScreenshotCapture {
+        val shot = session.screenshotFullPageForAgent()
+        return FullPageScreenshotCapture(
+            images = shot.images,
+            pageHeightCss = shot.pageHeightCss,
+            tiles = shot.tiles.map { Triple(it.number, it.yStart, it.yEnd) },
+            capturedToYCss = shot.capturedToYCss,
+            limitReached = shot.limitReached,
+            originalYCss = shot.originalYCss,
+            finalYCss = shot.finalYCss,
+            maskedFieldCount = shot.maskedFieldCount,
         )
     }
 

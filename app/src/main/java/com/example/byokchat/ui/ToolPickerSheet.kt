@@ -117,6 +117,7 @@ private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
     // its underscored name.
     "web.create_script" to ToolDisplayInfo("create saved script", "Save a script after your approval"),
     "web.run_script" to ToolDisplayInfo("run saved script", "Run a script you approved"),
+    "web.screenshot_full_page" to ToolDisplayInfo("screenshot full page", "Capture the whole page as numbered tiles"),
     "web.zoom" to ToolDisplayInfo("zoom into cell", "Zoom into one screenshot cell"),
     "web.drag" to ToolDisplayInfo("drag between cells", "Drag from one cell to another"),
     "web.swipe" to ToolDisplayInfo("swipe from cell", "Swipe from one cell in a direction"),

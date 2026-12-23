@@ -105,6 +105,22 @@ data class ScreenshotCapture(
     val snapshotText: String = "",
 )
 
+/**
+ * Full-page overview capture: composited images in order, each at
+ * most 1568x1568 px with numbered tiles, plus the tile y ranges.
+ */
+data class FullPageScreenshotCapture(
+    val images: List<ByteArray>,
+    val pageHeightCss: Int,
+    /** Tile number to page y range, CSS px, in reading order. */
+    val tiles: List<Triple<Int, Int, Int>>,
+    val capturedToYCss: Int,
+    val limitReached: Boolean,
+    val originalYCss: Int,
+    val finalYCss: Int,
+    val maskedFieldCount: Int,
+)
+
 /** Fresh quick-batch check of one ref; see [BrowserSessionGateway.freshRef]. */
 data class FreshRef(val exists: Boolean, val entry: RefEntry?)
 
@@ -234,6 +250,12 @@ interface BrowserSessionGateway {
     )
     suspend fun select(ref: Int, values: List<String>): Snapshot
     suspend fun scroll(direction: String, amount: Int?): Snapshot
+
+    /** Scroll to an absolute page y; the app computes direction and distance. */
+    suspend fun scrollToY(targetY: Int): Snapshot = Snapshot(
+        ok = false, url = currentUrl(), title = currentTitle(),
+        error = "Scrolling to a target y is not available in this browser session.",
+    )
     suspend fun key(keys: String): Snapshot
     suspend fun wait(seconds: Int): Snapshot
 
@@ -299,6 +321,13 @@ interface BrowserSessionGateway {
      * silent null the model cannot act on.
      */
     suspend fun screenshot(): ScreenshotCapture
+
+    /** Full-page overview; default refuses for test fakes. */
+    suspend fun screenshotFullPage(): FullPageScreenshotCapture =
+        throw IllegalStateException(
+            "A full-page screenshot is not available in this browser session.",
+        )
+
     suspend fun zoom(col: Int, row: Int): ScreenshotCapture = zoomRegion(col, row, col, row)
     suspend fun zoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): ScreenshotCapture =
         throw IllegalStateException("Zoom is not available in this browser session.")
@@ -399,7 +428,7 @@ object WebTools {
         "web.url", "web.navigation",
         "web.read_page", "web.find", "web.get_text", "web.read_download",
         "web.click", "web.fill", "web.upload", "web.select", "web.scroll", "web.key",
-        "web.wait", "web.screenshot", "web.zoom", "web.drag", "web.swipe", "web.tab", "web.script",
+        "web.wait", "web.screenshot", "web.screenshot_full_page", "web.zoom", "web.drag", "web.swipe", "web.tab", "web.script",
         "web.create_script", "web.run_script", "web.batch",
     )
 
@@ -443,6 +472,28 @@ object WebTools {
         "When the previous result included an image, the result may " +
             "already include a verification screenshot; use it to confirm the " +
             "outcome instead of calling web_screenshot again."
+
+    const val SCROLL_GUIDE: String =
+        "Choose exactly one of three: direction \"down\" for content below or \"up\" for " +
+            "content above, with optional amount in pixels (empty = one screen); or " +
+            "target_y, the absolute page y to scroll to, with no direction or amount — " +
+            "the app computes the direction and distance from the current y. Scrolling " +
+            "is not exact: accept a small error, about max(5% of the distance, 40px), " +
+            "and do not call drag or scroll again just to adjust it unless completeness " +
+            "truly requires it, for example content cut at an important point or a " +
+            "target not yet fully visible."
+
+    const val FULL_PAGE_SCREENSHOT_GUIDE: String =
+        "Screenshot the whole page as numbered tiles composited into overview images. " +
+            "This is expensive: it sends many images and uses many tokens, and it takes " +
+            "a full pass down the page. It is a last resort to understand page content " +
+            "when web_read_page and web_screenshot are not enough — call it only when " +
+            "the page is mostly images, canvas, an infographic or a comic, or has no " +
+            "readable text. Tiles are numbered in reading order and each tile names its " +
+            "page y range; small text in the tiles is not readable, and tile positions " +
+            "cannot be clicked. To act on something in a tile, scroll with web_scroll " +
+            "target_y set to that tile's y, then call web_screenshot for detail and " +
+            "click coordinates."
 
     const val POPUP_LINE: String =
         "If the page opens a popup, the result includes a \"popup:\" line with the new " +
@@ -744,13 +795,16 @@ object WebTools {
             },
             webTool(
                 "web.scroll", Risk.READ,
-                "Scroll to see more of the page: down for content below, up for content above, left or right for content to that side. " +
+                "Scroll to see more of the page. " + SCROLL_GUIDE + " " +
                     VERIFICATION_SCREENSHOT_LINE + " If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {
-                    str("direction", "Which way to scroll", required = true, enum = listOf("up", "down", "left", "right"))
-                    int("amount", "How far to scroll, in pixels. Leave empty for one screen.")
+                    str("direction", "Which way to scroll: down for content below, up for content above. Give instead of target_y.", enum = listOf("up", "down"))
+                    int("amount", "With direction: how far to scroll, in pixels. Leave empty for one screen.")
+                    int("target_y", "Absolute page y to scroll to. Give instead of direction and amount.")
                 },
-            ) { _, a -> renderSnapshotForModel(session.scroll(a.reqStr("direction"), a.int("amount"))) },
+            ) { _, a ->
+                executeScroll(session, a.str("direction"), a.int("amount"), a.int("target_y"))
+            },
             webTool(
                 "web.key", Risk.READ,
                 "Press keys, for example Enter or Tab. Enter sends: it submits the focused form or clicks the composer's Send button, never just adds a new line; if no Send button exists it errors and leaves the text unchanged. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
@@ -767,6 +821,17 @@ object WebTools {
                 schema {},
             ) { env, _ ->
                 executeScreenshot(
+                    session,
+                    saveImage = { bytes -> com.example.byokchat.ai.ImageStore.importBytes(env.app, bytes) },
+                    attach = { path -> attachToolImage(path) },
+                )
+            },
+            webTool(
+                "web.screenshot_full_page", Risk.READ,
+                FULL_PAGE_SCREENSHOT_GUIDE,
+                schema {},
+            ) { env, _ ->
+                executeScreenshotFullPage(
                     session,
                     saveImage = { bytes -> com.example.byokchat.ai.ImageStore.importBytes(env.app, bytes) },
                     attach = { path -> attachToolImage(path) },
@@ -1524,6 +1589,56 @@ object WebTools {
         return renderSnapshotForModel(session.key(keys))
     }
 
+    // ---------- web.scroll ----------
+
+    /**
+     * Scroll argument shape (Duy, 23/12/2026): exactly one of
+     * direction up/down (amount optional) or target_y absolute.
+     * Returns the specific cause, or null when runnable.
+     */
+    internal fun validateScrollArgs(
+        direction: String?,
+        amount: Int?,
+        targetY: Int?,
+    ): String? {
+        val dir = direction?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        return when {
+            targetY != null && dir != null ->
+                "Give either direction or target_y, not both. " +
+                    "target_y already decides the direction from the current y."
+            targetY != null && amount != null ->
+                "Give target_y on its own, without amount. " +
+                    "The app computes the distance from the current y."
+            targetY != null && targetY < 0 ->
+                "target_y cannot be negative. Give the absolute page y, 0 or more."
+            targetY != null -> null
+            dir == null ->
+                "Choose one of three: direction \"down\", direction \"up\", " +
+                    "or target_y, the absolute page y to scroll to."
+            dir !in setOf("up", "down") ->
+                "Scroll direction must be up or down, or give target_y instead."
+            amount != null && amount < 0 ->
+                "Scroll amount cannot be negative."
+            else -> null
+        }
+    }
+
+    internal suspend fun executeScroll(
+        session: BrowserSessionGateway,
+        direction: String?,
+        amount: Int?,
+        targetY: Int?,
+    ): String {
+        validateScrollArgs(direction, amount, targetY)?.let { return webError(it) }
+        return if (targetY != null) {
+            renderSnapshotForModel(session.scrollToY(targetY))
+        } else {
+            renderSnapshotForModel(
+                session.scroll(direction!!.trim().lowercase(), amount),
+            )
+        }
+    }
+
     // ---------- web.screenshot ----------
 
     /**
@@ -1566,6 +1681,85 @@ object WebTools {
             append("centre really belongs to the selected cell.\n")
             append("Example: {\"cell\":\"E11\"}. ")
             append("Zoom takes one cell or an area like A1:F5. Zoom only when the target is very small.")
+            if (capture.maskedFieldCount > 0) {
+                append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
+            }
+        }
+    }
+
+    /**
+     * Full-page overview: attach every composited image in order
+     * and report tile y ranges, the capture limit when reached,
+     * and where the page sits afterwards. Any save/attach failure
+     * names the image it stopped at; images already attached stay
+     * attached and the result says how many were sent.
+     */
+    internal suspend fun executeScreenshotFullPage(
+        session: BrowserSessionGateway,
+        saveImage: suspend (ByteArray) -> String?,
+        attach: suspend (String) -> Boolean,
+    ): String {
+        val capture = try {
+            session.screenshotFullPage()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return webError(
+                "Could not take a full-page screenshot: " +
+                    (e.message ?: e.javaClass.simpleName),
+            )
+        }
+        if (capture.images.isEmpty() || capture.tiles.isEmpty()) {
+            return webError(
+                "Could not take a full-page screenshot: the page view returned no tiles.",
+            )
+        }
+        var attached = 0
+        for ((index, bytes) in capture.images.withIndex()) {
+            val path = saveImage(bytes) ?: return webError(
+                "Full-page image ${index + 1} of ${capture.images.size} could not be saved; " +
+                    "$attached image(s) were attached before it.",
+            )
+            if (!attach(path)) {
+                return webError(
+                    "Full-page image ${index + 1} of ${capture.images.size} could not be " +
+                        "attached to the tool result; $attached image(s) were attached before it.",
+                )
+            }
+            attached++
+        }
+        return buildString {
+            append(
+                "Full-page overview attached: ${capture.images.size} image(s), " +
+                    "${capture.tiles.size} numbered tile(s), page height " +
+                    "${capture.pageHeightCss} CSS px, captured to y=${capture.capturedToYCss}. ",
+            )
+            append(
+                "Tiles read left to right, then down to the next row. " +
+                    "Tile positions cannot be clicked; to act in a tile, scroll with " +
+                    "web_scroll target_y set to that tile's y, then call web_screenshot.\n",
+            )
+            append("Tiles: ")
+            append(
+                capture.tiles.joinToString(", ") { (number, yStart, yEnd) ->
+                    "#$number y$yStart-$yEnd"
+                },
+            )
+            append(".\n")
+            if (capture.limitReached) {
+                append(
+                    "Capture stopped at the length limit: the page continues past " +
+                        "y=${capture.capturedToYCss} and was not captured beyond it.\n",
+                )
+            }
+            if (capture.finalYCss == capture.originalYCss) {
+                append("Scroll position restored to y=${capture.finalYCss}.")
+            } else {
+                append(
+                    "Scroll position is now y=${capture.finalYCss} " +
+                        "(it was y=${capture.originalYCss} before capture).",
+                )
+            }
             if (capture.maskedFieldCount > 0) {
                 append(" ${capture.maskedFieldCount} sensitive field(s) were covered before capture.")
             }
@@ -1851,8 +2045,9 @@ object WebTools {
                             put("description", "select: option values to choose")
                             put("items", buildJsonObject { put("type", "string") })
                         })
-                        prop("direction", "string", "scroll/swipe: up, down, left or right")
-                        prop("amount", "integer", "scroll: pixels; leave empty for one screen")
+                        prop("direction", "string", "scroll: up or down, instead of target_y; swipe: up, down, left or right")
+                        prop("amount", "integer", "scroll with direction: pixels; leave empty for one screen")
+                        prop("target_y", "integer", "scroll: absolute page y, instead of direction and amount")
                         prop("keys", "string", "key: keys to press, for example Enter")
                         prop("seconds", "integer", "wait: seconds to wait")
                         prop("from", "string", "drag: cell containing the centre of the object or handle; swipe: cell containing the swipe start point")
@@ -2171,16 +2366,9 @@ object WebTools {
                 step.strList("values").isNullOrEmpty() -> missing("values")
                 else -> null
             }
-            "scroll" -> {
-                val dir = step.str("direction")?.lowercase()
-                val amount = step.int("amount")
-                when {
-                    dir !in setOf("up", "down", "left", "right") ->
-                        "scroll direction must be up, down, left or right."
-                    amount != null && amount < 0 -> "scroll amount cannot be negative."
-                    else -> null
-                }
-            }
+            "scroll" -> validateScrollArgs(
+                step.str("direction"), step.int("amount"), step.int("target_y"),
+            )
             "key" -> if (step.str("keys").isNullOrBlank()) missing("keys") else null
             "wait" -> {
                 val seconds = step.int("seconds")
@@ -2241,8 +2429,8 @@ object WebTools {
         )
         "fill" -> executeFill(session, step.int("ref")!!, step.reqStr("text"))
         "select" -> executeSelect(session, step.int("ref")!!, step.strList("values")!!)
-        "scroll" -> renderSnapshotForModel(
-            session.scroll(step.reqStr("direction"), step.int("amount")),
+        "scroll" -> executeScroll(
+            session, step.str("direction"), step.int("amount"), step.int("target_y"),
         )
         "key" -> executeKey(session, step.reqStr("keys"))
         "wait" -> renderSnapshotForModel(session.wait(step.int("seconds")!!))

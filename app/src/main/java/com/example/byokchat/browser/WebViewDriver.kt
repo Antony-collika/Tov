@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -285,6 +286,15 @@ interface BrowserDriver {
     suspend fun selectOptions(selector: String, values: List<String>)
     /** Scroll; returns where the page now sits (edges included). */
     suspend fun scroll(direction: String, amount: Int): ScrollPosition
+
+    /**
+     * Scroll to an absolute page y (CSS px): the app computes the
+     * direction and distance from the current y. Default derives
+     * both from a position read for test fakes.
+     */
+    suspend fun scrollToY(targetY: Int): ScrollPosition {
+        throw IllegalStateException("Scrolling to a target y is not available in this browser session.")
+    }
     suspend fun pressKeys(keys: String)
     suspend fun goBack(): Boolean
     suspend fun goForward(): Boolean
@@ -337,6 +347,16 @@ interface BrowserDriver {
      */
     suspend fun screenshotVirtual(): DriverScreenshot {
         throw IllegalStateException("A virtual screen is not available in this browser session.")
+    }
+
+    /**
+     * Full-page overview (Duy, 23/12/2026): one pass down the page
+     * capturing one screen per numbered tile, composited into
+     * images of at most 1568x1568 px. Sensitive fields masked on
+     * every tile; the kept viewport screenshot is untouched.
+     */
+    suspend fun screenshotFullPage(): DriverFullPageScreenshot {
+        throw IllegalStateException("A full-page screenshot is not available in this browser session.")
     }
 
     /**
@@ -3603,6 +3623,20 @@ class WebViewDriver(
         }
     }
 
+    /**
+     * Scroll to an absolute page y (Duy, 23/12/2026): the agent
+     * names the target y, the app computes direction and distance
+     * from the current y. Already there is a delivered no-move,
+     * not an error; a target past the page end stops at the end.
+     */
+    override suspend fun scrollToY(targetY: Int): ScrollPosition {
+        val position = readScrollPosition()
+        val target = targetY.coerceIn(0, position.maxScrollY)
+        val delta = target - position.scrollY
+        if (delta == 0) return position
+        return scroll(if (delta > 0) "down" else "up", kotlin.math.abs(delta))
+    }
+
     /** Poll scroll position until two consecutive reads agree (real settle), capped ~2s. */
     private suspend fun awaitScrollSettle(vertical: Boolean): ScrollPosition {
         var pos = readScrollPosition()
@@ -4525,6 +4559,155 @@ class WebViewDriver(
         } finally {
             frame.recycle()
         }
+    }
+
+    /**
+     * Full-page overview (Duy, 23/12/2026): no tall viewport. One
+     * type 1 pass from the top of the page, capturing the visible
+     * screen in each rest gap so lazy-loaded content appears as it
+     * would for a reader and virtualized content is captured while
+     * it is on screen. Tiles keep the phone-screen ratio, are
+     * numbered with their page y range, and composite 6x3 into
+     * images of at most 1568x1568 px. Capture stops at
+     * [FullPageScreenshot.MAX_CAPTURE_CSS_PX] and says so. The
+     * original scroll position is restored afterwards; the kept
+     * viewport screenshot is never replaced by a tile.
+     */
+    override suspend fun screenshotFullPage(): DriverFullPageScreenshot {
+        ensureViewport()
+        refuseCompressedViewport()
+        beginAgentInput()
+        val start = readScrollPosition()
+        if (start.viewportHeight <= 0 || start.documentHeight <= 0) {
+            throw IllegalStateException(
+                "The page size could not be read, so no full-page screenshot was taken. " +
+                    "Read the page snapshot instead.",
+            )
+        }
+        val originalY = start.scrollY
+        val viewportCss = start.viewportHeight
+        var pageHeight = start.documentHeight
+        val tiles = mutableListOf<FullPageScreenshot.Tile>()
+        val images = mutableListOf<ByteArray>()
+        var maskedTotal = 0
+        var captureMethod = ""
+        var composite: Bitmap? = null
+        var compositeCanvas: Canvas? = null
+        fun flushComposite() {
+            val bmp = composite ?: return
+            val out = ByteArrayOutputStream()
+            if (!bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)) {
+                bmp.recycle()
+                throw IllegalStateException("A full-page composite image could not be encoded.")
+            }
+            images += out.toByteArray()
+            bmp.recycle()
+            composite = null
+            compositeCanvas = null
+        }
+        try {
+            if (originalY > 0) scroll("up", originalY)
+            var position = awaitScrollSettle(vertical = true)
+            pageHeight = maxOf(pageHeight, position.documentHeight)
+            val captureLimit = minOf(pageHeight, FullPageScreenshot.MAX_CAPTURE_CSS_PX)
+            val step = FullPageScreenshot.stepCss(viewportCss)
+            val density = context.resources.displayMetrics.density.toDouble()
+            while (tiles.size < 200) {
+                val shot = if (presentation() == BrowserPresentation.FULL) {
+                    screenshotChecked(allowRedraw = false, drawGrid = false)
+                } else {
+                    screenshotVirtualDrawn(drawGrid = false)
+                }
+                if (captureMethod.isEmpty()) captureMethod = shot.captureMethod
+                maskedTotal += shot.maskedFieldCount
+                val frame = BitmapFactory.decodeByteArray(shot.bytes, 0, shot.bytes.size)
+                    ?: throw IllegalStateException(
+                        "A captured page segment could not be decoded, so the full-page " +
+                            "screenshot stopped at tile ${tiles.size + 1}.",
+                    )
+                val yStart = position.scrollY
+                val yEnd = minOf(yStart + viewportCss, maxOf(pageHeight, yStart + viewportCss))
+                val tile = FullPageScreenshot.Tile(tiles.size + 1, yStart, yEnd)
+                tiles += tile
+                // Composite incrementally: at most one 1568x1568
+                // canvas plus the current tile are held at a time.
+                if (composite == null) {
+                    composite = Bitmap.createBitmap(
+                        FullPageScreenshot.IMAGE_MAX_PX,
+                        FullPageScreenshot.IMAGE_MAX_PX,
+                        Bitmap.Config.ARGB_8888,
+                    )
+                    compositeCanvas = Canvas(composite!!).apply { drawColor(Color.WHITE) }
+                }
+                val (tileW, tileH) = FullPageScreenshot.tileSizePx(frame.width, frame.height)
+                val scaled = Bitmap.createScaledBitmap(frame, tileW, tileH, true)
+                frame.recycle()
+                val indexInImage = (tile.number - 1) % FullPageScreenshot.TILES_PER_IMAGE
+                val cellW = FullPageScreenshot.IMAGE_MAX_PX / FullPageScreenshot.COLUMNS
+                val cellH = FullPageScreenshot.IMAGE_MAX_PX / FullPageScreenshot.ROWS
+                val left = (indexInImage % FullPageScreenshot.COLUMNS) * cellW +
+                    (cellW - tileW) / 2
+                val top = (indexInImage / FullPageScreenshot.COLUMNS) * cellH +
+                    (cellH - tileH) / 2
+                val canvas = compositeCanvas!!
+                canvas.drawBitmap(scaled, left.toFloat(), top.toFloat(), null)
+                scaled.recycle()
+                // Number and y range on the tile itself, so the
+                // image stands alone without the result text.
+                val label = "#${tile.number} y${tile.yStart}-${tile.yEnd}"
+                val textPaint = Paint().apply {
+                    color = Color.WHITE
+                    textSize = 26f
+                    isAntiAlias = true
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                }
+                val labelW = textPaint.measureText(label) + 16f
+                canvas.drawRect(
+                    RectF(left.toFloat(), top.toFloat(), left + labelW, top + 38f),
+                    Paint().apply { color = Color.argb(200, 0, 0, 0) },
+                )
+                canvas.drawText(label, left + 8f, top + 29f, textPaint)
+                if (indexInImage == FullPageScreenshot.TILES_PER_IMAGE - 1) {
+                    flushComposite()
+                }
+                if (yEnd >= captureLimit || position.atBottom) break
+                // Advance one tile step with a type 1 stroke, then
+                // capture again in the rest gap.
+                val stroke = MotionSimulation.type1Stroke(kotlin.random.Random, density)
+                val scaledFinger = stroke.fingerCss * step /
+                    MotionSimulation.medianTravelCss(MotionSimulation.ScrollType.TYPE_1)
+                scrollStroke(
+                    "down", scaledFinger, stroke.profile,
+                    stroke.crossFraction, viewportCss.toDouble(),
+                )
+                delay(stroke.gapAfterMs)
+                val next = awaitScrollSettle(vertical = true)
+                pageHeight = maxOf(pageHeight, next.documentHeight)
+                if (next.scrollY <= yStart + 1) {
+                    position = next
+                    break
+                }
+                position = next
+            }
+            flushComposite()
+        } catch (e: Exception) {
+            composite?.recycle()
+            runCatching { scrollToY(originalY) }
+            throw e
+        }
+        val restored = runCatching { scrollToY(originalY) }.getOrNull()
+        return DriverFullPageScreenshot(
+            images = images,
+            pageHeightCss = pageHeight,
+            tiles = tiles.toList(),
+            capturedToYCss = tiles.lastOrNull()?.yEnd ?: 0,
+            limitReached = FullPageScreenshot.limitReached(pageHeight) &&
+                (tiles.lastOrNull()?.yEnd ?: 0) >= FullPageScreenshot.MAX_CAPTURE_CSS_PX,
+            originalYCss = originalY,
+            finalYCss = restored?.scrollY ?: readScrollPosition().scrollY,
+            maskedFieldCount = maskedTotal,
+            captureMethod = captureMethod.ifBlank { "unknown" },
+        )
     }
 
     /** Scale an agent screenshot to the one standard width. */

@@ -175,7 +175,17 @@ class WebToolsTest {
         }
 
         override suspend fun select(ref: Int, values: List<String>): Snapshot = snap()
-        override suspend fun scroll(direction: String, amount: Int?): Snapshot = snap()
+        val scrollCalls = mutableListOf<Pair<String, Int?>>()
+        val scrollToYCalls = mutableListOf<Int>()
+        override suspend fun scroll(direction: String, amount: Int?): Snapshot {
+            scrollCalls += direction to amount
+            return snap()
+        }
+
+        override suspend fun scrollToY(targetY: Int): Snapshot {
+            scrollToYCalls += targetY
+            return snap()
+        }
         override suspend fun key(keys: String): Snapshot {
             batchEvents += "key:$keys"
             keyCalls += keys
@@ -200,6 +210,24 @@ class WebToolsTest {
         override suspend fun screenshot(): ScreenshotCapture {
             screenshotError?.let { throw it }
             return screenshotCapture
+        }
+
+        var fullPageCapture: FullPageScreenshotCapture = FullPageScreenshotCapture(
+            images = listOf(byteArrayOf(1), byteArrayOf(2)),
+            pageHeightCss = 25_000,
+            tiles = listOf(
+                Triple(1, 0, 466), Triple(2, 429, 895), Triple(19, 7722, 8188),
+            ),
+            capturedToYCss = 8188,
+            limitReached = false,
+            originalYCss = 1200,
+            finalYCss = 1200,
+            maskedFieldCount = 0,
+        )
+        var fullPageError: Exception? = null
+        override suspend fun screenshotFullPage(): FullPageScreenshotCapture {
+            fullPageError?.let { throw it }
+            return fullPageCapture
         }
         var zoomRegionCalls = mutableListOf<List<Int>>()
         override suspend fun zoomRegion(
@@ -1287,6 +1315,86 @@ class WebToolsTest {
         )
         assertFalse(tool.schema.toString().contains("\"mode\""))
         assertTrue(tool.schema.toString().contains("\"properties\":{}"))
+    }
+
+    @Test
+    fun scrollChoosesOneOfUpDownTargetY() = runBlocking {
+        val gateway = FakeGateway()
+        WebTools.executeScroll(gateway, "down", null, null)
+        WebTools.executeScroll(gateway, "up", 500, null)
+        WebTools.executeScroll(gateway, null, null, 4200)
+        assertEquals(listOf("down" to null, "up" to 500), gateway.scrollCalls)
+        assertEquals(listOf(4200), gateway.scrollToYCalls)
+        // More than one choice, or none, is a specific error and
+        // nothing runs.
+        val both = WebTools.executeScroll(gateway, "down", null, 4200)
+        assertTrue(both.contains("either direction or target_y, not both"))
+        val amountWithTarget = WebTools.executeScroll(gateway, null, 500, 4200)
+        assertTrue(amountWithTarget.contains("without amount"))
+        val none = WebTools.executeScroll(gateway, null, null, null)
+        assertTrue(none.contains("Choose one of three"))
+        val sideways = WebTools.executeScroll(gateway, "left", null, null)
+        assertTrue(sideways.contains("must be up or down"))
+        val negative = WebTools.executeScroll(gateway, null, null, -1)
+        assertTrue(negative.contains("cannot be negative"))
+        assertEquals(2, gateway.scrollCalls.size)
+        assertEquals(1, gateway.scrollToYCalls.size)
+        // Batch scroll follows the same rule.
+        val batch = WebTools.executeBatch(
+            gateway,
+            batchArgs("""{"actions":[{"action":"scroll","target_y":900}]}"""),
+        )
+        assertTrue(batch.startsWith("ok=true effect=batch"))
+        assertEquals(listOf(4200, 900), gateway.scrollToYCalls)
+        val batchBad = WebTools.executeBatch(
+            gateway,
+            batchArgs("""{"actions":[{"action":"scroll","direction":"down","target_y":900}]}"""),
+        )
+        assertTrue(batchBad.contains("not both"))
+        assertTrue(batchBad.contains("Nothing was run"))
+    }
+
+    @Test
+    fun scrollDescriptionTeachesTolerance() {
+        val tool = tools().first { it.uid == "web.scroll" }
+        assertTrue(tool.defaultDescription.contains("target_y"))
+        assertTrue(tool.defaultDescription.contains("not exact"))
+        assertTrue(tool.defaultDescription.contains("max(5% of the distance, 40px)"))
+        assertTrue(tool.defaultDescription.contains("do not call drag or scroll again"))
+        assertTrue(tool.schema.toString().contains("\"target_y\""))
+    }
+
+    @Test
+    fun fullPageScreenshotAttachesImagesWithTileRanges() = runBlocking {
+        val gateway = FakeGateway()
+        val saved = mutableListOf<ByteArray>()
+        val attached = mutableListOf<String>()
+        val result = WebTools.executeScreenshotFullPage(
+            gateway,
+            saveImage = { bytes -> saved += bytes; "/tmp/full-${saved.size}.jpg" },
+            attach = { path -> attached += path; true },
+        )
+        assertEquals(2, saved.size)
+        assertEquals(2, attached.size)
+        assertTrue(result.contains("2 image(s), 3 numbered tile(s)"))
+        assertTrue(result.contains("page height 25000 CSS px"))
+        assertTrue(result.contains("#1 y0-466"))
+        assertTrue(result.contains("#19 y7722-8188"))
+        assertTrue(result.contains("cannot be clicked"))
+        assertTrue(result.contains("target_y"))
+        assertTrue(result.contains("Scroll position restored to y=1200"))
+    }
+
+    @Test
+    fun fullPageScreenshotDescriptionIsLastResortGuide() {
+        val tool = tools().first { it.uid == "web.screenshot_full_page" }
+        assertEquals("web_screenshot_full_page", tool.defaultName)
+        assertTrue(tool.defaultDescription.contains("expensive"))
+        assertTrue(tool.defaultDescription.contains("last resort"))
+        assertTrue(tool.defaultDescription.contains("web_read_page"))
+        assertTrue(tool.defaultDescription.contains("mostly images, canvas"))
+        assertTrue(tool.defaultDescription.contains("cannot be clicked"))
+        assertTrue(tool.defaultDescription.contains("target_y"))
     }
 
     @Test

@@ -198,6 +198,7 @@ class AgentActivityStatus(
         "web_key" to listOf("I'm pressing ⌨️", "I'm sending ⏎"),
         "web_wait" to listOf("I'm waiting ⏱️", "I'm pausing ⏳"),
         "web_screenshot" to listOf("I'm screenshotting 📸", "I'm capturing 🖼️"),
+        "web_screenshot_full_page" to listOf("I'm capturing the full page 🖼️", "I'm tiling the page 🧩"),
         "web_zoom" to listOf("I'm zooming 🔍", "I'm enlarging 🧐"),
         "web_drag" to listOf("I'm dragging 🖐️", "I'm moving 🧲"),
         "web_swipe" to listOf("I'm swiping 👉", "I'm flicking 🌀"),
