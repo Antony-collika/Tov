@@ -18,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -95,7 +97,35 @@ fun AppNav() {
             composable("onboarding") {
                 OnboardingScreen(onExit = { id -> leaveOnboarding(id) })
             }
-            composable("chat") {
+            composable(
+                "chat",
+                // Chat <-> Browser switches at once, no fade on
+                // either side (Duy, 24/12/2026). Turning the fade
+                // off only on Browser left Chat fading in over an
+                // empty background for ~700ms, which felt like a
+                // one-second delay leaving Browser. Other routes
+                // keep the default fade.
+                enterTransition = {
+                    if (initialState.destination.route
+                            ?.startsWith("browser") == true
+                    ) EnterTransition.None else fadeIn()
+                },
+                exitTransition = {
+                    if (targetState.destination.route
+                            ?.startsWith("browser") == true
+                    ) ExitTransition.None else fadeOut()
+                },
+                popEnterTransition = {
+                    if (initialState.destination.route
+                            ?.startsWith("browser") == true
+                    ) EnterTransition.None else fadeIn()
+                },
+                popExitTransition = {
+                    if (targetState.destination.route
+                            ?.startsWith("browser") == true
+                    ) ExitTransition.None else fadeOut()
+                },
+            ) {
                 val id = chatId
                 if (id == null) {
                     Box(Modifier.fillMaxSize())
