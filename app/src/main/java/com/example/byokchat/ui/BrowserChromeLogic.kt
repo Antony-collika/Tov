@@ -1,6 +1,7 @@
 package com.example.byokchat.ui
 
 import com.example.byokchat.browser.BrowserOwnership
+import com.example.byokchat.browser.PrivacyMode
 import com.example.byokchat.browser.SitePermissionEntry
 import com.example.byokchat.browser.SitePermissionKind
 import kotlin.math.abs
@@ -19,6 +20,11 @@ enum class BrowserSettingsPage(val title: String) {
     ROOT("Browser settings"),
     SEARCH_ENGINE("Search engine"),
     PRIVACY("Privacy and security"),
+    FILTER_LISTS("Filter lists"),
+    USER_FILTERS("User filters"),
+    SITES_NORMAL_RULES("Sites using Normal rules"),
+    CLEAR_SITE_DATA("Clear site data"),
+    SITE_PERMISSIONS("Site permissions"),
     MEDIA("Media"),
     DOWNLOADS("Downloads"),
     HOMEPAGE("Homepage"),
@@ -94,13 +100,23 @@ object BrowserSettingsHierarchy {
         BrowserSettingsPage.AGENT_DOWNLOAD_SITES,
     )
 
+    /** Sub-screens under Privacy and security. */
+    val privacyPages: List<BrowserSettingsPage> = listOf(
+        BrowserSettingsPage.FILTER_LISTS,
+        BrowserSettingsPage.SITES_NORMAL_RULES,
+        BrowserSettingsPage.CLEAR_SITE_DATA,
+        BrowserSettingsPage.SITE_PERMISSIONS,
+    )
+
     /** Where Back goes from [page]: one level up, ROOT closes. */
-    fun parentOf(page: BrowserSettingsPage): BrowserSettingsPage =
-        if (page in agentPermissionPages) {
+    fun parentOf(page: BrowserSettingsPage): BrowserSettingsPage = when {
+        page in agentPermissionPages ->
             BrowserSettingsPage.AGENT_PERMISSIONS
-        } else {
-            BrowserSettingsPage.ROOT
-        }
+        page == BrowserSettingsPage.USER_FILTERS ->
+            BrowserSettingsPage.FILTER_LISTS
+        page in privacyPages -> BrowserSettingsPage.PRIVACY
+        else -> BrowserSettingsPage.ROOT
+    }
 }
 
 /**
@@ -164,6 +180,22 @@ object BrowserMenuItems {
     )
 
     val merged: List<String> = groups.flatMap { it.items }
+
+    /**
+     * FOR THIS SITE rows: the two toggle cards, plus the Strict
+     * exception row under them — only while Strict is on for the
+     * whole browser, because in Normal mode the switch would
+     * promise a difference that does not exist.
+     */
+    fun forThisSiteItems(mode: PrivacyMode): List<String> =
+        if (mode == PrivacyMode.STRICT) {
+            listOf(
+                "Desktop site", "Block ads on this site",
+                "Strict for this site",
+            )
+        } else {
+            listOf("Desktop site", "Block ads on this site")
+        }
 }
 
 /**

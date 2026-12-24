@@ -804,15 +804,6 @@ class BrowserSession(
     /** One tab-under gate per source tab (see TabUnderGate). */
     private val tabUnderGates = ConcurrentHashMap<String, TabUnderGate>()
 
-    /**
-     * Pop-up and redirect log file (private folder, capped).
-     * Written only while its switch is on; old lines stay
-     * readable, copyable, exportable and clearable either way.
-     */
-    private val popupRedirectLog = PopupRedirectLogFile(
-        appContext?.filesDir?.let { File(it, PopupRedirectLogFile.DIR_NAME) },
-    )
-
     /** Gate settings cache: attempts arrive per navigation, iframe included. */
     @Volatile
     private var cachedGateSettings: BrowserSettings? = null
@@ -821,11 +812,6 @@ class BrowserSession(
         cachedGateSettings ?: browserSettings().also {
             cachedGateSettings = it
         }
-
-    fun popupRedirectLogText(): String = popupRedirectLog.readText()
-    fun popupRedirectLogLines(): Int = popupRedirectLog.lineCount()
-    fun popupRedirectLogBytes(): Long = popupRedirectLog.totalBytes()
-    fun clearPopupRedirectLog() = popupRedirectLog.clear()
 
     private val _permissionAsk = MutableStateFlow<PermissionAsk?>(null)
     val permissionAsk: StateFlow<PermissionAsk?> = _permissionAsk.asStateFlow()
@@ -864,9 +850,6 @@ class BrowserSession(
         if (proceed) ask.proceed() else ask.backToSafety()
     }
 
-    /** Safe Browsing status line for Privacy settings. */
-    fun safeBrowsingStatusText(): String = SafeBrowsingSupport.statusText()
-
     /** Sites that keep Normal rules while Strict mode is on. */
     fun strictWhitelistHosts(): List<String> =
         (store?.strictWhitelistHosts() ?: emptySet()).sorted()
@@ -890,6 +873,105 @@ class BrowserSession(
             if (seen.size >= limit) break
         }
         return seen.toList()
+    }
+
+    /**
+     * Every host the browser already knows: history, bookmarks,
+     * the current site, site permissions, pop-up grants and
+     * Normal-rules sites. Quick-search lists pick from these;
+     * nothing is typed by hand.
+     */
+    fun knownHosts(): List<String> {
+        val hosts = linkedSetOf<String>()
+        fun add(host: String) {
+            val bare = HostFamily.bare(host)
+            if (bare.isNotBlank()) hosts += bare
+        }
+        store?.history().orEmpty().forEach {
+            add(AddressInput.hostOf(it.url))
+        }
+        store?.bookmarks().orEmpty().forEach {
+            add(AddressInput.hostOf(it.url))
+        }
+        add(currentSiteHost())
+        store?.sitePermissions().orEmpty().forEach { add(it.host) }
+        popupAllowSites().forEach { add(it) }
+        strictWhitelistHosts().forEach { add(it) }
+        return hosts.toList()
+    }
+
+    /**
+     * Sites for Clear site data, with measured cookie and
+     * site-data sizes merged in. WebStorage reports usage per
+     * origin asynchronously, so the result arrives by callback;
+     * cookie size is the stored cookie text for the site.
+     */
+    fun siteDataSites(onResult: (List<SiteDataSite>) -> Unit) {
+        val base = SiteDataPolicy.sites(
+            history = store?.history().orEmpty(),
+            extraHosts = knownHosts(),
+            currentHost = currentSiteHost(),
+        )
+        val cookieBytes = HashMap<String, Long>()
+        runCatching {
+            val cm = CookieManager.getInstance()
+            for (site in base) {
+                var bytes = 0L
+                for (variant in HostFamily.variants(site.host)) {
+                    for (scheme in listOf("https", "http")) {
+                        cm.getCookie("$scheme://$variant")?.let {
+                            bytes += it.toByteArray(Charsets.UTF_8).size
+                        }
+                    }
+                }
+                if (bytes > 0) cookieBytes[site.host] = bytes
+            }
+        }
+        val withCookies = base.map {
+            it.copy(cookiesBytes = cookieBytes[it.host] ?: 0L)
+        }
+        runCatching {
+            WebStorage.getInstance().getOrigins { origins ->
+                val usage = HashMap<String, Long>()
+                origins?.forEach { (origin, value) ->
+                    val host = HostFamily.bare(
+                        AddressInput.hostOf(origin.toString()),
+                    )
+                    val used = (value as? WebStorage.Origin)
+                        ?.usage?.coerceAtLeast(0L) ?: 0L
+                    if (host.isNotBlank() && used > 0) {
+                        usage[host] = (usage[host] ?: 0L) + used
+                    }
+                }
+                onResult(
+                    withCookies.map {
+                        it.copy(siteDataBytes = usage[it.host] ?: 0L)
+                    }.sortedWith(
+                        compareByDescending<SiteDataSite> { it.totalBytes }
+                            .thenBy { it.host },
+                    ),
+                )
+            }
+        }.onFailure { onResult(withCookies) }
+    }
+
+    /**
+     * Size of the shared WebView cache. Android keeps one cache
+     * for all sites, so cached files clear for every site at
+     * once; the UI says so instead of pretending otherwise.
+     * Call off the main thread.
+     */
+    fun sharedCacheBytes(): Long {
+        val dir = appContext?.cacheDir ?: return 0L
+        return runCatching {
+            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }.getOrDefault(0L)
+    }
+
+    /** Start the filter-list catalogue (download checks included). */
+    fun ensureFilterListsReady() {
+        appContext?.let { AdBlockManager.init(it) }
+        AdBlockManager.ensureUpdating()
     }
     private val downloadPromptMutex = Mutex()
     private val _popupBlockedCard = MutableStateFlow<PopupBlockedCard?>(null)
@@ -1241,6 +1323,14 @@ class BrowserSession(
     private val loginResolvedKeys: MutableSet<String> = mutableSetOf()
 
     init {
+        // The pop-up and redirect log was removed completely
+        // (24/12/2026); delete any copy an older version wrote.
+        // Tab-under blocking itself stays.
+        runCatching {
+            appContext?.filesDir?.let {
+                File(it, "popup_redirect_log").deleteRecursively()
+            }
+        }
         // Address-bar guessing needs the full IANA TLD list (B07).
         appContext?.let { TldList.load(it) }
         // Old builds persisted login skips forever; purge them so the
@@ -2779,34 +2869,6 @@ class BrowserSession(
                         tab.popupDestinationNoted = true
                         tabUnderGates[openerId]
                             ?.notePopupDestination(host)
-                        val settings = gateSettings()
-                        popupRedirectLog.record(
-                            settings.popupRedirectLogEnabled,
-                            PopupRedirectLog.Entry(
-                                atMs = System.currentTimeMillis(),
-                                kind = TabUnderActionKind.POPUP_DESTINATION,
-                                origin = GestureOrigin.NONE,
-                                hasGesture = false,
-                                isRedirect = false,
-                                isMainFrame = true,
-                                sourceHost = tabsMap[openerId]
-                                    ?.let { AddressInput.hostOf(it.url) }
-                                    ?: "",
-                                targetUrl = event.url,
-                                targetHost = host,
-                                decision = "allow",
-                                reason = "destination-known",
-                                popupAlwaysAllowed = isPopupAllowed(
-                                    AddressInput.hostOf(
-                                        tabsMap[openerId]?.url ?: "",
-                                    ),
-                                    tab.mode,
-                                ),
-                                blockTabUnderOn =
-                                    settings.blockTabUnderRedirects,
-                                blockPopupsOn = settings.blockPopups,
-                            ),
-                        )
                     }
                 }
             }
@@ -6180,8 +6242,7 @@ class BrowserSession(
      * (pop-up, this tab moving to another host family, or an
      * app link); the second is stopped before loading with a
      * short notice and Open. With the switch off the old
-     * behaviour runs and the log records would-block, so a case
-     * can be replayed either way. Agent attempts keep their own
+     * behaviour runs. Agent attempts keep their own
      * ledger and never raise a user card.
      */
     private fun onTabUnderAttempt(
@@ -6217,40 +6278,6 @@ class BrowserSession(
         val gate = tabUnderGates.getOrPut(tab.id) { TabUnderGate() }
         val result = synchronized(gate) {
             gate.evaluate(enriched, settings.blockTabUnderRedirects)
-        }
-        // Log main-frame and pop-up/external attempts; iframe
-        // navigations only when they cross host families, so an
-        // ad frame cannot flood the capped log.
-        val loggable = attempt.kind != TabUnderActionKind.IFRAME_NAVIGATION ||
-            !TabUnderPolicy.sameFamily(
-                attempt.sourceHost, attempt.targetHost,
-            )
-        if (loggable) {
-            popupRedirectLog.record(
-                settings.popupRedirectLogEnabled,
-                PopupRedirectLog.Entry(
-                    atMs = attempt.nowMs,
-                    kind = attempt.kind,
-                    origin = attempt.origin,
-                    hasGesture = attempt.hasGesture,
-                    isRedirect = attempt.isRedirect,
-                    isMainFrame = attempt.isMainFrame,
-                    method = attempt.method,
-                    sourceHost = attempt.sourceHost,
-                    targetUrl = attempt.targetUrl,
-                    targetHost = attempt.targetHost,
-                    decision = when {
-                        result.wouldBlock -> "would-block"
-                        result.decision == TabUnderDecision.BLOCK -> "block"
-                        result.decision == TabUnderDecision.ASK -> "ask"
-                        else -> "allow"
-                    },
-                    reason = result.reason,
-                    popupAlwaysAllowed = alwaysAllowed,
-                    blockTabUnderOn = settings.blockTabUnderRedirects,
-                    blockPopupsOn = settings.blockPopups,
-                ),
-            )
         }
         if (result.decision != TabUnderDecision.BLOCK) return result
         when {
@@ -8777,29 +8804,76 @@ class BrowserSession(
         auditLog.log(sessionId, "clear_browsing_data", emptyMap())
     }
 
-    /** Delete cookies/site data for one host (signs that site out, others keep their login). */
-    fun clearSiteData(host: String) {
-        val h = normalizeBrowserHost(host)
-        runCatching {
-            val cm = CookieManager.getInstance()
-            for (variant in HostFamily.variants(h)) {
-                for (scheme in listOf("https", "http")) {
-                    cm.getCookie("$scheme://$variant")?.split(";")?.forEach { cookie ->
-                        val name = cookie.substringBefore('=').trim()
-                        if (name.isNotBlank()) {
-                            cm.setCookie(
-                                "$scheme://$variant",
-                                "$name=; Max-Age=0; Path=/",
-                            )
+    /**
+     * Clear exactly the ticked categories for [hosts]. Cookies
+     * and site data are per site; cached files are the shared
+     * WebView cache and clear for all sites (Android has no
+     * per-site cache); history removes those sites' entries.
+     * Site permissions are not touched here — they live on the
+     * Site permissions screen.
+     */
+    fun clearSiteData(
+        hosts: Collection<String>,
+        categories: Set<ClearCategory>,
+    ) {
+        val bareHosts = hosts.map { HostFamily.bare(it) }
+            .filter { it.isNotBlank() }.distinct()
+        if (bareHosts.isEmpty() || categories.isEmpty()) return
+        if (ClearCategory.COOKIES in categories ||
+            ClearCategory.SITE_DATA in categories
+        ) {
+            runCatching {
+                val cm = CookieManager.getInstance()
+                for (host in bareHosts) {
+                    for (variant in HostFamily.variants(host)) {
+                        for (scheme in listOf("https", "http")) {
+                            if (ClearCategory.COOKIES in categories) {
+                                cm.getCookie("$scheme://$variant")
+                                    ?.split(";")?.forEach { cookie ->
+                                        val name = cookie
+                                            .substringBefore('=').trim()
+                                        if (name.isNotBlank()) {
+                                            cm.setCookie(
+                                                "$scheme://$variant",
+                                                "$name=; Max-Age=0; Path=/",
+                                            )
+                                        }
+                                    }
+                            }
+                            if (ClearCategory.SITE_DATA in categories) {
+                                WebStorage.getInstance()
+                                    .deleteOrigin("$scheme://$variant")
+                            }
                         }
                     }
-                    WebStorage.getInstance().deleteOrigin("$scheme://$variant")
+                }
+                if (ClearCategory.COOKIES in categories) cm.flush()
+            }
+        }
+        if (ClearCategory.CACHED_FILES in categories) {
+            drivers.values.filterIsInstance<WebViewDriver>()
+                .forEach { driver ->
+                    runCatching {
+                        driver.webViewOrNull()?.clearCache(true)
+                    }
+                }
+            appContext?.let { ctx ->
+                runCatching {
+                    ctx.cacheDir.listFiles()
+                        ?.forEach { it.deleteRecursively() }
                 }
             }
-            cm.flush()
         }
-        store?.clearSitePermissionsForHost(h)
-        auditLog.log(sessionId, "clear_site_data", mapOf("host" to h))
+        if (ClearCategory.HISTORY in categories) {
+            store?.deleteHistoryForHosts(bareHosts)
+        }
+        auditLog.log(
+            sessionId, "clear_site_data",
+            mapOf(
+                "hosts" to bareHosts.size.toString(),
+                "categories" to categories.joinToString(",") { it.name },
+            ),
+        )
     }
 
     /**

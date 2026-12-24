@@ -581,62 +581,6 @@ class TabUnderGateTest {
         assertFalse(ask.wouldBlock)
     }
 
-    // ------------------------------------------------ log
-
-    @Test
-    fun `log redaction masks query values tokens and intent extras`() {
-        val redacted = PopupRedirectLog.redactUrl(
-            "https://bank.example/callback?token=secret123&next=/home" +
-                "#access_token=abc",
-        )
-        assertEquals(
-            "https://bank.example/callback?token=***&next=***",
-            redacted,
-        )
-        assertFalse(redacted.contains("secret123"))
-        val tokenPath = PopupRedirectLog.redactUrl(
-            "https://example.com/reset/Ab3dEf5Gh7Jk9Lm2Np4Qr6St8Uv",
-        )
-        assertTrue(tokenPath.endsWith("/***"))
-        val intent = PopupRedirectLog.redactUrl(
-            "intent://open#Intent;scheme=app;" +
-                "S.browser_fallback_url=https%3A%2F%2Fexample.com" +
-                "%2F%3Ftoken%3Dsecret;end",
-        )
-        assertFalse(intent.contains("secret"))
-        assertFalse(intent.contains("browser_fallback_url"))
-    }
-
-    @Test
-    fun `log line carries decision reason switches and intent host`() {
-        val line = PopupRedirectLog.format(
-            PopupRedirectLog.Entry(
-                atMs = t0,
-                kind = TabUnderActionKind.EXTERNAL,
-                origin = GestureOrigin.NONE,
-                hasGesture = false,
-                isRedirect = false,
-                isMainFrame = false,
-                sourceHost = "news.example.com",
-                targetUrl = "intent://open.example.com/x" +
-                    "#Intent;scheme=https;end",
-                decision = "block",
-                reason = "auto-external",
-                popupAlwaysAllowed = true,
-                blockTabUnderOn = false,
-                blockPopupsOn = true,
-            ),
-        )
-        assertTrue(line.contains("kind=external"))
-        assertTrue(line.contains("frame=iframe"))
-        assertTrue(line.contains("dst=open.example.com"))
-        assertTrue(line.contains("decision=block"))
-        assertTrue(line.contains("reason=auto-external"))
-        assertTrue(line.contains("alwaysAllow=true"))
-        assertTrue(line.contains("blockTabUnder=off"))
-        assertTrue(line.contains("scheme=intent"))
-    }
-
     @Test
     fun `intent host reads authority and fallback`() {
         assertEquals(
@@ -657,51 +601,8 @@ class TabUnderGateTest {
     }
 
     @Test
-    fun `log toggle stops new lines, old lines stay, clear works`() {
-        val log = PopupRedirectLogFile(dir = null)
-        val entry = PopupRedirectLog.Entry(
-            atMs = t0,
-            kind = TabUnderActionKind.POPUP,
-            origin = GestureOrigin.USER,
-            hasGesture = true,
-            isRedirect = false,
-            isMainFrame = true,
-            sourceHost = "news.example.com",
-            decision = "allow",
-            reason = "first-action-popup",
-        )
-        assertFalse(log.record(enabled = false, entry))
-        assertEquals(0, log.lineCount())
-        assertTrue(log.record(enabled = true, entry))
-        assertEquals(1, log.lineCount())
-        // Off again: no new line, the old one is still readable.
-        assertFalse(log.record(enabled = false, entry))
-        assertEquals(1, log.lineCount())
-        assertTrue(log.readText().contains("first-action-popup"))
-        log.clear()
-        assertEquals(0, log.lineCount())
-        assertEquals("", log.readText())
-    }
-
-    @Test
-    fun `log caps lines and bytes oldest first`() {
-        val lines = (1..600).map { "line-$it" }
-        val trimmed = PopupRedirectLog.trimLines(lines)
-        assertEquals(PopupRedirectLog.MAX_LINES, trimmed.size)
-        assertEquals("line-101", trimmed.first())
-        val big = (1..50).map { "x".repeat(10_000) + it }
-        val byteTrimmed = PopupRedirectLog.trimLines(big)
-        assertTrue(
-            byteTrimmed.sumOf { it.length + 1 } <=
-                PopupRedirectLog.MAX_BYTES,
-        )
-        assertTrue(byteTrimmed.last().endsWith("50"))
-    }
-
-    @Test
-    fun `settings defaults are tab-under on and log off`() {
+    fun `settings default is tab-under on`() {
         val defaults = BrowserSettings()
         assertTrue(defaults.blockTabUnderRedirects)
-        assertFalse(defaults.popupRedirectLogEnabled)
     }
 }
