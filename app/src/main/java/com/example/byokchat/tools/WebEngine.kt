@@ -82,6 +82,17 @@ data class DistilledElement(
     val valueLength: Int = 0,
     /** Full label length before excerpting (compact below items). */
     val labelLength: Int = 0,
+    /**
+     * Chunk 3 action-safety context, never rendered in the
+     * snapshot: autocomplete tokens, the enclosing form's
+     * destination (host + path, no query) and identity, and
+     * money text near the control. Used only to classify a
+     * send/submit/click before it runs.
+     */
+    val autocomplete: String = "",
+    val formAction: String = "",
+    val formKey: String = "",
+    val nearbyAmount: String = "",
 )
 
 /**
@@ -729,6 +740,27 @@ object WebDomDistiller {
           function labelOf(el, role, sens) {
             return clean(labelRawOf(el, role, sens));
           }
+          // Chunk 3: form context for action classification.
+          // Destination keeps host + path only (a query string
+          // can carry tokens); amount is the first money text in
+          // the enclosing form or card, never a field value.
+          function formContextOf(el) {
+            var form = el.form || (el.closest ? el.closest('form') : null);
+            var action = '', key = '';
+            if (form) {
+              key = selPath(form);
+              try {
+                var u = new URL(form.action || location.href, location.href);
+                action = u.host + u.pathname;
+              } catch (e) { action = ''; }
+            }
+            var scope = form || cardOf(el);
+            var text = '';
+            try { text = (scope.innerText || '').slice(0, 2000); } catch (e) {}
+            var m = text.match(/(?:[$\u20ac\u00a3\u00a5]|USD|EUR|GBP|VND|VN\u0110|\u0111)\s?[\d][\d.,]*|[\d][\d.,]*\s?(?:[$\u20ac\u00a3\u00a5]|USD|EUR|GBP|VND|VN\u0110|\u0111)\b/i);
+            return { action: action, key: key,
+              amount: m ? m[0].trim().slice(0, 40) : '' };
+          }
           function fieldState(el, sens) {
             var st = { value: null, valueLength: 0, checked: null, selected: null,
               disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true',
@@ -873,6 +905,7 @@ object WebDomDistiller {
             if (!label && role !== 'textbox' && role !== 'checkbox' && role !== 'radio' && role !== 'img' && role !== 'canvas' && role !== 'iframe' && !media) continue;
             var r = el.getBoundingClientRect();
             var fst = fieldState(el, sens);
+            var fctx = formContextOf(el);
             out.push({
               selector: selPrefix + selPath(el), role: role, label: label,
               type: (el.tagName === 'INPUT') ? ((el.getAttribute('type') || 'text').toLowerCase()) : el.tagName.toLowerCase(),
@@ -892,7 +925,11 @@ object WebDomDistiller {
               disabled: fst.disabled, href: fst.href, context: fst.context,
               fullText: long ? long.text : null,
               fullTextLength: long ? long.length : 0,
-              labelLength: cleanFull(rawLabel).length
+              labelLength: cleanFull(rawLabel).length,
+              autocomplete: (el.getAttribute('autocomplete') || '').toLowerCase(),
+              formAction: fctx.action,
+              formKey: fctx.key ? (selPrefix + fctx.key) : '',
+              nearbyAmount: fctx.amount
             });
           }
           // Identical selector paths (duplicate cards beyond the
@@ -1503,6 +1540,63 @@ object ScriptCheckpoint {
     private val windowOpen = Regex("""\bwindow\s*\.\s*open\s*\(|\[\s*["']open["']\s*\]\s*\(""")
     private val formSubmit = Regex("""\.\s*(submit|requestSubmit)\s*\(""")
     private val codeGen = Regex("""\beval\s*\(|new\s+Function\s*\(|\bimport\s*\(""")
+    // Chunk 3: clipboard access, sensitive click(), and indirect
+    // access that tries to slip past this checkpoint (eval and
+    // Function in any spelling, sensitive API names built by
+    // joining string pieces, dynamic window[...] / navigator[...]
+    // lookup of a network or clipboard API, aliasing those APIs
+    // into a variable, Reflect, and constructor chains).
+    private val clipboardAccess = Regex(
+        """\.\s*clipboard\b|\bClipboardItem\b|execCommand\s*\(\s*["'`](copy|paste|cut)["'`]""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val codeGenIndirect = Regex(
+        """\bFunction\s*\(|\(\s*0\s*,\s*eval\s*\)|\.\s*constructor\s*\.\s*constructor\b|\[\s*["'`]constructor["'`]\s*\]|String\s*\.\s*fromCharCode\s*\(|set(Timeout|Interval)\s*\(\s*["'`]""",
+    )
+    private val reflectAccess = Regex(
+        """\bReflect\s*\.\s*(get|apply|construct)\s*\(""",
+    )
+    // window[x], globalThis[x], self[x], navigator[x] where x is
+    // not one plain string literal: the member being reached
+    // cannot be verified, so it is blocked. A plain literal is
+    // checked by name below.
+    private val dynamicGlobalAccess = Regex(
+        """\b(window|globalThis|self|navigator)\s*\[\s*(?!["'`][A-Za-z_$][A-Za-z0-9_$]*["'`]\s*\])""",
+    )
+    private val literalGlobalAccess = Regex(
+        """\b(window|globalThis|self|navigator)\s*\[\s*["'`]([A-Za-z_$][A-Za-z0-9_$]*)["'`]\s*\]""",
+    )
+    private val SENSITIVE_API_NAMES = setOf(
+        "fetch", "XMLHttpRequest", "sendBeacon", "clipboard",
+        "eval", "Function", "WebSocket", "EventSource",
+        "localStorage", "sessionStorage", "cookie", "location",
+        "open",
+    )
+    // const f = fetch; / x = window.fetch / { fetch } = window:
+    // aliasing a checked API into a variable hides later calls.
+    private val apiAlias = Regex(
+        """(?:=|:|,|\()\s*(?:window\s*\.\s*|globalThis\s*\.\s*|navigator\s*\.\s*)?(fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource)\b(?!\s*\()|\{[^}]*\b(fetch|XMLHttpRequest|sendBeacon|clipboard)\b[^}]*\}\s*=""",
+    )
+    private val clickCall = Regex("""\.\s*click\s*\(""")
+    private val execCommandCall = Regex(
+        """execCommand\s*\(\s*(?:(["'`])([^"'`]*)\1)?""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SAFE_EXEC_COMMANDS = setOf(
+        "bold", "italic", "underline", "strikethrough",
+        "inserttext", "insertparagraph", "selectall", "undo",
+        "redo", "removeformat",
+    )
+    private val sensitiveClickContext = Regex(
+        """type\s*=\s*["']submit["']|\[type=["']?submit|\b(submit|send|pay|checkout|buy|purchase|transfer|delete|xoa)\b|place\s*order|remove\s*account|confirm\s*payment|thanh\s*toan|dat\s*hang|mua\s*ngay|chuyen\s*tien""",
+        RegexOption.IGNORE_CASE,
+    )
+    // 'fet' + 'ch', "clip" + "board": string pieces joined with
+    // + whose joined text spells a sensitive API name.
+    private val stringJoin = Regex(
+        """(["'`])[^"'`]*\1(?:\s*\+\s*(["'`])[^"'`]*\2)+""",
+    )
+    private val stringLiteral = Regex("""["'`]([^"'`]*)["'`]""")
     private val htmlRead = Regex("""\.\s*(innerHTML|outerHTML)\b""")
     private val srcAssign = Regex("""\.\s*src\s*=\s*(["'`])([^"'`]*)\1""")
     private val srcAssignAny = Regex("""\.\s*src\s*=""")
@@ -1539,6 +1633,66 @@ object ScriptCheckpoint {
             return CheckpointResult.Blocked(
                 "The code generates or loads more code (eval, Function or import), which cannot be checked. Write the steps directly.",
             )
+        }
+        if (clipboardAccess.containsMatchIn(code)) {
+            return CheckpointResult.Blocked(
+                "The code uses the clipboard (navigator.clipboard or execCommand copy/paste). Scripts may not read or write the clipboard.",
+            )
+        }
+        for (m in execCommandCall.findAll(code)) {
+            // A computed command name could be copy/paste in
+            // disguise; only plain formatting commands pass.
+            if (m.groupValues[2].lowercase() !in SAFE_EXEC_COMMANDS) {
+                return CheckpointResult.Blocked(
+                    "The code uses execCommand with a command that cannot be verified as plain formatting. Clipboard commands (copy/paste) are not allowed in a script.",
+                )
+            }
+        }
+        if (codeGenIndirect.containsMatchIn(code) ||
+            reflectAccess.containsMatchIn(code)
+        ) {
+            return CheckpointResult.Blocked(
+                "The code reaches code generation indirectly (Function, indirect eval, a constructor chain, Reflect, or a timer with code text), which cannot be checked. Write the steps directly.",
+            )
+        }
+        if (dynamicGlobalAccess.containsMatchIn(code)) {
+            return CheckpointResult.Blocked(
+                "The code looks up a browser feature by a computed name (window[...] with a variable or joined text), which cannot be checked. Name the feature directly.",
+            )
+        }
+        for (m in literalGlobalAccess.findAll(code)) {
+            if (m.groupValues[2] in SENSITIVE_API_NAMES) {
+                return CheckpointResult.Blocked(
+                    "The code reaches ${m.groupValues[2]} through bracket lookup (${m.groupValues[1]}['${m.groupValues[2]}']) instead of naming it directly, which cannot be checked.",
+                )
+            }
+        }
+        if (apiAlias.containsMatchIn(code)) {
+            return CheckpointResult.Blocked(
+                "The code copies a network or clipboard feature (fetch, XMLHttpRequest, sendBeacon) into a variable, which hides later calls from this check. Call it by its own name.",
+            )
+        }
+        for (m in stringJoin.findAll(code)) {
+            val joined = stringLiteral.findAll(m.value)
+                .joinToString("") { it.groupValues[1] }
+            if (SENSITIVE_API_NAMES.any { it in joined }) {
+                return CheckpointResult.Blocked(
+                    "The code builds a sensitive feature name by joining text pieces, which cannot be checked. Name the feature directly.",
+                )
+            }
+        }
+        // click() on a send or sensitive control: the static
+        // check cannot see the element, so a click whose nearby
+        // code names a submit/send/pay/delete target is blocked;
+        // the page tools ask the user for those steps instead.
+        for (m in clickCall.findAll(code)) {
+            val from = maxOf(0, m.range.first - 300)
+            val to = minOf(code.length, m.range.last + 60)
+            if (sensitiveClickContext.containsMatchIn(code.substring(from, to))) {
+                return CheckpointResult.Blocked(
+                    "The code clicks a send, submit or sensitive control with click(). Use the page tools so the user sees and approves that step.",
+                )
+            }
         }
         if (htmlRead.containsMatchIn(code)) {
             return CheckpointResult.Blocked(

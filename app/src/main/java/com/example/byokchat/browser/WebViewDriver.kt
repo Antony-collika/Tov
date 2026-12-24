@@ -1060,6 +1060,20 @@ class WebViewDriver(
     var popupAllowlistProvider: () -> Set<String> = { emptySet() }
 
     /**
+     * Redirect gate (chunk 3): asked synchronously for a
+     * main-frame GET navigation; true holds the load (the
+     * session asks the user, then loads on approval). Platform
+     * limit: shouldOverrideUrlLoading is not called for
+     * server-side HTTP redirects or POST navigations, so those
+     * cannot be held here; the session's after-action site
+     * check still asks before the agent uses a new host.
+     */
+    var redirectGate: ((url: String) -> Boolean)? = null
+
+    /** A navigation [redirectGate] held; the session asks now. */
+    var onRedirectHeld: ((url: String) -> Unit)? = null
+
+    /**
      * B02: session creates the popup's real tab (same mode/profile
      * as this tab) and returns its WebView for the transport.
      * Returning null refuses the window.
@@ -2090,6 +2104,18 @@ class WebViewDriver(
                     request.isForMainFrame &&
                     (request.method ?: "GET").equals("GET", ignoreCase = true)
                 ) {
+                    // Redirect gate first: an unapproved new host
+                    // in an AI tab is held before loading, so the
+                    // page never arrives unasked. The session
+                    // loads it after approval (loadUrl applies
+                    // the Strict transform itself).
+                    val gate = redirectGate
+                    if (gate != null && runCatching { gate(url) }
+                            .getOrDefault(false)
+                    ) {
+                        onRedirectHeld?.invoke(url)
+                        return true
+                    }
                     // Strict: strip tracking parameters and upgrade
                     // HTTP to HTTPS. A site that redirects straight
                     // back to the same HTTP address is let through
@@ -3241,9 +3267,23 @@ class WebViewDriver(
                 "Could not check what is at that point on the page, so the tap was not sent (${e.message ?: e.javaClass.simpleName}).",
             )
         }
+        val kinds = mutableSetOf<String>()
+        result.optJSONArray("sameFormFieldKinds")?.let { array ->
+            for (i in 0 until array.length()) {
+                array.optString(i).takeIf { it.isNotBlank() }
+                    ?.let { kinds += it }
+            }
+        }
         return TapTarget(
             label = result.optString("label", ""),
             locked = result.optBoolean("locked", false),
+            role = result.optString("role", ""),
+            type = result.optString("type", ""),
+            autocomplete = result.optString("autocomplete", ""),
+            formAction = result.optString("formAction", ""),
+            nearbyAmount = result.optString("nearbyAmount", ""),
+            sameFormFieldKinds = kinds,
+            inForm = result.optBoolean("inForm", false),
         )
     }
 
@@ -5433,7 +5473,52 @@ class WebViewDriver(
           // text and trip the sensitive checkpoint by accident.
           if (!label && interactive) label = (hit.innerText || hit.textContent || '');
           label = label.replace(/\s+/g, ' ').trim().slice(0, 200);
-          return JSON.stringify({ label: label, locked: sensitive(hit) });
+          // Chunk 3 action-safety context: role/type, form
+          // destination (host + path only), money nearby, and
+          // same-form field kinds. No field value leaves here.
+          var form = hit.form || (hit.closest ? hit.closest('form') : null);
+          var formAction = '';
+          if (form) {
+            try {
+              var u = new URL(form.action || location.href, location.href);
+              formAction = u.host + u.pathname;
+            } catch (e) {}
+          }
+          var kinds = [];
+          if (form) {
+            var fields = form.querySelectorAll('input,textarea,select');
+            for (var fi = 0; fi < fields.length && fi < 100; fi++) {
+              var f = fields[fi];
+              var ft = (f.getAttribute('type') || '').toLowerCase();
+              var fac = (f.getAttribute('autocomplete') || '').toLowerCase();
+              var kind = 'ordinary';
+              if (fac.indexOf('one-time-code') !== -1) kind = 'otp';
+              else if (fac.indexOf('cc-') !== -1) kind = 'payment';
+              else if (ft === 'password' || fac.indexOf('password') !== -1) kind = 'password';
+              else if (ft === 'email' || ft === 'tel') kind = 'personal';
+              if (kinds.indexOf(kind) === -1) kinds.push(kind);
+            }
+          }
+          var scopeText = '';
+          try {
+            scopeText = ((form || hit).innerText || '').slice(0, 2000);
+          } catch (e) {}
+          var amountMatch = scopeText.match(/(?:[$\u20ac\u00a3\u00a5]|USD|EUR|GBP|VND|VN\u0110|\u0111)\s?[\d][\d.,]*|[\d][\d.,]*\s?(?:[$\u20ac\u00a3\u00a5]|USD|EUR|GBP|VND|VN\u0110|\u0111)\b/i);
+          var hitType = hit.tagName === 'INPUT'
+            ? (hit.getAttribute('type') || 'text').toLowerCase()
+            : hit.tagName.toLowerCase();
+          var hitRole = (hit.getAttribute('role') || '').toLowerCase();
+          if (!hitRole) {
+            hitRole = hit.tagName === 'A' ? 'link'
+              : (hit.tagName === 'BUTTON' || hitType === 'submit' ||
+                 hitType === 'button') ? 'button' : '';
+          }
+          return JSON.stringify({ label: label, locked: sensitive(hit),
+            role: hitRole, type: hitType,
+            autocomplete: (hit.getAttribute('autocomplete') || '').toLowerCase(),
+            formAction: formAction,
+            nearbyAmount: amountMatch ? amountMatch[0].trim().slice(0, 40) : '',
+            sameFormFieldKinds: kinds, inForm: !!form });
         })()
     """.trimIndent()
 

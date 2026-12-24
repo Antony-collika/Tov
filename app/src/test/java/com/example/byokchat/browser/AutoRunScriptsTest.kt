@@ -118,8 +118,8 @@ class AutoRunScriptsTest {
     // ------------------------------------------------ scope and timing
 
     @Test
-    fun `site scope decides, subdomains included, lookalikes excluded`() {
-        val script = bagScript().copy(autoRun = true)
+    fun `site scope decides, subdomains only with the tick, lookalikes excluded`() {
+        val script = bagScript().copy(autoRun = true, includeSubdomains = true)
         fun runs(url: String) =
             decisions(listOf(script), url).singleOrNull()?.run == true
         assertTrue(runs("https://voz.vn/thread/1"))
@@ -291,7 +291,16 @@ class AutoRunScriptsTest {
 
     @Test
     fun `origin variants cover exact www and subdomains per site`() {
-        val variants = AutoRunScripts.originVariants(bagScript())
+        // No tick: exact + www only, no wildcard variant.
+        val exactRules = AutoRunScripts.originVariants(bagScript())
+            .map { it.first }
+        assertTrue(setOf("https://voz.vn") in exactRules)
+        assertTrue(exactRules.none { rules ->
+            rules.any { it.contains("*") }
+        })
+        val variants = AutoRunScripts.originVariants(
+            bagScript().copy(includeSubdomains = true),
+        )
         val rules = variants.map { it.first }
         assertTrue(setOf("https://voz.vn") in rules)
         assertTrue(setOf("https://www.voz.vn") in rules)

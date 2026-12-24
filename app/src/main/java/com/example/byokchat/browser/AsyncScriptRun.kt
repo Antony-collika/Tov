@@ -22,11 +22,13 @@ object SavedScriptRun {
         segmentStartUrl: String,
         scopeSites: List<String>,
         scopeAllSites: Boolean,
+        scopeIncludeSubdomains: Boolean = false,
     ): Boolean {
         if (scopeAllSites || scopeSites.isNotEmpty()) {
             val probe = UserScript(
                 id = "", name = "", description = "", code = "return 1;",
                 sites = scopeSites, allSites = scopeAllSites,
+                includeSubdomains = scopeIncludeSubdomains,
             )
             return UserScripts.matchesScope(probe, newUrl)
         }

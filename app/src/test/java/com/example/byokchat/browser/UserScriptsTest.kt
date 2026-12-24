@@ -92,11 +92,15 @@ class UserScriptsTest {
     // ----------------------------------------------------------- scope
 
     @Test
-    fun `site scope covers bare www and subdomains only`() {
+    fun `site scope covers bare and www, subdomains only with the tick`() {
         val script = seekScript()
         assertTrue(UserScripts.matchesScope(script, "https://youtube.com/watch?v=x"))
         assertTrue(UserScripts.matchesScope(script, "https://www.youtube.com/watch?v=x"))
-        assertTrue(UserScripts.matchesScope(script, "https://m.youtube.com/watch?v=x"))
+        // Chunk 3: no subdomain tick, no subdomain scope.
+        assertFalse(UserScripts.matchesScope(script, "https://m.youtube.com/watch?v=x"))
+        val ticked = script.copy(includeSubdomains = true)
+        assertTrue(UserScripts.matchesScope(ticked, "https://m.youtube.com/watch?v=x"))
+        assertTrue(UserScripts.matchesScope(ticked, "https://www.youtube.com/watch?v=x"))
         assertFalse(UserScripts.matchesScope(script, "https://example.com/"))
         assertFalse(UserScripts.matchesScope(script, "https://notyoutube.com/"))
         assertFalse(UserScripts.matchesScope(script, "https://youtube.com.evil.example/"))

@@ -7,11 +7,16 @@ import com.example.byokchat.ai.MetadataParams
 import com.example.byokchat.ai.ProviderFactory
 import com.example.byokchat.ai.RequestLog
 import com.example.byokchat.ai.Role
+import com.example.byokchat.browser.ActionClass
+import com.example.byokchat.browser.ActionContext
 import com.example.byokchat.browser.AutoScreenshotAfterMotionConfig
+import com.example.byokchat.browser.CheckerDecision
+import com.example.byokchat.browser.GrayActionChecker
+import com.example.byokchat.browser.GrayActionClassifier
+import com.example.byokchat.browser.WebConventionTable
 import com.example.byokchat.browser.AutoScreenshotAfterMotionPolicy
 import com.example.byokchat.browser.FillFieldClassifier
 import com.example.byokchat.browser.FillFieldKind
-import com.example.byokchat.browser.SensitiveAction
 import com.example.byokchat.browser.InMemoryUserScriptStore
 import com.example.byokchat.browser.CellGrid
 import com.example.byokchat.browser.TapTarget
@@ -233,6 +238,22 @@ interface BrowserSessionGateway {
     ): ApprovalOutcome =
         ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
 
+    /**
+     * True when [host] already has a send/submit grant. The gray
+     * action checker never grants rights: its "ordinary" verdict
+     * on a site without this grant still asks the user. Default
+     * false (no grant) so test fakes ask, as before.
+     */
+    fun hasSendGrant(host: String): Boolean = false
+
+    /**
+     * AI action checker switch (Browser settings > Agent >
+     * Action checker, default on). Off: gray actions ask the
+     * user directly. Default on for test fakes; with no checker
+     * model wired they still ask (fail-closed).
+     */
+    fun actionCheckerEnabled(): Boolean = true
+
     suspend fun readPage(): Snapshot
     suspend fun find(query: String): Snapshot
     suspend fun getText(ref: Int?): String
@@ -364,6 +385,7 @@ interface BrowserSessionGateway {
         code: String,
         continuationSites: List<String> = emptyList(),
         continuationAllSites: Boolean = false,
+        continuationIncludeSubdomains: Boolean = false,
     ): String
     /** Replay a recorded motion entry. Default refuses for test fakes. */
     suspend fun runMotion(
@@ -405,6 +427,8 @@ interface BrowserSessionGateway {
      */
     suspend fun requestUserScriptApproval(
         draft: UserScriptDraft,
+        explanation: String = "",
+        verdictClean: Boolean = true,
     ): UserScriptApprovalOutcome =
         UserScriptApprovalOutcome.Denied("Approval is not available in this browser session.")
 }
@@ -419,6 +443,19 @@ interface BrowserSessionGateway {
 fun interface ScriptInterpreterDeps {
     suspend fun callModel(systemPrompt: String, userContent: String): String
 }
+
+/**
+ * The gray-action checker wiring (chunk 3): the same configured
+ * model call as the script interpreter (naming-model seam: a
+ * cheap/fast model when configured, else the current model),
+ * plus the agent log. Null in unit tests that do not model it;
+ * a gray action then asks the user, never runs unchecked.
+ */
+class ActionCheckerDeps(
+    val interpreter: ScriptInterpreterDeps,
+    val audit: BrowserAuditLog,
+    val auditSessionId: () -> String,
+)
 
 /** Everything ToolRegistry needs to offer the web.* tools; null = no web tools. */
 class BrowserDeps(
@@ -593,6 +630,9 @@ object WebTools {
         // Live provider, not a captured id: the session starts a new
         // audit file per task, so the id must be read at event time.
         val auditSessionId: () -> String = { session.auditSessionId() }
+        // Gray-action checker (chunk 3): same configured model
+        // call as the script interpreter, verdicts to the log.
+        val actionChecker = ActionCheckerDeps(interpreter, audit, auditSessionId)
         // Verification screenshot (Duy, 22/12/2026): a motion tool
         // gets one when the previous result in the same run sent an
         // image. Screenshot/zoom are only the first link; a motion
@@ -762,7 +802,7 @@ object WebTools {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
                     str("cell", "Cell containing the target object's centre, for example E11. Give instead of ref.")
                 },
-            ) { _, a -> executeClick(session, a.int("ref"), cell = a.str("cell")) },
+            ) { _, a -> executeClick(session, a.int("ref"), cell = a.str("cell"), checker = actionChecker) },
             webTool(
                 // READ/AUTO on purpose (12/12/2026): typing into an
                 // ordinary field (search included) is not submitting.
@@ -806,6 +846,7 @@ object WebTools {
                     session,
                     a.int("ref") ?: throw ToolException("Missing parameter 'ref'."),
                     a.strList("values") ?: throw ToolException("Missing parameter 'values'."),
+                    actionChecker,
                 )
             },
             webTool(
@@ -824,7 +865,7 @@ object WebTools {
                 "web.key", Risk.READ,
                 "Press keys, for example Enter or Tab. Enter sends: it submits the focused form or clicks the composer's Send button, never just adds a new line; if no Send button exists it errors and leaves the text unchanged. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema { str("keys", "Keys to press, e.g. Enter, Tab, Escape", required = true) },
-            ) { _, a -> executeKey(session, a.reqStr("keys")) },
+            ) { _, a -> executeKey(session, a.reqStr("keys"), actionChecker) },
             webTool(
                 "web.wait", Risk.READ,
                 "Wait a number of seconds for the page to load or change.",
@@ -874,7 +915,7 @@ object WebTools {
                     str("from", "Cell containing the centre of the object or handle to drag, for example A4", required = true)
                     str("to", "Cell containing the intended drop point, for example D4", required = true)
                 },
-            ) { _, a -> executeDrag(session, a.reqStr("from"), a.reqStr("to")) },
+            ) { _, a -> executeDrag(session, a.reqStr("from"), a.reqStr("to"), actionChecker) },
             webTool(
                 "web.swipe", Risk.READ,
                 "Swipe from a point in a direction when you need to flick content aside, " +
@@ -885,7 +926,7 @@ object WebTools {
                     str("from", "Cell containing the intended swipe start point, for example C10", required = true)
                     str("direction", "Which way to swipe", required = true, enum = listOf("up", "down", "left", "right"))
                 },
-            ) { _, a -> executeSwipe(session, a.reqStr("from"), a.reqStr("direction")) },
+            ) { _, a -> executeSwipe(session, a.reqStr("from"), a.reqStr("direction"), actionChecker) },
             webTool(
                 "web.new_tab", Risk.READ,
                 "Open a new AI tab, optionally with a URL. Returns the new tab's page snapshot.",
@@ -959,14 +1000,15 @@ object WebTools {
             // first would ask twice and dump raw code.
             webTool(
                 "web.create_script", Risk.READ,
-                "Save a repeatable site-specific multi-step action as a script the user " +
-                    "approves once, so later runs need no approval. Use it only when the user " +
+                "Save a repeatable site-specific multi-step action as a script. It is " +
+                    "checked first (static rules and an AI check), then the user approves " +
+                    "it once, so later runs need no approval. Use it only when the user " +
                     "asks to save the action or the same steps will clearly repeat; for a " +
                     "one-off action use the normal web tools, and for new ad-hoc code use " +
                     "web_script.",
                 createScriptSchema(),
             ) { _, a ->
-                executeCreateScript(session, userScripts, audit, auditSessionId, a)
+                executeCreateScript(session, userScripts, audit, auditSessionId, a, interpreter, taskProvider())
             }.let { tool ->
                 Tool(
                     tool.uid, tool.group, tool.risk, tool.defaultName, tool.defaultDescription,
@@ -1046,7 +1088,7 @@ object WebTools {
                     "between actions, and for screenshot, zoom, upload, " +
                     "tabs, scripts. " + UntrustedContent.TOOL_RULE,
                 batchSchema(),
-            ) { _, a -> executeBatch(session, a) },
+            ) { _, a -> executeBatch(session, a, actionChecker) },
         )
         fun member(uid: String) = members.first { it.uid == uid }
         val grouped = listOf(
@@ -1493,20 +1535,90 @@ object WebTools {
 
     // ---------- Sensitive-action checkpoint (click / select / Enter) ----------
 
+    /** Host + path of the current page, no query (may carry tokens). */
+    private fun pageHostAndPath(session: BrowserSessionGateway): Pair<String, String> {
+        val uri = runCatching { URI(session.currentUrl()) }.getOrNull()
+        return (uri?.host?.lowercase().orEmpty()) to (uri?.path.orEmpty())
+    }
+
     /**
-     * Checkpoint shared by web.click and web.select: resolve the ref
-     * against the latest snapshot and, when its label (in the current
-     * page's URL context) looks sensitive — pay, checkout, delete,
-     * send, … — ask the user first via
-     * [BrowserSessionGateway.requestSensitiveApproval]. Returns the
-     * refusal text when the user says no, null when the action may
-     * proceed (not sensitive, approved, or ref unknown — an unknown
-     * ref is left for the session, which reports it as before).
+     * Secret-free action context from one snapshot element: label,
+     * role/type, autocomplete, form destination, money nearby, and
+     * the field kinds sharing its form. Field values never enter.
+     */
+    private fun actionContext(
+        session: BrowserSessionGateway,
+        action: String,
+        entry: RefEntry?,
+        labelOverride: String? = null,
+    ): ActionContext {
+        val (host, path) = pageHostAndPath(session)
+        val el = entry?.element
+        val refs = session.currentRefs()
+        val sameForm = if (el != null && el.formKey.isNotBlank()) {
+            refs.map { it.element }
+                .filter { it.formKey == el.formKey }
+        } else {
+            emptyList()
+        }
+        val kinds = sameForm.map { field ->
+            field.sensitiveKind ?: WebConventionTable.fieldKind(
+                field.type, field.autocomplete,
+            )
+        }.toSet()
+        return ActionContext(
+            host = host,
+            action = action,
+            label = labelOverride ?: el?.label.orEmpty(),
+            role = el?.role.orEmpty(),
+            type = el?.type.orEmpty(),
+            autocomplete = el?.autocomplete.orEmpty(),
+            formAction = el?.formAction.orEmpty(),
+            pagePath = path,
+            nearbyAmount = el?.nearbyAmount.orEmpty().ifBlank {
+                WebConventionTable.amountIn(el?.context.orEmpty()).orEmpty()
+            },
+            sameFormFieldKinds = kinds,
+            inForm = el?.formKey?.isNotBlank() == true,
+        )
+    }
+
+    private fun tapActionContext(
+        session: BrowserSessionGateway,
+        action: String,
+        target: TapTarget,
+    ): ActionContext {
+        val (host, path) = pageHostAndPath(session)
+        return ActionContext(
+            host = host,
+            action = action,
+            label = target.label,
+            role = target.role,
+            type = target.type,
+            autocomplete = target.autocomplete,
+            formAction = target.formAction,
+            pagePath = path,
+            nearbyAmount = target.nearbyAmount,
+            sameFormFieldKinds = target.sameFormFieldKinds,
+            inForm = target.inForm,
+        )
+    }
+
+    /**
+     * Checkpoint shared by web.click and web.select: resolve the
+     * ref against the latest snapshot, classify the action with
+     * the convention table, and apply the group rule (ordinary
+     * runs inside granted rights, sensitive asks, gray goes to
+     * the AI checker). Returns the refusal text when the action
+     * must not run, null when it may proceed. An unknown ref is
+     * left for the session, which reports it as before.
      */
     private suspend fun sensitiveCheckpoint(
         session: BrowserSessionGateway,
         ref: Int,
         extraLine: String? = null,
+        action: String = "click",
+        checker: ActionCheckerDeps? = null,
     ): String? {
         val fresh = session.freshRef(ref)
         if (fresh != null && !fresh.exists) return staleRefMessage(ref)
@@ -1516,37 +1628,110 @@ object WebTools {
         // A blank label can still be sensitive on a payment page
         // ("Continue"-style submit); show the role rather than "".
         val actionLabel = label.ifBlank { describeElement(entry.element) }
-        return approvalCheckpoint(session, label, actionLabel, extraLine)
+        return approvalCheckpoint(
+            session,
+            actionContext(session, action, entry),
+            actionLabel,
+            extraLine,
+            checker,
+        )
     }
 
     /**
-     * Send/submit asks once per site with Always allow (revocable in
-     * Browser settings); truly sensitive actions ask every time and
-     * a send grant never covers them. Returns the refusal text when
-     * the user says no, null when the action may proceed.
+     * The group rule (chunk 3):
+     * - ORDINARY runs; SEND_SUBMIT runs inside the per-site send
+     *   grant and asks when there is none (a new site always
+     *   asks the user, never the checker instead).
+     * - SENSITIVE asks every time; a send grant never covers it.
+     * - GRAY goes to the AI checker when its switch is on. The
+     *   checker never grants rights: "ordinary" still needs the
+     *   send grant for a send-like control, "ask" and any
+     *   error/timeout/unclear answer ask the user, "block" is a
+     *   system denial. Switch off: gray asks the user directly.
+     * Every checker verdict is written to the agent log.
      */
     private suspend fun approvalCheckpoint(
         session: BrowserSessionGateway,
-        label: String,
+        ctx: ActionContext,
         actionLabel: String,
         extraLine: String? = null,
+        checker: ActionCheckerDeps? = null,
+        // Drag/swipe only start on a control; they do not click
+        // it, so a gray start point runs without the checker.
+        // A sensitive or send label at the start still asks.
+        grayAsks: Boolean = true,
     ): String? {
-        val kind = SensitiveAction.classify(label, url = session.currentUrl())
-        if (kind == SensitiveAction.Kind.NONE) return null
-        val host = runCatching { URI(session.currentUrl()).host?.lowercase() }
-            .getOrNull().orEmpty()
-        // The box shows the content behind the action (recipient,
-        // amount, main content, consequence), extracted from the
-        // page fields and masked where sensitive.
-        val detail = ApprovalContent.actionDetail(
+        val classification = GrayActionClassifier.classify(ctx)
+        val host = ctx.host
+        fun detail(): String = ApprovalContent.actionDetail(
             host, actionLabel, session.currentRefs(), extraLine,
         )
-        return when (kind) {
-            SensitiveAction.Kind.SENSITIVE ->
-                session.requestSensitiveApproval(actionLabel, detail).resultText()
-            SensitiveAction.Kind.SEND_SUBMIT ->
-                session.requestSendApproval(host, actionLabel, detail).resultText()
-            SensitiveAction.Kind.NONE -> null
+        return when (classification.kind) {
+            ActionClass.ORDINARY -> null
+            ActionClass.SENSITIVE ->
+                session.requestSensitiveApproval(actionLabel, detail())
+                    .resultText()
+            ActionClass.SEND_SUBMIT ->
+                session.requestSendApproval(host, actionLabel, detail())
+                    .resultText()
+            ActionClass.GRAY -> {
+                if (!grayAsks) return null
+                if (!session.actionCheckerEnabled() || checker == null) {
+                    // Switch off (or no checker wired): gray asks
+                    // the user directly, with the reason shown.
+                    val why = if (checker == null) {
+                        "This control could not be classified " +
+                            "(${classification.reason}), so it needs " +
+                            "your approval."
+                    } else {
+                        "This control could not be classified " +
+                            "(${classification.reason}) and the action " +
+                            "checker is off, so it needs your approval."
+                    }
+                    return session.requestSensitiveApproval(
+                        actionLabel, detail() + "\n" + why,
+                    ).resultText()
+                }
+                val verdict = GrayActionChecker.check(
+                    ctx, classification, checker.interpreter::callModel,
+                )
+                checker.audit.log(
+                    checker.auditSessionId(), "action_checker",
+                    mapOf(
+                        "host" to host,
+                        "label" to ctx.label.take(120),
+                        "action" to ctx.action,
+                        "gray_reason" to classification.reason,
+                        "decision" to verdict.decision.name.lowercase(),
+                        "reason" to verdict.reason,
+                    ),
+                )
+                when (verdict.decision) {
+                    CheckerDecision.BLOCK ->
+                        ApprovalText.systemDenied(verdict.reason)
+                    CheckerDecision.ASK -> session.requestSensitiveApproval(
+                        actionLabel,
+                        detail() + "\nThe action checker could not " +
+                            "classify this control as ordinary: " +
+                            verdict.reason,
+                    ).resultText()
+                    CheckerDecision.ORDINARY -> {
+                        // Ordinary, but rights are not the
+                        // checker's to grant: a send-like control
+                        // on a site with no send grant still asks.
+                        val sendLike = ctx.type.lowercase() == "submit" ||
+                            ctx.action == "enter" ||
+                            (ctx.inForm && ctx.role.lowercase() == "button")
+                        if (sendLike && !session.hasSendGrant(host)) {
+                            session.requestSendApproval(
+                                host, actionLabel, detail(),
+                            ).resultText()
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1567,6 +1752,7 @@ object WebTools {
         y: Int? = null,
         cell: String? = null,
         cellEcho: String? = null,
+        checker: ActionCheckerDeps? = null,
     ): String {
         if (cell != null) {
             if (ref != null) return webError("Give either ref or a cell, not both. Use ref when the element is in the snapshot; use a cell for something you can see.")
@@ -1579,7 +1765,8 @@ object WebTools {
                     executeClick(session, null,
                         (parsed.centreX + dx).coerceIn(0, 1000),
                         (parsed.centreY + dy).coerceIn(0, 1000),
-                        cellEcho = "cell ${cell.uppercase().replace(" ", "")}")
+                        cellEcho = "cell ${cell.uppercase().replace(" ", "")}",
+                        checker = checker)
                 }
             }
         }
@@ -1590,7 +1777,8 @@ object WebTools {
             )
         }
         if (ref != null) {
-            sensitiveCheckpoint(session, ref)?.let { return it }
+            sensitiveCheckpoint(session, ref, checker = checker)
+                ?.let { return it }
             return renderSnapshotForModel(session.click(ref))
         }
         if (x == null || y == null) {
@@ -1618,7 +1806,9 @@ object WebTools {
             )
         }
         approvalCheckpoint(
-            session, target.label, target.label.ifBlank { cellEcho ?: "Tap on the page" },
+            session, tapActionContext(session, "click", target),
+            target.label.ifBlank { cellEcho ?: "Tap on the page" },
+            checker = checker,
         )?.let { return it }
         val echo = listOfNotNull(
             cellEcho,
@@ -1631,12 +1821,15 @@ object WebTools {
         session: BrowserSessionGateway,
         ref: Int,
         values: List<String>,
+        checker: ActionCheckerDeps? = null,
     ): String {
         sensitiveCheckpoint(
             session, ref,
             extraLine = "Choice: " + ApprovalContent.maskSensitiveText(
                 values.joinToString(", "),
             ),
+            action = "select",
+            checker = checker,
         )?.let { return it }
         return renderSnapshotForModel(session.select(ref, values))
     }
@@ -1646,21 +1839,40 @@ object WebTools {
      * asks every time; elsewhere it is a send/submit, asked once per
      * site with Always allow. Other keys (Tab, Escape, …) never ask.
      */
-    internal suspend fun executeKey(session: BrowserSessionGateway, keys: String): String {
+    internal suspend fun executeKey(
+        session: BrowserSessionGateway,
+        keys: String,
+        checker: ActionCheckerDeps? = null,
+    ): String {
         if (keys.trim().equals("Enter", ignoreCase = true)) {
-            val host = runCatching { URI(session.currentUrl()).host?.lowercase() }
-                .getOrNull().orEmpty()
+            val (host, path) = pageHostAndPath(session)
             val actionLabel = "Press Enter to submit on ${host.ifBlank { "this site" }}"
-            val detail = ApprovalContent.actionDetail(
-                host, actionLabel, session.currentRefs(),
+            // Enter is not aimed at a known control; the context
+            // is the page's field kinds and any amount shown.
+            // No field value enters the context or the checker.
+            val refs = session.currentRefs()
+            val ctx = ActionContext(
+                host = host,
+                action = "enter",
+                label = "",
+                pagePath = path,
+                nearbyAmount = refs.firstNotNullOfOrNull {
+                    it.element.nearbyAmount.takeIf { amount ->
+                        amount.isNotBlank()
+                    }
+                }.orEmpty(),
+                sameFormFieldKinds = refs.map { entry ->
+                    entry.element.sensitiveKind
+                        ?: WebConventionTable.fieldKind(
+                            entry.element.type,
+                            entry.element.autocomplete,
+                        )
+                }.toSet(),
+                inForm = refs.any { it.element.formKey.isNotBlank() },
             )
-            if (SensitiveAction.isSensitive("", url = session.currentUrl())) {
-                session.requestSensitiveApproval(actionLabel, detail).resultText()
-                    ?.let { return it }
-            } else {
-                session.requestSendApproval(host, actionLabel, detail).resultText()
-                    ?.let { return it }
-            }
+            approvalCheckpoint(
+                session, ctx, actionLabel, checker = checker,
+            )?.let { return it }
         }
         return renderSnapshotForModel(session.key(keys))
     }
@@ -1880,6 +2092,7 @@ object WebTools {
         session: BrowserSessionGateway,
         from: String,
         to: String,
+        checker: ActionCheckerDeps? = null,
     ): String {
         val start = when (val p = CellGrid.parse(from)) {
             is CellGrid.Parsed.Error -> return webError("Drag start: ${p.cause}")
@@ -1894,8 +2107,9 @@ object WebTools {
         catch (e: Exception) { return webError("Could not drag from $from: ${e.message ?: e.javaClass.simpleName}") }
         if (target.locked) return webError("That drag starts on a locked field (password, one-time code or payment), so it was not performed.")
         approvalCheckpoint(
-            session, target.label,
+            session, tapActionContext(session, "click", target),
             target.label.ifBlank { "Drag from $from to $to" },
+            checker = checker, grayAsks = false,
         )?.let { return it }
         return renderSnapshotForModel(session.dragPoint(start.centreX, start.centreY, end.centreX, end.centreY, "from ${from.uppercase().replace(" ", "")} to ${to.uppercase().replace(" ", "")}"))
     }
@@ -1904,6 +2118,7 @@ object WebTools {
         session: BrowserSessionGateway,
         from: String,
         direction: String,
+        checker: ActionCheckerDeps? = null,
     ): String {
         val dir = direction.lowercase()
         if (dir !in setOf("up", "down", "left", "right")) {
@@ -1918,8 +2133,9 @@ object WebTools {
         catch (e: Exception) { return webError("Could not swipe from $from: ${e.message ?: e.javaClass.simpleName}") }
         if (target.locked) return webError("That swipe starts on a locked field (password, one-time code or payment), so it was not performed.")
         approvalCheckpoint(
-            session, target.label,
+            session, tapActionContext(session, "click", target),
             target.label.ifBlank { "Swipe $dir from $from" },
+            checker = checker, grayAsks = false,
         )?.let { return it }
         return renderSnapshotForModel(session.swipePoint(start.centreX, start.centreY, dir, from.uppercase().replace(" ", "")))
     }
@@ -2159,6 +2375,7 @@ object WebTools {
     internal suspend fun executeBatch(
         session: BrowserSessionGateway,
         args: JsonObject,
+        checker: ActionCheckerDeps? = null,
     ): String {
         val raw = args["actions"] as? JsonArray
             ?: return webError("Give 'actions': a list of 1 to $BATCH_MAX_ACTIONS actions to run in order.")
@@ -2210,10 +2427,10 @@ object WebTools {
                 val result = try {
                     if (!quick && isLast) {
                         session.withFullFinalBatchSnapshot {
-                            runBatchStep(session, step)
+                            runBatchStep(session, step, checker)
                         }
                     } else {
-                        runBatchStep(session, step)
+                        runBatchStep(session, step, checker)
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -2486,6 +2703,7 @@ object WebTools {
     private suspend fun runBatchStep(
         session: BrowserSessionGateway,
         step: JsonObject,
+        checker: ActionCheckerDeps? = null,
     ): String = when (step.str("action")?.trim()?.lowercase()) {
         "navigate" -> executeNavigate(session, step.str("url"))
         "back" -> renderSnapshotForModel(session.back())
@@ -2499,16 +2717,17 @@ object WebTools {
         )
         "click" -> executeClick(
             session, step.int("ref"), cell = step.str("cell"),
+            checker = checker,
         )
         "fill" -> executeFill(session, step.int("ref")!!, step.reqStr("text"))
-        "select" -> executeSelect(session, step.int("ref")!!, step.strList("values")!!)
+        "select" -> executeSelect(session, step.int("ref")!!, step.strList("values")!!, checker)
         "scroll" -> executeScroll(
             session, step.str("direction"), step.int("amount"), step.int("target_y"),
         )
-        "key" -> executeKey(session, step.reqStr("keys"))
+        "key" -> executeKey(session, step.reqStr("keys"), checker)
         "wait" -> renderSnapshotForModel(session.wait(step.int("seconds")!!))
-        "drag" -> executeDrag(session, step.reqStr("from"), step.reqStr("to"))
-        "swipe" -> executeSwipe(session, step.reqStr("from"), step.reqStr("direction"))
+        "drag" -> executeDrag(session, step.reqStr("from"), step.reqStr("to"), checker)
+        "swipe" -> executeSwipe(session, step.reqStr("from"), step.reqStr("direction"), checker)
         else -> webError("That action cannot run in a batch.")
     }
 
@@ -2742,8 +2961,18 @@ object WebTools {
                 put("items", buildJsonObject { put("type", "string") })
                 put(
                     "description",
-                    "Sites the script may run on, as hosts like youtube.com. Subdomains are " +
-                        "included. The user can edit this list before approving.",
+                    "Sites the script may run on, as hosts like youtube.com. Each site " +
+                        "covers its exact host and the www pair only; subdomains need " +
+                        "include_subdomains. The user can edit this list before approving.",
+                )
+            })
+            put("include_subdomains", buildJsonObject {
+                put("type", "boolean")
+                put(
+                    "description",
+                    "True only when the script must also run on subdomains of the " +
+                        "listed sites, for example m.youtube.com for youtube.com. " +
+                        "The user sees this as a separate tick and decides.",
                 )
             })
             put("all_sites", buildJsonObject {
@@ -2874,14 +3103,47 @@ object WebTools {
             params = params,
             sites = sites,
             allSites = args.bool("all_sites") ?: false,
+            includeSubdomains = args.bool("include_subdomains") ?: false,
         ) to null
     }
 
     /**
-     * Creates a saved script: structural check first (specific cause, no
-     * dialog), then the user's approval with the scope shown and
-     * editable. Approved enters the store enabled; rejected saves
-     * nothing. The code is never written to the audit log.
+     * Static checkpoint for a draft, before any approval: the
+     * code must pass against at least one origin in its proposed
+     * scope (its own site address, or the strict reading for
+     * all-sites / subdomain scope). Blocked everywhere returns
+     * the specific cause; the per-page run check still decides
+     * on the real page later.
+     */
+    internal fun draftStaticBlocker(draft: UserScriptDraft): String? {
+        val origins = if (draft.allSites) {
+            listOf("")
+        } else {
+            UserScripts.normalizeSites(draft.sites).flatMap { site ->
+                listOf("https://$site", "https://www.$site") +
+                    if (draft.includeSubdomains) listOf("") else emptyList()
+            }
+        }
+        var firstReason: String? = null
+        for (origin in origins) {
+            when (val check = ScriptCheckpoint.check(draft.code, origin)) {
+                CheckpointResult.Allowed -> return null
+                is CheckpointResult.Blocked ->
+                    if (firstReason == null) firstReason = check.reason
+            }
+        }
+        return firstReason
+    }
+
+    /**
+     * Creates a saved script (chunk 3): structural check, then
+     * the static checkpoint, then the AI script check — the same
+     * checks an ad-hoc script gets — all BEFORE the user's
+     * approval dialog. A verdict that is not clean saves
+     * nothing and runs nothing; there is no approval path around
+     * it. Approved enters the store enabled with the scope and
+     * subdomain tick as the user left them. The code is never
+     * written to the audit log.
      */
     internal suspend fun executeCreateScript(
         session: BrowserSessionGateway,
@@ -2889,12 +3151,79 @@ object WebTools {
         audit: BrowserAuditLog,
         auditSessionId: () -> String,
         args: JsonObject,
+        interpreter: ScriptInterpreterDeps? = null,
+        task: String = DEFAULT_SCRIPT_TASK,
     ): String {
         val (draft, parseError) = parseScriptDraft(args)
         if (parseError != null) return webError(parseError)
         draft!!
         UserScripts.validateDraft(draft, store.list().map { it.name })?.let { return webError(it) }
-        val decision = when (val outcome = session.requestUserScriptApproval(draft)) {
+        draftStaticBlocker(draft)?.let { reason ->
+            audit.log(
+                auditSessionId(), "user_script.blocked",
+                mapOf("name" to draft.name, "reason" to reason),
+            )
+            return ApprovalText.systemDenied(reason)
+        }
+        // AI check before the approval dialog, fail-closed: no
+        // checker model wired means the script is not verified,
+        // so it is not saved.
+        val refs = session.currentRefs()
+        val byRef = refs.associateBy { it.ref }
+        val touchedNumbers = extractRefNumbers(draft.code)
+        val scopeText = if (draft.allSites) {
+            "all sites"
+        } else {
+            UserScripts.normalizeSites(draft.sites).joinToString(", ") +
+                if (draft.includeSubdomains) " (subdomains included)" else ""
+        }
+        val input = ScriptCheckInput(
+            code = draft.code,
+            touchedRefs = touchedNumbers.mapNotNull { byRef[it] }.map { (ref, el) ->
+                ResolvedRef(ref, el.role, el.label, describeElement(el))
+            },
+            lockedRefs = refs.filter { it.element.isLocked }.map { (ref, el) ->
+                ResolvedRef(
+                    ref, "textbox", lockedLabel(el.sensitiveKind ?: "password"),
+                    lockedDescription(el.sensitiveKind ?: "password"),
+                    locked = true,
+                )
+            },
+            task = task + "\nSave a script named \"" + draft.name +
+                "\" that will run later without approval on " + scopeText +
+                ". Its stated purpose: " + draft.description,
+            pageUrl = session.currentUrl().ifBlank {
+                UserScripts.normalizeSites(draft.sites).firstOrNull()
+                    ?.let { "https://$it/" } ?: ""
+            },
+            pageTitle = session.currentTitle(),
+        )
+        val verdict = if (interpreter == null) {
+            com.example.byokchat.chat.InterpreterVerdict(
+                explanation = "",
+                clean = false,
+                reason = com.example.byokchat.chat.UNVERIFIED_REASON,
+            )
+        } else {
+            interpret(input, interpreter::callModel)
+        }
+        if (!verdict.clean) {
+            audit.log(
+                auditSessionId(), "user_script.blocked",
+                mapOf(
+                    "name" to draft.name,
+                    "reason" to (verdict.reason ?: ""),
+                ),
+            )
+            return ApprovalText.systemDenied(
+                verdict.reason ?: "It was not verified as safe.",
+            )
+        }
+        val decision = when (
+            val outcome = session.requestUserScriptApproval(
+                draft, verdict.explanation, verdict.clean,
+            )
+        ) {
             is UserScriptApprovalOutcome.Approved -> outcome.decision
             is UserScriptApprovalOutcome.Denied -> {
                 audit.log(
@@ -2934,6 +3263,8 @@ object WebTools {
             params = draft.params,
             sites = sites,
             allSites = decision.allSites,
+            includeSubdomains = !decision.allSites &&
+                decision.includeSubdomains,
             enabled = true,
             createdAt = System.currentTimeMillis(),
         )
@@ -3088,7 +3419,7 @@ object WebTools {
         )
         val result = try {
             withTimeout(SCRIPT_TIMEOUT_MS) {
-                session.runScriptApproved(wrapped, script.sites, script.allSites)
+                session.runScriptApproved(wrapped, script.sites, script.allSites, script.includeSubdomains)
             }
         } catch (e: TimeoutCancellationException) {
             return webError(

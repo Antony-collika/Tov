@@ -41,6 +41,7 @@ class BrowserChromeLogicTest {
                 BrowserSettingsPage.SAVED_SCRIPTS,
                 BrowserSettingsPage.TYPING,
                 BrowserSettingsPage.AGENT_EFFICIENCY,
+                BrowserSettingsPage.AGENT_ACTION_CHECKER,
                 BrowserSettingsPage.AGENT_LOG,
             ),
             groups[2].pages,
@@ -59,6 +60,8 @@ class BrowserChromeLogicTest {
         // Chunk 2: the agent log is a real screen under Agent;
         // the removed diagnostics logs stay gone.
         assertTrue("Agent log" in allTitles)
+        // Chunk 3: the action checker switch lives under Agent.
+        assertTrue("Action checker" in allTitles)
         assertTrue(allTitles.none { it.contains("Browser log") })
         assertTrue(allTitles.none { it.contains("Typing log") })
     }

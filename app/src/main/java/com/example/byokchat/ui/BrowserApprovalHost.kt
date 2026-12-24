@@ -493,6 +493,9 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
     pendingUserScript?.let { req ->
         val draft = req.draft
         var allSites by remember(req) { mutableStateOf(draft.allSites) }
+        var includeSubdomains by remember(req) {
+            mutableStateOf(draft.includeSubdomains)
+        }
         var sitesText by remember(req) { mutableStateOf(draft.sites.joinToString("\n")) }
         var showDetails by remember(req) { mutableStateOf(false) }
         val rawSites = sitesText.lines().map { it.trim() }.filter { it.isNotEmpty() }
@@ -536,6 +539,12 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (req.explanation.isNotBlank()) {
+                            Text(
+                                "Checker: " + req.explanation,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                         Text(
                             "After you save it, the agent can run it without asking " +
                                 "again, only within the sites below. You can change " +
@@ -550,6 +559,10 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                         onAllSitesChange = { allSites = it },
                         sitesText = sitesText,
                         onSitesTextChange = { sitesText = it },
+                        includeSubdomains = includeSubdomains,
+                        onIncludeSubdomainsChange = {
+                            includeSubdomains = it
+                        },
                     )
                     if (!scopeValid) {
                         Text(
@@ -594,6 +607,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                                 sites = if (allSites) emptyList()
                                 else UserScripts.normalizeSites(rawSites),
                                 allSites = allSites,
+                                includeSubdomains = includeSubdomains,
                             ),
                         )
                     },

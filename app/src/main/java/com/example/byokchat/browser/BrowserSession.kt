@@ -1367,6 +1367,25 @@ class BrowserSession(
     fun quickBatchActionEnabled(): Boolean =
         browserSettings().quickBatchActionEnabled
 
+    /** AI action checker switch (Browser settings > Agent). */
+    fun actionCheckerEnabled(): Boolean =
+        browserSettings().actionCheckerEnabled
+
+    /**
+     * True when [host] already has a send/submit grant (expiry
+     * applied by the store). The gray-action checker reads this
+     * so its "ordinary" verdict never grants rights on a new
+     * site; the user is asked there instead.
+     */
+    fun hasSendGrant(host: String): Boolean {
+        val norm = normalizeBrowserHost(host)
+        return norm.isNotBlank() && HostFamily.matches(
+            norm,
+            store?.sendGrantHosts() ?: emptySet(),
+            store?.sendGrantSubdomainRoots() ?: emptySet(),
+        )
+    }
+
     /**
      * Start deferring after-action work for one quick web_batch.
      * Captures the event baseline on the current AI tab when one
@@ -2065,6 +2084,11 @@ class BrowserSession(
                 driver.onCreatePopupTab = { userGesture, agentGesture ->
                     createPopupTab(tab, userGesture, agentGesture)
                 }
+                // Redirect gate (chunk 3): hold a main-frame GET
+                // navigation to an unapproved host in an AI tab
+                // while the agent drives, ask, then load.
+                driver.redirectGate = { url -> shouldHoldRedirect(tab, url) }
+                driver.onRedirectHeld = { url -> onRedirectHeld(tab, url) }
                 driver.onSendSelectedText = { text ->
                     if (text.isNotBlank()) _selectedTextForAi.value = text
                 }
@@ -5997,6 +6021,77 @@ class BrowserSession(
         )
     }
 
+    /** Hosts with a held redirect ask already in flight. */
+    private val heldRedirectHosts = mutableSetOf<String>()
+
+    /**
+     * Redirect gate decision for one main-frame GET navigation
+     * (chunk 3), called synchronously from the driver. Only an
+     * AI tab while the agent drives can be held; a user tab, and
+     * the user driving an AI tab themselves, never ask here.
+     * See [RedirectGate] for the platform limit (server-side
+     * redirects and POST cannot be held before loading; the
+     * after-action site check still asks before agent use).
+     */
+    private fun shouldHoldRedirect(tab: TabState, url: String): Boolean =
+        RedirectGate.decide(
+            aiTab = tab.mode == TabMode.AI_COLLAB,
+            agentDriving = _ownership.value == BrowserOwnership.AgentDriving ||
+                _ownership.value == BrowserOwnership.CheckingChanges,
+            currentHost = hostOf(tab.url),
+            targetUrl = url,
+            approvedHosts = approvedHosts(),
+            subdomainOptIns = subdomainOptIns(),
+            onceApprovedHosts = onceApprovedHosts.toSet(),
+        ) == RedirectGate.Decision.ASK
+
+    /**
+     * A navigation was held before loading: ask the user with
+     * the ordinary site-approval box, load it only on approval.
+     * Denial leaves the current page standing and says so; the
+     * agent's after-action check reports the page as it is.
+     */
+    private fun onRedirectHeld(tab: TabState, url: String) {
+        val host = hostOf(url)
+        if (host.isBlank()) return
+        synchronized(heldRedirectHosts) {
+            if (!heldRedirectHosts.add(host)) return
+        }
+        auditLog.log(
+            sessionId, "redirect_held",
+            mapOf("host" to host, "from" to hostOf(tab.url)),
+        )
+        scope.launch {
+            try {
+                when (requestSiteApproval(host)) {
+                    SiteApproval.Denied -> {
+                        auditLog.log(
+                            sessionId, "redirect_denied",
+                            mapOf("host" to host),
+                        )
+                        appendNotice(
+                            "Redirect to $host was not approved, " +
+                                "so it was not loaded.",
+                        )
+                    }
+                    else -> {
+                        auditLog.log(
+                            sessionId, "redirect_approved",
+                            mapOf("host" to host),
+                        )
+                        if (tab.id in tabsMap) {
+                            runCatching { driverFor(tab).loadUrl(url) }
+                        }
+                    }
+                }
+            } finally {
+                synchronized(heldRedirectHosts) {
+                    heldRedirectHosts.remove(host)
+                }
+            }
+        }
+    }
+
     /**
      * Asks the user to approve AI driving on a new site (brief §5 layer
      * 5). Suspends until the UI answers via [resolveSiteApproval], or
@@ -6281,13 +6376,15 @@ class BrowserSession(
      */
     suspend fun requestUserScriptApproval(
         draft: UserScriptDraft,
+        explanation: String = "",
+        verdictClean: Boolean = true,
     ): UserScriptApprovalOutcome {
         val generation = taskGeneration
         val deadline = System.currentTimeMillis() + approvalTimeoutMs
         val outcome = withTimeoutOrNull(approvalTimeoutMs) {
             approvalMutex.withLock {
                 if (generation != taskGeneration) return@withLock UserScriptApprovalOutcome.Cancelled
-                val req = UserScriptApprovalRequest(draft)
+                val req = UserScriptApprovalRequest(draft, explanation = explanation, verdictClean = verdictClean)
                 _pendingUserScriptApproval.value = req
                 auditLog.log(
                     sessionId, "user_script_approval_requested",
@@ -8504,6 +8601,7 @@ class BrowserSession(
         code: String,
         continuationSites: List<String> = emptyList(),
         continuationAllSites: Boolean = false,
+        continuationIncludeSubdomains: Boolean = false,
     ): String {
         awaitAgentDriving()?.let { return "Could not run the script: $it" }
         ensureAgentTask(createTabIfMissing = false)
@@ -8694,6 +8792,7 @@ class BrowserSession(
                                 !SavedScriptRun.canContinueAfterLoad(
                                     newUrl, segmentStartUrl,
                                     continuationSites, continuationAllSites,
+                                    continuationIncludeSubdomains,
                                 ) -> {
                                     outcome = "Saved script stopped" +
                                         "${progressNote()}: the page moved " +

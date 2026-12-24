@@ -277,6 +277,7 @@ class WebToolsTest {
         code: String,
         continuationSites: List<String>,
         continuationAllSites: Boolean,
+        continuationIncludeSubdomains: Boolean,
     ): String {
             scriptCalls += code
             return scriptResult
@@ -298,6 +299,8 @@ class WebToolsTest {
 
         override suspend fun requestUserScriptApproval(
             draft: com.example.byokchat.browser.UserScriptDraft,
+            explanation: String,
+            verdictClean: Boolean,
         ): com.example.byokchat.browser.UserScriptApprovalOutcome {
             userScriptCalls += draft
             return userScriptDecision
@@ -1673,6 +1676,11 @@ class WebToolsTest {
         kotlinx.serialization.json.Json.parseToJsonElement(text)
             as kotlinx.serialization.json.JsonObject
 
+    /** Interpreter that verifies clean (chunk 3 create check). */
+    private fun cleanInterpreter() = ScriptInterpreterDeps { _, _ ->
+        "{\"explanation\": \"It seeks the video.\", \"clean\": true, \"reason\": null}"
+    }
+
     @Test
     fun createScriptApprovedEntersStoreWithEditedScope() = runBlocking {
         val gateway = FakeGateway()
@@ -1686,6 +1694,7 @@ class WebToolsTest {
         val audit = tempAudit()
         val result = WebTools.executeCreateScript(
             gateway, store, audit, { audit.startSession() }, seekArgs(),
+            cleanInterpreter(),
         )
         assertTrue(result.startsWith("Saved script \"YouTube seek\""))
         assertEquals(1, gateway.userScriptCalls.size)
@@ -1693,6 +1702,8 @@ class WebToolsTest {
         assertTrue(saved.enabled)
         // The scope the user approved (normalized), not the proposal.
         assertEquals(listOf("youtube.com", "music.youtube.com"), saved.sites)
+        // No subdomain tick was approved: exact hosts only.
+        assertFalse(saved.includeSubdomains)
         assertEquals("seconds", saved.params.single().name)
     }
 
@@ -1704,6 +1715,7 @@ class WebToolsTest {
         val audit = tempAudit()
         val result = WebTools.executeCreateScript(
             gateway, store, audit, { audit.startSession() }, seekArgs(),
+            cleanInterpreter(),
         )
         assertEquals("User denied.", result)
         assertTrue(store.list().isEmpty())

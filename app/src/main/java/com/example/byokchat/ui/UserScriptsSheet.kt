@@ -55,6 +55,34 @@ import com.example.byokchat.tools.CheckpointResult
 import com.example.byokchat.tools.ScriptCheckpoint
 import java.util.UUID
 
+/**
+ * Why a draft cannot be saved at all (chunk 3): the same static
+ * checkpoint an agent-proposed script gets, against the origins
+ * in its scope. A script the checkpoint blocks everywhere could
+ * never run, so saving it is refused with the specific cause.
+ * Motion entries carry a recording, not code, and skip this.
+ */
+private fun staticBlocker(draft: UserScriptDraft): String? {
+    if (draft.kind == MotionScripts.KIND_MOTION) return null
+    val origins = if (draft.allSites) {
+        listOf("")
+    } else {
+        UserScripts.normalizeSites(draft.sites).flatMap { site ->
+            listOf("https://$site", "https://www.$site") +
+                if (draft.includeSubdomains) listOf("") else emptyList()
+        }
+    }
+    var firstReason: String? = null
+    for (origin in origins) {
+        val reason =
+            (ScriptCheckpoint.check(draft.code, origin) as? CheckpointResult.Blocked)
+                ?.reason
+        if (reason == null) return null
+        if (firstReason == null) firstReason = reason
+    }
+    return firstReason
+}
+
 /** Why a script cannot auto-run, in the user's wording; null when it can. */
 private fun autoRunBlocker(script: UserScript): String? =
     AutoRunScripts.eligibilityBlocker(script) { code, origin ->
@@ -212,8 +240,15 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                                         .map { it.name },
                                     forUser = true,
                                 )
+                                val blocked = if (cause == null) {
+                                    staticBlocker(draft)
+                                } else {
+                                    null
+                                }
                                 if (cause != null) {
                                     cause
+                                } else if (blocked != null) {
+                                    blocked
                                 } else {
                                     store.upsert(
                                         editing.copy(
@@ -225,6 +260,9 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                                             sites = if (draft.allSites) emptyList()
                                             else UserScripts.normalizeSites(draft.sites),
                                             allSites = draft.allSites,
+                                            includeSubdomains =
+                                                !draft.allSites &&
+                                                    draft.includeSubdomains,
                                             enabled = enabled,
                                             autoRun = autoRun,
                                             autoRunTiming = autoRunTiming,
@@ -245,6 +283,10 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                             initial = null,
                             onCancel = { createNonce = null },
                             onSave = { draft, enabled, autoRun, autoRunTiming ->
+                                val blocked = staticBlocker(draft)
+                                if (blocked != null) {
+                                    blocked
+                                } else {
                                 val (script, cause) = UserScripts.buildManualScript(
                                     draft = draft,
                                     existingNames = scripts.map { it.name },
@@ -261,6 +303,7 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                                     createNonce = null
                                     tick++
                                     null
+                                }
                                 }
                             },
                         )
@@ -342,6 +385,9 @@ internal fun UserScriptForm(
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var description by remember { mutableStateOf(initial?.description ?: "") }
     var allSites by remember { mutableStateOf(initial?.allSites ?: false) }
+    var includeSubdomains by remember {
+        mutableStateOf(initial?.includeSubdomains ?: false)
+    }
     var sitesText by remember { mutableStateOf(initial?.sites?.joinToString("\n") ?: "") }
     var code by remember { mutableStateOf(initial?.code ?: "") }
     var enabled by remember { mutableStateOf(initial?.enabled ?: true) }
@@ -358,6 +404,7 @@ internal fun UserScriptForm(
     val dirty = name != (initial?.name ?: "") ||
         description != (initial?.description ?: "") ||
         allSites != (initial?.allSites ?: false) ||
+        includeSubdomains != (initial?.includeSubdomains ?: false) ||
         sitesText != (initial?.sites?.joinToString("\n") ?: "") ||
         code != (initial?.code ?: "") ||
         enabled != (initial?.enabled ?: true) ||
@@ -373,6 +420,7 @@ internal fun UserScriptForm(
             sites = sitesText.lines().map { it.trim() }.filter { it.isNotEmpty() },
             allSites = allSites,
             kind = kind,
+            includeSubdomains = includeSubdomains,
         )
         error = onSave(
             draft, enabled,
@@ -403,6 +451,7 @@ internal fun UserScriptForm(
                         sitesText.lines().map { it.trim() }.filter { it.isNotEmpty() },
                     ),
                     allSites = allSites,
+                    includeSubdomains = includeSubdomains,
                     enabled = enabled,
                     kind = kind,
                     autoRun = autoRun,
@@ -445,6 +494,8 @@ internal fun UserScriptForm(
                 onAllSitesChange = { allSites = it },
                 sitesText = sitesText,
                 onSitesTextChange = { sitesText = it },
+                includeSubdomains = includeSubdomains,
+                onIncludeSubdomainsChange = { includeSubdomains = it },
             )
             OutlinedTextField(
                 value = code,
@@ -555,8 +606,9 @@ internal fun UserScriptForm(
 
 /**
  * The site-scope editor shared by the approval dialog and the edit
- * form: every site, or a list of hosts (one per line, subdomains
- * included).
+ * form: every site, or a list of hosts (one per line). Each host
+ * covers its exact address and the www pair; subdomains are a
+ * separate tick, off by default (chunk 3).
  */
 @Composable
 internal fun UserScriptScopeEditor(
@@ -564,6 +616,8 @@ internal fun UserScriptScopeEditor(
     onAllSitesChange: (Boolean) -> Unit,
     sitesText: String,
     onSitesTextChange: (String) -> Unit,
+    includeSubdomains: Boolean = false,
+    onIncludeSubdomainsChange: (Boolean) -> Unit = {},
 ) {
     Row(
         Modifier.fillMaxWidth().clickable { onAllSitesChange(!allSites) },
@@ -585,9 +639,33 @@ internal fun UserScriptScopeEditor(
             onValueChange = onSitesTextChange,
             label = { Text("Sites") },
             placeholder = { Text("youtube.com") },
-            supportingText = { Text("One site per line. Subdomains are included.") },
+            supportingText = {
+                Text("One site per line, exact host only.")
+            },
             minLines = 2,
             modifier = Modifier.fillMaxWidth(),
         )
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable { onIncludeSubdomainsChange(!includeSubdomains) },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Include subdomains",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "Off: only the exact hosts above. On: also " +
+                        "addresses like m.youtube.com for youtube.com",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = includeSubdomains,
+                onCheckedChange = onIncludeSubdomainsChange,
+            )
+        }
     }
 }

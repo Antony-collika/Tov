@@ -44,10 +44,22 @@ data class UserScript(
     val description: String,
     val code: String,
     val params: List<UserScriptParam> = emptyList(),
-    /** Approved site hosts (bare, e.g. "youtube.com"); subdomains included. */
+    /**
+     * Approved site hosts (bare, e.g. "youtube.com"). A site
+     * covers its exact host and the www/bare pair only, unless
+     * [includeSubdomains] was ticked separately at approval.
+     */
     val sites: List<String> = emptyList(),
     /** Approved for every site. */
     val allSites: Boolean = false,
+    /**
+     * Subdomains of [sites] are included too. A separate tick
+     * at approval (chunk 3); default off, so a new approval
+     * covers the exact host only. Scripts saved before this
+     * tick existed decode with it on, because their approval
+     * already included subdomains.
+     */
+    val includeSubdomains: Boolean = false,
     val enabled: Boolean = true,
     val createdAt: Long = 0L,
     /** Tag: "intent" (semantic program) or "motion" (recorded hand movement). */
@@ -64,8 +76,12 @@ data class UserScript(
     val autoRunTiming: AutoRunTiming = AutoRunTiming.EARLY,
 ) {
     /** Plain scope summary for the user and for the model catalog. */
-    fun scopeSummary(): String =
-        if (allSites) "all sites" else sites.joinToString(", ")
+    fun scopeSummary(): String = when {
+        allSites -> "all sites"
+        includeSubdomains ->
+            sites.joinToString(", ") + " (subdomains included)"
+        else -> sites.joinToString(", ")
+    }
 }
 
 /** What the AI proposes when creating a script, before the user approves it. */
@@ -77,12 +93,16 @@ data class UserScriptDraft(
     val sites: List<String> = emptyList(),
     val allSites: Boolean = false,
     val kind: String = MotionScripts.KIND_INTENT,
+    /** Proposed subdomain inclusion; the user's tick decides. */
+    val includeSubdomains: Boolean = false,
 )
 
 /** The scope the user approved in the dialog (possibly edited). */
 data class UserScriptApprovalDecision(
     val sites: List<String>,
     val allSites: Boolean,
+    /** The separate subdomain tick, as the user left it. */
+    val includeSubdomains: Boolean = false,
 )
 
 /**
@@ -102,6 +122,10 @@ sealed interface UserScriptApprovalOutcome {
 data class UserScriptApprovalRequest(
     val draft: UserScriptDraft,
     val result: CompletableDeferred<UserScriptApprovalOutcome> = CompletableDeferred(),
+    /** Plain-language checker explanation of what the code does. */
+    val explanation: String = "",
+    /** Checker verdict; a script that is not clean never reaches here. */
+    val verdictClean: Boolean = true,
 )
 
 /**
@@ -166,8 +190,9 @@ object UserScripts {
     /**
      * Normalizes one proposed site entry to a bare host, or null when it
      * cannot be read as one. Accepts "youtube.com", "www.youtube.com",
-     * "*.youtube.com" and full URLs; the stored form drops www. so the
-     * scope covers the bare host and every subdomain.
+     * "*.youtube.com" and full URLs; the stored form drops www. so
+     * the bare host and its www pair are one site. Subdomains are
+     * a separate approval tick, never implied by the host entry.
      */
     fun normalizeSite(raw: String): String? {
         var s = raw.trim().lowercase()
@@ -291,6 +316,7 @@ object UserScripts {
             params = draft.params,
             sites = if (draft.allSites) emptyList() else normalizeSites(draft.sites),
             allSites = draft.allSites,
+            includeSubdomains = !draft.allSites && draft.includeSubdomains,
             enabled = enabled,
             createdAt = createdAt,
             kind = draft.kind,
@@ -303,11 +329,13 @@ object UserScripts {
     }
 
     /**
-     * Is [url]'s host inside the script's approved scope? A site entry
-     * covers the bare host and all its subdomains (youtube.com covers
-     * www.youtube.com and m.youtube.com). A blank or host-less URL is
-     * never in scope, not even for an all-sites script — there is no
-     * page to run on.
+     * Is [url]'s host inside the script's approved scope? A site
+     * entry covers the exact host and its www/bare pair
+     * (youtube.com covers www.youtube.com). Subdomains such as
+     * m.youtube.com are inside only when the separate subdomain
+     * tick was approved ([UserScript.includeSubdomains]). A
+     * blank or host-less URL is never in scope, not even for an
+     * all-sites script — there is no page to run on.
      */
     fun matchesScope(script: UserScript, url: String): Boolean {
         // No scheme = no real page (about:blank reads as host "about"
@@ -319,7 +347,8 @@ object UserScripts {
         val bare = host.removePrefix("www.")
         return script.sites.any { site ->
             val root = normalizeSite(site) ?: return@any false
-            bare == root || bare.endsWith(".$root")
+            bare == root ||
+                (script.includeSubdomains && bare.endsWith(".$root"))
         }
     }
 
@@ -481,6 +510,7 @@ object UserScripts {
                 })
                 put("sites", buildJsonArray { script.sites.forEach { add(JsonPrimitive(it)) } })
                 put("allSites", script.allSites)
+                put("includeSubdomains", script.includeSubdomains)
                 put("enabled", script.enabled)
                 put("createdAt", script.createdAt)
                 put("kind", script.kind)
@@ -532,6 +562,12 @@ object UserScripts {
                 } else params,
                 sites = sites,
                 allSites = allSites,
+                // Saved before the subdomain tick existed: that
+                // approval included subdomains, so it keeps them.
+                // Every new save writes the tick explicitly.
+                includeSubdomains =
+                    (o["includeSubdomains"] as? JsonPrimitive)
+                        ?.booleanOrNull ?: true,
                 enabled = (o["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true,
                 createdAt = (o["createdAt"] as? JsonPrimitive)?.contentOrNull
                     ?.toLongOrNull() ?: 0L,
