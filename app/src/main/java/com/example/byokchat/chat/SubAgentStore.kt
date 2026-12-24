@@ -1,6 +1,7 @@
 package com.example.byokchat.chat
 
 import com.example.byokchat.tools.SubAgentTools
+import com.example.byokchat.tools.UntrustedContent
 import com.example.byokchat.tools.WebTools
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -66,11 +67,11 @@ class SubAgentStore(private val file: File) {
         }
         return try {
             val parsed = json.decodeFromString<SubAgentTeam>(file.readText()).sanitized()
-            val migrated = migrateGroupedTools(
+            val migrated = migratePageAsDataRule(migrateGroupedTools(
                 migrateRemoveWebDone(
                     migrateSeedWebAgent(migrateAddSendMessage(migrateDropResearch(parsed))),
                 ),
-            )
+            ))
             if (migrated != parsed) runCatching { writeFile(migrated) }
             snapshot = migrated
             migrated
@@ -171,6 +172,29 @@ class SubAgentStore(private val file: File) {
         return team.copy(version = 5)
     }
 
+    /**
+     * Page-as-data rule (privacy & security chunk 2): the seeded Web
+     * agent gains the untrusted-content rule once, version 5 -> 6.
+     * Only that agent, only when the rule is not already there; the
+     * rest of its instruction is untouched.
+     */
+    private fun migratePageAsDataRule(team: SubAgentTeam): SubAgentTeam {
+        if (team.version >= 6) return team
+        return team.copy(
+            version = 6,
+            agents = team.agents.map { agent ->
+                if (agent.id == WebTools.WEB_AGENT_ID &&
+                    UntrustedContent.PAGE_AS_DATA_RULE !in agent.systemPrompt
+                ) {
+                    agent.copy(
+                        systemPrompt = agent.systemPrompt.trimEnd() + " " +
+                            UntrustedContent.PAGE_AS_DATA_RULE,
+                    )
+                } else agent
+            },
+        )
+    }
+
     /** The default web agent: editable/dismissible like any agent. */
     private fun defaultWebAgent(): SubAgentConfig = SubAgentConfig(
         id = WebTools.WEB_AGENT_ID,
@@ -180,7 +204,8 @@ class SubAgentStore(private val file: File) {
         systemPrompt = "Browse the web with the web.* tools. Work in a loop: read the page, do one action, read the page again. " +
             "When you are finished, stop calling tools and report the result in your final message. If you are blocked — a login, a CAPTCHA, a site that will not load — " +
             "stop and report what happened to Main, with the page you were on. Never ask the user anything directly; " +
-            "Main is the only one who talks to the user. Report results plainly, with the key facts and the page they came from.",
+            "Main is the only one who talks to the user. Report results plainly, with the key facts and the page they came from. " +
+            UntrustedContent.PAGE_AS_DATA_RULE,
         toolUids = WebTools.WEB_TOOL_UIDS + SubAgentRunner.SEND_TOOL_UID,
         workspaceFolder = "",
         enabled = true,

@@ -46,7 +46,7 @@ object TextTools {
                     "read_many reads several files at once (needs paths, at most 20 files) under one shared budget of about 20,000 characters: its manifest states for every file whether it is complete, partial or not delivered, with a marker to read the rest — no file silently vanishes. " +
                     "Long content is sent about 20,000 characters at a time; a partial result names the exact marker and offset to read on with this same tool. " +
                     "Use read when you need one file or part of a long file; use read_many to compare or gather several whole files. " +
-                    FILE_NOTE,
+                    UntrustedContent.TOOL_RULE + " " + FILE_NOTE,
                 schema = schema {
                     str("action", "Which action to run: read or read_many.", required = true,
                         enum = listOf("read", "read_many"))
@@ -106,7 +106,8 @@ object TextTools {
         textTool(
             "txt.read", Risk.READ, "read_file",
             "Read a text file, either the whole file or a range of lines. $FILE_NOTE When a line range is given, the result includes line numbers. " +
-                "Long content is sent about 20,000 characters at a time; a partial result gives a marker and offset to read on with this same tool.",
+                "Long content is sent about 20,000 characters at a time; a partial result gives a marker and offset to read on with this same tool. " +
+                UntrustedContent.TOOL_RULE,
             schema {
                 str("path", "File path.")
                 int("start_line", "First line (1-based).")
@@ -120,6 +121,13 @@ object TextTools {
             val path = a.str("path")?.takeIf { it.isNotBlank() }
                 ?: throw ToolException("Missing parameter 'path' (or give a marker from a partial result).")
             val raw = env.fs.readText(path)
+            BrowserAuditLog.create(env.app).log(
+                "agent", "read_file",
+                mapOf(
+                    "path" to env.fs.display(path),
+                    "characters" to raw.length.toString(),
+                ),
+            )
             val doc = TextDoc.parse(raw)
             val total = doc.lines.size
             if (total == 0) return@textTool "File '${env.fs.display(path)}' is empty (0 lines, 0 characters)."
@@ -135,6 +143,7 @@ object TextTools {
                 text = body,
                 continuation = ContinuationCall("text_read", "\"action\":\"read\","),
                 noScopeNote = "Read it again with a line range (start_line/end_line) to see the rest.",
+                untrusted = UntrustedKind.FILE,
             )
         },
 
@@ -142,7 +151,7 @@ object TextTools {
             "txt.read_many", Risk.READ, "read_many_files",
             "Read several text files at once under one shared budget of about 20,000 characters. " +
                 "The manifest states for every file whether it is complete, partial or not delivered, " +
-                "with a marker to read the rest through text_read. $FILE_NOTE",
+                "with a marker to read the rest through text_read. " + UntrustedContent.TOOL_RULE + " " + FILE_NOTE,
             schema { strArray("paths", "List of file paths.", required = true) },
         ) { env, a ->
             val paths = a.strList("paths").orEmpty()
@@ -386,7 +395,15 @@ object TextTools {
         data class Loaded(val path: String, val text: String?, val error: String?)
         val loaded = paths.map { p ->
             try {
-                Loaded(p, env.fs.readText(p), null)
+                val text = env.fs.readText(p)
+                BrowserAuditLog.create(env.app).log(
+                    "agent", "read_file",
+                    mapOf(
+                        "path" to env.fs.display(p),
+                        "characters" to text.length.toString(),
+                    ),
+                )
+                Loaded(p, text, null)
             } catch (e: ToolException) {
                 Loaded(p, null, e.message ?: "could not be read")
             }
@@ -418,6 +435,7 @@ object TextTools {
                         label = "file '$display'",
                         text = file.text,
                         continuation = ContinuationCall("text_read", "\"action\":\"read\","),
+                        untrusted = UntrustedKind.FILE,
                     )
                     val state = if (shown[i] == 0) "not delivered" else "partial"
                     manifest.append(
@@ -435,7 +453,12 @@ object TextTools {
             if (file.text != null && (shown[i] > 0 || file.text.isEmpty())) {
                 if (bodies.isNotEmpty()) bodies.append("\n\n")
                 bodies.append("===== $display =====\n")
-                bodies.append(if (file.text.isEmpty()) "(empty file)" else file.text.substring(0, shown[i]))
+                bodies.append(
+                    if (file.text.isEmpty()) "(empty file)"
+                    else UntrustedContent.wrap(
+                        UntrustedKind.FILE, file.text.substring(0, shown[i]),
+                    ),
+                )
                 if (shown[i] < file.text.length) {
                     bodies.append(
                         "\n[Partial file: characters 1–${shown[i]} of " +

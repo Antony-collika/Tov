@@ -40,7 +40,8 @@ class JsToolsTest {
         assertEquals(Risk.READ, tool.risk)
         assertTrue(tool.needsWorkspace)
         assertEquals(
-            "Run a short JavaScript snippet to analyze data. Check the other available tools first and use them when they can do the job; use this tool only as a last resort.",
+            "Run a short JavaScript snippet to analyze data. Check the other available tools first and use them when they can do the job; use this tool only as a last resort. " +
+                UntrustedContent.TOOL_RULE,
             tool.defaultDescription,
         )
         assertEquals(

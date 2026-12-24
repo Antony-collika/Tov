@@ -150,6 +150,24 @@ data class DistilledPage(
     val fullscreen: Boolean = false,
     /** True when more visible text blocks existed than the scan collects. */
     val textBlocksCapped: Boolean = false,
+    /**
+     * Sign-in form fields (chunk 2 autofill policy), including
+     * hidden ones the snapshot never shows. Selectors and field
+     * kinds only — never a value.
+     */
+    val loginFields: List<LoginFieldInfo> = emptyList(),
+)
+
+/** One possible sign-in field; see [DistilledPage.loginFields]. */
+@Serializable
+data class LoginFieldInfo(
+    val selector: String = "",
+    val type: String = "",
+    val autocomplete: String = "",
+    val label: String = "",
+    val hidden: Boolean = false,
+    val formKey: String = "",
+    val order: Int = 0,
 )
 
 /**
@@ -606,17 +624,44 @@ object WebDomDistiller {
             }
             return parts.join(' > ');
           }
-          function sensitive(el) {
-            if (el.tagName !== 'INPUT') return null;
+          function foldText(s) {
+            return (s || '').toLowerCase().normalize('NFD').split('')
+              .filter(function(c) { var n = c.charCodeAt(0); return n < 768 || n > 879; })
+              .join('').replace(/đ/g, 'd');
+          }
+          // Mirrors SensitiveFieldClassifier (chunk 2): password,
+          // one-time code, payment (card/CVV/expiry in a plain text
+          // field, by cc-* autocomplete or label/name) and identity
+          // documents (national id, CCCD/CMND, passport), including
+          // a contenteditable whose label says so. Only editable
+          // fields classify.
+          function sensitive(el, label) {
+            var tag = el.tagName;
             var type = (el.getAttribute('type') || '').toLowerCase();
-            var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-            var nameId = ((el.getAttribute('name') || '') + ' ' + (el.id || '')).toLowerCase();
-            if (type === 'password' || ac === 'current-password' || ac === 'new-password' ||
-                nameId.indexOf('password') !== -1) return 'password';
-            if (ac === 'one-time-code') return 'otp';
+            var editable = !!el.isContentEditable || tag === 'TEXTAREA' ||
+              tag === 'SELECT' || (tag === 'INPUT' &&
+                ['button','submit','checkbox','radio','file','image','reset'].indexOf(type) === -1);
+            if (!editable) return null;
+            var ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
+            var nameId = foldText((el.getAttribute('name') || '') + ' ' + (el.id || ''));
+            var joined = nameId.replace(/[^a-z0-9]/g, '');
+            var lab = foldText(label || '');
+            if (type === 'password' || ac.indexOf('current-password') !== -1 ||
+                ac.indexOf('new-password') !== -1 ||
+                nameId.indexOf('password') !== -1 || nameId.indexOf('passwd') !== -1 ||
+                lab.indexOf('password') !== -1 || lab.indexOf('mat khau') !== -1) return 'password';
+            if (ac.indexOf('one-time-code') !== -1) return 'otp';
             var im = (el.getAttribute('inputmode') || '').toLowerCase();
             if (im === 'numeric' && /(otp|code|verify|pin)/.test(nameId)) return 'otp';
-            if (ac === 'cc-number' || ac === 'cc-exp' || ac === 'cc-csc') return 'payment';
+            if (/(one-time code|one time code|otp|verification code|ma xac thuc|ma otp)/.test(lab) ||
+                /(^|[^a-z])otp([^a-z]|$)/.test(nameId)) return 'otp';
+            for (var i = 0; i < ac.length; i++) {
+              if (ac[i].indexOf('cc-') === 0) return 'payment';
+            }
+            if (/(card number|credit card|debit card|payment card|so the|the tin dung|the ghi no|the thanh toan|cvv|cvc|security code|ma bao mat the|card expiry|card expiration|expiry date|expiration date|exp date|han the|ngay het han|het han the)/.test(lab) ||
+                /(cardnumber|ccnumber|ccnum|cardnum|cvv|cvc|ccexp|cardexpiry|expiry|expdate)/.test(joined)) return 'payment';
+            if (/(national id|identity card|id card number|identity number|passport|ho chieu|can cuoc|cccd|cmnd|chung minh nhan dan|ma dinh danh ca nhan)/.test(lab) ||
+                /(cccd|cmnd|passport|nationalid|identitynumber)/.test(joined)) return 'identity';
             return null;
           }
           function roleOf(el) {
@@ -674,7 +719,11 @@ object WebDomDistiller {
               if (img) l = img.getAttribute('alt') || '';
             }
             if (!l && el.tagName === 'IFRAME') l = el.getAttribute('title') || el.src || 'embedded frame';
-            if (!l) l = (el.innerText || el.textContent || '');
+            // Editable content is a value, never a label: a
+            // contenteditable/textarea label comes only from
+            // aria/placeholder/label element above.
+            if (!l && !el.isContentEditable && el.tagName !== 'TEXTAREA' &&
+                el.tagName !== 'SELECT') l = (el.innerText || el.textContent || '');
             return l;
           }
           function labelOf(el, role, sens) {
@@ -815,9 +864,10 @@ object WebDomDistiller {
               }
               continue;
             }
-            var sens = sensitive(el);
             var role = roleOf(el);
-            var rawLabel = labelRawOf(el, role, sens);
+            var rawLabel = labelRawOf(el, role, 'pending');
+            var sens = sensitive(el, rawLabel);
+            if (!sens && !rawLabel && el.tagName === 'INPUT') rawLabel = el.value || '';
             var label = clean(rawLabel);
             var long = sens ? null : longText(rawLabel);
             if (!label && role !== 'textbox' && role !== 'checkbox' && role !== 'radio' && role !== 'img' && role !== 'canvas' && role !== 'iframe' && !media) continue;
@@ -827,7 +877,9 @@ object WebDomDistiller {
               selector: selPrefix + selPath(el), role: role, label: label,
               type: (el.tagName === 'INPUT') ? ((el.getAttribute('type') || 'text').toLowerCase()) : el.tagName.toLowerCase(),
               isPassword: sens === 'password', isLocked: sens !== null, sensitiveKind: sens,
-              valuePresent: (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') ? !!el.value : false,
+              valuePresent: (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT')
+                ? !!el.value
+                : (el.isContentEditable ? !!(el.innerText || '').trim() : false),
               depth: depthOf(el),
               bounds: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
               mediaState: media ? media.state : null,
@@ -957,8 +1009,32 @@ object WebDomDistiller {
               mediaInfo = { mediaPresent: false, mediaUnavailableText: true };
             }
           } catch (e) {}
+          // Sign-in fields for the autofill policy, hidden ones
+          // included; kinds and selectors only, never values.
+          var loginFields = [];
+          for (var li = 0; li < collected.length && loginFields.length < 50; li++) {
+            var lel = collected[li].el;
+            if (lel.tagName !== 'INPUT') continue;
+            var ltype = (lel.getAttribute('type') || 'text').toLowerCase();
+            var lac = (lel.getAttribute('autocomplete') || '').toLowerCase();
+            var isPw = ltype === 'password' ||
+              lac.split(/\s+/).indexOf('current-password') !== -1 ||
+              lac.split(/\s+/).indexOf('new-password') !== -1;
+            var isUser = lac.split(/\s+/).indexOf('username') !== -1 ||
+              lac.split(/\s+/).indexOf('email') !== -1 || ltype === 'email';
+            if (!isPw && !isUser) continue;
+            loginFields.push({
+              selector: collected[li].prefix + selPath(lel),
+              type: ltype, autocomplete: lac,
+              label: clean(labelRawOf(lel, 'textbox', 'pending')),
+              hidden: ltype === 'hidden' || !isRendered(lel),
+              formKey: lel.form ? collected[li].prefix + selPath(lel.form) : '',
+              order: li
+            });
+          }
           var result = {
             elements: out, below: below, belowTotal: belowTotal,
+            loginFields: loginFields,
             viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
             readyState: document.readyState,
             overlayCoverage: overlayHits / 9, overlayVideo: overlayVideo,
@@ -1279,6 +1355,7 @@ object SnapshotBuilder {
                 val generic = when (el.sensitiveKind) {
                     "otp" -> "One-time code"
                     "payment" -> "Payment"
+                    "identity" -> "Identity document"
                     else -> "Password"
                 }
                 return """- textbox "$generic" [ref=$ref] [locked]"""

@@ -34,6 +34,7 @@ enum class BrowserSettingsPage(val title: String) {
     SAVED_SCRIPTS("Saved scripts"),
     TYPING("Typing"),
     AGENT_EFFICIENCY("Agent efficiency"),
+    AGENT_LOG("Agent log"),
 }
 
 /** One titled group on the settings root screen, in display order. */
@@ -78,6 +79,7 @@ object BrowserSettingsHierarchy {
                 BrowserSettingsPage.SAVED_SCRIPTS,
                 BrowserSettingsPage.TYPING,
                 BrowserSettingsPage.AGENT_EFFICIENCY,
+                BrowserSettingsPage.AGENT_LOG,
             ),
         ),
     )

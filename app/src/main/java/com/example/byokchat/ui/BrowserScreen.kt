@@ -6499,6 +6499,88 @@ fun BrowserScreen(
                                 }
                             }
                         }
+                        BrowserSettingsPage.AGENT_LOG -> {
+                            // What the agent did, kept 30 days with a
+                            // size cap (chunk 2). Secrets are masked
+                            // before writing; content is not recorded.
+                            var logTick by remember { mutableStateOf(0) }
+                            var confirmClearLog by remember {
+                                mutableStateOf(false)
+                            }
+                            val entries = remember(logTick) {
+                                session.agentLogEntries()
+                            }
+                            val logBytes = remember(logTick) {
+                                session.agentLogBytes()
+                            }
+                            SectionTitle("Agent log")
+                            BrowserSettingsCard {
+                                BrowserSettingsFootnote(
+                                    "Actions the agent took in the browser " +
+                                        "and files it read. Kept for 30 days, " +
+                                        "up to 5 MB; older entries are " +
+                                        "removed automatically. Passwords, " +
+                                        "codes and page content are not " +
+                                        "recorded. Size now: " +
+                                        "${logBytes / 1024} KB.",
+                                )
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                ) {
+                                    TextButton(onClick = {
+                                        confirmClearLog = true
+                                    }) { Text("Clear log") }
+                                }
+                            }
+                            BrowserSettingsCard {
+                                if (entries.isEmpty()) {
+                                    BrowserSettingsFootnote("No entries yet.")
+                                } else {
+                                    Column(
+                                        Modifier.padding(
+                                            horizontal = 16.dp, vertical = 8.dp,
+                                        ),
+                                        verticalArrangement =
+                                            Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        entries.forEach { entry ->
+                                            Text(
+                                                entry.displayLine(),
+                                                style = MaterialTheme
+                                                    .typography.bodySmall,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (confirmClearLog) {
+                                AlertDialog(
+                                    onDismissRequest = {
+                                        confirmClearLog = false
+                                    },
+                                    title = { Text("Clear agent log") },
+                                    text = {
+                                        Text(
+                                            "Delete every agent log entry? " +
+                                                "This cannot be undone.",
+                                        )
+                                    },
+                                    confirmButton = {
+                                        TextButton(onClick = {
+                                            session.clearAgentLog()
+                                            logTick++
+                                            confirmClearLog = false
+                                        }) { Text("Clear log") }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = {
+                                            confirmClearLog = false
+                                        }) { Text("Cancel") }
+                                    },
+                                )
+                            }
+                        }
                         BrowserSettingsPage.TYPING -> {
                             BrowserSettingsCard {
                                 BrowserToggleRow(

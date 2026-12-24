@@ -43,7 +43,8 @@ object JsTools {
 
     /** Mô tả tool — đúng từng chữ, Duy duyệt 09/12 ~10:23. */
     const val JS_RUN_DESCRIPTION =
-        "Run a short JavaScript snippet to analyze data. Check the other available tools first and use them when they can do the job; use this tool only as a last resort."
+        "Run a short JavaScript snippet to analyze data. Check the other available tools first and use them when they can do the job; use this tool only as a last resort. " +
+            UntrustedContent.TOOL_RULE
 
     /** Timeout code chạy trên máy: 60 giây (Duy chốt 09/12 ~10:26, gồm dự phòng). */
     const val JS_RUN_TIMEOUT_MS = 60_000L
@@ -74,6 +75,7 @@ object JsTools {
                 text = output,
                 continuation = ContinuationCall("js_run"),
                 noScopeNote = "Run code that returns a smaller result (for example a summary or a slice).",
+                untrusted = UntrustedKind.SCRIPT_OUTPUT,
             )
         },
     )

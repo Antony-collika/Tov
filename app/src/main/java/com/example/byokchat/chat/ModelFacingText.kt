@@ -1,6 +1,7 @@
 package com.example.byokchat.chat
 
 import com.example.byokchat.media.StartFailure
+import com.example.byokchat.tools.UntrustedContent
 
 /**
  * Mọi chuỗi chữ mà app tự viết để gửi cho AI đều nằm ở đây, để màn
@@ -135,7 +136,12 @@ object ModelFacingText {
      */
     const val SCREENSHOT_FOLLOW_UP =
         "Screenshot of the visible part of the page (the viewport), attached as an image. " +
-            "Columns A-O across the top, rows 1-27 down the left."
+            "Columns A-O across the top, rows 1-27 down the left. " +
+            UntrustedContent.IMAGE_RULE
+
+    /** Note appended model-side when the user attached image(s). */
+    const val ATTACHED_IMAGE_NOTE: String =
+        "[Attached image(s): " + UntrustedContent.IMAGE_RULE + "]"
 
     /** C2: an older screenshot whose image was dropped to save space; only the newest is kept. */
     const val SCREENSHOT_COMPACTED =

@@ -246,7 +246,12 @@ object ContextBuilder {
         // Edited Q&A always reaches the model, whatever epoch it was
         // created in; only reasoning/tool rounds are cut.
         "user" -> AiMessage(
-            Role.USER, text = m.text, imagePaths = m.images(),
+            Role.USER,
+            // Attached images carry the untrusted-text note on the
+            // model side only; the stored user message is unchanged.
+            text = if (m.images().isEmpty()) m.text
+            else m.text + "\n" + ModelFacingText.ATTACHED_IMAGE_NOTE,
+            imagePaths = m.images(),
             reasoningEpoch = m.reasoningEpoch,
         )
         "assistant" -> {
