@@ -306,7 +306,7 @@ class PartBTabShortcutTest {
         session.openUserTab(TabMode.USER, "https://a.example")
         session.openUserTab(TabMode.USER, "https://b.example")
         val viewedBefore = session.tabs.value.first { it.isActive }.id
-        val other = session.tabs.value.first { !it.isActive }
+        val other = session.tabs.value.first { it.url == "https://a.example" }
         session.closeTabByUser(other.id)
         assertTrue(session.hasClosedTab())
         session.reopenClosedTab(activate = false)
