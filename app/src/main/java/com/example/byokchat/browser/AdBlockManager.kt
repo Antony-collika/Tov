@@ -2,6 +2,12 @@ package com.example.byokchat.browser
 
 import android.content.Context
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -77,9 +83,12 @@ data class CosmeticPage(
  *
  * Two engines: CORE (ads/trackers, network + cosmetic) and NOTICES
  * (cookie/pop-up lists, cosmetic only), so the two user toggles
- * stay independent. Lists download from upstream at runtime
- * (never bundled), cache on disk, refresh about every three days,
- * and keep the old copy when a download fails. Compiled engines
+ * stay independent. The catalogue (Basic / Functional / Language,
+ * plus the user's own lists and rules) lives in [AdFilterLists];
+ * only enabled lists feed an engine. Turning a list on downloads
+ * it from its upstream address; enabled lists refresh about
+ * every three days, and a failed download keeps the old copy.
+ * Compiled engines
  * are serialized next to the lists for fast reload; the host fast
  * table loads first so blocking starts before the engine is ready
  * and still works if the native library is missing.
@@ -95,8 +104,10 @@ object AdBlockManager {
     private const val MODE_ALL = 0
     private const val MODE_COSMETIC_ONLY = 1
 
-    private const val MAX_LIST_BYTES = 16 * 1024 * 1024
     private const val RETRY_AFTER_FAILURE_MS = 6L * 60 * 60 * 1000
+
+    /** Status id of the user's own rules. */
+    const val USER_FILTERS_ID = "user-filters"
 
     @Volatile
     private var coreHandle: Long = 0L
@@ -113,8 +124,43 @@ object AdBlockManager {
     @Volatile
     private var started: Boolean = false
 
-    @Volatile
-    private var updateStarted: Boolean = false
+    /** One queue for load / download / rebuild, in order. */
+    private val executor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "tov-adblock").apply { isDaemon = true }
+    }
+
+    private val updateQueued = AtomicBoolean(false)
+
+    // Catalogue state, guarded by [stateLock] and published as flows.
+    private val stateLock = Any()
+    private val storedEnabled = HashMap<String, Boolean>()
+    private val updatedAt = HashMap<String, Long>()
+    private val lastAttemptAt = HashMap<String, Long>()
+    private val lastErrors = HashMap<String, String>()
+    private val downloading = HashSet<String>()
+    private val ruleCounts = HashMap<String, FilterListPolicy.RuleCounts>()
+    private var customListsState: List<CustomFilterList> = emptyList()
+    private var userFiltersEnabledState: Boolean = false
+
+    private val _statuses =
+        MutableStateFlow<Map<String, FilterListStatus>>(emptyMap())
+
+    /** Per-list state for the Filter lists screen, by list id. */
+    val statuses: StateFlow<Map<String, FilterListStatus>> =
+        _statuses.asStateFlow()
+
+    private val _customLists =
+        MutableStateFlow<List<CustomFilterList>>(emptyList())
+
+    /** Lists the user added by URL or from a file. */
+    val customLists: StateFlow<List<CustomFilterList>> =
+        _customLists.asStateFlow()
+
+    private val _userFiltersEnabled = MutableStateFlow(false)
+
+    /** Whether the user's own rules are in use. */
+    val userFiltersEnabled: StateFlow<Boolean> =
+        _userFiltersEnabled.asStateFlow()
 
     private val decisionCache = DecisionCache(capacity = 512)
 
@@ -142,9 +188,18 @@ object AdBlockManager {
             started = true
             baseDir = File(context.applicationContext.filesDir, "adblock")
         }
-        Thread({ runCatching { loadFromDisk() } }, "tov-adblock-load")
-            .apply { isDaemon = true }
-            .start()
+        synchronized(stateLock) {
+            loadStateLocked()
+            publishLocked()
+        }
+        executor.execute { runCatching { loadFromDisk() } }
+    }
+
+    /** How many lists are on (catalogue + custom + user rules). */
+    fun enabledListCount(): Int = synchronized(stateLock) {
+        AdFilterLists.CATALOGUE.count { isEnabledLocked(it) } +
+            customListsState.count { it.enabled } +
+            if (userFiltersEnabledState) 1 else 0
     }
 
     /** Warm-up gate: only fetch lists when some filtering is on. */
@@ -152,20 +207,242 @@ object AdBlockManager {
         adBlock || hideNotices
 
     /**
-     * Download/refresh lists in the background when due. Called at
-     * app start when filtering is enabled (so the first page is
-     * already filtered) and again when the browser first needs
-     * filtering; a user with both toggles off downloads nothing.
-     * Idempotent per process, never blocks the caller.
+     * Download/refresh enabled lists in the background when due.
+     * Called at app start when filtering is enabled (so the first
+     * page is already filtered) and again when the browser first
+     * needs filtering; a user with both toggles off downloads
+     * nothing. Safe to call repeatedly; never blocks the caller.
      */
     fun ensureUpdating() {
-        synchronized(this) {
-            if (!started || updateStarted) return
-            updateStarted = true
+        if (!started) return
+        if (!updateQueued.compareAndSet(false, true)) return
+        executor.execute {
+            try {
+                runCatching { updateDueLists() }
+            } finally {
+                updateQueued.set(false)
+            }
         }
-        Thread({ runCatching { maybeUpdate() } }, "tov-adblock-update")
-            .apply { isDaemon = true }
-            .start()
+    }
+
+    // ------------------------------------------------- catalogue actions
+
+    /**
+     * Turn a catalogue or custom list on or off. Turning it on
+     * downloads it from its upstream address when the cached copy
+     * is missing or stale; turning it off rebuilds the engines
+     * without it (the cached copy stays for a fast re-enable).
+     */
+    fun setListEnabled(id: String, enabled: Boolean) {
+        if (!started) return
+        synchronized(stateLock) {
+            if (customListsState.any { it.id == id }) {
+                customListsState = customListsState.map {
+                    if (it.id == id) it.copy(enabled = enabled) else it
+                }
+            } else {
+                storedEnabled[id] = enabled
+            }
+            saveStateLocked()
+            publishLocked()
+        }
+        executor.execute {
+            runCatching {
+                if (enabled) downloadIfNeeded(id, force = false)
+                rebuildEngines()
+            }
+        }
+    }
+
+    /** Download one enabled list now, whatever its age. */
+    fun updateListNow(id: String) {
+        if (!started) return
+        executor.execute {
+            runCatching {
+                downloadIfNeeded(id, force = true)
+                rebuildEngines()
+            }
+        }
+    }
+
+    /**
+     * Add a list by address: download and check it first, and
+     * only keep it when the download is a real filter list.
+     * [onResult] gets null on success, else the specific cause.
+     */
+    fun addCustomListFromUrl(url: String, onResult: (String?) -> Unit) {
+        val trimmed = url.trim()
+        FilterListPolicy.customUrlError(trimmed)?.let {
+            onResult(it)
+            return
+        }
+        if (!started) {
+            onResult("Filter lists are not ready yet.")
+            return
+        }
+        executor.execute {
+            val result = runCatching {
+                when (val download = download(trimmed)) {
+                    is DownloadResult.Failure -> download.message
+                    is DownloadResult.Success -> {
+                        val error = FilterListPolicy.downloadError(
+                            download.text, download.sizeBytes,
+                        )
+                        if (error != null) {
+                            error
+                        } else {
+                            val custom = CustomFilterList(
+                                id = "custom-" +
+                                    UUID.randomUUID().toString().take(8),
+                                name = FilterListPolicy.customName(
+                                    download.text, trimmed, "Custom list",
+                                ),
+                                url = trimmed,
+                                enabled = true,
+                            )
+                            writeListText(custom.id, download.text)
+                            synchronized(stateLock) {
+                                customListsState =
+                                    customListsState + custom
+                                updatedAt[custom.id] =
+                                    System.currentTimeMillis()
+                                ruleCounts[custom.id] =
+                                    FilterListPolicy.countRules(
+                                        download.text,
+                                    )
+                                saveStateLocked()
+                                publishLocked()
+                            }
+                            rebuildEngines()
+                            null
+                        }
+                    }
+                }
+            }.getOrElse { "The list could not be added: ${it.message}" }
+            onResult(result)
+        }
+    }
+
+    /**
+     * Add a list from a file the user picked. The copy on the
+     * phone is what runs; a file list never auto-updates.
+     */
+    fun addCustomListFromFile(
+        fileName: String,
+        text: String,
+        onResult: (String?) -> Unit,
+    ) {
+        if (!started) {
+            onResult("Filter lists are not ready yet.")
+            return
+        }
+        val size = text.toByteArray(Charsets.UTF_8).size.toLong()
+        FilterListPolicy.downloadError(text, size)?.let {
+            onResult(it)
+            return
+        }
+        executor.execute {
+            val result = runCatching {
+                val custom = CustomFilterList(
+                    id = "custom-" + UUID.randomUUID().toString().take(8),
+                    name = FilterListPolicy.customName(
+                        text, null,
+                        fileName.ifBlank { "Imported list" },
+                    ),
+                    url = null,
+                    enabled = true,
+                )
+                writeListText(custom.id, text)
+                synchronized(stateLock) {
+                    customListsState = customListsState + custom
+                    updatedAt[custom.id] = System.currentTimeMillis()
+                    ruleCounts[custom.id] =
+                        FilterListPolicy.countRules(text)
+                    saveStateLocked()
+                    publishLocked()
+                }
+                rebuildEngines()
+                null
+            }.getOrElse { "The list could not be added: ${it.message}" }
+            onResult(result)
+        }
+    }
+
+    /** Remove a custom list and its cached copy. */
+    fun removeCustomList(id: String) {
+        if (!started) return
+        synchronized(stateLock) {
+            customListsState = customListsState.filterNot { it.id == id }
+            updatedAt.remove(id)
+            lastErrors.remove(id)
+            ruleCounts.remove(id)
+            saveStateLocked()
+            publishLocked()
+        }
+        executor.execute {
+            runCatching {
+                listFile(id).delete()
+                rebuildEngines()
+            }
+        }
+    }
+
+    /** The user's own rules as saved (empty when none). */
+    fun userFiltersText(): String {
+        if (!started) return ""
+        val file = userFiltersFile()
+        return if (file.isFile) {
+            runCatching { file.readText() }.getOrDefault("")
+        } else {
+            ""
+        }
+    }
+
+    /**
+     * Save the user's own rules. Saving rules turns them on;
+     * saving an empty text turns them off. [onResult] gets null
+     * on success, else the specific cause (old rules stay).
+     */
+    fun saveUserFilters(text: String, onResult: (String?) -> Unit) {
+        if (!started) {
+            onResult("Filter lists are not ready yet.")
+            return
+        }
+        FilterListPolicy.userFiltersError(text)?.let {
+            onResult(it)
+            return
+        }
+        executor.execute {
+            val result = runCatching {
+                val hasRules = FilterListPolicy.countRules(text).rules > 0
+                val tmp = File(baseDir, "user-filters.txt.tmp")
+                baseDir.mkdirs()
+                tmp.writeText(text)
+                tmp.renameTo(userFiltersFile())
+                synchronized(stateLock) {
+                    userFiltersEnabledState = hasRules
+                    updatedAt[USER_FILTERS_ID] = System.currentTimeMillis()
+                    ruleCounts[USER_FILTERS_ID] =
+                        FilterListPolicy.countRules(text)
+                    saveStateLocked()
+                    publishLocked()
+                }
+                rebuildEngines()
+                null
+            }.getOrElse { "Your rules could not be saved: ${it.message}" }
+            onResult(result)
+        }
+    }
+
+    /** Turn the user's own rules on or off without editing them. */
+    fun setUserFiltersEnabled(enabled: Boolean) {
+        if (!started) return
+        synchronized(stateLock) {
+            userFiltersEnabledState = enabled
+            saveStateLocked()
+            publishLocked()
+        }
+        executor.execute { runCatching { rebuildEngines() } }
     }
 
     val engineReady: Boolean get() = coreHandle != 0L
@@ -341,9 +618,13 @@ object AdBlockManager {
 
     private fun listsDir(): File = File(baseDir, "lists").apply { mkdirs() }
 
-    private fun listFile(def: FilterListDef): File = File(listsDir(), def.id + ".txt")
+    private fun listFile(id: String): File = File(listsDir(), id + ".txt")
+
+    private fun userFiltersFile(): File = File(baseDir, "user-filters.txt")
 
     private fun metaFile(): File = File(baseDir, "meta.properties")
+
+    private fun stateFile(): File = File(baseDir, "filter-state.properties")
 
     private fun readMeta(): Properties {
         val props = Properties()
@@ -360,11 +641,181 @@ object AdBlockManager {
         }
     }
 
-    private fun readTexts(defs: List<FilterListDef>): List<String> =
-        defs.mapNotNull { def ->
-            val file = listFile(def)
-            if (file.isFile) runCatching { file.readText() }.getOrNull() else null
+    private fun isEnabledLocked(def: FilterListDef): Boolean =
+        FilterListPolicy.isEnabled(def, storedEnabled[def.id])
+
+    /**
+     * Load catalogue state. A user from before the catalogue has
+     * no state file: every list falls back to its shipped
+     * default, so exactly the eleven old lists are on, and their
+     * update time is seeded from the cached files (or the old
+     * global last-success time) so nothing re-downloads at once.
+     */
+    private fun loadStateLocked() {
+        val props = Properties()
+        runCatching { stateFile().inputStream().use { props.load(it) } }
+        for (def in AdFilterLists.CATALOGUE) {
+            props.getProperty("enabled.${def.id}")?.let {
+                storedEnabled[def.id] = it.toBoolean()
+            }
+            props.getProperty("updated.${def.id}")?.toLongOrNull()?.let {
+                updatedAt[def.id] = it
+            }
+            props.getProperty("attempt.${def.id}")?.toLongOrNull()?.let {
+                lastAttemptAt[def.id] = it
+            }
+            props.getProperty("error.${def.id}")?.let {
+                lastErrors[def.id] = it
+            }
         }
+        val customCount = props.getProperty("custom.count")
+            ?.toIntOrNull() ?: 0
+        customListsState = (0 until customCount).mapNotNull { i ->
+            val id = props.getProperty("custom.$i.id") ?: return@mapNotNull null
+            CustomFilterList(
+                id = id,
+                name = props.getProperty("custom.$i.name") ?: "Custom list",
+                url = props.getProperty("custom.$i.url")
+                    ?.takeIf { it.isNotBlank() },
+                enabled = props.getProperty("custom.$i.enabled")
+                    ?.toBoolean() ?: true,
+            ).also { custom ->
+                props.getProperty("updated.${custom.id}")
+                    ?.toLongOrNull()?.let { updatedAt[custom.id] = it }
+                props.getProperty("attempt.${custom.id}")
+                    ?.toLongOrNull()?.let { lastAttemptAt[custom.id] = it }
+                props.getProperty("error.${custom.id}")?.let {
+                    lastErrors[custom.id] = it
+                }
+            }
+        }
+        userFiltersEnabledState =
+            props.getProperty("user.enabled")?.toBoolean() ?: false
+        props.getProperty("updated.$USER_FILTERS_ID")?.toLongOrNull()?.let {
+            updatedAt[USER_FILTERS_ID] = it
+        }
+        // Migration seed: cached default lists keep their age.
+        val legacySuccess = readMeta().getProperty("lastSuccessMs")
+            ?.toLongOrNull() ?: 0L
+        for (def in AdFilterLists.DEFAULT_LISTS) {
+            if ((updatedAt[def.id] ?: 0L) > 0L) continue
+            val file = listFile(def.id)
+            val seeded = when {
+                file.isFile && file.lastModified() > 0L ->
+                    file.lastModified()
+                legacySuccess > 0L -> legacySuccess
+                else -> 0L
+            }
+            if (seeded > 0L) updatedAt[def.id] = seeded
+        }
+    }
+
+    private fun saveStateLocked() {
+        runCatching {
+            baseDir.mkdirs()
+            val props = Properties()
+            for ((id, enabled) in storedEnabled) {
+                props.setProperty("enabled.$id", enabled.toString())
+            }
+            for ((id, at) in updatedAt) {
+                props.setProperty("updated.$id", at.toString())
+            }
+            for ((id, at) in lastAttemptAt) {
+                props.setProperty("attempt.$id", at.toString())
+            }
+            for ((id, error) in lastErrors) {
+                props.setProperty("error.$id", error)
+            }
+            props.setProperty("custom.count", customListsState.size.toString())
+            customListsState.forEachIndexed { i, custom ->
+                props.setProperty("custom.$i.id", custom.id)
+                props.setProperty("custom.$i.name", custom.name)
+                props.setProperty("custom.$i.url", custom.url ?: "")
+                props.setProperty(
+                    "custom.$i.enabled", custom.enabled.toString(),
+                )
+            }
+            props.setProperty(
+                "user.enabled", userFiltersEnabledState.toString(),
+            )
+            val tmp = File(baseDir, "filter-state.properties.tmp")
+            tmp.outputStream().use { props.store(it, "tov filter lists") }
+            tmp.renameTo(stateFile())
+        }
+    }
+
+    /** Publish one status per catalogue/custom/user list. */
+    private fun publishLocked() {
+        fun status(id: String, enabled: Boolean): FilterListStatus {
+            val file = if (id == USER_FILTERS_ID) {
+                userFiltersFile()
+            } else {
+                listFile(id)
+            }
+            val counts = ruleCounts[id]
+            return FilterListStatus(
+                id = id,
+                enabled = enabled,
+                downloading = id in downloading,
+                updatedAtMs = updatedAt[id] ?: 0L,
+                sizeBytes = if (file.isFile) file.length() else 0L,
+                ruleCount = counts?.rules ?: 0,
+                skippedCount = counts?.skipped ?: 0,
+                lastError = lastErrors[id],
+            )
+        }
+        val map = HashMap<String, FilterListStatus>()
+        for (def in AdFilterLists.CATALOGUE) {
+            map[def.id] = status(def.id, isEnabledLocked(def))
+        }
+        for (custom in customListsState) {
+            map[custom.id] = status(custom.id, custom.enabled)
+        }
+        map[USER_FILTERS_ID] = status(
+            USER_FILTERS_ID, userFiltersEnabledState,
+        )
+        _statuses.value = map
+        _customLists.value = customListsState
+        _userFiltersEnabled.value = userFiltersEnabledState
+    }
+
+    private fun writeListText(id: String, text: String) {
+        val tmp = File(listsDir(), id + ".txt.tmp")
+        tmp.writeText(text)
+        check(tmp.renameTo(listFile(id))) { "could not save the list" }
+    }
+
+    /** Enabled list ids feeding [bucket], plus custom/user rules. */
+    private fun enabledTexts(bucket: FilterEngineBucket): List<String> {
+        val (catalogue, custom, userEnabled) = synchronized(stateLock) {
+            Triple(
+                AdFilterLists.CATALOGUE.filter {
+                    it.bucket == bucket && isEnabledLocked(it)
+                }.map { it.id },
+                if (bucket == FilterEngineBucket.CORE) {
+                    customListsState.filter { it.enabled }.map { it.id }
+                } else {
+                    emptyList()
+                },
+                userFiltersEnabledState,
+            )
+        }
+        val texts = ArrayList<String>()
+        for (id in catalogue + custom) {
+            val file = listFile(id)
+            if (file.isFile) {
+                runCatching { file.readText() }.getOrNull()
+                    ?.let { texts += it }
+            }
+        }
+        if (userEnabled) {
+            // User rules feed both engines: network rules run in
+            // CORE, hide rules also work when only notices are on.
+            val text = userFiltersText()
+            if (text.isNotBlank()) texts += text
+        }
+        return texts
+    }
 
     private fun hashOf(texts: List<String>): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -386,16 +837,56 @@ object AdBlockManager {
                 hostsFile.readLines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             }.getOrDefault(emptySet())
         }
-        val coreTexts = readTexts(AdFilterLists.CORE_LISTS)
-        val noticeTexts = readTexts(AdFilterLists.NOTICE_LISTS)
+        // Rule counts for whatever is already cached, for the UI.
+        val cachedIds = synchronized(stateLock) {
+            AdFilterLists.CATALOGUE.map { it.id } +
+                customListsState.map { it.id }
+        }
+        for (id in cachedIds) {
+            val file = listFile(id)
+            if (file.isFile) {
+                runCatching { file.readText() }.getOrNull()?.let { text ->
+                    synchronized(stateLock) {
+                        ruleCounts[id] = FilterListPolicy.countRules(text)
+                    }
+                }
+            }
+        }
+        val userText = userFiltersText()
+        if (userText.isNotBlank()) {
+            synchronized(stateLock) {
+                ruleCounts[USER_FILTERS_ID] =
+                    FilterListPolicy.countRules(userText)
+            }
+        }
+        synchronized(stateLock) { publishLocked() }
+        rebuildEngines()
+    }
+
+    /**
+     * Rebuild both engines from the enabled lists and swap them
+     * in. The superseded handles are intentionally leaked:
+     * requests may still be in flight on them, and a rebuild
+     * happens only when the user changes lists or an update lands.
+     */
+    private fun rebuildEngines() {
+        val coreTexts = enabledTexts(FilterEngineBucket.CORE)
+        val noticeTexts = enabledTexts(FilterEngineBucket.NOTICES)
         listsPresent = coreTexts.isNotEmpty()
-        if (hostTable.isEmpty() && coreTexts.isNotEmpty()) {
+        if (coreTexts.isNotEmpty()) {
             hostTable = HostFastTable.extract(coreTexts)
+            saveHostTable()
+        } else {
+            hostTable = emptySet()
             saveHostTable()
         }
         val meta = readMeta()
         coreHandle = loadEngine("core", coreTexts, MODE_ALL, meta)
-        noticesHandle = loadEngine("notices", noticeTexts, MODE_COSMETIC_ONLY, meta)
+        noticesHandle = loadEngine(
+            "notices", noticeTexts, MODE_COSMETIC_ONLY, meta,
+        )
+        decisionCache.clear()
+        synchronized(pageStates) { pageStates.clear() }
     }
 
     /**
@@ -446,77 +937,117 @@ object AdBlockManager {
         }
     }
 
-    private fun maybeUpdate() {
-        // The load thread may still be running; wait for it so an
-        // update never races the first compile. Bounded: loading
-        // is disk + deserialize, well under this in practice.
-        var waited = 0
-        while (!listsPresent && coreHandle == 0L && waited < 30_000) {
-            val anyList = AdFilterLists.ALL_LISTS.any { listFile(it).isFile }
-            if (!anyList) break
-            Thread.sleep(100)
-            waited += 100
-        }
-        val meta = readMeta()
+    /** Refresh every enabled list that is missing or stale. */
+    private fun updateDueLists() {
         val now = System.currentTimeMillis()
-        val lastSuccess = meta.getProperty("lastSuccessMs")?.toLongOrNull() ?: 0L
-        val lastAttempt = meta.getProperty("lastAttemptMs")?.toLongOrNull() ?: 0L
-        val missing = AdFilterLists.ALL_LISTS.any { !listFile(it).isFile }
-        if (!missing && !AdFilterLists.isUpdateDue(lastSuccess, now)) return
-        if (!missing && now - lastAttempt < RETRY_AFTER_FAILURE_MS &&
-            AdFilterLists.isUpdateDue(lastSuccess, now) && lastSuccess > 0L
-        ) {
-            // A recent attempt already failed; do not hammer the
-            // list servers on every browser open.
-            return
+        val due = synchronized(stateLock) {
+            val catalogue = AdFilterLists.CATALOGUE
+                .filter { isEnabledLocked(it) }.map { it.id }
+            val custom = customListsState
+                .filter { it.enabled && it.url != null }.map { it.id }
+            (catalogue + custom).filter { id ->
+                val missing = !listFile(id).isFile
+                val stale = AdFilterLists.isUpdateDue(
+                    updatedAt[id] ?: 0L, now,
+                )
+                if (!missing && !stale) return@filter false
+                // A recent failed attempt is not retried on every
+                // browser open; the list keeps its old copy.
+                val attempt = lastAttemptAt[id] ?: 0L
+                attempt == 0L || now - attempt >= RETRY_AFTER_FAILURE_MS
+            }
         }
-        meta.setProperty("lastAttemptMs", now.toString())
-        writeMeta(meta)
-
-        var allOk = true
         var changed = false
-        for (def in AdFilterLists.ALL_LISTS) {
-            val text = download(def.url)
-            if (text == null || !AdFilterLists.looksLikeFilterList(text)) {
-                allOk = false
-                continue // keep the old copy
-            }
-            val file = listFile(def)
-            val old = if (file.isFile) runCatching { file.readText() }.getOrNull() else null
-            if (old != text) {
-                val tmp = File(listsDir(), def.id + ".txt.tmp")
-                tmp.writeText(text)
-                if (tmp.renameTo(file)) changed = true else allOk = false
-            }
+        for (id in due) {
+            if (downloadIfNeeded(id, force = true)) changed = true
         }
-        if (allOk) {
-            val updated = readMeta()
-            updated.setProperty("lastSuccessMs", System.currentTimeMillis().toString())
-            writeMeta(updated)
-        }
-        if (!changed && listsPresent) return
-
-        // Rebuild from the fresh texts and swap atomically. The
-        // superseded engine handles are intentionally leaked:
-        // requests may still be in flight on them, and an update
-        // happens at most once per process.
-        val coreTexts = readTexts(AdFilterLists.CORE_LISTS)
-        val noticeTexts = readTexts(AdFilterLists.NOTICE_LISTS)
-        listsPresent = coreTexts.isNotEmpty()
-        if (coreTexts.isNotEmpty()) {
-            hostTable = HostFastTable.extract(coreTexts)
-            saveHostTable()
-        }
-        val freshMeta = readMeta()
-        val newCore = loadEngine("core", coreTexts, MODE_ALL, freshMeta)
-        if (newCore != 0L) coreHandle = newCore
-        val newNotices = loadEngine("notices", noticeTexts, MODE_COSMETIC_ONLY, freshMeta)
-        if (newNotices != 0L) noticesHandle = newNotices
-        decisionCache.clear()
-        synchronized(pageStates) { pageStates.clear() }
+        if (changed || !listsPresent) rebuildEngines()
     }
 
-    private fun download(url: String): String? {
+    /**
+     * Download [id] when forced, missing or stale. Returns true
+     * when a new copy landed. On any failure the old copy and the
+     * running engine stay exactly as they were; the specific
+     * cause is kept for the Filter lists screen.
+     */
+    private fun downloadIfNeeded(id: String, force: Boolean): Boolean {
+        val url = synchronized(stateLock) {
+            AdFilterLists.byId(id)?.url
+                ?: customListsState.firstOrNull { it.id == id }?.url
+        } ?: return false
+        val now = System.currentTimeMillis()
+        if (!force && listFile(id).isFile &&
+            !AdFilterLists.isUpdateDue(
+                synchronized(stateLock) { updatedAt[id] ?: 0L }, now,
+            )
+        ) {
+            return false
+        }
+        synchronized(stateLock) {
+            downloading += id
+            lastAttemptAt[id] = now
+            saveStateLocked()
+            publishLocked()
+        }
+        var changed = false
+        try {
+            when (val result = download(url)) {
+                is DownloadResult.Failure -> synchronized(stateLock) {
+                    lastErrors[id] = result.message
+                    saveStateLocked()
+                }
+                is DownloadResult.Success -> {
+                    val error = FilterListPolicy.downloadError(
+                        result.text, result.sizeBytes,
+                    )
+                    if (error != null) {
+                        synchronized(stateLock) {
+                            lastErrors[id] = error
+                            saveStateLocked()
+                        }
+                    } else {
+                        val file = listFile(id)
+                        val old = if (file.isFile) {
+                            runCatching { file.readText() }.getOrNull()
+                        } else {
+                            null
+                        }
+                        if (old != result.text) {
+                            writeListText(id, result.text)
+                            changed = true
+                        }
+                        synchronized(stateLock) {
+                            updatedAt[id] = System.currentTimeMillis()
+                            lastErrors.remove(id)
+                            ruleCounts[id] =
+                                FilterListPolicy.countRules(result.text)
+                            saveStateLocked()
+                        }
+                    }
+                }
+            }
+        } finally {
+            synchronized(stateLock) {
+                downloading -= id
+                publishLocked()
+            }
+        }
+        return changed
+    }
+
+    private sealed interface DownloadResult {
+        data class Success(val text: String, val sizeBytes: Long) :
+            DownloadResult
+
+        data class Failure(val message: String) : DownloadResult
+    }
+
+    /**
+     * One HTTPS download with a size cap. Redirects are followed
+     * only while they stay on HTTPS; every failure names its
+     * specific cause.
+     */
+    private fun download(url: String): DownloadResult {
         var connection: HttpURLConnection? = null
         return try {
             connection = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -525,7 +1056,27 @@ object AdBlockManager {
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "Tov/0.1 (Android) filter-list update")
             }
-            if (connection.responseCode !in 200..299) return null
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                return DownloadResult.Failure(
+                    "The server answered HTTP $code.",
+                )
+            }
+            if (!connection.url.protocol.equals("https", ignoreCase = true)) {
+                return DownloadResult.Failure(
+                    "The address redirected away from HTTPS, so the " +
+                        "list was not used.",
+                )
+            }
+            val declared = connection.contentLengthLong
+            if (declared > AdFilterLists.MAX_LIST_BYTES) {
+                return DownloadResult.Failure(
+                    "The list is larger than " +
+                        FilterListPolicy.formatBytes(
+                            AdFilterLists.MAX_LIST_BYTES.toLong(),
+                        ) + ".",
+                )
+            }
             val bytes = connection.inputStream.use { input ->
                 val buffer = ByteArray(64 * 1024)
                 val out = java.io.ByteArrayOutputStream()
@@ -533,13 +1084,24 @@ object AdBlockManager {
                     val read = input.read(buffer)
                     if (read < 0) break
                     out.write(buffer, 0, read)
-                    if (out.size() > MAX_LIST_BYTES) return null
+                    if (out.size() > AdFilterLists.MAX_LIST_BYTES) {
+                        return DownloadResult.Failure(
+                            "The list is larger than " +
+                                FilterListPolicy.formatBytes(
+                                    AdFilterLists.MAX_LIST_BYTES.toLong(),
+                                ) + ".",
+                        )
+                    }
                 }
                 out.toByteArray()
             }
-            String(bytes, Charsets.UTF_8)
+            DownloadResult.Success(
+                String(bytes, Charsets.UTF_8), bytes.size.toLong(),
+            )
         } catch (e: Exception) {
-            null
+            DownloadResult.Failure(
+                "Download failed: ${e.message ?: e.javaClass.simpleName}.",
+            )
         } finally {
             connection?.disconnect()
         }
