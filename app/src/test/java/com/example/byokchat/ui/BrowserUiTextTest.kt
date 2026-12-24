@@ -282,8 +282,8 @@ class BrowserUiTextTest {
             items.take(4),
         )
         for (item in listOf(
-            "New incognito tab", "Bookmark page", "Share link",
-            "Copy link", "Open in other browser", "Find in page",
+            "New incognito tab", "Bookmark page", "Add to shortcuts",
+            "Share link", "Copy link", "Find in page",
             "Record script", "Reload", "Desktop site", "Block ads on this site",
             "Select elements", "Screenshot to Main",
             "Screenshot part of the page", "Brief for Main",
@@ -301,6 +301,17 @@ class BrowserUiTextTest {
             ),
             BrowserMenuItems.groups.map { it.title },
         )
+        // THIS PAGE: two rows of four, exact order (24/12/2026);
+        // Open in other browser was removed.
+        assertEquals(
+            listOf(
+                "Bookmark page", "Add to shortcuts", "Reload",
+                "New incognito tab", "Find in page", "Share link",
+                "Copy link", "Record script",
+            ),
+            BrowserMenuItems.groups[1].items,
+        )
+        assertEquals(false, "Open in other browser" in items)
         assertEquals(
             listOf("Desktop site", "Block ads on this site"),
             BrowserMenuItems.groups[2].items,

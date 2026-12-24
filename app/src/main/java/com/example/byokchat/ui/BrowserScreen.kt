@@ -657,13 +657,6 @@ private fun exportPageLog(context: Context, log: String, name: String = "page-lo
         .onFailure { toast(context, "No app found to share with.") }
 }
 
-private fun openExternally(context: Context, url: String) {
-    if (url.isBlank()) return
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-    runCatching { context.startActivity(intent) }
-        .onFailure { toast(context, "No app found to open that link.") }
-}
-
 private fun formatBytes(bytes: Long): String = when {
     bytes < 0 -> ""
     bytes < 1024 -> "$bytes B"
@@ -1675,6 +1668,8 @@ fun BrowserScreen(
     var dragStart by remember { mutableStateOf<Offset?>(null) }
     var dragEnd by remember { mutableStateOf<Offset?>(null) }
     var webAreaSize by remember { mutableStateOf(IntSize.Zero) }
+    // Pull-to-reload progress (px) for the indicator; 0 = idle.
+    var pullDyPx by remember { mutableFloatStateOf(0f) }
     var briefTarget by remember { mutableStateOf<BriefTarget?>(null) }
     var briefInput by rememberSaveable { mutableStateOf("") }
     var clipboardText by remember { mutableStateOf<String?>(null) }
@@ -2491,27 +2486,23 @@ fun BrowserScreen(
                                     )
                                 }
                             }
-                            // Refresh replaces the old three-dot
-                            // overflow (Duy, 22/12/2026): the menu
-                            // moved to the bottom hamburger. While
-                            // loading it stops the load, as before.
+                            // Settings gear (Duy, 24/12/2026):
+                            // the familiar gear opens Browser
+                            // settings; Reload lives in the
+                            // bottom hamburger (THIS PAGE) and
+                            // on pull-to-reload in the web area.
                             IconButton(
-                                onClick = { reloadOrStop() },
+                                onClick = {
+                                    settingsPage =
+                                        BrowserSettingsPage.ROOT
+                                    showBrowserSettings = true
+                                },
                                 modifier = Modifier.size(40.dp),
                             ) {
                                 Icon(
-                                    if (activeTab?.loading == true) {
-                                        Icons.Default.Stop
-                                    } else {
-                                        Icons.Default.Refresh
-                                    },
-                                    contentDescription = if (
-                                        activeTab?.loading == true
-                                    ) {
-                                        "Stop loading"
-                                    } else {
-                                        "Reload"
-                                    },
+                                    Icons.Default.Settings,
+                                    contentDescription =
+                                        "Browser settings",
                                     modifier = Modifier.size(21.dp),
                                 )
                             }
@@ -2714,10 +2705,105 @@ fun BrowserScreen(
         Column(
             Modifier.fillMaxSize().padding(padding).imePadding(),
         ) {
-            // WebView area.
+            // WebView area. Pull-to-reload (Duy, 24/12/2026)
+            // observes touches that START in this web area
+            // only — a swipe down from the top bar opens the
+            // tab grid and never reaches here. The observer
+            // never consumes: the page keeps every touch, and
+            // releasing an armed pull at the very top reloads.
+            // Locked only while the AI is driving the web.
+            val pullEnabled = PullToReloadPolicy.enabled(ownership) &&
+                !selecting && !capturing && !editingAddress &&
+                fullscreenView == null && !showTabsSheet &&
+                !showHistorySheet && shortcutDraft == null &&
+                (currentUrl.startsWith("http://") ||
+                    currentUrl.startsWith("https://"))
+            val pullThresholdPx = with(LocalDensity.current) {
+                PullToReloadPolicy.THRESHOLD_DP.dp.toPx()
+            }
             Box(
                 Modifier.weight(1f).fillMaxWidth()
-                    .onSizeChanged { webAreaSize = it },
+                    .onSizeChanged { webAreaSize = it }
+                    .pointerInput(pullEnabled, webView, activeTab?.loading) {
+                        if (!pullEnabled) {
+                            pullDyPx = 0f
+                            return@pointerInput
+                        }
+                        val wv = webView ?: return@pointerInput
+                        awaitPointerEventScope {
+                            var downPos: Offset? = null
+                            var startedAtTop = false
+                            var scrolledDuring = false
+                            while (true) {
+                                val event = awaitPointerEvent(
+                                    PointerEventPass.Initial,
+                                )
+                                val pressed = event.changes
+                                    .filter { it.pressed }
+                                val change = event.changes.firstOrNull()
+                                    ?: continue
+                                when {
+                                    pressed.size > 1 -> {
+                                        downPos = null
+                                        pullDyPx = 0f
+                                    }
+                                    change.changedToDown() -> {
+                                        downPos = change.position
+                                        startedAtTop = wv.scrollY <= 0
+                                        scrolledDuring = false
+                                        pullDyPx = 0f
+                                    }
+                                    downPos != null && change.pressed -> {
+                                        if (wv.scrollY > 0) {
+                                            scrolledDuring = true
+                                        }
+                                        val dy = change.position.y -
+                                            downPos!!.y
+                                        pullDyPx = if (
+                                            startedAtTop &&
+                                            !scrolledDuring && dy > 0f
+                                        ) {
+                                            dy
+                                        } else {
+                                            0f
+                                        }
+                                    }
+                                    downPos != null &&
+                                        change.changedToUp() -> {
+                                        val dy = change.position.y -
+                                            downPos!!.y
+                                        val dx = change.position.x -
+                                            downPos!!.x
+                                        if (PullToReloadPolicy
+                                                .shouldReload(
+                                                    pullDyPx = dy,
+                                                    pullDxPx = dx,
+                                                    thresholdPx =
+                                                        pullThresholdPx,
+                                                    startedAtTop =
+                                                        startedAtTop,
+                                                    pageScrolledDuringPull =
+                                                        scrolledDuring ||
+                                                        wv.scrollY > 0,
+                                                    loading =
+                                                        activeTab
+                                                            ?.loading ==
+                                                            true,
+                                                )
+                                        ) {
+                                            reloadOrStop()
+                                        }
+                                        downPos = null
+                                        pullDyPx = 0f
+                                    }
+                                    !change.pressed -> {
+                                        downPos = null
+                                        pullDyPx = 0f
+                                    }
+                                }
+                            }
+                        }
+                    },
             ) {
                 val wv = webView
                 if (wv != null) {
@@ -3167,6 +3253,45 @@ fun BrowserScreen(
                             modifier = Modifier.fillMaxWidth().height(3.dp)
                                 .align(Alignment.TopCenter),
                         )
+                    }
+                }
+
+                // Pull-to-reload indicator: follows the pull,
+                // fills toward the armed threshold.
+                if (!overlaysHiddenForScreenshot && pullDyPx > 24f) {
+                    val density = LocalDensity.current
+                    Surface(
+                        color = MaterialTheme.colorScheme
+                            .surfaceContainerHigh,
+                        shape = CircleShape,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.align(Alignment.TopCenter)
+                            .offset {
+                                IntOffset(
+                                    0,
+                                    (pullDyPx * 0.45f).toInt()
+                                        .coerceAtMost(
+                                            with(density) {
+                                                56.dp.roundToPx()
+                                            },
+                                        ),
+                                )
+                            }
+                            .size(40.dp),
+                    ) {
+                        Box(
+                            Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                progress = {
+                                    (pullDyPx / pullThresholdPx)
+                                        .coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.5.dp,
+                            )
+                        }
                     }
                 }
 
@@ -4450,6 +4575,10 @@ fun BrowserScreen(
                         }
                     }
                     BrowserMenuGroupTitle("THIS PAGE")
+                    // Two rows of four (Duy, 24/12/2026):
+                    // Bookmark page, Add to shortcuts, Reload,
+                    // New incognito / Find in page, Share link,
+                    // Copy link, Record script.
                     Row(Modifier.fillMaxWidth()) {
                         BrowserMenuCell(
                             title = if (isBookmarked) "Remove bookmark" else "Bookmark page",
@@ -4475,6 +4604,40 @@ fun BrowserScreen(
                         ) {
                             Icon(
                                 if (isBookmarked) Icons.Default.Star else Icons.Outlined.BookmarkBorder,
+                                contentDescription = null,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                        BrowserMenuCell(
+                            title = "Add to shortcuts",
+                            enabled = currentUrl.startsWith("http://") ||
+                                currentUrl.startsWith("https://"),
+                            onClick = {
+                                showMenuSheet = false
+                                val existing = shortcuts.firstOrNull {
+                                    it.url == Shortcuts.normalizeUrl(
+                                        currentUrl,
+                                    )
+                                }
+                                shortcutDraft = if (existing != null) {
+                                    ShortcutDraft(
+                                        existing.id,
+                                        existing.name,
+                                        existing.url,
+                                    )
+                                } else {
+                                    ShortcutDraft(
+                                        null,
+                                        currentTitle
+                                            ?: AddressInput
+                                                .hostOf(currentUrl),
+                                        currentUrl,
+                                    )
+                                }
+                            },
+                        ) {
+                            Icon(
+                                Icons.Default.Add,
                                 contentDescription = null,
                                 modifier = Modifier.size(26.dp),
                             )
@@ -4510,6 +4673,8 @@ fun BrowserScreen(
                                 modifier = Modifier.size(26.dp),
                             )
                         }
+                    }
+                    Row(Modifier.fillMaxWidth()) {
                         BrowserMenuCell(
                             title = "Find in page",
                             onClick = {
@@ -4519,8 +4684,6 @@ fun BrowserScreen(
                         ) {
                             Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(26.dp))
                         }
-                    }
-                    Row(Modifier.fillMaxWidth()) {
                         BrowserMenuCell(
                             title = "Share link",
                             enabled = currentUrl.isNotBlank(),
@@ -4541,16 +4704,6 @@ fun BrowserScreen(
                             },
                         ) {
                             Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(26.dp))
-                        }
-                        BrowserMenuCell(
-                            title = "Open in other browser",
-                            enabled = currentUrl.isNotBlank(),
-                            onClick = {
-                                showMenuSheet = false
-                                openExternally(context, currentUrl)
-                            },
-                        ) {
-                            Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(26.dp))
                         }
                         BrowserMenuCell(
                             title = if (motionRecording != null) "Stop recording" else "Record script",

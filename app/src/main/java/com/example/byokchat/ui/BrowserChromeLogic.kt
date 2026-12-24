@@ -151,12 +151,15 @@ object BrowserMenuItems {
             "FREQUENTLY USED",
             listOf("History", "Bookmarks", "Downloads", "New tab"),
         ),
+        // Two rows of four (Duy, 24/12/2026): Add to
+        // shortcuts sits right after Bookmark page and pushes
+        // the rest along; Open in other browser is gone.
         Group(
             "THIS PAGE",
             listOf(
-                "Bookmark page", "Reload", "New incognito tab",
-                "Find in page", "Share link", "Copy link",
-                "Open in other browser", "Record script",
+                "Bookmark page", "Add to shortcuts", "Reload",
+                "New incognito tab", "Find in page", "Share link",
+                "Copy link", "Record script",
             ),
         ),
         Group(
@@ -435,4 +438,43 @@ object AgentStatus {
 
     private fun List<String>.floorMod(tick: Int, size: Int): String =
         this[((tick % size) + size) % size]
+}
+
+// --------------------------------------------------- pull to reload
+
+/**
+ * Pull-to-reload in the web area (Duy, 24/12/2026). Locked
+ * only while the AI is actually browsing (driving the web,
+ * including the hand-back check); a With AI tab while the AI
+ * rests, and the page while the user has taken over, both
+ * pull normally. Swiping down from the top bar is a
+ * different gesture on a different surface (tab grid) and
+ * never reaches this policy.
+ */
+object PullToReloadPolicy {
+
+    /** Pull distance (dp) that arms a reload on release. */
+    const val THRESHOLD_DP = 72f
+
+    fun enabled(ownership: BrowserOwnership): Boolean =
+        ownership != BrowserOwnership.AgentDriving &&
+            ownership != BrowserOwnership.CheckingChanges
+
+    /**
+     * Whether releasing the pull reloads: armed distance,
+     * started at the very top of the page, the page never
+     * scrolled during the pull, mostly vertical, and not
+     * already loading.
+     */
+    fun shouldReload(
+        pullDyPx: Float,
+        pullDxPx: Float,
+        thresholdPx: Float,
+        startedAtTop: Boolean,
+        pageScrolledDuringPull: Boolean,
+        loading: Boolean,
+    ): Boolean =
+        startedAtTop && !pageScrolledDuringPull && !loading &&
+            pullDyPx >= thresholdPx &&
+            abs(pullDxPx) < pullDyPx * 0.6f
 }

@@ -323,4 +323,45 @@ class BrowserChromeLogicTest {
             AgentStatus.wordAt(AgentStatusMode.WORKING, -1),
         )
     }
+
+    @Test
+    fun pullToReloadLockedOnlyWhileAgentBrowses() {
+        // AI driving the web (incl. hand-back check): locked.
+        assertFalse(PullToReloadPolicy.enabled(BrowserOwnership.AgentDriving))
+        assertFalse(PullToReloadPolicy.enabled(BrowserOwnership.CheckingChanges))
+        // With AI tab while the AI rests, Take over, stopped: free.
+        assertTrue(PullToReloadPolicy.enabled(BrowserOwnership.Paused))
+        assertTrue(PullToReloadPolicy.enabled(BrowserOwnership.UserDriving))
+        assertTrue(PullToReloadPolicy.enabled(BrowserOwnership.Stopped))
+    }
+
+    @Test
+    fun pullToReloadNeedsTopStartAndArmedDistance() {
+        val threshold = 100f
+        assertTrue(
+            PullToReloadPolicy.shouldReload(
+                pullDyPx = 120f, pullDxPx = 10f, thresholdPx = threshold,
+                startedAtTop = true, pageScrolledDuringPull = false,
+                loading = false,
+            ),
+        )
+        // Short pull, not at top, page scrolled, sideways, loading.
+        for ((dy, dx, top, scrolled, loading) in listOf(
+            listOf(60f, 0f, 1f, 0f, 0f),
+            listOf(120f, 0f, 0f, 0f, 0f),
+            listOf(120f, 0f, 1f, 1f, 0f),
+            listOf(120f, 100f, 1f, 0f, 0f),
+            listOf(120f, 0f, 1f, 0f, 1f),
+        )) {
+            assertFalse(
+                PullToReloadPolicy.shouldReload(
+                    pullDyPx = dy, pullDxPx = dx,
+                    thresholdPx = threshold,
+                    startedAtTop = top == 1f,
+                    pageScrolledDuringPull = scrolled == 1f,
+                    loading = loading == 1f,
+                ),
+            )
+        }
+    }
 }
