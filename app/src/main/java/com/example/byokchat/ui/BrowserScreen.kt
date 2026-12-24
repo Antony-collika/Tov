@@ -5691,7 +5691,7 @@ fun BrowserScreen(
                 session.ensureFilterListsReady()
             }
             if (settingsPage == BrowserSettingsPage.USER_FILTERS) {
-                userFiltersDraft = session.userFiltersText()
+                userFiltersDraft = AdBlockManager.userFiltersText()
             }
             if (settingsPage == BrowserSettingsPage.CLEAR_SITE_DATA) {
                 session.siteDataSites { sites ->
