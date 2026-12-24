@@ -664,3 +664,180 @@ object AutofillPolicy {
             .any { it == "username" || it == "email" } ||
             field.type.lowercase() == "email"
 }
+
+/**
+ * One kind of data the Clear site data popup can clear. Each is
+ * its own checkbox with its own size — never lumped into one
+ * sentence (Duy, 24/12/2026).
+ */
+enum class ClearCategory(val label: String) {
+    COOKIES("Cookies"),
+    SITE_DATA("Site data"),
+    CACHED_FILES("Cached files"),
+    HISTORY("History"),
+}
+
+/** One site row on the Clear site data screen. */
+data class SiteDataSite(
+    val host: String,
+    val visits: Int = 0,
+    val cookiesBytes: Long = 0L,
+    val siteDataBytes: Long = 0L,
+    val historyBytes: Long = 0L,
+    val isCurrentSite: Boolean = false,
+) {
+    /** Measured size, cached files excluded (shared, see below). */
+    val totalBytes: Long get() = cookiesBytes + siteDataBytes + historyBytes
+
+    fun bytesFor(category: ClearCategory): Long = when (category) {
+        ClearCategory.COOKIES -> cookiesBytes
+        ClearCategory.SITE_DATA -> siteDataBytes
+        // Cached files live in one shared WebView cache; Android
+        // gives no per-site size or per-site clear, so the popup
+        // shows the whole cache size once, labelled for all sites.
+        ClearCategory.CACHED_FILES -> 0L
+        ClearCategory.HISTORY -> historyBytes
+    }
+}
+
+object SiteDataPolicy {
+
+    /**
+     * Sites for Clear site data: every history host (with visit
+     * count and the size its history entries take), plus hosts
+     * known only from [extraHosts] (current site, permissions,
+     * Normal-rules sites). Sorted by size, then host. Measured
+     * cookie/site-data sizes are merged in by the caller.
+     */
+    fun sites(
+        history: List<HistoryEntry>,
+        extraHosts: Collection<String> = emptyList(),
+        currentHost: String = "",
+    ): List<SiteDataSite> {
+        val byHost = LinkedHashMap<String, SiteDataSite>()
+        for (entry in history) {
+            val host = HostFamily.bare(AddressInput.hostOf(entry.url))
+            if (host.isBlank()) continue
+            val bytes = entry.url.toByteArray(Charsets.UTF_8).size +
+                entry.title.toByteArray(Charsets.UTF_8).size + 16L
+            val old = byHost[host]
+            byHost[host] = if (old == null) {
+                SiteDataSite(host, visits = 1, historyBytes = bytes)
+            } else {
+                old.copy(
+                    visits = old.visits + 1,
+                    historyBytes = old.historyBytes + bytes,
+                )
+            }
+        }
+        for (extra in extraHosts + currentHost) {
+            val host = HostFamily.bare(extra)
+            if (host.isNotBlank() && host !in byHost) {
+                byHost[host] = SiteDataSite(host)
+            }
+        }
+        val current = HostFamily.bare(currentHost)
+        return byHost.values
+            .map { it.copy(isCurrentSite = it.host == current) }
+            .sortedWith(
+                compareByDescending<SiteDataSite> { it.totalBytes }
+                    .thenBy { it.host },
+            )
+    }
+
+    /** Quick search over site hosts, case-insensitive. */
+    fun search(sites: List<SiteDataSite>, query: String): List<SiteDataSite> {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return sites
+        return sites.filter { q in it.host.lowercase() }
+    }
+
+    /**
+     * Size of one category for the selected sites. Cached files
+     * are the shared cache total, counted once however many
+     * sites are selected.
+     */
+    fun categoryBytes(
+        category: ClearCategory,
+        selected: List<SiteDataSite>,
+        sharedCacheBytes: Long,
+    ): Long = if (category == ClearCategory.CACHED_FILES) {
+        sharedCacheBytes
+    } else {
+        selected.sumOf { it.bytesFor(category) }
+    }
+
+    /** History left after clearing [hosts] (www/bare pair). */
+    fun historyAfterClearingHosts(
+        history: List<HistoryEntry>,
+        hosts: Collection<String>,
+    ): List<HistoryEntry> {
+        val bare = hosts.map { HostFamily.bare(it) }.toSet()
+        return history.filterNot {
+            HostFamily.bare(AddressInput.hostOf(it.url)) in bare
+        }
+    }
+}
+
+/**
+ * The per-site Strict exception in the overflow menu (FOR THIS
+ * SITE). It only shows while Strict is on for the whole browser:
+ * in Normal mode every site already uses Normal rules, so the
+ * switch would promise a difference that does not exist. While
+ * Strict is on, the switch is on when this site uses Strict
+ * rules and off when it is on the Normal-rules list; flipping
+ * it adds/removes the site and reloads the page.
+ */
+object StrictSiteToggle {
+
+    fun visible(mode: PrivacyMode, host: String): Boolean =
+        mode == PrivacyMode.STRICT && HostFamily.bare(host).isNotBlank()
+
+    /** Switch position: true = Strict rules for this site. */
+    fun checked(host: String, normalRulesHosts: Set<String>): Boolean {
+        val bare = HostFamily.bare(host)
+        return normalRulesHosts.none { HostFamily.bare(it) == bare }
+    }
+
+    /**
+     * Normal-rules membership after flipping the switch to
+     * [strictOn]: Strict on removes the site, Strict off adds it.
+     */
+    fun normalRulesAfter(
+        host: String,
+        strictOn: Boolean,
+        normalRulesHosts: Set<String>,
+    ): Set<String> {
+        val bare = HostFamily.bare(host)
+        if (bare.isBlank()) return normalRulesHosts
+        return if (strictOn) {
+            normalRulesHosts.filterNot { HostFamily.bare(it) == bare }
+                .toSet()
+        } else {
+            normalRulesHosts + bare
+        }
+    }
+}
+
+/**
+ * Sites using Normal rules: quick search over sites the browser
+ * already knows (history, current site, permissions). Tapping a
+ * result adds it at once — there is no hand-typed site field.
+ */
+object NormalRulesSearch {
+
+    fun candidates(
+        knownHosts: Collection<String>,
+        alreadyAdded: Collection<String>,
+        query: String,
+    ): List<String> {
+        val added = alreadyAdded.map { HostFamily.bare(it) }.toSet()
+        val q = query.trim().lowercase()
+        return knownHosts
+            .map { HostFamily.bare(it) }
+            .filter { it.isNotBlank() && it !in added }
+            .distinct()
+            .filter { q.isEmpty() || q in it.lowercase() }
+            .sorted()
+    }
+}

@@ -100,6 +100,16 @@ class BrowserStore(context: Context) : UserScriptStore {
         synchronized(lock) { writeHistory(historyAfterClear(readHistory(), sinceMs)) }
     }
 
+    /** Clears history for [hosts] only (www/bare pair). */
+    fun deleteHistoryForHosts(hosts: Collection<String>) {
+        if (hosts.isEmpty()) return
+        synchronized(lock) {
+            writeHistory(
+                SiteDataPolicy.historyAfterClearingHosts(readHistory(), hosts),
+            )
+        }
+    }
+
     // ------------------------------------------------------------- bookmarks
 
     /** Bookmarks, newest first. */
@@ -937,9 +947,6 @@ class BrowserStore(context: Context) : UserScriptStore {
             blockTabUnderRedirects = o.optBoolean(
                 "blockTabUnderRedirects", defaults.blockTabUnderRedirects,
             ),
-            popupRedirectLogEnabled = o.optBoolean(
-                "popupRedirectLogEnabled", defaults.popupRedirectLogEnabled,
-            ),
             backgroundPlayback = o.optBoolean("backgroundPlayback", defaults.backgroundPlayback),
             youtubeAdBlock = o.optBoolean("youtubeAdBlock", defaults.youtubeAdBlock),
             adBlock = o.optBoolean("adBlock", defaults.adBlock),
@@ -1007,7 +1014,6 @@ class BrowserStore(context: Context) : UserScriptStore {
             .put("thirdPartyCookies", s.thirdPartyCookies)
             .put("blockPopups", s.blockPopups)
             .put("blockTabUnderRedirects", s.blockTabUnderRedirects)
-            .put("popupRedirectLogEnabled", s.popupRedirectLogEnabled)
             .put("backgroundPlayback", s.backgroundPlayback)
             .put("youtubeAdBlock", s.youtubeAdBlock)
             .put("adBlock", s.adBlock)

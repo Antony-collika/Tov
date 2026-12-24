@@ -421,12 +421,6 @@ data class BrowserSettings(
      * On by default.
      */
     val blockTabUnderRedirects: Boolean = true,
-    /**
-     * Record the pop-up and redirect log for replaying a
-     * tab-under case. Off by default; turning it off stops new
-     * lines, old lines stay readable until cleared.
-     */
-    val popupRedirectLogEnabled: Boolean = false,
     /** Keep web media playing with the screen off / while multitasking. */
     val backgroundPlayback: Boolean = true,
     /** Remove ads from YouTube videos so playback is not interrupted. */
@@ -741,7 +735,8 @@ object PopupAllowlist {
 }
 
 object HostFamily {
-    fun bare(host: String): String = host.lowercase().trimEnd('.').removePrefix("www.")
+    fun bare(host: String): String =
+        host.trim().lowercase().trimEnd('.').removePrefix("www.")
 
     fun variants(host: String): Set<String> {
         val b = bare(host)

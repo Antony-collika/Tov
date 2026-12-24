@@ -1,6 +1,7 @@
 package com.example.byokchat.ui
 
 import com.example.byokchat.browser.BrowserOwnership
+import com.example.byokchat.browser.PrivacyMode
 import com.example.byokchat.browser.BrowserStore
 import com.example.byokchat.browser.SitePermissionEntry
 import com.example.byokchat.browser.SitePermissionKind
@@ -85,6 +86,45 @@ class BrowserChromeLogicTest {
         assertEquals(
             BrowserSettingsPage.ROOT,
             BrowserSettingsHierarchy.parentOf(BrowserSettingsPage.ROOT),
+        )
+    }
+
+    @Test
+    fun privacySubScreensBackToPrivacy() {
+        for (page in BrowserSettingsHierarchy.privacyPages) {
+            assertEquals(
+                BrowserSettingsPage.PRIVACY,
+                BrowserSettingsHierarchy.parentOf(page),
+            )
+        }
+        assertEquals(
+            BrowserSettingsPage.FILTER_LISTS,
+            BrowserSettingsHierarchy.parentOf(
+                BrowserSettingsPage.USER_FILTERS,
+            ),
+        )
+        assertEquals(
+            "Sites using Normal rules",
+            BrowserSettingsPage.SITES_NORMAL_RULES.title,
+        )
+        // No Safe Browsing or pop-up log screen anywhere.
+        val titles = BrowserSettingsPage.entries.map { it.title }
+        assertTrue(titles.none { it.contains("Safe Browsing") })
+        assertTrue(titles.none { it.contains("log", ignoreCase = true) && it.contains("Pop") })
+    }
+
+    @Test
+    fun forThisSiteAddsStrictRowOnlyInStrictMode() {
+        assertEquals(
+            listOf("Desktop site", "Block ads on this site"),
+            BrowserMenuItems.forThisSiteItems(PrivacyMode.NORMAL),
+        )
+        assertEquals(
+            listOf(
+                "Desktop site", "Block ads on this site",
+                "Strict for this site",
+            ),
+            BrowserMenuItems.forThisSiteItems(PrivacyMode.STRICT),
         )
     }
 

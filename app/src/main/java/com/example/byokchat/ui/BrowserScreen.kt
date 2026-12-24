@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.os.Message
 import android.view.MotionEvent
 import android.view.View
@@ -230,8 +231,16 @@ import com.example.byokchat.browser.SiteApproval
 import com.example.byokchat.browser.SitePermissionKind
 import com.example.byokchat.browser.GrantExpiry
 import com.example.byokchat.browser.HostFamily
-import com.example.byokchat.browser.PopupRedirectLog
+import com.example.byokchat.browser.AdBlockManager
+import com.example.byokchat.browser.AdFilterLists
+import com.example.byokchat.browser.ClearCategory
+import com.example.byokchat.browser.FilterListGroup
+import com.example.byokchat.browser.FilterListPolicy
+import com.example.byokchat.browser.NormalRulesSearch
 import com.example.byokchat.browser.PrivacyMode
+import com.example.byokchat.browser.SiteDataPolicy
+import com.example.byokchat.browser.SiteDataSite
+import com.example.byokchat.browser.StrictSiteToggle
 import com.example.byokchat.browser.TimedGrant
 import com.example.byokchat.browser.TabMode
 import com.example.byokchat.browser.TouchLockPolicy
@@ -245,7 +254,9 @@ import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.encodeImages
 import com.example.byokchat.data.isDefaultTitle
 import com.example.byokchat.ui.theme.TovColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -672,12 +683,13 @@ private fun BrowserToggleRow(
     title: String,
     description: String?,
     checked: Boolean,
+    enabled: Boolean = true,
     onChange: (Boolean) -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth()
             .heightIn(min = 56.dp)
-            .clickable { onChange(!checked) }
+            .clickable(enabled = enabled) { onChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -686,6 +698,11 @@ private fun BrowserToggleRow(
                 title,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Bold,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                },
             )
             if (description != null) {
                 Text(
@@ -695,7 +712,11 @@ private fun BrowserToggleRow(
                 )
             }
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = if (enabled) onChange else null,
+            enabled = enabled,
+        )
     }
 }
 
@@ -4330,6 +4351,92 @@ fun BrowserScreen(
                             )
                         }
                     }
+                    // Strict exception for this site, under the two
+                    // cards. Only while Strict is on for the whole
+                    // browser: in Normal mode every site already
+                    // uses Normal rules.
+                    if (StrictSiteToggle.visible(
+                            browserSettings.privacyMode, adBlockHost,
+                        )
+                    ) {
+                        val normalHosts = remember(
+                            adBlockHost, adBlockTick, showMenuSheet,
+                        ) {
+                            session.strictWhitelistHosts().toSet()
+                        }
+                        val strictOn = StrictSiteToggle.checked(
+                            adBlockHost, normalHosts,
+                        )
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(top = 12.dp)
+                                .background(
+                                    MaterialTheme.colorScheme
+                                        .surfaceContainerLowest,
+                                    RoundedCornerShape(16.dp),
+                                )
+                                .border(
+                                    BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme
+                                            .outlineVariant,
+                                    ),
+                                    RoundedCornerShape(16.dp),
+                                )
+                                .clickable {
+                                    session.setStrictWhitelistHost(
+                                        adBlockHost, strictOn,
+                                    )
+                                    adBlockTick++
+                                    showMenuSheet = false
+                                    scope.launch {
+                                        session.reload(agentDriven = false)
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Outlined.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(26.dp),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Strict for this site",
+                                    fontSize = 15.sp,
+                                    lineHeight = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    if (strictOn) {
+                                        "Strict rules on $adBlockHost"
+                                    } else {
+                                        "Normal rules on $adBlockHost"
+                                    },
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = strictOn,
+                                onCheckedChange = { on ->
+                                    session.setStrictWhitelistHost(
+                                        adBlockHost, !on,
+                                    )
+                                    adBlockTick++
+                                    showMenuSheet = false
+                                    scope.launch {
+                                        session.reload(agentDriven = false)
+                                    }
+                                },
+                            )
+                        }
+                    }
                     HorizontalDivider(Modifier.padding(top = 16.dp))
                     BrowserMenuGroupTitle("AI FEATURES")
                     Row(Modifier.fillMaxWidth()) {
@@ -5554,35 +5661,103 @@ fun BrowserScreen(
         val currentSiteHost = remember(libraryTick) {
             session.currentSiteHost()
         }
-        val historyHosts = remember(libraryTick) { session.historyHosts() }
-        var clearSiteText by remember { mutableStateOf("") }
-        var clearSiteConfirm by remember { mutableStateOf<String?>(null) }
-        var whitelistAddText by remember { mutableStateOf("") }
-        val popupRedirectLogLines = remember(libraryTick) {
-            session.popupRedirectLogLines()
+        val filterStatuses by AdBlockManager.statuses.collectAsState()
+        val customFilterLists by AdBlockManager.customLists.collectAsState()
+        val userFiltersEnabled by
+            AdBlockManager.userFiltersEnabled.collectAsState()
+        val knownHosts = remember(libraryTick) { session.knownHosts() }
+        var showStrictPopup by remember { mutableStateOf(false) }
+        var filterSearch by remember { mutableStateOf("") }
+        var showAddFilterUrl by remember { mutableStateOf(false) }
+        var addFilterUrlText by remember { mutableStateOf("") }
+        var addFilterError by remember { mutableStateOf<String?>(null) }
+        var addingFilterList by remember { mutableStateOf(false) }
+        var userFiltersDraft by remember { mutableStateOf("") }
+        var normalRulesSearch by remember { mutableStateOf("") }
+        var clearSearch by remember { mutableStateOf("") }
+        var clearSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
+        var clearCategories by remember {
+            mutableStateOf(ClearCategory.entries.toSet())
         }
-        val popupRedirectLogKb = remember(libraryTick) {
-            session.popupRedirectLogBytes() / 1024
+        var showClearPopup by remember { mutableStateOf(false) }
+        var siteDataSites by remember {
+            mutableStateOf<List<SiteDataSite>?>(null)
         }
-        var showPopupRedirectLog by remember { mutableStateOf(false) }
-        var confirmClearPopupRedirectLog by remember { mutableStateOf(false) }
-        // Export writes the masked log text to a file the user picks.
-        val exportPopupRedirectLog = rememberLauncherForActivityResult(
-            ActivityResultContracts.CreateDocument("text/plain"),
+        var sharedCacheBytes by remember { mutableStateOf(0L) }
+        LaunchedEffect(settingsPage) {
+            if (settingsPage == BrowserSettingsPage.FILTER_LISTS ||
+                settingsPage == BrowserSettingsPage.USER_FILTERS
+            ) {
+                session.ensureFilterListsReady()
+            }
+            if (settingsPage == BrowserSettingsPage.USER_FILTERS) {
+                userFiltersDraft = session.userFiltersText()
+            }
+            if (settingsPage == BrowserSettingsPage.CLEAR_SITE_DATA) {
+                session.siteDataSites { sites ->
+                    Handler(Looper.getMainLooper()).post {
+                        siteDataSites = sites
+                    }
+                }
+                sharedCacheBytes = withContext(Dispatchers.IO) {
+                    session.sharedCacheBytes()
+                }
+            }
+        }
+        // Import a filter list from a file the user picks.
+        val importFilterFile = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument(),
         ) { uri ->
             if (uri != null) {
-                val written = runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(
-                            session.popupRedirectLogText()
-                                .toByteArray(Charsets.UTF_8),
-                        )
-                    } ?: error("no output stream")
-                }.isSuccess
-                toast(
-                    context,
-                    if (written) "Log exported." else "Export failed.",
-                )
+                addingFilterList = true
+                addFilterError = null
+                scope.launch {
+                    val read = withContext(Dispatchers.IO) {
+                        runCatching {
+                            var name = uri.lastPathSegment ?: "Imported list"
+                            context.contentResolver.query(
+                                uri, null, null, null, null,
+                            )?.use { cursor ->
+                                val index = cursor.getColumnIndex(
+                                    OpenableColumns.DISPLAY_NAME,
+                                )
+                                if (index >= 0 && cursor.moveToFirst()) {
+                                    cursor.getString(index)?.let { name = it }
+                                }
+                            }
+                            val bytes = context.contentResolver
+                                .openInputStream(uri)?.use { input ->
+                                    val out = ByteArrayOutputStream()
+                                    val buffer = ByteArray(64 * 1024)
+                                    while (true) {
+                                        val count = input.read(buffer)
+                                        if (count < 0) break
+                                        out.write(buffer, 0, count)
+                                        if (out.size() >
+                                            AdFilterLists.MAX_LIST_BYTES
+                                        ) break
+                                    }
+                                    out.toByteArray()
+                                } ?: error("the file could not be opened")
+                            name to String(bytes, Charsets.UTF_8)
+                        }
+                    }
+                    read.onSuccess { (name, text) ->
+                        AdBlockManager.addCustomListFromFile(name, text) { error ->
+                            Handler(Looper.getMainLooper()).post {
+                                addingFilterList = false
+                                addFilterError = error
+                                if (error == null) {
+                                    toast(context, "Filter list added.")
+                                }
+                            }
+                        }
+                    }.onFailure { e ->
+                        addingFilterList = false
+                        addFilterError =
+                            "The file could not be read: ${e.message}"
+                    }
+                }
             }
         }
         fun expiryLabels(entries: List<TimedGrant>): Map<String, String> {
@@ -5724,254 +5899,1001 @@ fun BrowserScreen(
                             BrowserSettingsCard {
                                 BrowserChoiceRow(
                                     "Normal",
-                                    selected = draft.privacyMode == PrivacyMode.NORMAL,
+                                    selected = draft.privacyMode ==
+                                        PrivacyMode.NORMAL,
                                 ) {
                                     saveSettings(
-                                        draft.copy(privacyMode = PrivacyMode.NORMAL),
+                                        draft.copy(
+                                            privacyMode = PrivacyMode.NORMAL,
+                                        ),
                                     )
                                 }
-                                BrowserSettingsFootnote(
-                                    "Standard browsing. The toggles below apply.",
-                                )
                                 SettingsRowDivider()
                                 BrowserChoiceRow(
                                     "Strict",
-                                    selected = draft.privacyMode == PrivacyMode.STRICT,
+                                    selected = draft.privacyMode ==
+                                        PrivacyMode.STRICT,
                                 ) {
-                                    saveSettings(
-                                        draft.copy(privacyMode = PrivacyMode.STRICT),
-                                    )
+                                    if (draft.privacyMode !=
+                                        PrivacyMode.STRICT
+                                    ) {
+                                        showStrictPopup = true
+                                    }
                                 }
-                                BrowserSettingsFootnote(
-                                    "Cookies from other sites are blocked, HTTP " +
-                                        "addresses are upgraded to HTTPS where " +
-                                        "possible (pages that stay on HTTP show a " +
-                                        "warning), mixed content is blocked, the " +
-                                        "Global Privacy Control signal is sent, and " +
-                                        "tracking parameters are removed from " +
-                                        "addresses. Sites on the whitelist below " +
-                                        "keep Normal rules. Some sites may not " +
-                                        "work correctly in Strict mode.",
+                                if (draft.privacyMode == PrivacyMode.STRICT) {
+                                    SettingsRowDivider()
+                                    SettingsRow(
+                                        "Sites using Normal rules",
+                                        if (strictWhitelist.isEmpty()) {
+                                            "None"
+                                        } else {
+                                            "${strictWhitelist.size} sites"
+                                        },
+                                    ) {
+                                        settingsPage =
+                                            BrowserSettingsPage
+                                                .SITES_NORMAL_RULES
+                                    }
+                                }
+                            }
+                            if (showStrictPopup) {
+                                AlertDialog(
+                                    onDismissRequest = {
+                                        showStrictPopup = false
+                                    },
+                                    title = { Text("Turn on Strict?") },
+                                    text = {
+                                        Column(
+                                            verticalArrangement =
+                                                Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                "• Cookies from other " +
+                                                    "sites are blocked",
+                                            )
+                                            Text(
+                                                "• HTTP addresses are " +
+                                                    "upgraded to HTTPS",
+                                            )
+                                            Text(
+                                                "• Mixed content is blocked",
+                                            )
+                                            Text(
+                                                "• The Global Privacy " +
+                                                    "Control signal is sent",
+                                            )
+                                            Text(
+                                                "• Tracking parameters " +
+                                                    "are removed from " +
+                                                    "addresses",
+                                            )
+                                            Text(
+                                                "Some sites may not work " +
+                                                    "correctly. You can " +
+                                                    "let a site keep " +
+                                                    "Normal rules.",
+                                            )
+                                        }
+                                    },
+                                    confirmButton = {
+                                        Button(onClick = {
+                                            showStrictPopup = false
+                                            saveSettings(
+                                                draft.copy(
+                                                    privacyMode =
+                                                        PrivacyMode.STRICT,
+                                                ),
+                                            )
+                                        }) { Text("Turn on Strict") }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = {
+                                            showStrictPopup = false
+                                        }) { Text("Cancel") }
+                                    },
                                 )
                             }
-                            SectionTitle("Strict mode whitelist")
+                            SectionTitle("Blocking")
                             BrowserSettingsCard {
-                                BrowserSettingsFootnote(
-                                    "These sites use Normal rules even in Strict mode.",
-                                )
-                                if (currentSiteHost.isNotBlank()) {
-                                    val currentBare = HostFamily.bare(currentSiteHost)
-                                    val whitelisted = currentBare in strictWhitelist
-                                    Row(
-                                        Modifier.fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                                BrowserToggleRow(
+                                    "Block ads and trackers", null,
+                                    draft.adBlock,
+                                ) { saveSettings(draft.copy(adBlock = it)) }
+                                SettingsRowDivider()
+                                SettingsRow(
+                                    "Filter lists",
+                                    "${AdBlockManager.enabledListCount()} " +
+                                        "lists on",
+                                ) {
+                                    settingsPage =
+                                        BrowserSettingsPage.FILTER_LISTS
+                                }
+                                SettingsRowDivider()
+                                BrowserToggleRow(
+                                    "Block pop-ups", null, draft.blockPopups,
+                                ) {
+                                    saveSettings(
+                                        draft.copy(blockPopups = it),
+                                    )
+                                }
+                                SettingsRowDivider()
+                                BrowserToggleRow(
+                                    "Block tab-under redirects", null,
+                                    draft.blockTabUnderRedirects,
+                                ) {
+                                    saveSettings(
+                                        draft.copy(
+                                            blockTabUnderRedirects = it,
+                                        ),
+                                    )
+                                }
+                                SettingsRowDivider()
+                                BrowserToggleRow(
+                                    "Hide cookie notices", null,
+                                    draft.hideNotices,
+                                ) {
+                                    saveSettings(
+                                        draft.copy(hideNotices = it),
+                                    )
+                                }
+                            }
+                            SectionTitle("Cookies")
+                            BrowserSettingsCard {
+                                if (draft.privacyMode == PrivacyMode.STRICT) {
+                                    BrowserToggleRow(
+                                        "Cookies from other sites",
+                                        "Blocked by Strict",
+                                        checked = false,
+                                        enabled = false,
+                                    ) {}
+                                } else {
+                                    BrowserToggleRow(
+                                        "Cookies from other sites", null,
+                                        draft.thirdPartyCookies,
                                     ) {
-                                        Text(
-                                            "Current site: $currentBare",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            modifier = Modifier.weight(1f),
+                                        saveSettings(
+                                            draft.copy(
+                                                thirdPartyCookies = it,
+                                            ),
                                         )
-                                        TextButton(onClick = {
-                                            session.setStrictWhitelistHost(
-                                                currentBare, !whitelisted,
-                                            )
-                                            libraryTick++
-                                        }) {
-                                            Text(
-                                                if (whitelisted) {
-                                                    "Remove"
-                                                } else {
-                                                    "Add to whitelist"
+                                    }
+                                }
+                            }
+                            SectionTitle("Site data and permissions")
+                            BrowserSettingsCard {
+                                SettingsRow(
+                                    "Clear site data",
+                                    "${knownHosts.size} sites",
+                                ) {
+                                    settingsPage =
+                                        BrowserSettingsPage.CLEAR_SITE_DATA
+                                }
+                                SettingsRowDivider()
+                                SettingsRow(
+                                    "Site permissions",
+                                    "${
+                                        (sitePermissions.map { it.host } +
+                                            popupAllowSites).distinct().size
+                                    } sites",
+                                ) {
+                                    settingsPage =
+                                        BrowserSettingsPage.SITE_PERMISSIONS
+                                }
+                            }
+                        }
+                        BrowserSettingsPage.FILTER_LISTS -> {
+                            val nowMs = System.currentTimeMillis()
+                            val deviceLanguage = remember {
+                                java.util.Locale.getDefault().language
+                            }
+                            BrowserSettingsCard {
+                                OutlinedTextField(
+                                    value = filterSearch,
+                                    onValueChange = { filterSearch = it },
+                                    label = { Text("Search lists") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                )
+                            }
+                            for (group in FilterListGroup.entries) {
+                                val defs = AdFilterLists.inGroup(group)
+                                    .filter {
+                                        FilterListPolicy.matches(
+                                            it, filterSearch,
+                                        )
+                                    }
+                                if (defs.isEmpty()) continue
+                                SectionTitle(group.title)
+                                BrowserSettingsCard {
+                                    defs.forEachIndexed { index, def ->
+                                        if (index > 0) SettingsRowDivider()
+                                        val status = filterStatuses[def.id]
+                                        Row(
+                                            Modifier.fillMaxWidth()
+                                                .padding(
+                                                    horizontal = 16.dp,
+                                                    vertical = 8.dp,
+                                                ),
+                                            verticalAlignment =
+                                                Alignment.CenterVertically,
+                                        ) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    def.name + if (
+                                                        FilterListPolicy
+                                                            .isSuggested(
+                                                                def,
+                                                                deviceLanguage,
+                                                            )
+                                                    ) {
+                                                        " · Suggested"
+                                                    } else {
+                                                        ""
+                                                    },
+                                                    style = MaterialTheme
+                                                        .typography.bodyLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                Text(
+                                                    def.description,
+                                                    style = MaterialTheme
+                                                        .typography.bodySmall,
+                                                    color = MaterialTheme
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
+                                                )
+                                                if (status != null) {
+                                                    Text(
+                                                        FilterListPolicy
+                                                            .metaLine(
+                                                                status, nowMs,
+                                                            ),
+                                                        style = MaterialTheme
+                                                            .typography
+                                                            .bodySmall,
+                                                        color = MaterialTheme
+                                                            .colorScheme
+                                                            .onSurfaceVariant,
+                                                    )
+                                                    status.lastError?.let { error ->
+                                                        Text(
+                                                            error,
+                                                            style =
+                                                                MaterialTheme
+                                                                    .typography
+                                                                    .bodySmall,
+                                                            color =
+                                                                MaterialTheme
+                                                                    .colorScheme
+                                                                    .error,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (status?.downloading == true) {
+                                                CircularProgressIndicator(
+                                                    Modifier.size(20.dp),
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                            } else if (
+                                                status?.lastError != null &&
+                                                status.enabled
+                                            ) {
+                                                TextButton(onClick = {
+                                                    AdBlockManager
+                                                        .updateListNow(def.id)
+                                                }) { Text("Retry") }
+                                            }
+                                            Switch(
+                                                checked = status?.enabled
+                                                    ?: def.defaultEnabled,
+                                                onCheckedChange = { on ->
+                                                    AdBlockManager
+                                                        .setListEnabled(
+                                                            def.id, on,
+                                                        )
                                                 },
                                             )
                                         }
                                     }
-                                    SettingsRowDivider()
-                                }
-                                Column(
-                                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    OutlinedTextField(
-                                        value = whitelistAddText,
-                                        onValueChange = { whitelistAddText = it },
-                                        label = { Text("Site, for example example.com") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    Button(
-                                        onClick = {
-                                            val host = HostFamily.bare(
-                                                AddressInput.hostOf(
-                                                    whitelistAddText.trim(),
-                                                ).ifBlank { whitelistAddText.trim() },
-                                            )
-                                            if (host.isNotBlank()) {
-                                                session.setStrictWhitelistHost(host, true)
-                                                whitelistAddText = ""
-                                                libraryTick++
-                                            }
-                                        },
-                                        enabled = whitelistAddText.isNotBlank(),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) { Text("Add site") }
-                                }
-                                if (strictWhitelist.isEmpty()) {
-                                    BrowserSettingsFootnote("No whitelist sites yet.")
-                                }
-                                strictWhitelist.forEachIndexed { index, host ->
-                                    if (index > 0) SettingsRowDivider()
-                                    Row(
-                                        Modifier.fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            host,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        TextButton(onClick = {
-                                            session.setStrictWhitelistHost(host, false)
-                                            libraryTick++
-                                        }) { Text("Remove") }
-                                    }
                                 }
                             }
-                            SectionTitle("Safe Browsing")
-                            BrowserSettingsCard {
-                                BrowserSettingsFootnote(
-                                    session.safeBrowsingStatusText(),
-                                )
-                            }
-                            SectionTitle("Clear site data")
-                            BrowserSettingsCard {
-                                BrowserSettingsFootnote(
-                                    "Delete cookies and site data for one site. " +
-                                        "You will be signed out of that site; other " +
-                                        "sites keep their data.",
-                                )
-                                Column(
-                                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    OutlinedTextField(
-                                        value = clearSiteText,
-                                        onValueChange = { clearSiteText = it },
-                                        label = { Text("Site, for example example.com") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    if (currentSiteHost.isNotBlank()) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                clearSiteText =
-                                                    HostFamily.bare(currentSiteHost)
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) { Text("Use current site") }
-                                    }
-                                    Button(
-                                        onClick = {
-                                            val host = HostFamily.bare(
-                                                AddressInput.hostOf(
-                                                    clearSiteText.trim(),
-                                                ).ifBlank { clearSiteText.trim() },
-                                            )
-                                            if (host.isNotBlank()) {
-                                                clearSiteConfirm = host
-                                            }
-                                        },
-                                        enabled = clearSiteText.isNotBlank(),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) { Text("Clear site data") }
-                                }
-                                if (historyHosts.isNotEmpty()) {
-                                    BrowserSettingsFootnote("Recent sites:")
-                                    historyHosts.forEach { host ->
+                            if (customFilterLists.isNotEmpty()) {
+                                SectionTitle("Your lists")
+                                BrowserSettingsCard {
+                                    customFilterLists.forEachIndexed { index, custom ->
+                                        if (index > 0) SettingsRowDivider()
+                                        val status = filterStatuses[custom.id]
                                         Row(
                                             Modifier.fillMaxWidth()
-                                                .clickable { clearSiteText = host }
                                                 .padding(
-                                                    horizontal = 16.dp, vertical = 8.dp,
+                                                    horizontal = 16.dp,
+                                                    vertical = 8.dp,
                                                 ),
-                                            verticalAlignment = Alignment.CenterVertically,
+                                            verticalAlignment =
+                                                Alignment.CenterVertically,
                                         ) {
-                                            Text(
-                                                host,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            Text(
-                                                "Select",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.primary,
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    custom.name,
+                                                    style = MaterialTheme
+                                                        .typography.bodyLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                Text(
+                                                    custom.url
+                                                        ?: "Imported from file",
+                                                    style = MaterialTheme
+                                                        .typography.bodySmall,
+                                                    color = MaterialTheme
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow =
+                                                        TextOverflow.Ellipsis,
+                                                )
+                                                if (status != null) {
+                                                    Text(
+                                                        FilterListPolicy
+                                                            .metaLine(
+                                                                status, nowMs,
+                                                            ),
+                                                        style = MaterialTheme
+                                                            .typography
+                                                            .bodySmall,
+                                                        color = MaterialTheme
+                                                            .colorScheme
+                                                            .onSurfaceVariant,
+                                                    )
+                                                    status.lastError?.let { error ->
+                                                        Text(
+                                                            error,
+                                                            style =
+                                                                MaterialTheme
+                                                                    .typography
+                                                                    .bodySmall,
+                                                            color =
+                                                                MaterialTheme
+                                                                    .colorScheme
+                                                                    .error,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            TextButton(onClick = {
+                                                AdBlockManager
+                                                    .removeCustomList(custom.id)
+                                            }) { Text("Remove") }
+                                            Switch(
+                                                checked = custom.enabled,
+                                                onCheckedChange = { on ->
+                                                    AdBlockManager
+                                                        .setListEnabled(
+                                                            custom.id, on,
+                                                        )
+                                                },
                                             )
                                         }
                                     }
                                 }
                             }
-                            clearSiteConfirm?.let { host ->
+                            Spacer(Modifier.height(16.dp))
+                            BrowserSettingsCard {
+                                SettingsActionRow("+ Add from URL") {
+                                    addFilterError = null
+                                    showAddFilterUrl = true
+                                }
+                                SettingsRowDivider()
+                                SettingsActionRow("+ Add from file") {
+                                    addFilterError = null
+                                    importFilterFile.launch(arrayOf("*/*"))
+                                }
+                                SettingsRowDivider()
+                                SettingsRow(
+                                    "User filters",
+                                    if (userFiltersEnabled) "On" else "Off",
+                                ) {
+                                    settingsPage =
+                                        BrowserSettingsPage.USER_FILTERS
+                                }
+                            }
+                            if (addingFilterList) {
+                                BrowserSettingsFootnote("Adding list…")
+                            }
+                            addFilterError?.let { error ->
+                                Text(
+                                    error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(
+                                        horizontal = 16.dp, vertical = 8.dp,
+                                    ),
+                                )
+                            }
+                            if (showAddFilterUrl) {
                                 AlertDialog(
-                                    onDismissRequest = { clearSiteConfirm = null },
-                                    title = { Text("Clear data for $host?") },
+                                    onDismissRequest = {
+                                        if (!addingFilterList) {
+                                            showAddFilterUrl = false
+                                        }
+                                    },
+                                    title = { Text("Add from URL") },
                                     text = {
-                                        Text(
-                                            "Cookies and site data for $host will " +
-                                                "be deleted and you will be signed " +
-                                                "out of that site.",
-                                        )
+                                        Column(
+                                            verticalArrangement =
+                                                Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                "Paste the address of a " +
+                                                    "filter list.",
+                                            )
+                                            OutlinedTextField(
+                                                value = addFilterUrlText,
+                                                onValueChange = {
+                                                    addFilterUrlText = it
+                                                },
+                                                label = {
+                                                    Text("https://…")
+                                                },
+                                                singleLine = true,
+                                                modifier =
+                                                    Modifier.fillMaxWidth(),
+                                            )
+                                            addFilterError?.let { error ->
+                                                Text(
+                                                    error,
+                                                    color = MaterialTheme
+                                                        .colorScheme.error,
+                                                    style = MaterialTheme
+                                                        .typography.bodySmall,
+                                                )
+                                            }
+                                        }
                                     },
                                     confirmButton = {
-                                        Button(onClick = {
-                                            session.clearSiteData(host)
-                                            clearSiteConfirm = null
-                                            clearSiteText = ""
-                                            libraryTick++
-                                            toast(context, "Site data cleared for $host")
-                                        }) { Text("Clear") }
+                                        Button(
+                                            onClick = {
+                                                addingFilterList = true
+                                                addFilterError = null
+                                                AdBlockManager
+                                                    .addCustomListFromUrl(
+                                                        addFilterUrlText,
+                                                    ) { error ->
+                                                        Handler(
+                                                            Looper
+                                                                .getMainLooper(),
+                                                        ).post {
+                                                            addingFilterList =
+                                                                false
+                                                            if (error == null) {
+                                                                showAddFilterUrl =
+                                                                    false
+                                                                addFilterUrlText =
+                                                                    ""
+                                                                toast(
+                                                                    context,
+                                                                    "Filter " +
+                                                                        "list " +
+                                                                        "added.",
+                                                                )
+                                                            } else {
+                                                                addFilterError =
+                                                                    error
+                                                            }
+                                                        }
+                                                    }
+                                            },
+                                            enabled = !addingFilterList &&
+                                                addFilterUrlText.isNotBlank(),
+                                        ) { Text("Add") }
                                     },
                                     dismissButton = {
                                         TextButton(
-                                            onClick = { clearSiteConfirm = null },
+                                            onClick = {
+                                                showAddFilterUrl = false
+                                            },
+                                            enabled = !addingFilterList,
                                         ) { Text("Cancel") }
                                     },
                                 )
                             }
+                        }
+                        BrowserSettingsPage.USER_FILTERS -> {
                             BrowserSettingsCard {
-                                BrowserToggleRow(
-                                    "Cookies from other sites",
-                                    "Let other sites save cookies while you browse",
-                                    draft.thirdPartyCookies,
-                                ) { saveSettings(draft.copy(thirdPartyCookies = it)) }
+                                BrowserSettingsFootnote(
+                                    "One rule per line, Adblock Plus syntax.",
+                                )
+                                OutlinedTextField(
+                                    value = userFiltersDraft,
+                                    onValueChange = {
+                                        userFiltersDraft = it
+                                    },
+                                    placeholder = {
+                                        Text("||ads.example.com^")
+                                    },
+                                    minLines = 8,
+                                    maxLines = 16,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                )
                                 SettingsRowDivider()
                                 BrowserToggleRow(
-                                    "Block pop-ups", null, draft.blockPopups,
-                                ) { saveSettings(draft.copy(blockPopups = it)) }
-                                SettingsRowDivider()
-                                BrowserToggleRow(
-                                    "Block tab-under redirects",
-                                    "One tap can open one pop-up, move this tab to another site, or open an app link. A second one from the same tap is stopped and you can still open it from the notice.",
-                                    draft.blockTabUnderRedirects,
+                                    "Use my rules", null,
+                                    userFiltersEnabled,
                                 ) {
-                                    saveSettings(
-                                        draft.copy(blockTabUnderRedirects = it),
+                                    AdBlockManager.setUserFiltersEnabled(it)
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth().padding(16.dp),
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            AdBlockManager.saveUserFilters(
+                                                userFiltersDraft,
+                                            ) { error ->
+                                                Handler(
+                                                    Looper.getMainLooper(),
+                                                ).post {
+                                                    toast(
+                                                        context,
+                                                        error
+                                                            ?: "Rules saved.",
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text("Save") }
+                                }
+                            }
+                        }
+                        BrowserSettingsPage.SITES_NORMAL_RULES -> {
+                            BrowserSettingsFootnote(
+                                "These sites keep Normal rules while " +
+                                    "Strict is on.",
+                            )
+                            if (strictWhitelist.isEmpty()) {
+                                BrowserSettingsCard {
+                                    BrowserSettingsFootnote(
+                                        "No sites yet. Every site uses " +
+                                            "Strict rules.",
                                     )
                                 }
-                                SettingsRowDivider()
-                                BrowserToggleRow(
-                                    "Block ads and trackers",
-                                    "Community filter lists (uBlock Origin, EasyList), updated automatically",
-                                    draft.adBlock,
-                                ) { saveSettings(draft.copy(adBlock = it)) }
-                                SettingsRowDivider()
-                                BrowserToggleRow(
-                                    "Hide cookie and pop-up notices",
-                                    "Hide consent banners and pop-up notices by filter list; never accepts for you",
-                                    draft.hideNotices,
-                                ) { saveSettings(draft.copy(hideNotices = it)) }
+                            } else {
+                                BrowserSettingsCard {
+                                    strictWhitelist.forEachIndexed { index, host ->
+                                        if (index > 0) SettingsRowDivider()
+                                        Row(
+                                            Modifier.fillMaxWidth()
+                                                .padding(
+                                                    horizontal = 16.dp,
+                                                    vertical = 8.dp,
+                                                ),
+                                            verticalAlignment =
+                                                Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                host,
+                                                style = MaterialTheme
+                                                    .typography.bodyMedium,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TextButton(onClick = {
+                                                session
+                                                    .setStrictWhitelistHost(
+                                                        host, false,
+                                                    )
+                                                libraryTick++
+                                            }) { Text("Remove") }
+                                        }
+                                    }
+                                }
                             }
+                            SectionTitle("Add a site")
+                            BrowserSettingsCard {
+                                OutlinedTextField(
+                                    value = normalRulesSearch,
+                                    onValueChange = {
+                                        normalRulesSearch = it
+                                    },
+                                    label = { Text("Search sites") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                )
+                                val candidates = NormalRulesSearch.candidates(
+                                    knownHosts, strictWhitelist,
+                                    normalRulesSearch,
+                                )
+                                if (candidates.isEmpty()) {
+                                    BrowserSettingsFootnote(
+                                        if (normalRulesSearch.isBlank()) {
+                                            "No more known sites."
+                                        } else {
+                                            "No sites match " +
+                                                "“$normalRulesSearch”."
+                                        },
+                                    )
+                                }
+                                candidates.forEach { host ->
+                                    SettingsRowDivider()
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clickable {
+                                                session
+                                                    .setStrictWhitelistHost(
+                                                        host, true,
+                                                    )
+                                                libraryTick++
+                                            }
+                                            .padding(
+                                                horizontal = 16.dp,
+                                                vertical = 8.dp,
+                                            ),
+                                        verticalAlignment =
+                                            Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                host,
+                                                style = MaterialTheme
+                                                    .typography.bodyMedium,
+                                            )
+                                            if (HostFamily.bare(
+                                                    currentSiteHost,
+                                                ) == host
+                                            ) {
+                                                Text(
+                                                    "Current site",
+                                                    style = MaterialTheme
+                                                        .typography.bodySmall,
+                                                    color = MaterialTheme
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            "Add",
+                                            style = MaterialTheme
+                                                .typography.bodyMedium,
+                                            color = MaterialTheme
+                                                .colorScheme.primary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        BrowserSettingsPage.CLEAR_SITE_DATA -> {
+                            val sites = siteDataSites
+                            BrowserSettingsCard {
+                                OutlinedTextField(
+                                    value = clearSearch,
+                                    onValueChange = { clearSearch = it },
+                                    label = { Text("Search sites") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                )
+                            }
+                            if (sites == null) {
+                                BrowserSettingsFootnote("Loading sites…")
+                            } else if (sites.isEmpty()) {
+                                BrowserSettingsCard {
+                                    BrowserSettingsFootnote(
+                                        "No site data yet.",
+                                    )
+                                }
+                            } else {
+                                val visible = SiteDataPolicy.search(
+                                    sites, clearSearch,
+                                )
+                                val totalBytes = sites.sumOf {
+                                    it.totalBytes
+                                } + sharedCacheBytes
+                                SectionTitle("Sites")
+                                BrowserSettingsCard {
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clickable {
+                                                clearSelected =
+                                                    if (clearSelected.size ==
+                                                        sites.size
+                                                    ) {
+                                                        emptySet()
+                                                    } else {
+                                                        sites.map { it.host }
+                                                            .toSet()
+                                                    }
+                                            }
+                                            .padding(
+                                                horizontal = 16.dp,
+                                                vertical = 8.dp,
+                                            ),
+                                        verticalAlignment =
+                                            Alignment.CenterVertically,
+                                    ) {
+                                        Checkbox(
+                                            checked = clearSelected.size ==
+                                                sites.size &&
+                                                sites.isNotEmpty(),
+                                            onCheckedChange = { on ->
+                                                clearSelected = if (on) {
+                                                    sites.map { it.host }
+                                                        .toSet()
+                                                } else {
+                                                    emptySet()
+                                                }
+                                            },
+                                        )
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "Select all",
+                                                style = MaterialTheme
+                                                    .typography.bodyLarge,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            Text(
+                                                "${sites.size} sites · " +
+                                                    FilterListPolicy
+                                                        .formatBytes(
+                                                            totalBytes,
+                                                        ) + " in total",
+                                                style = MaterialTheme
+                                                    .typography.bodySmall,
+                                                color = MaterialTheme
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    if (visible.isEmpty()) {
+                                        SettingsRowDivider()
+                                        BrowserSettingsFootnote(
+                                            "No sites match " +
+                                                "“$clearSearch”.",
+                                        )
+                                    }
+                                    visible.forEach { site ->
+                                        SettingsRowDivider()
+                                        Row(
+                                            Modifier.fillMaxWidth()
+                                                .clickable {
+                                                    clearSelected =
+                                                        if (site.host in
+                                                            clearSelected
+                                                        ) {
+                                                            clearSelected -
+                                                                site.host
+                                                        } else {
+                                                            clearSelected +
+                                                                site.host
+                                                        }
+                                                }
+                                                .padding(
+                                                    horizontal = 16.dp,
+                                                    vertical = 8.dp,
+                                                ),
+                                            verticalAlignment =
+                                                Alignment.CenterVertically,
+                                        ) {
+                                            Checkbox(
+                                                checked = site.host in
+                                                    clearSelected,
+                                                onCheckedChange = { on ->
+                                                    clearSelected = if (on) {
+                                                        clearSelected +
+                                                            site.host
+                                                    } else {
+                                                        clearSelected -
+                                                            site.host
+                                                    }
+                                                },
+                                            )
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    site.host,
+                                                    style = MaterialTheme
+                                                        .typography
+                                                        .bodyMedium,
+                                                )
+                                                Text(
+                                                    FilterListPolicy
+                                                        .formatBytes(
+                                                            site.totalBytes,
+                                                        ) + " · " +
+                                                        "${site.visits} " +
+                                                        "visits" +
+                                                        if (site.isCurrentSite) {
+                                                            " · Current site"
+                                                        } else {
+                                                            ""
+                                                        },
+                                                    style = MaterialTheme
+                                                        .typography.bodySmall,
+                                                    color = MaterialTheme
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(16.dp))
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        if (clearSelected.isEmpty()) {
+                                            "Select sites to clear"
+                                        } else {
+                                            "${clearSelected.size} " +
+                                                "sites selected"
+                                        },
+                                        style = MaterialTheme
+                                            .typography.bodyMedium,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Button(
+                                        onClick = { showClearPopup = true },
+                                        enabled =
+                                            clearSelected.isNotEmpty(),
+                                    ) { Text("Clear…") }
+                                }
+                                if (showClearPopup) {
+                                    val selectedSites = sites.filter {
+                                        it.host in clearSelected
+                                    }
+                                    AlertDialog(
+                                        onDismissRequest = {
+                                            showClearPopup = false
+                                        },
+                                        title = {
+                                            Text(
+                                                "Clear data for " +
+                                                    "${selectedSites.size} " +
+                                                    "sites?",
+                                            )
+                                        },
+                                        text = {
+                                            Column {
+                                                for (category in
+                                                    ClearCategory.entries
+                                                ) {
+                                                    Row(
+                                                        Modifier.fillMaxWidth()
+                                                            .clickable {
+                                                                clearCategories =
+                                                                    if (category in
+                                                                        clearCategories
+                                                                    ) {
+                                                                        clearCategories -
+                                                                            category
+                                                                    } else {
+                                                                        clearCategories +
+                                                                            category
+                                                                    }
+                                                            }
+                                                            .padding(
+                                                                vertical = 4.dp,
+                                                            ),
+                                                        verticalAlignment =
+                                                            Alignment
+                                                                .CenterVertically,
+                                                    ) {
+                                                        Checkbox(
+                                                            checked =
+                                                                category in
+                                                                    clearCategories,
+                                                            onCheckedChange =
+                                                                { on ->
+                                                                    clearCategories =
+                                                                        if (on) {
+                                                                            clearCategories +
+                                                                                category
+                                                                        } else {
+                                                                            clearCategories -
+                                                                                category
+                                                                        }
+                                                                },
+                                                        )
+                                                        Column(
+                                                            Modifier
+                                                                .weight(1f),
+                                                        ) {
+                                                            Text(
+                                                                category.label,
+                                                                style =
+                                                                    MaterialTheme
+                                                                        .typography
+                                                                        .bodyLarge,
+                                                            )
+                                                            if (category ==
+                                                                ClearCategory
+                                                                    .CACHED_FILES
+                                                            ) {
+                                                                Text(
+                                                                    "For all " +
+                                                                        "sites",
+                                                                    style =
+                                                                        MaterialTheme
+                                                                            .typography
+                                                                            .bodySmall,
+                                                                    color =
+                                                                        MaterialTheme
+                                                                            .colorScheme
+                                                                            .onSurfaceVariant,
+                                                                )
+                                                            }
+                                                        }
+                                                        Text(
+                                                            FilterListPolicy
+                                                                .formatBytes(
+                                                                    SiteDataPolicy
+                                                                        .categoryBytes(
+                                                                            category,
+                                                                            selectedSites,
+                                                                            sharedCacheBytes,
+                                                                        ),
+                                                                ),
+                                                            style =
+                                                                MaterialTheme
+                                                                    .typography
+                                                                    .bodyMedium,
+                                                            color =
+                                                                MaterialTheme
+                                                                    .colorScheme
+                                                                    .onSurfaceVariant,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        confirmButton = {
+                                            Button(
+                                                onClick = {
+                                                    session.clearSiteData(
+                                                        clearSelected,
+                                                        clearCategories,
+                                                    )
+                                                    showClearPopup = false
+                                                    clearSelected = emptySet()
+                                                    siteDataSites = null
+                                                    libraryTick++
+                                                    session.siteDataSites {
+                                                        refreshed ->
+                                                        Handler(
+                                                            Looper
+                                                                .getMainLooper(),
+                                                        ).post {
+                                                            siteDataSites =
+                                                                refreshed
+                                                        }
+                                                    }
+                                                    toast(
+                                                        context,
+                                                        "Site data cleared.",
+                                                    )
+                                                },
+                                                enabled =
+                                                    clearCategories
+                                                        .isNotEmpty(),
+                                            ) { Text("Clear") }
+                                        },
+                                        dismissButton = {
+                                            TextButton(onClick = {
+                                                showClearPopup = false
+                                            }) { Text("Cancel") }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        BrowserSettingsPage.SITE_PERMISSIONS -> {
                             Row(
                                 Modifier.fillMaxWidth().padding(end = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -6066,13 +6988,11 @@ fun BrowserScreen(
                             SectionTitle("Sites allowed to open pop-ups")
                             BrowserSettingsCard {
                                 BrowserSettingsFootnote(
-                                    "Pop-ups from these sites open without asking. " +
-                                        "Remove a site to be asked again.",
+"Remove a site to be asked again.",
                                 )
                                 if (popupAllowSites.isEmpty()) {
                                     BrowserSettingsFootnote(
-                                        "No sites allowed yet. Use the gear on the " +
-                                            "pop-up card to always allow a site.",
+                                        "No sites allowed yet.",
                                     )
                                 }
                                 popupGrantEntries.forEachIndexed { index, entry ->
@@ -6112,131 +7032,6 @@ fun BrowserScreen(
                                         }) { Text("Remove") }
                                     }
                                 }
-                            }
-                            SectionTitle("Pop-up and redirect log")
-                            BrowserSettingsCard {
-                                BrowserToggleRow(
-                                    "Record pop-up and redirect log",
-                                    "For replaying a pop-up or redirect case. Off by default; turning it off stops new lines and old lines stay here until you clear them.",
-                                    draft.popupRedirectLogEnabled,
-                                ) {
-                                    saveSettings(
-                                        draft.copy(
-                                            popupRedirectLogEnabled = it,
-                                        ),
-                                    )
-                                }
-                                SettingsRowDivider()
-                                BrowserSettingsFootnote(
-                                    "Each line records the time, tap, pop-up, " +
-                                        "main or iframe navigation, gesture and " +
-                                        "redirect flags, source and destination " +
-                                        "hosts, the decision and reason, app-link " +
-                                        "scheme and host, always-allow and the " +
-                                        "switch states. Query values and tokens " +
-                                        "are masked. Kept to the newest " +
-                                        "${PopupRedirectLog.MAX_LINES} lines " +
-                                        "(${PopupRedirectLog.MAX_BYTES / 1024} KB). " +
-                                        "Now: $popupRedirectLogLines " +
-                                        "lines, $popupRedirectLogKb KB.",
-                                )
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                ) {
-                                    TextButton(onClick = {
-                                        showPopupRedirectLog = true
-                                    }) { Text("View") }
-                                    TextButton(onClick = {
-                                        val text =
-                                            session.popupRedirectLogText()
-                                        if (text.isBlank()) {
-                                            toast(context, "The log is empty.")
-                                        } else {
-                                            clipboard.setText(
-                                                AnnotatedString(text),
-                                            )
-                                            toast(context, "Log copied.")
-                                        }
-                                    }) { Text("Copy") }
-                                    TextButton(onClick = {
-                                        if (session.popupRedirectLogText()
-                                                .isBlank()
-                                        ) {
-                                            toast(context, "The log is empty.")
-                                        } else {
-                                            exportPopupRedirectLog.launch(
-                                                "popup-redirect-log.txt",
-                                            )
-                                        }
-                                    }) { Text("Export") }
-                                    TextButton(onClick = {
-                                        confirmClearPopupRedirectLog = true
-                                    }) { Text("Clear") }
-                                }
-                            }
-                            if (showPopupRedirectLog) {
-                                val logText = session.popupRedirectLogText()
-                                AlertDialog(
-                                    onDismissRequest = {
-                                        showPopupRedirectLog = false
-                                    },
-                                    title = {
-                                        Text("Pop-up and redirect log")
-                                    },
-                                    text = {
-                                        Column(
-                                            Modifier.heightIn(max = 420.dp)
-                                                .verticalScroll(
-                                                    rememberScrollState(),
-                                                ),
-                                        ) {
-                                            Text(
-                                                logText.ifBlank {
-                                                    "No lines yet. Turn the " +
-                                                        "log on, then replay " +
-                                                        "the case."
-                                                },
-                                                style = MaterialTheme
-                                                    .typography.bodySmall,
-                                            )
-                                        }
-                                    },
-                                    confirmButton = {
-                                        TextButton(onClick = {
-                                            showPopupRedirectLog = false
-                                        }) { Text("Close") }
-                                    },
-                                )
-                            }
-                            if (confirmClearPopupRedirectLog) {
-                                AlertDialog(
-                                    onDismissRequest = {
-                                        confirmClearPopupRedirectLog = false
-                                    },
-                                    title = {
-                                        Text("Clear pop-up and redirect log")
-                                    },
-                                    text = {
-                                        Text(
-                                            "Delete every log line? " +
-                                                "This cannot be undone.",
-                                        )
-                                    },
-                                    confirmButton = {
-                                        TextButton(onClick = {
-                                            session.clearPopupRedirectLog()
-                                            confirmClearPopupRedirectLog = false
-                                            libraryTick++
-                                            toast(context, "Log cleared.")
-                                        }) { Text("Clear") }
-                                    },
-                                    dismissButton = {
-                                        TextButton(onClick = {
-                                            confirmClearPopupRedirectLog = false
-                                        }) { Text("Cancel") }
-                                    },
-                                )
                             }
                         }
                         BrowserSettingsPage.MEDIA -> {
