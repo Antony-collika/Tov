@@ -7454,30 +7454,6 @@ fun BrowserScreen(
                                         }
                                     }
                                 }
-                                Spacer(Modifier.height(16.dp))
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .padding(horizontal = 16.dp),
-                                    verticalAlignment =
-                                        Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        if (clearSelected.isEmpty()) {
-                                            "Select sites to clear"
-                                        } else {
-                                            "${clearSelected.size} " +
-                                                "sites selected"
-                                        },
-                                        style = MaterialTheme
-                                            .typography.bodyMedium,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Button(
-                                        onClick = { showClearPopup = true },
-                                        enabled =
-                                            clearSelected.isNotEmpty(),
-                                    ) { Text("Clear…") }
-                                }
                                 if (showClearPopup) {
                                     val selectedSites = sites.filter {
                                         it.host in clearSelected
@@ -7488,13 +7464,21 @@ fun BrowserScreen(
                                         },
                                         title = {
                                             Text(
-                                                "Clear data for " +
-                                                    "${selectedSites.size} " +
-                                                    "sites?",
+                                                "What do you want " +
+                                                    "to clear?",
                                             )
                                         },
                                         text = {
                                             Column {
+                                                Text(
+                                                    "${selectedSites.size} " +
+                                                        "sites selected",
+                                                    style = MaterialTheme
+                                                        .typography.bodySmall,
+                                                    color = MaterialTheme
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
+                                                )
                                                 for (category in
                                                     ClearCategory.entries
                                                 ) {
@@ -8400,6 +8384,31 @@ fun BrowserScreen(
                         }
                     }
                     Spacer(Modifier.height(16.dp))
+                }
+                if (settingsPage ==
+                    BrowserSettingsPage.CLEAR_SITE_DATA
+                ) {
+                    HorizontalDivider()
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (clearSelected.isEmpty()) {
+                                "Select sites to clear"
+                            } else {
+                                "${clearSelected.size} sites selected"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { showClearPopup = true },
+                            enabled = clearSelected.isNotEmpty(),
+                        ) { Text("Clear…") }
+                    }
                 }
             }
         }
