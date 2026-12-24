@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.os.Message
+import android.util.Base64
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -18,7 +19,13 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -172,6 +179,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -242,7 +250,9 @@ import com.example.byokchat.browser.SiteDataPolicy
 import com.example.byokchat.browser.SiteDataSite
 import com.example.byokchat.browser.StrictSiteToggle
 import com.example.byokchat.browser.TimedGrant
+import com.example.byokchat.browser.TabGridPolicy
 import com.example.byokchat.browser.TabMode
+import com.example.byokchat.browser.SystemBackAction
 import com.example.byokchat.browser.TouchLockPolicy
 import com.example.byokchat.browser.TypingPlanner
 import com.example.byokchat.browser.restoreWebViewFullFrame
@@ -555,6 +565,53 @@ private fun modeLabel(mode: TabMode): String = when (mode) {
     TabMode.USER -> "Normal tab"
     TabMode.INCOGNITO -> "Incognito"
     TabMode.AI_COLLAB -> "With AI"
+}
+
+/**
+ * Tab/shortcut icon: the site's favicon when one is known
+ * (live from the tab, else the saved copy), otherwise a
+ * letter in a circle. No page thumbnail this round — a
+ * truthful thumbnail needs capture/masking/storage rules of
+ * its own, so the card never fakes one.
+ */
+@Composable
+private fun FaviconOrLetter(
+    bitmap: Bitmap?,
+    label: String,
+    size: androidx.compose.ui.unit.Dp,
+) {
+    Box(
+        Modifier.size(size).background(
+            MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape,
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier.size(size * 0.62f),
+            )
+        } else {
+            Text(
+                label.trim().firstOrNull()?.uppercase() ?: "?",
+                fontWeight = FontWeight.Bold,
+                fontSize = (size.value * 0.42f).sp,
+            )
+        }
+    }
+}
+
+/** Saved favicon for [url] decoded, or null (letter icon). */
+private fun storedFavicon(
+    store: com.example.byokchat.browser.BrowserStore?,
+    url: String,
+): Bitmap? {
+    val entry = store?.faviconForUrl(url) ?: return null
+    val bytes = runCatching {
+        Base64.decode(entry.pngBase64, Base64.NO_WRAP)
+    }.getOrNull() ?: return null
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 }
 
 private data class AddressSuggestion(val title: String, val url: String, val kind: String)
@@ -1328,6 +1385,16 @@ fun BrowserScreen(
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by rememberSaveable { mutableStateOf("") }
     var libraryTick by remember { mutableStateOf(0) }
+    // Keep the saved favicon fresh for shortcut/tab icons.
+    // Normal tabs only; the session enforces that.
+    LaunchedEffect(currentUrl, activeTab?.loading, showTabsSheet) {
+        if (currentUrl.startsWith("http") &&
+            activeTab?.loading != true
+        ) {
+            delay(800)
+            session.captureViewedFavicon()
+        }
+    }
     var longPressLink by remember { mutableStateOf<LongPressTarget?>(null) }
 
     // Throttled hint shown when the user tries to drive while the
@@ -1364,10 +1431,14 @@ fun BrowserScreen(
     }
 
     fun goBack() {
+        // Bottom-bar Back is history only: at the start of
+        // history it does nothing (dimmed), never closes the
+        // tab — closing to the opener is system Back's job.
         if (agentDriving) {
             showDriveHint()
             return
         }
+        if (activeTab?.canGoBack != true) return
         scope.launch { session.back(agentDriven = false) }
     }
 
@@ -1527,8 +1598,17 @@ fun BrowserScreen(
                 showFindBar = false
                 scope.launch { session.clearFind() }
             }
-            activeTab?.canGoBack == true -> goBack()
-            else -> onBack()
+            // System Back (Duy, 24/12/2026): history first; a
+            // child tab closes back to its opener; a root tab
+            // goes to Chat and stays untouched.
+            else -> scope.launch {
+                when (session.systemBack()) {
+                    SystemBackAction.GO_TO_CHAT -> onBack()
+                    SystemBackAction.BLOCKED_AGENT_DRIVING ->
+                        showDriveHint()
+                    else -> Unit
+                }
+            }
         }
     }
 
@@ -4634,129 +4714,47 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Tabs sheet ----------
+    // ---------- Tab grid (full screen, Duy 24/12/2026) ----------
+    // Two-column cards: title, favicon or letter, mode icon,
+    // close button that stays in the grid with Undo, a border
+    // on the viewed tab, "Search your tabs", + for a new tab
+    // and the Incognito button. History is its own screen,
+    // never part of this grid.
     if (showTabsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showTabsSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        var tabQuery by remember { mutableStateOf("") }
+        BackHandler { showTabsSheet = false }
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxSize(),
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                Modifier.fillMaxSize().statusBarsPadding()
                     .navigationBarsPadding()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                Text("Tabs", style = MaterialTheme.typography.titleMedium)
-                tabs.forEach { tab ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable {
-                            showTabsSheet = false
-                            scope.launch { session.switchTabByUser(tab.id) }
-                        }.padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ModeIcon(
-                            tab.mode,
-                            contentDescription = modeLabel(tab.mode),
-                            modifier = Modifier.size(20.dp),
-                            tint = if (tab.isActive) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                tab.name,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontWeight = if (tab.isActive) {
-                                    FontWeight.SemiBold
-                                } else {
-                                    FontWeight.Normal
-                                },
-                            )
-                            Text(
-                                AddressInput.hostOf(tab.url).ifBlank {
-                                    if (tab.mode == TabMode.INCOGNITO) {
-                                        "Incognito"
-                                    } else {
-                                        "New tab"
-                                    }
-                                } + if (tab.discarded) {
-                                    " · Paused to save memory"
-                                } else {
-                                    ""
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (tab.loading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        IconButton(
-                            onClick = {
-                                scope.launch { session.closeTabByUser(tab.id) }
-                                libraryTick++
-                            },
-                            modifier = Modifier.size(40.dp),
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "Close tab")
-                        }
-                    }
-                }
-                if (session.hasClosedTab()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "Tab closed",
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = {
-                                scope.launch { session.reopenClosedTab() }
-                                libraryTick++
-                            }) { Text("Undo") }
-                        }
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = {
-                            showTabsSheet = false
-                            scope.launch { session.openUserTab(TabMode.USER) }
-                        },
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Tabs",
+                        style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("New tab")
+                    )
+                    IconButton(onClick = {
+                        showTabsSheet = false
+                        scope.launch { session.openUserTab(TabMode.USER) }
+                    }) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = "New tab",
+                        )
                     }
                     OutlinedButton(
                         onClick = {
                             showTabsSheet = false
-                            scope.launch { session.openUserTab(TabMode.INCOGNITO) }
+                            scope.launch {
+                                session.openUserTab(TabMode.INCOGNITO)
+                            }
                         },
                         enabled = session.incognitoSupported,
-                        modifier = Modifier.weight(1f),
                     ) {
                         Icon(
                             painterResource(R.drawable.ic_incognito),
@@ -4766,6 +4764,12 @@ fun BrowserScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Incognito", maxLines = 1)
                     }
+                    IconButton(onClick = { showTabsSheet = false }) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Close tab list",
+                        )
+                    }
                 }
                 if (!session.incognitoSupported) {
                     Text(
@@ -4774,16 +4778,196 @@ fun BrowserScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (session.hasClosedTab()) {
-                    TextButton(
-                        onClick = {
-                            showTabsSheet = false
-                            scope.launch { session.reopenClosedTab() }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Reopen closed tab", modifier = Modifier.fillMaxWidth()) }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = tabQuery,
+                    onValueChange = { tabQuery = it },
+                    singleLine = true,
+                    placeholder = { Text("Search your tabs") },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = null)
+                    },
+                    trailingIcon = if (tabQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { tabQuery = "" }) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Clear search",
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(12.dp))
+                val shownTabs = TabGridPolicy.filterTabs(tabs, tabQuery)
+                if (shownTabs.isEmpty()) {
+                    Text(
+                        "No tabs match.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
                 }
-                Spacer(Modifier.height(16.dp))
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) {
+                    items(shownTabs, key = { it.id }) { tab ->
+                        val favicon = remember(tab.id, tab.url, libraryTick) {
+                            session.tabFavicon(tab.id)
+                                ?: storedFavicon(session.store, tab.url)
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme
+                                .surfaceContainerLow,
+                            shape = MaterialTheme.shapes.large,
+                            border = if (tab.isActive) {
+                                BorderStroke(
+                                    2.dp,
+                                    MaterialTheme.colorScheme.primary,
+                                )
+                            } else {
+                                BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    showTabsSheet = false
+                                    scope.launch {
+                                        session.switchTabByUser(tab.id)
+                                    }
+                                },
+                        ) {
+                            Column(
+                                Modifier.padding(12.dp),
+                                verticalArrangement =
+                                    Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                ) {
+                                    FaviconOrLetter(
+                                        bitmap = favicon,
+                                        label = tab.name,
+                                        size = 36.dp,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    ModeIcon(
+                                        tab.mode,
+                                        contentDescription =
+                                            modeLabel(tab.mode),
+                                        modifier = Modifier.size(18.dp),
+                                        tint = if (tab.isActive) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme
+                                                .onSurfaceVariant
+                                        },
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    if (tab.loading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            // Stay in the grid; Undo
+                                            // below brings it back.
+                                            scope.launch {
+                                                session.closeTabByUser(tab.id)
+                                                libraryTick++
+                                            }
+                                        },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Close tab",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    tab.name,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (tab.isActive) {
+                                        FontWeight.SemiBold
+                                    } else {
+                                        FontWeight.Normal
+                                    },
+                                    style = MaterialTheme.typography
+                                        .bodyMedium,
+                                )
+                                Text(
+                                    AddressInput.hostOf(tab.url).ifBlank {
+                                        if (tab.mode == TabMode.INCOGNITO) {
+                                            "Incognito"
+                                        } else {
+                                            "New tab"
+                                        }
+                                    } + if (tab.discarded) {
+                                        " · Paused to save memory"
+                                    } else {
+                                        ""
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+                val closedTab = session.lastClosedTab()
+                if (closedTab != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme
+                            .surfaceContainerLow,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(
+                                horizontal = 12.dp, vertical = 4.dp,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Closed " + closedTab.title.ifBlank {
+                                    AddressInput.hostOf(closedTab.url)
+                                        .ifBlank { closedTab.url }
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = {
+                                scope.launch {
+                                    // Undo stays in the grid: the
+                                    // card returns, viewed tab
+                                    // does not change.
+                                    session.reopenClosedTab(activate = false)
+                                    libraryTick++
+                                }
+                            }) { Text("Undo") }
+                        }
+                    }
+                }
             }
         }
     }
@@ -4963,35 +5147,58 @@ fun BrowserScreen(
         )
     }
 
-    // ---------- History sheet ----------
+    // ---------- History (full screen, separate from the
+    // tab grid, Duy 24/12/2026): search, tap to open. ----------
     if (showHistorySheet) {
         var historyQuery by remember { mutableStateOf("") }
-        ModalBottomSheet(
-            onDismissRequest = { showHistorySheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        BackHandler { showHistorySheet = false }
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxSize(),
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .navigationBarsPadding().imePadding(),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                Modifier.fillMaxSize().statusBarsPadding()
+                    .navigationBarsPadding().imePadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "History",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = {
                         session.store?.clearHistory(0)
                         libraryTick++
                     }) { Text("Clear all") }
+                    IconButton(onClick = { showHistorySheet = false }) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Close history",
+                        )
+                    }
                 }
+                Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = historyQuery,
                     onValueChange = { historyQuery = it },
                     singleLine = true,
                     placeholder = { Text("Search history") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = null)
+                    },
+                    trailingIcon = if (historyQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { historyQuery = "" }) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Clear search",
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 val entries = remember(historyQuery, libraryTick) {
@@ -5010,11 +5217,11 @@ fun BrowserScreen(
                         modifier = Modifier.padding(vertical = 16.dp),
                     )
                 }
-                Column(
-                    Modifier.fillMaxWidth().heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    entries.forEach { entry ->
+                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                    items(
+                        entries,
+                        key = { it.url + "|" + it.visitedAt },
+                    ) { entry ->
                         Row(
                             Modifier.fillMaxWidth()
                                 .clickable {
@@ -5024,37 +5231,51 @@ fun BrowserScreen(
                                 .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val favicon = remember(entry.url, libraryTick) {
+                                storedFavicon(session.store, entry.url)
+                            }
+                            FaviconOrLetter(
+                                bitmap = favicon,
+                                label = entry.title.ifBlank { entry.url },
+                                size = 36.dp,
+                            )
+                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     entry.title.ifBlank { entry.url },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = MaterialTheme.typography
+                                        .bodyMedium,
                                 )
                                 Text(
                                     entry.url,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography
+                                        .bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
                                 )
                             }
                             IconButton(
                                 onClick = {
-                                    session.store?.deleteHistory(entry.url, entry.visitedAt)
+                                    session.store?.deleteHistory(
+                                        entry.url, entry.visitedAt,
+                                    )
                                     libraryTick++
                                 },
                                 modifier = Modifier.size(40.dp),
                             ) {
                                 Icon(
                                     Icons.Default.Delete,
-                                    contentDescription = "Remove from history",
+                                    contentDescription =
+                                        "Remove from history",
                                 )
                             }
                         }
                     }
                 }
-                Spacer(Modifier.height(16.dp))
             }
         }
     }
@@ -5542,7 +5763,11 @@ fun BrowserScreen(
                             when (action) {
                                 LongPressAction.OPEN_LINK -> link?.let { goTo(it) }
                                 LongPressAction.OPEN_LINK_NEW_TAB -> link?.let {
-                                    scope.launch { session.openUserTab(activeMode, it) }
+                                    scope.launch {
+                                        session.openUserTab(
+                                            activeMode, it, activeTab?.id,
+                                        )
+                                    }
                                 }
                                 LongPressAction.DOWNLOAD_LINK ->
                                     link?.let { session.downloadFromLongPress(it) }
@@ -5567,7 +5792,11 @@ fun BrowserScreen(
                                 }
                                 LongPressAction.OPEN_IMAGE -> image?.let { goTo(it) }
                                 LongPressAction.OPEN_IMAGE_NEW_TAB -> image?.let {
-                                    scope.launch { session.openUserTab(activeMode, it) }
+                                    scope.launch {
+                                        session.openUserTab(
+                                            activeMode, it, activeTab?.id,
+                                        )
+                                    }
                                 }
                                 LongPressAction.DOWNLOAD_IMAGE ->
                                     image?.let { session.downloadFromLongPress(it) }
