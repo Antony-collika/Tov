@@ -58,7 +58,7 @@ object UntrustedContent {
     /** Escape any literal untrusted tag so content cannot forge a boundary. */
     fun escape(content: String): String =
         TAG_LIKE.replace(content) { match ->
-            "<" + match.groupValues[1] + "\\untrusted"
+            "<\\" + match.groupValues[1] + "untrusted"
         }
 
     /**

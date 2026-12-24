@@ -51,9 +51,10 @@ class WebEngineTest {
         assertTrue(js.contains("current-password"))
         assertTrue(js.contains("new-password"))
         assertTrue(js.contains("one-time-code"))
-        assertTrue(js.contains("cc-number"))
-        assertTrue(js.contains("cc-exp"))
-        assertTrue(js.contains("cc-csc"))
+        // Any cc-* autocomplete (cc-number, cc-exp, cc-csc, ...)
+        // marks the field payment.
+        assertTrue(js.contains("indexOf('cc-') === 0"))
+        assertTrue(js.contains("return 'payment'"))
         // Fallback name/id chứa "password".
         assertTrue(js.contains("password"))
         // Chỉ báo có giá trị, không bao giờ đưa value ra ngoài.
