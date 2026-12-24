@@ -52,6 +52,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.example.byokchat.tools.DistilledPage
@@ -280,7 +281,7 @@ object SafeBrowsingSupport {
     /** Turn Safe Browsing on for [wv] where the platform allows it. */
     fun enable(wv: WebView) {
         if (!supported()) return
-        runCatching { WebViewCompat.setSafeBrowsingEnabled(wv, true) }
+        runCatching { WebSettingsCompat.setSafeBrowsingEnabled(wv.settings, true) }
     }
 
     /** Status line for Privacy settings, saying plainly which case applies. */
