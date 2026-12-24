@@ -444,6 +444,14 @@ data class BrowserSettings(
      * per-step checks (element exists, filled value) still run.
      */
     val quickBatchActionEnabled: Boolean = false,
+    /**
+     * Privacy mode: Normal by default. Strict (per-site whitelist
+     * sites excepted) blocks third-party cookies and mixed
+     * content, upgrades HTTP to HTTPS where possible, sends the
+     * Global Privacy Control signal, and strips tracking
+     * parameters from navigations.
+     */
+    val privacyMode: PrivacyMode = PrivacyMode.NORMAL,
 )
 
 /** Normalized view of the verification-screenshot settings. */
@@ -546,6 +554,12 @@ data class SitePermissionEntry(
     val allowed: Boolean,
     /** "normal" or "incognito" — permissions never cross profiles. */
     val profile: String,
+    /**
+     * When the user approved this. An allowed decision expires
+     * 90 days later and the site is asked again. 0 = saved
+     * before expiry existed; counted from the migration time.
+     */
+    val grantedAt: Long = 0L,
 )
 
 /**

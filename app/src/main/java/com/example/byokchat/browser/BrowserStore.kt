@@ -32,6 +32,27 @@ class BrowserStore(context: Context) : UserScriptStore {
 
     private val lock = Any()
 
+    init {
+        synchronized(lock) {
+            // First run of the expiry version: grants saved
+            // before grantedAt existed count their 90 days from
+            // now. Persisted once, never moved afterwards.
+            if (prefs.getLong(KEY_GRANT_MIGRATION_AT, 0L) <= 0L) {
+                prefs.edit()
+                    .putLong(KEY_GRANT_MIGRATION_AT, System.currentTimeMillis())
+                    .apply()
+            }
+            // Incognito camera/microphone/location decisions are
+            // allow-once only and are never stored; drop any an
+            // older version saved.
+            val kept = readPermissions().filterNot {
+                it.profile == PROFILE_INCOGNITO &&
+                    it.kind in INCOGNITO_ONCE_KINDS
+            }
+            if (kept.size != readPermissions().size) writePermissions(kept)
+        }
+    }
+
     // ------------------------------------------------------------------ tabs
 
     /** Persisted session tabs, in tab order. Incognito tabs are never returned. */
@@ -170,7 +191,26 @@ class BrowserStore(context: Context) : UserScriptStore {
 
     // ------------------------------------------------------- site permissions
 
-    fun sitePermissions(): List<SitePermissionEntry> = synchronized(lock) { readPermissions() }
+    /**
+     * Saved decisions still in force: an allowed decision past
+     * its 90 days is gone from the list (the site is asked
+     * again), and a legacy entry reports the migration time as
+     * its approval time so the expiry date shown is real.
+     */
+    fun sitePermissions(): List<SitePermissionEntry> = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        val migration = grantMigrationAt()
+        readPermissions().mapNotNull { entry ->
+            val grantedAt = GrantExpiry.effectiveGrantedAt(
+                entry.grantedAt.takeIf { it > 0 }, migration,
+            )
+            if (entry.allowed && GrantExpiry.isExpired(grantedAt, now)) {
+                null
+            } else {
+                entry.copy(grantedAt = grantedAt)
+            }
+        }
+    }
 
     /** Stores a permission decision, replacing any previous one for the same
      *  host + kind + profile. Host is normalized (lowercase, no trailing dot). */
@@ -183,9 +223,19 @@ class BrowserStore(context: Context) : UserScriptStore {
         synchronized(lock) {
             val h = normalizeHost(host)
             val p = normalizeProfile(profile)
-            readPermissions()
+            val entry = readPermissions()
                 .firstOrNull { it.host == h && it.kind == kind && it.profile == p }
-                ?.allowed
+                ?: return null
+            // An expired Always allow counts as never asked.
+            if (entry.allowed) {
+                val grantedAt = GrantExpiry.effectiveGrantedAt(
+                    entry.grantedAt.takeIf { it > 0 }, grantMigrationAt(),
+                )
+                if (GrantExpiry.isExpired(grantedAt, System.currentTimeMillis())) {
+                    return null
+                }
+            }
+            entry.allowed
         }
 
     /** Clears ONLY this host's permissions (www + bare pair). Other
@@ -233,9 +283,10 @@ class BrowserStore(context: Context) : UserScriptStore {
     // --------------------------------------------------- subdomain opt-ins
 
     /** Hosts where the user allowed AI access to subdomains too (bare hosts). */
-    fun subdomainOptIns(): Set<String> = synchronized(lock) {
-        readStringList(KEY_SUBDOMAIN_OPT_INS).toSet()
-    }
+    fun subdomainOptIns(): Set<String> =
+        activeGrantHosts(GrantKind.AGENT_USE_SUBDOMAINS, synchronized(lock) {
+            readStringList(KEY_SUBDOMAIN_OPT_INS).toSet()
+        })
 
     fun setSubdomainOptIn(host: String, enabled: Boolean) {
         val root = HostFamily.bare(host.trim())
@@ -244,15 +295,21 @@ class BrowserStore(context: Context) : UserScriptStore {
             val current = readStringList(KEY_SUBDOMAIN_OPT_INS).toMutableSet()
             if (enabled) current.add(root) else current.remove(root)
             writeStringList(KEY_SUBDOMAIN_OPT_INS, current.toList())
+            if (enabled) {
+                recordGrant(GrantKind.AGENT_USE_SUBDOMAINS, listOf(root))
+            } else {
+                removeGrant(GrantKind.AGENT_USE_SUBDOMAINS, listOf(root))
+            }
         }
     }
 
     // --------------------------------------------------- download grants
 
     /** Hosts where the user always allows agent downloads (exact, www/bare). */
-    fun downloadGrantHosts(): Set<String> = synchronized(lock) {
-        readStringList(KEY_DOWNLOAD_GRANT_HOSTS).toSet()
-    }
+    fun downloadGrantHosts(): Set<String> =
+        activeGrantHosts(GrantKind.DOWNLOAD, synchronized(lock) {
+            readStringList(KEY_DOWNLOAD_GRANT_HOSTS).toSet()
+        })
 
     fun setDownloadGrantHost(host: String, enabled: Boolean) {
         val variants = HostFamily.variants(host.trim())
@@ -261,13 +318,19 @@ class BrowserStore(context: Context) : UserScriptStore {
             val current = readStringList(KEY_DOWNLOAD_GRANT_HOSTS).toMutableSet()
             if (enabled) current.addAll(variants) else current.removeAll(variants)
             writeStringList(KEY_DOWNLOAD_GRANT_HOSTS, current.toList())
+            if (enabled) {
+                recordGrant(GrantKind.DOWNLOAD, variants)
+            } else {
+                removeGrant(GrantKind.DOWNLOAD, variants)
+            }
         }
     }
 
     /** Roots where the user always allows agent downloads incl. subdomains. */
-    fun downloadGrantSubdomainRoots(): Set<String> = synchronized(lock) {
-        readStringList(KEY_DOWNLOAD_GRANT_SUBDOMAINS).toSet()
-    }
+    fun downloadGrantSubdomainRoots(): Set<String> =
+        activeGrantHosts(GrantKind.DOWNLOAD_SUBDOMAINS, synchronized(lock) {
+            readStringList(KEY_DOWNLOAD_GRANT_SUBDOMAINS).toSet()
+        })
 
     fun setDownloadGrantSubdomains(host: String, enabled: Boolean) {
         val root = HostFamily.bare(host.trim())
@@ -276,15 +339,21 @@ class BrowserStore(context: Context) : UserScriptStore {
             val current = readStringList(KEY_DOWNLOAD_GRANT_SUBDOMAINS).toMutableSet()
             if (enabled) current.add(root) else current.remove(root)
             writeStringList(KEY_DOWNLOAD_GRANT_SUBDOMAINS, current.toList())
+            if (enabled) {
+                recordGrant(GrantKind.DOWNLOAD_SUBDOMAINS, listOf(root))
+            } else {
+                removeGrant(GrantKind.DOWNLOAD_SUBDOMAINS, listOf(root))
+            }
         }
     }
 
     // ------------------------------------------------------ fill grants
 
     /** Hosts where the user always allows filling ordinary fields. */
-    fun fillGrantHosts(): Set<String> = synchronized(lock) {
-        readStringList(KEY_FILL_GRANT_HOSTS).toSet()
-    }
+    fun fillGrantHosts(): Set<String> =
+        activeGrantHosts(GrantKind.FILL, synchronized(lock) {
+            readStringList(KEY_FILL_GRANT_HOSTS).toSet()
+        })
 
     fun setFillGrantHost(host: String, enabled: Boolean) {
         val variants = HostFamily.variants(host.trim())
@@ -293,13 +362,19 @@ class BrowserStore(context: Context) : UserScriptStore {
             val current = readStringList(KEY_FILL_GRANT_HOSTS).toMutableSet()
             if (enabled) current.addAll(variants) else current.removeAll(variants)
             writeStringList(KEY_FILL_GRANT_HOSTS, current.toList())
+            if (enabled) {
+                recordGrant(GrantKind.FILL, variants)
+            } else {
+                removeGrant(GrantKind.FILL, variants)
+            }
         }
     }
 
     /** Roots where ordinary-field fill is always allowed incl. subdomains. */
-    fun fillGrantSubdomainRoots(): Set<String> = synchronized(lock) {
-        readStringList(KEY_FILL_GRANT_SUBDOMAINS).toSet()
-    }
+    fun fillGrantSubdomainRoots(): Set<String> =
+        activeGrantHosts(GrantKind.FILL_SUBDOMAINS, synchronized(lock) {
+            readStringList(KEY_FILL_GRANT_SUBDOMAINS).toSet()
+        })
 
     fun setFillGrantSubdomains(host: String, enabled: Boolean) {
         val root = HostFamily.bare(host.trim())
@@ -308,15 +383,21 @@ class BrowserStore(context: Context) : UserScriptStore {
             val current = readStringList(KEY_FILL_GRANT_SUBDOMAINS).toMutableSet()
             if (enabled) current.add(root) else current.remove(root)
             writeStringList(KEY_FILL_GRANT_SUBDOMAINS, current.toList())
+            if (enabled) {
+                recordGrant(GrantKind.FILL_SUBDOMAINS, listOf(root))
+            } else {
+                removeGrant(GrantKind.FILL_SUBDOMAINS, listOf(root))
+            }
         }
     }
 
     // ------------------------------------------------------ send grants
 
     /** Hosts where the user always allows sending/submitting. */
-    fun sendGrantHosts(): Set<String> = synchronized(lock) {
-        readStringList(KEY_SEND_GRANT_HOSTS).toSet()
-    }
+    fun sendGrantHosts(): Set<String> =
+        activeGrantHosts(GrantKind.SEND, synchronized(lock) {
+            readStringList(KEY_SEND_GRANT_HOSTS).toSet()
+        })
 
     fun setSendGrantHost(host: String, enabled: Boolean) {
         val variants = HostFamily.variants(host.trim())
@@ -325,13 +406,19 @@ class BrowserStore(context: Context) : UserScriptStore {
             val current = readStringList(KEY_SEND_GRANT_HOSTS).toMutableSet()
             if (enabled) current.addAll(variants) else current.removeAll(variants)
             writeStringList(KEY_SEND_GRANT_HOSTS, current.toList())
+            if (enabled) {
+                recordGrant(GrantKind.SEND, variants)
+            } else {
+                removeGrant(GrantKind.SEND, variants)
+            }
         }
     }
 
     /** Roots where sending/submitting is always allowed incl. subdomains. */
-    fun sendGrantSubdomainRoots(): Set<String> = synchronized(lock) {
-        readStringList(KEY_SEND_GRANT_SUBDOMAINS).toSet()
-    }
+    fun sendGrantSubdomainRoots(): Set<String> =
+        activeGrantHosts(GrantKind.SEND_SUBDOMAINS, synchronized(lock) {
+            readStringList(KEY_SEND_GRANT_SUBDOMAINS).toSet()
+        })
 
     fun setSendGrantSubdomains(host: String, enabled: Boolean) {
         val root = HostFamily.bare(host.trim())
@@ -340,15 +427,21 @@ class BrowserStore(context: Context) : UserScriptStore {
             val current = readStringList(KEY_SEND_GRANT_SUBDOMAINS).toMutableSet()
             if (enabled) current.add(root) else current.remove(root)
             writeStringList(KEY_SEND_GRANT_SUBDOMAINS, current.toList())
+            if (enabled) {
+                recordGrant(GrantKind.SEND_SUBDOMAINS, listOf(root))
+            } else {
+                removeGrant(GrantKind.SEND_SUBDOMAINS, listOf(root))
+            }
         }
     }
 
     // ------------------------------------------------- pop-up allowlist
 
     /** Sites always allowed to open pop-ups (www/bare pair stored). */
-    fun popupAllowHosts(): Set<String> = synchronized(lock) {
-        readStringList(KEY_POPUP_ALLOW_HOSTS).toSet()
-    }
+    fun popupAllowHosts(): Set<String> =
+        activeGrantHosts(GrantKind.POPUP, synchronized(lock) {
+            readStringList(KEY_POPUP_ALLOW_HOSTS).toSet()
+        })
 
     fun setPopupAllowHost(host: String, enabled: Boolean) {
         val variants = HostFamily.variants(host.trim())
@@ -357,6 +450,11 @@ class BrowserStore(context: Context) : UserScriptStore {
             val current = readStringList(KEY_POPUP_ALLOW_HOSTS).toMutableSet()
             if (enabled) current.addAll(variants) else current.removeAll(variants)
             writeStringList(KEY_POPUP_ALLOW_HOSTS, current.toList())
+            if (enabled) {
+                recordGrant(GrantKind.POPUP, variants)
+            } else {
+                removeGrant(GrantKind.POPUP, variants)
+            }
         }
     }
 
@@ -461,6 +559,93 @@ class BrowserStore(context: Context) : UserScriptStore {
 
     private fun writeUserScripts(scripts: List<UserScript>) {
         prefs.edit().putString(KEY_USER_SCRIPTS, UserScripts.encode(scripts)).apply()
+    }
+
+    // ------------------------------------------- grant expiry (90 days)
+
+    /** When this version first ran; legacy grants count from here. */
+    fun grantMigrationAt(): Long = synchronized(lock) {
+        prefs.getLong(KEY_GRANT_MIGRATION_AT, 0L)
+            .takeIf { it > 0 } ?: System.currentTimeMillis()
+    }
+
+    private fun readGrantTimestamps(): MutableMap<String, Long> {
+        val raw = prefs.getString(KEY_GRANT_TIMESTAMPS, null)
+            ?: return mutableMapOf()
+        val obj = runCatching { JSONObject(raw) }.getOrNull()
+            ?: return mutableMapOf()
+        val result = mutableMapOf<String, Long>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = obj.optLong(key, 0L)
+            if (value > 0) result[key] = value
+        }
+        return result
+    }
+
+    private fun writeGrantTimestamps(map: Map<String, Long>) {
+        val obj = JSONObject()
+        for ((key, value) in map) obj.put(key, value)
+        prefs.edit().putString(KEY_GRANT_TIMESTAMPS, obj.toString()).apply()
+    }
+
+    private fun grantKey(kind: GrantKind, host: String): String =
+        kind.key + "|" + host.lowercase().trimEnd('.')
+
+    /** Record (or renew) approval of [hosts] under [kind], from now. */
+    fun recordGrant(kind: GrantKind, hosts: Collection<String>) {
+        if (hosts.isEmpty()) return
+        synchronized(lock) {
+            val map = readGrantTimestamps()
+            val now = System.currentTimeMillis()
+            hosts.forEach { map[grantKey(kind, it)] = now }
+            writeGrantTimestamps(map)
+        }
+    }
+
+    /** Forget approval times for [hosts] under [kind] (revoked). */
+    fun removeGrant(kind: GrantKind, hosts: Collection<String>) {
+        if (hosts.isEmpty()) return
+        synchronized(lock) {
+            val map = readGrantTimestamps()
+            hosts.forEach { map.remove(grantKey(kind, it)) }
+            writeGrantTimestamps(map)
+        }
+    }
+
+    /** Grants of [kind] among [hosts] still inside their 90 days. */
+    fun grantEntries(kind: GrantKind, hosts: Set<String>): List<TimedGrant> =
+        synchronized(lock) {
+            val timestamps = readGrantTimestamps()
+            val byHost = hosts.associateWith { host ->
+                timestamps[grantKey(kind, host)] ?: 0L
+            }.filterValues { it > 0 }
+            GrantExpiry.activeGrants(
+                hosts, byHost, grantMigrationAt(),
+                System.currentTimeMillis(),
+            )
+        }
+
+    /** Hosts of [kind] still approved (expired ones ask again). */
+    fun activeGrantHosts(kind: GrantKind, hosts: Set<String>): Set<String> =
+        grantEntries(kind, hosts).map { it.host }.toSet()
+
+    // --------------------------------------------- Strict whitelist
+
+    /** Sites that run with Normal rules while Strict mode is on. */
+    fun strictWhitelistHosts(): Set<String> = synchronized(lock) {
+        readStringList(KEY_STRICT_WHITELIST).toSet()
+    }
+
+    fun setStrictWhitelistHost(host: String, enabled: Boolean) {
+        val root = HostFamily.bare(host.trim())
+        if (root.isBlank()) return
+        synchronized(lock) {
+            val current = readStringList(KEY_STRICT_WHITELIST).toMutableSet()
+            if (enabled) current.add(root) else current.remove(root)
+            writeStringList(KEY_STRICT_WHITELIST, current.toList())
+        }
     }
 
     // --------------------------------------------------------------- clearing
@@ -708,6 +893,7 @@ class BrowserStore(context: Context) : UserScriptStore {
                     kind = kind,
                     allowed = o.optBoolean("allowed", false),
                     profile = normalizeProfile(o.optString("profile", PROFILE_NORMAL)),
+                    grantedAt = o.optLong("grantedAt", 0L),
                 )
             }.getOrNull() ?: continue
             result.add(entry)
@@ -724,6 +910,7 @@ class BrowserStore(context: Context) : UserScriptStore {
                     .put("kind", entry.kind.name)
                     .put("allowed", entry.allowed)
                     .put("profile", entry.profile)
+                    .put("grantedAt", entry.grantedAt)
             )
         }
         writeArray(KEY_SITE_PERMISSIONS, array)
@@ -796,6 +983,7 @@ class BrowserStore(context: Context) : UserScriptStore {
                 "quickBatchActionEnabled",
                 defaults.quickBatchActionEnabled,
             ),
+            privacyMode = PrivacyMode.fromName(o.optString("privacyMode")),
         )
     }
 
@@ -844,6 +1032,7 @@ class BrowserStore(context: Context) : UserScriptStore {
                 ),
             )
             .put("quickBatchActionEnabled", s.quickBatchActionEnabled)
+            .put("privacyMode", s.privacyMode.name)
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }
 
@@ -872,6 +1061,16 @@ class BrowserStore(context: Context) : UserScriptStore {
         private const val KEY_SEND_GRANT_HOSTS = "v1_send_grant_hosts"
         private const val KEY_SEND_GRANT_SUBDOMAINS = "v1_send_grant_subdomains"
         private const val KEY_POPUP_ALLOW_HOSTS = "v1_popup_allow_hosts"
+        private const val KEY_STRICT_WHITELIST = "v1_strict_whitelist_hosts"
+        private const val KEY_GRANT_TIMESTAMPS = "v1_grant_timestamps"
+        private const val KEY_GRANT_MIGRATION_AT = "v1_grant_migration_at"
+
+        /** Kinds that are allow-once only inside incognito. */
+        private val INCOGNITO_ONCE_KINDS = setOf(
+            SitePermissionKind.CAMERA,
+            SitePermissionKind.MICROPHONE,
+            SitePermissionKind.LOCATION,
+        )
 
         const val HISTORY_CAP = 2000
         const val PROFILE_NORMAL = "normal"

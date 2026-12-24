@@ -267,6 +267,15 @@ data class DownloadPromptRequest(
     val totalBytes: Long,
     val defaultFolder: DownloadFolder,
     val result: CompletableDeferred<DownloadPromptChoice?> = CompletableDeferred(),
+    /** Risk warning shown in the sheet before Download, or null. */
+    val warning: String? = null,
+)
+
+/** Risk confirmation for a retry from the downloads list. */
+data class DownloadWarningAsk(
+    val fileName: String,
+    val warning: String,
+    val result: CompletableDeferred<Boolean> = CompletableDeferred(),
 )
 
 /**
@@ -375,6 +384,8 @@ data class DownloadApprovalRequest(
     val tabName: String,
     val result: CompletableDeferred<SiteApproval> = CompletableDeferred(),
     @Volatile var includeSubdomains: Boolean = false,
+    /** Risk warning; when set, the user is asked even if a grant covers the site. */
+    val warning: String? = null,
 )
 
 /** A login pause waiting for the user (brief §5): what the login sheet shows. The password itself is never here — only the masked account name. */
@@ -769,6 +780,55 @@ class BrowserSession(
     val downloadFolderAsk: StateFlow<DownloadFolderAsk?> = _downloadFolderAsk.asStateFlow()
     private val _downloadPrompt = MutableStateFlow<DownloadPromptRequest?>(null)
     val downloadPrompt: StateFlow<DownloadPromptRequest?> = _downloadPrompt.asStateFlow()
+    private val _downloadWarningAsk = MutableStateFlow<DownloadWarningAsk?>(null)
+    val downloadWarningAsk: StateFlow<DownloadWarningAsk?> =
+        _downloadWarningAsk.asStateFlow()
+
+    fun resolveDownloadWarning(approved: Boolean) {
+        val ask = _downloadWarningAsk.value ?: return
+        _downloadWarningAsk.value = null
+        ask.result.complete(approved)
+    }
+
+    private val _safeBrowsingAsk = MutableStateFlow<SafeBrowsingAsk?>(null)
+    val safeBrowsingAsk: StateFlow<SafeBrowsingAsk?> =
+        _safeBrowsingAsk.asStateFlow()
+
+    /** UI answer to a Safe Browsing warning. */
+    fun resolveSafeBrowsingAsk(proceed: Boolean) {
+        val ask = _safeBrowsingAsk.value ?: return
+        safeBrowsingQueue.remove(ask)
+        publishDialogHeads()
+        if (proceed) ask.proceed() else ask.backToSafety()
+    }
+
+    /** Safe Browsing status line for Privacy settings. */
+    fun safeBrowsingStatusText(): String = SafeBrowsingSupport.statusText()
+
+    /** Sites that keep Normal rules while Strict mode is on. */
+    fun strictWhitelistHosts(): List<String> =
+        (store?.strictWhitelistHosts() ?: emptySet()).sorted()
+
+    fun setStrictWhitelistHost(host: String, enabled: Boolean) {
+        store?.setStrictWhitelistHost(host, enabled)
+        drivers.values.filterIsInstance<WebViewDriver>()
+            .forEach { it.applyPrivacySettings() }
+    }
+
+    /** Host of the tab the user is looking at, for settings actions. */
+    fun currentSiteHost(): String =
+        AddressInput.hostOf(viewedTab()?.url ?: "")
+
+    /** Recent history hosts, newest first, one row per site. */
+    fun historyHosts(limit: Int = 10): List<String> {
+        val seen = linkedSetOf<String>()
+        for (entry in store?.history().orEmpty()) {
+            val host = HostFamily.bare(AddressInput.hostOf(entry.url))
+            if (host.isNotBlank()) seen += host
+            if (seen.size >= limit) break
+        }
+        return seen.toList()
+    }
     private val downloadPromptMutex = Mutex()
     private val _popupBlockedCard = MutableStateFlow<PopupBlockedCard?>(null)
     val popupBlockedCard: StateFlow<PopupBlockedCard?> = _popupBlockedCard.asStateFlow()
@@ -791,6 +851,16 @@ class BrowserSession(
     /** Persisted always-allow pop-up sites, one row per site. */
     fun popupAllowSites(): List<String> =
         PopupAllowlist.displayHosts(store?.popupAllowHosts() ?: emptySet())
+
+    /** Pop-up grants with expiry, one row per site (www/bare merged). */
+    fun popupAllowGrantEntries(): List<TimedGrant> {
+        val st = store ?: return emptyList()
+        val byBare = st.grantEntries(GrantKind.POPUP, st.popupAllowHosts())
+            .groupBy { HostFamily.bare(it.host) }
+        return byBare.map { (bare, entries) ->
+            TimedGrant(bare, entries.maxOf { it.grantedAt })
+        }.sortedBy { it.host }
+    }
 
     fun revokePopupAllow(host: String) {
         store?.setPopupAllowHost(host, false)
@@ -1031,6 +1101,7 @@ class BrowserSession(
     private val jsDialogQueue = ArrayDeque<JsDialogAsk>()
     private val permissionQueue = ArrayDeque<PermissionAsk>()
     private val geolocationQueue = ArrayDeque<GeolocationAsk>()
+    private val safeBrowsingQueue = ArrayDeque<SafeBrowsingAsk>()
     private val fileChooserQueue = ArrayDeque<FileChooserAsk>()
     private var dialogTimeoutJob: Job? = null
     private var viewedTabIdInternal: String? = null
@@ -1882,6 +1953,7 @@ class BrowserSession(
             d.textZoom = settings.textZoom
             d.forceEnableZoom = settings.forceEnableZoom
             d.thirdPartyCookies = settings.thirdPartyCookies
+            d.privacyMode = settings.privacyMode
             d.blockPopups = settings.blockPopups
             d.youtubeAdBlock = settings.youtubeAdBlock
             d.adBlockEnabled = settings.adBlock
@@ -1893,6 +1965,7 @@ class BrowserSession(
             d.applyDisplaySettings()
             d.applyYouTubeAdBlock()
             d.applyAdBlock()
+            d.applyPrivacySettings()
         }
         // Script-scope level is baked into auto-run registrations;
         // a change re-registers for the next load and stops runs
@@ -1951,6 +2024,10 @@ class BrowserSession(
                 driver.textZoom = settings.textZoom
                 driver.forceEnableZoom = settings.forceEnableZoom
                 driver.thirdPartyCookies = settings.thirdPartyCookies
+                driver.privacyMode = settings.privacyMode
+                driver.strictWhitelistProvider = {
+                    store?.strictWhitelistHosts() ?: emptySet()
+                }
                 driver.blockPopups = settings.blockPopups
                 driver.youtubeAdBlock = settings.youtubeAdBlock
                 driver.adBlockEnabled = settings.adBlock
@@ -1974,6 +2051,11 @@ class BrowserSession(
                 driver.onEvent = { event -> onDriverEvent(tab.id, event) }
                 driver.onPermissionAsk = { ask -> onPermissionAsk(tab, ask) }
                 driver.onGeolocationAsk = { ask -> onGeolocationAsk(tab, ask) }
+                driver.onSafeBrowsingAsk = { ask ->
+                    ask.tabId = tab.id
+                    safeBrowsingQueue.addLast(ask)
+                    publishDialogHeads()
+                }
                 driver.onFileChooserAsk = { ask ->
                     ask.tabId = tab.id
                     if (tab.mode == TabMode.AI_COLLAB) {
@@ -2299,10 +2381,23 @@ class BrowserSession(
 
     private fun onPermissionAsk(tab: TabState, ask: PermissionAsk) {
         ask.tabId = tab.id
+        ask.incognito = tab.mode == TabMode.INCOGNITO
         val host = AddressInput.hostOf(ask.origin)
+        // Incognito camera/microphone is allow-once only: a
+        // stored decision never applies and none is saved.
         val remembered = ask.resources.associateWith { resource ->
-            resourceKind(resource)?.let {
+            val kind = resourceKind(resource)
+            val stored = kind?.let {
                 store?.sitePermission(host, it, profileKey(tab))
+            }
+            if (kind == SitePermissionKind.CAMERA ||
+                kind == SitePermissionKind.MICROPHONE
+            ) {
+                IncognitoPermissionPolicy.rememberedDecision(
+                    ask.incognito, stored,
+                )
+            } else {
+                stored
             }
         }
         when (PermissionAskPolicy.decide(ask.resources, remembered)) {
@@ -2312,12 +2407,19 @@ class BrowserSession(
                 // Remember it per site so it stays visible and
                 // revocable; never store an incognito host.
                 if (tab.mode != TabMode.INCOGNITO && host.isNotBlank() &&
-                    PermissionAskPolicy.RESOURCE_PROTECTED_MEDIA_ID in ask.resources
+                    PermissionAskPolicy.RESOURCE_PROTECTED_MEDIA_ID in ask.resources &&
+                    // Only stamp a new or expired grant; re-stamping
+                    // every playback would renew it forever.
+                    store?.sitePermission(
+                        host, SitePermissionKind.PROTECTED_MEDIA,
+                        profileKey(tab),
+                    ) == null
                 ) {
                     store?.setSitePermission(
                         SitePermissionEntry(
                             host, SitePermissionKind.PROTECTED_MEDIA,
                             allowed = true, profile = profileKey(tab),
+                            grantedAt = System.currentTimeMillis(),
                         ),
                     )
                 }
@@ -2349,11 +2451,22 @@ class BrowserSession(
         if (expected != null && expected != ask) return
         permissionQueue.remove(ask)
         publishDialogHeads()
-        val tab = viewedTab()
-        if (remember && tab != null) {
+        // The decision belongs to the tab that asked, never to
+        // whichever tab happens to be on screen now.
+        val tab = ask.tabId?.let { tabsMap[it] }
+        if (tab != null &&
+            IncognitoPermissionPolicy.shouldRemember(
+                tab.mode == TabMode.INCOGNITO, remember,
+            )
+        ) {
             val host = AddressInput.hostOf(ask.origin)
             ask.resources.mapNotNull { resourceKind(it) }.forEach { kind ->
-                store?.setSitePermission(SitePermissionEntry(host, kind, allowed, profileKey(tab)))
+                store?.setSitePermission(
+                    SitePermissionEntry(
+                        host, kind, allowed, profileKey(tab),
+                        grantedAt = System.currentTimeMillis(),
+                    ),
+                )
             }
         }
         if (allowed) ask.grant(ask.resources) else ask.deny()
@@ -2361,8 +2474,14 @@ class BrowserSession(
 
     private fun onGeolocationAsk(tab: TabState, ask: GeolocationAsk) {
         ask.tabId = tab.id
+        ask.incognito = tab.mode == TabMode.INCOGNITO
         val host = AddressInput.hostOf(ask.origin)
-        when (store?.sitePermission(host, SitePermissionKind.LOCATION, profileKey(tab))) {
+        // Incognito location is allow-once only.
+        val remembered = IncognitoPermissionPolicy.rememberedDecision(
+            ask.incognito,
+            store?.sitePermission(host, SitePermissionKind.LOCATION, profileKey(tab)),
+        )
+        when (remembered) {
             true -> ask.answer(true)
             false -> ask.answer(false)
             null -> enqueueGeolocationAsk(ask)
@@ -2374,10 +2493,19 @@ class BrowserSession(
         if (expected != null && expected != ask) return
         geolocationQueue.remove(ask)
         publishDialogHeads()
-        val tab = viewedTab()
-        if (remember && tab != null) {
+        // The decision belongs to the tab that asked.
+        val tab = ask.tabId?.let { tabsMap[it] }
+        if (tab != null &&
+            IncognitoPermissionPolicy.shouldRemember(
+                tab.mode == TabMode.INCOGNITO, remember,
+            )
+        ) {
             store?.setSitePermission(
-                SitePermissionEntry(AddressInput.hostOf(ask.origin), SitePermissionKind.LOCATION, allowed, profileKey(tab)),
+                SitePermissionEntry(
+                    AddressInput.hostOf(ask.origin),
+                    SitePermissionKind.LOCATION, allowed, profileKey(tab),
+                    grantedAt = System.currentTimeMillis(),
+                ),
             )
         }
         ask.answer(allowed)
@@ -2429,12 +2557,16 @@ class BrowserSession(
         _permissionAsk.value = permissionQueue.firstOrNull()
         _geolocationAsk.value = geolocationQueue.firstOrNull()
         _fileChooserAsk.value = fileChooserQueue.firstOrNull()
+        _safeBrowsingAsk.value = safeBrowsingQueue.firstOrNull()
         dialogTimeoutJob?.cancel()
         val js = jsDialogQueue.firstOrNull()
         val perm = permissionQueue.firstOrNull()
         val geo = geolocationQueue.firstOrNull()
         val file = fileChooserQueue.firstOrNull()
-        if (js == null && perm == null && geo == null && file == null) return
+        val safe = safeBrowsingQueue.firstOrNull()
+        if (js == null && perm == null && geo == null && file == null &&
+            safe == null
+        ) return
         dialogTimeoutJob = scope.launch {
             delay(approvalTimeoutMs)
             when {
@@ -2458,6 +2590,11 @@ class BrowserSession(
                     fileChooserQueue.remove(file)
                     publishDialogHeads()
                     file.result.invoke(null)
+                }
+                safe != null && safeBrowsingQueue.firstOrNull() == safe -> {
+                    safeBrowsingQueue.remove(safe)
+                    publishDialogHeads()
+                    safe.backToSafety()
                 }
             }
         }
@@ -2690,6 +2827,12 @@ class BrowserSession(
                     )
                 }
             }
+            is DriverEvent.InsecurePage -> {
+                _notice.value = BrowserNotice(
+                    "This page loaded over HTTP, not HTTPS. " +
+                        "Strict mode could not upgrade it.",
+                )
+            }
             is DriverEvent.Download -> startDownload(tab, event)
             is DriverEvent.ExternalLink -> _externalLink.value = event.url
             is DriverEvent.FindResult -> _findResult.value = event.activeMatch to event.totalMatches
@@ -2771,6 +2914,32 @@ class BrowserSession(
             ?: return false
         if (!DownloadPresentation.canRetry(entry)) return false
         if (downloadJobs[id]?.isActive == true) return false
+        // A risky file warns again before the retry downloads.
+        val warning = DownloadWarning.warningText(
+            entry.url, entry.fileName, entry.mimeType,
+        )
+        if (warning != null) {
+            if (_downloadWarningAsk.value != null) return false
+            scope.launch {
+                val ask = DownloadWarningAsk(entry.fileName, warning)
+                _downloadWarningAsk.value = ask
+                val approved = try {
+                    withTimeoutOrNull(approvalTimeoutMs) { ask.result.await() }
+                        ?: false
+                } finally {
+                    if (_downloadWarningAsk.value === ask) {
+                        _downloadWarningAsk.value = null
+                    }
+                }
+                if (approved) retryDownloadNow(entry)
+            }
+            return true
+        }
+        return retryDownloadNow(entry)
+    }
+
+    private fun retryDownloadNow(entry: DownloadEntry): Boolean {
+        if (downloadJobs[entry.id]?.isActive == true) return false
         val reset = entry.copy(
             status = DownloadStatus.RUNNING,
             path = "",
@@ -2869,12 +3038,17 @@ class BrowserSession(
         val guessed = DownloadNames.fromContentDisposition(event.contentDisposition)
             ?: URLUtil.guessFileName(event.url, event.contentDisposition, event.mimeType)
         val fileName = DownloadNames.safeFileName(guessed, event.mimeType)
+        // Executable / HTML / SVG / HTTP downloads warn before
+        // anything is fetched, for the user and the agent alike.
+        val warning = DownloadWarning.warningText(
+            event.url, fileName, event.mimeType, pageUrl = tab.url,
+        )
         if (tab.mode == TabMode.AI_COLLAB && !userGesture) {
             // Agent downloads ask first (Duy, 16/12/2026), like site
             // access: once / always / always incl. subdomains / deny.
             // User downloads never ask.
             scope.launch {
-                if (requestDownloadApproval(tab, event, fileName)) {
+                if (requestDownloadApproval(tab, event, fileName, warning)) {
                     beginDownload(tab, event, fileName)
                 } else {
                     val host = downloadHost(tab, event)
@@ -2896,6 +3070,7 @@ class BrowserSession(
                     totalBytes = event.contentLength,
                     defaultFolder = store?.downloadFolder(DownloadOwner.USER)
                         ?: DownloadFolder(DownloadFolderKind.DEVICE_DOWNLOADS),
+                    warning = warning,
                 )
                 _downloadPrompt.value = req
                 val choice = try {
@@ -2927,9 +3102,12 @@ class BrowserSession(
         tab: TabState,
         event: DriverEvent.Download,
         fileName: String,
+        warning: String? = null,
     ): Boolean {
         val host = downloadHost(tab, event)
-        if (DownloadApprovalPolicy.isCovered(
+        // A warning always asks the user, even when a remembered
+        // grant covers this site.
+        if (warning == null && DownloadApprovalPolicy.isCovered(
                 host,
                 store?.downloadGrantHosts() ?: emptySet(),
                 store?.downloadGrantSubdomainRoots() ?: emptySet(),
@@ -2947,6 +3125,7 @@ class BrowserSession(
                     mimeType = event.mimeType,
                     contentLength = event.contentLength,
                     tabName = tab.title.ifBlank { host },
+                    warning = warning,
                 )
                 _pendingDownloadApproval.value = req
                 auditLog.log(
@@ -2994,6 +3173,44 @@ class BrowserSession(
     fun revokeDownloadGrant(host: String) {
         store?.setDownloadGrantHost(host, false)
         store?.setDownloadGrantSubdomains(host, false)
+    }
+
+    /** Download grants with expiry, one row per site. */
+    fun downloadGrantEntries(): List<TimedGrant> =
+        mergedGrantEntries(GrantKind.DOWNLOAD, downloadGrants().first)
+
+    /** Fill grants with expiry, one row per site. */
+    fun fillGrantEntries(): List<TimedGrant> =
+        mergedGrantEntries(GrantKind.FILL, fillGrants().first)
+
+    /** Send grants with expiry, one row per site. */
+    fun sendGrantEntries(): List<TimedGrant> =
+        mergedGrantEntries(GrantKind.SEND, sendGrants().first)
+
+    /** Agent-use grants with expiry, one row per site. */
+    fun agentUseGrantEntries(): List<TimedGrant> =
+        mergedGrantEntries(GrantKind.AGENT_USE, approvedHosts())
+
+    private fun mergedGrantEntries(
+        kind: GrantKind,
+        hosts: Set<String>,
+    ): List<TimedGrant> {
+        val st = store ?: return hosts.sorted().map { TimedGrant(it, 0L) }
+        // Entries are keyed by stored host (www + bare pair);
+        // settings shows one row per site with the newest stamp.
+        val stored = when (kind) {
+            GrantKind.AGENT_USE -> hostPolicy.approvedHosts()
+            GrantKind.FILL -> st.fillGrantHosts()
+            GrantKind.SEND -> st.sendGrantHosts()
+            GrantKind.DOWNLOAD -> st.downloadGrantHosts()
+            else -> hosts
+        }
+        return st.grantEntries(kind, stored)
+            .groupBy { HostFamily.bare(it.host) }
+            .map { (bare, entries) ->
+                TimedGrant(bare, entries.maxOf { it.grantedAt })
+            }
+            .sortedBy { it.host }
     }
 
     /** Sites where ordinary-field fill is always allowed (hosts to subdomain roots). */
@@ -5715,10 +5932,19 @@ class BrowserSession(
     fun isHostApproved(host: String): Boolean {
         val h = normalizeBrowserHost(host)
         if (h in onceApprovedHosts) return true
-        return HostFamily.matches(h, hostPolicy.approvedHosts(), store?.subdomainOptIns() ?: emptySet())
+        return HostFamily.matches(h, approvedHosts(), store?.subdomainOptIns() ?: emptySet())
     }
 
-    fun approvedHosts(): Set<String> = hostPolicy.approvedHosts()
+    /**
+     * Always-allow sites still inside their 90 days. Expired
+     * sites are not approved and are asked about again; with no
+     * store (unit tests) there is no expiry record to apply.
+     */
+    fun approvedHosts(): Set<String> {
+        val all = hostPolicy.approvedHosts()
+        val st = store ?: return all
+        return st.activeGrantHosts(GrantKind.AGENT_USE, all)
+    }
     fun subdomainOptIns(): Set<String> = store?.subdomainOptIns() ?: emptySet()
 
     /**
@@ -5763,6 +5989,7 @@ class BrowserSession(
         val parsed = HostListText.parse(text)
         parsed.hosts.forEach { host ->
             HostFamily.variants(host).forEach { hostPolicy.setApproved(it, true) }
+            store?.recordGrant(GrantKind.AGENT_USE, HostFamily.variants(host))
         }
         parsed.subdomainRoots.forEach { store?.setSubdomainOptIn(it, true) }
         auditLog.log(
@@ -5778,6 +6005,7 @@ class BrowserSession(
 
     fun revokeHostApproval(host: String) {
         HostFamily.variants(host).forEach { hostPolicy.setApproved(it, false) }
+        store?.removeGrant(GrantKind.AGENT_USE, HostFamily.variants(host))
         store?.setSubdomainOptIn(host, false)
         onceApprovedHosts.remove(normalizeBrowserHost(host))
     }
@@ -5787,6 +6015,8 @@ class BrowserSession(
         when (decision) {
             SiteApproval.ApprovedAlways -> {
                 HostFamily.variants(host).forEach { hostPolicy.setApproved(it, true) }
+                // Approving again renews the 90 days.
+                store?.recordGrant(GrantKind.AGENT_USE, HostFamily.variants(host))
                 if (includeSubdomains) store?.setSubdomainOptIn(host, true)
             }
             SiteApproval.ApprovedOnce -> onceApprovedHosts += host
@@ -7985,6 +8215,10 @@ class BrowserSession(
             // Saved history state is history too: dropping it
             // stops a discarded tab restoring cleared pages.
             tabsMap.values.forEach { it.savedState = null }
+            // Live WebViews keep their own Back stack; clear it
+            // too, or Back would walk into cleared pages.
+            drivers.values.filterIsInstance<WebViewDriver>()
+                .forEach { it.clearHistory() }
             persistSession()
         }
         if (downloadsList) {
@@ -8022,16 +8256,20 @@ class BrowserSession(
         runCatching {
             val cm = CookieManager.getInstance()
             for (variant in HostFamily.variants(h)) {
-                cm.getCookie("https://$variant")?.split(";")?.forEach { cookie ->
-                    val name = cookie.substringBefore('=').trim()
-                    if (name.isNotBlank()) {
-                        cm.setCookie("https://$variant", "$name=; Max-Age=0; Path=/")
+                for (scheme in listOf("https", "http")) {
+                    cm.getCookie("$scheme://$variant")?.split(";")?.forEach { cookie ->
+                        val name = cookie.substringBefore('=').trim()
+                        if (name.isNotBlank()) {
+                            cm.setCookie(
+                                "$scheme://$variant",
+                                "$name=; Max-Age=0; Path=/",
+                            )
+                        }
                     }
+                    WebStorage.getInstance().deleteOrigin("$scheme://$variant")
                 }
             }
             cm.flush()
-            WebStorage.getInstance().deleteOrigin("https://$h")
-            WebStorage.getInstance().deleteOrigin("https://www.$h")
         }
         store?.clearSitePermissionsForHost(h)
         auditLog.log(sessionId, "clear_site_data", mapOf("host" to h))

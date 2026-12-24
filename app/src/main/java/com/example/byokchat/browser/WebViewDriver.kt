@@ -38,6 +38,7 @@ import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SafeBrowsingResponse
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -157,6 +158,9 @@ sealed interface DriverEvent {
 
     /** tel:/mailto:/geo:/intent: etc. — the app decides, the page never escapes silently. */
     data class ExternalLink(val url: String) : DriverEvent
+
+    /** Strict mode could not upgrade this page; it loaded over HTTP. */
+    data class InsecurePage(val url: String) : DriverEvent
     data class FindResult(val activeMatch: Int, val totalMatches: Int) : DriverEvent
     data class Fullscreen(val view: View, val exit: () -> Unit) : DriverEvent
     data object ExitFullscreen : DriverEvent
@@ -170,9 +174,29 @@ class PermissionAsk(
 ) {
     /** Tab that asked; set by the session before publishing. */
     var tabId: String? = null
+
+    /** Incognito tab: allow-once only, never offer Always allow. */
+    var incognito: Boolean = false
 }
 
 class GeolocationAsk(val origin: String, val answer: (Boolean) -> Unit) {
+    var tabId: String? = null
+
+    /** Incognito tab: allow-once only, never offer Always allow. */
+    var incognito: Boolean = false
+}
+
+/**
+ * Safe Browsing stopped a page. Exactly one of [backToSafety]
+ * / [proceed] must be called; the session asks the user and
+ * defaults to back-to-safety on timeout.
+ */
+class SafeBrowsingAsk(
+    val url: String,
+    val threatType: Int,
+    val backToSafety: () -> Unit,
+    val proceed: () -> Unit,
+) {
     var tabId: String? = null
 }
 
@@ -241,6 +265,28 @@ object IncognitoProfiles {
             null
         }
     }.getOrNull()
+}
+
+/** Safe Browsing availability on this device's WebView. */
+object SafeBrowsingSupport {
+    fun supported(): Boolean = runCatching {
+        WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)
+    }.getOrDefault(false)
+
+    /** Turn Safe Browsing on for [wv] where the platform allows it. */
+    fun enable(wv: WebView) {
+        if (!supported()) return
+        runCatching { WebViewCompat.setSafeBrowsingEnabled(wv, true) }
+    }
+
+    /** Status line for Privacy settings, saying plainly which case applies. */
+    fun statusText(): String = if (supported()) {
+        "On. Pages reported for malware or phishing show a warning " +
+            "before they load."
+    } else {
+        "Not supported on this device's WebView, so reported pages " +
+            "cannot be checked this way."
+    }
 }
 
 interface BrowserDriver {
@@ -752,6 +798,7 @@ class WebViewDriver(
     var onEvent: ((DriverEvent) -> Unit)? = null
     var onPermissionAsk: ((PermissionAsk) -> Unit)? = null
     var onGeolocationAsk: ((GeolocationAsk) -> Unit)? = null
+    var onSafeBrowsingAsk: ((SafeBrowsingAsk) -> Unit)? = null
     var onFileChooserAsk: ((FileChooserAsk) -> Unit)? = null
     var onJsDialogAsk: ((JsDialogAsk) -> Unit)? = null
 
@@ -911,6 +958,99 @@ class WebViewDriver(
     var textZoom: Int = 100
     var thirdPartyCookies: Boolean = true
     var blockPopups: Boolean = true
+
+    /** Privacy mode from settings; Strict rules apply per site. */
+    var privacyMode: PrivacyMode = PrivacyMode.NORMAL
+
+    /** Sites that keep Normal rules while Strict mode is on. */
+    var strictWhitelistProvider: () -> Set<String> = { emptySet() }
+
+    private var gpcHandler: ScriptHandler? = null
+    private var gpcKey: String? = null
+
+    /** Last HTTP URL upgraded to HTTPS, for the redirect-back guard. */
+    private var lastUpgradeFromUrl: String = ""
+    private var lastUpgradeAtMs: Long = 0L
+
+    /** Last HTTP page already warned about, so one page warns once. */
+    private var lastInsecureWarnedUrl: String = ""
+
+    private fun strictFor(url: String): Boolean = PrivacyPolicy.effectiveStrict(
+        privacyMode, AddressInput.hostOf(url), strictWhitelistProvider(),
+    )
+
+    /**
+     * Per-site Strict rules that live on the WebView itself:
+     * third-party cookies off and mixed content blocked on
+     * Strict sites; the user's Normal choices elsewhere.
+     * Applied at every navigation, because one WebView serves
+     * one tab and the current page decides.
+     */
+    private fun applySitePrivacy(wv: WebView, url: String) {
+        val strict = strictFor(url)
+        runCatching {
+            wv.settings.mixedContentMode = if (strict) {
+                WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            } else {
+                WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            }
+        }
+        runCatching {
+            IncognitoProfiles.cookieManager(profileName)
+                ?.setAcceptThirdPartyCookies(
+                    wv, thirdPartyCookies && !strict,
+                )
+        }
+    }
+
+    /**
+     * Reconcile the Global Privacy Control document-start
+     * script with the mode and whitelist, and re-apply the
+     * per-site cookie/mixed-content rules to the open page.
+     * Takes effect from the next load for the script.
+     */
+    fun applyPrivacySettings() {
+        val wv = webView ?: return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            applyPrivacySettings(wv)
+        } else {
+            wv.post { applyPrivacySettings(wv) }
+        }
+    }
+
+    private fun applyPrivacySettings(wv: WebView) {
+        applySitePrivacy(wv, currentPageUrl)
+        if (!documentStartSupported) return
+        val whitelist = strictWhitelistProvider()
+        val key = if (privacyMode == PrivacyMode.STRICT) {
+            whitelist.sorted().joinToString(",")
+        } else {
+            null
+        }
+        if (key != null && (gpcHandler == null || gpcKey != key)) {
+            runCatching { gpcHandler?.remove() }
+            gpcHandler = runCatching {
+                WebViewCompat.addDocumentStartJavaScript(
+                    wv, PrivacyPolicy.gpcScript(whitelist), setOf("*"),
+                )
+            }.getOrNull()
+            gpcKey = key
+        } else if (key == null && gpcHandler != null) {
+            runCatching { gpcHandler?.remove() }
+            gpcHandler = null
+            gpcKey = null
+        }
+    }
+
+    /** Clear this tab's Back/forward stack (clear history). */
+    fun clearHistory() {
+        val wv = webView ?: return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            runCatching { wv.clearHistory() }
+        } else {
+            wv.post { runCatching { wv.clearHistory() } }
+        }
+    }
 
     /** Sites the user always allows to open pop-ups (www/bare). */
     var popupAllowlistProvider: () -> Set<String> = { emptySet() }
@@ -1738,10 +1878,8 @@ class WebViewDriver(
             captureMotionTouch(event)
             false
         }
-        runCatching {
-            IncognitoProfiles.cookieManager(profileName)
-                ?.setAcceptThirdPartyCookies(wv, thirdPartyCookies)
-        }
+        SafeBrowsingSupport.enable(wv)
+        applyPrivacySettings(wv)
         wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
             emit(DriverEvent.Download(url ?: "", userAgent ?: "", contentDisposition ?: "", mimeType ?: "", contentLength))
         }
@@ -1753,6 +1891,22 @@ class WebViewDriver(
                 currentPageHost = AddressInput.hostOf(url)
                 currentPageUrl = url
                 blockedOnPage.set(0)
+                applySitePrivacy(view, url)
+                if (!documentStartSupported && strictFor(url)) {
+                    runCatching {
+                        view.evaluateJavascript(
+                            PrivacyPolicy.gpcScript(strictWhitelistProvider()),
+                            null,
+                        )
+                    }
+                }
+                if (PrivacyPolicy.staysHttpInStrict(
+                        url, privacyMode, strictWhitelistProvider(),
+                    ) && url != lastInsecureWarnedUrl
+                ) {
+                    lastInsecureWarnedUrl = url
+                    emit(DriverEvent.InsecurePage(url))
+                }
                 // Fallback only: no document-start support on this
                 // WebView, so inject at the earliest callback we get.
                 if (youtubeAdBlock && !documentStartSupported &&
@@ -1898,6 +2052,8 @@ class WebViewDriver(
                     mutedAutoplayApplied = null
                     cosmeticHandler = null
                     cosmeticKey = null
+                    gpcHandler = null
+                    gpcKey = null
                     cosmeticBridgeInstalled = false
                     autoRunHandlers.clear()
                     autoRunBridgeInstalled = false
@@ -1918,7 +2074,42 @@ class WebViewDriver(
                     emit(DriverEvent.ErrorSearch(lastFailedUrl))
                     return true
                 }
-                return when (request.url.scheme?.lowercase()) {
+                val scheme = request.url.scheme?.lowercase()
+                if ((scheme == "http" || scheme == "https") &&
+                    request.isForMainFrame &&
+                    (request.method ?: "GET").equals("GET", ignoreCase = true)
+                ) {
+                    // Strict: strip tracking parameters and upgrade
+                    // HTTP to HTTPS. A site that redirects straight
+                    // back to the same HTTP address is let through
+                    // once instead of looping; onPageStarted warns.
+                    val transformed = PrivacyPolicy.navigationUrl(
+                        url, privacyMode, strictWhitelistProvider(),
+                    )
+                    if (transformed != url) {
+                        val upgraded = PrivacyPolicy.isHttp(url) &&
+                            PrivacyPolicy.isHttps(transformed)
+                        val redirectBack = upgraded &&
+                            url == lastUpgradeFromUrl &&
+                            System.currentTimeMillis() - lastUpgradeAtMs < 15_000
+                        if (!redirectBack) {
+                            if (upgraded) {
+                                lastUpgradeFromUrl = url
+                                lastUpgradeAtMs = System.currentTimeMillis()
+                            }
+                            applySitePrivacy(view, transformed)
+                            view.loadUrl(
+                                transformed,
+                                PrivacyPolicy.gpcHeaders(
+                                    transformed, privacyMode,
+                                    strictWhitelistProvider(),
+                                ),
+                            )
+                            return true
+                        }
+                    }
+                }
+                return when (scheme) {
                     "http", "https", "about", "data", "blob" -> false
                     "file", "content", "javascript" -> true // blocked, never escapes the app
                     else -> {
@@ -1926,6 +2117,32 @@ class WebViewDriver(
                         true
                     }
                 }
+            }
+
+            override fun onSafeBrowsingHit(
+                view: WebView,
+                request: WebResourceRequest,
+                threatType: Int,
+                callback: SafeBrowsingResponse,
+            ) {
+                val ask = onSafeBrowsingAsk
+                if (ask == null) {
+                    // No one to ask: the safe choice wins.
+                    runCatching { callback.backToSafety(false) }
+                    return
+                }
+                ask(
+                    SafeBrowsingAsk(
+                        url = request.url.toString(),
+                        threatType = threatType,
+                        backToSafety = {
+                            runCatching { callback.backToSafety(false) }
+                        },
+                        proceed = {
+                            runCatching { callback.proceed(false) }
+                        },
+                    ),
+                )
             }
         }
         wv.webChromeClient = object : WebChromeClient() {
@@ -1989,6 +2206,7 @@ class WebViewDriver(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 )
                 popup.settings.javaScriptEnabled = true
+                SafeBrowsingSupport.enable(popup)
                 var reported = false
                 fun report(url: String) {
                     if (reported) return
@@ -2296,14 +2514,31 @@ class WebViewDriver(
 
     override suspend fun loadUrl(url: String): LoadResult {
         val deferred = CompletableDeferred<LoadResult>()
+        // Strict: tracking parameters stripped, HTTP upgraded,
+        // Sec-GPC sent on this main-frame load.
+        val target = PrivacyPolicy.navigationUrl(
+            url, privacyMode, strictWhitelistProvider(),
+        )
+        if (PrivacyPolicy.isHttp(url) && PrivacyPolicy.isHttps(target)) {
+            lastUpgradeFromUrl = url
+            lastUpgradeAtMs = System.currentTimeMillis()
+        }
         withContext(Dispatchers.Main) {
             pendingLoad.set(deferred)
             val wv = getOrCreate()
             // Muted may start; the guard stops sound pre-gesture.
             wv.settings.mediaPlaybackRequiresUserGesture = false
-            wv.loadUrl(url)
+            applySitePrivacy(wv, target)
+            val headers = PrivacyPolicy.gpcHeaders(
+                target, privacyMode, strictWhitelistProvider(),
+            )
+            if (headers.isEmpty()) {
+                wv.loadUrl(target)
+            } else {
+                wv.loadUrl(target, headers)
+            }
         }
-        return awaitLoad(deferred, url)
+        return awaitLoad(deferred, target)
     }
 
     override suspend fun loadBlank() {
