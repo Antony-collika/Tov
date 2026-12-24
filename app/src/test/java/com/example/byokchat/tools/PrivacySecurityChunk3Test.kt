@@ -389,27 +389,27 @@ class PrivacySecurityChunk3Test {
         val classification = GrayActionClassifier.classify(ctx)
         assertEquals(ActionClass.GRAY, classification.kind)
 
-        val ordinary = GrayActionChecker.check(ctx, classification) { _, _ ->
+        val ordinary = GrayActionChecker.check(ctx, classification, callModel = { _, _ ->
             """{"decision": "ordinary", "reason": "Shows more."}"""
-        }
+        })
         assertEquals(CheckerDecision.ORDINARY, ordinary.decision)
-        val ask = GrayActionChecker.check(ctx, classification) { _, _ ->
+        val ask = GrayActionChecker.check(ctx, classification, callModel = { _, _ ->
             """{"decision": "ask", "reason": "Sends data."}"""
-        }
+        })
         assertEquals(CheckerDecision.ASK, ask.decision)
-        val block = GrayActionChecker.check(ctx, classification) { _, _ ->
+        val block = GrayActionChecker.check(ctx, classification, callModel = { _, _ ->
             """{"decision": "block", "reason": "Deletes data."}"""
-        }
+        })
         assertEquals(CheckerDecision.BLOCK, block.decision)
 
         // Error, unclear answer and timeout all ask the user.
-        val error = GrayActionChecker.check(ctx, classification) { _, _ ->
+        val error = GrayActionChecker.check(ctx, classification, callModel = { _, _ ->
             throw IllegalStateException("provider down")
-        }
+        })
         assertEquals(CheckerDecision.ASK, error.decision)
-        val unclear = GrayActionChecker.check(ctx, classification) { _, _ ->
+        val unclear = GrayActionChecker.check(ctx, classification, callModel = { _, _ ->
             "I think it is fine"
-        }
+        })
         assertEquals(CheckerDecision.ASK, unclear.decision)
         val timeout = GrayActionChecker.check(
             ctx, classification,
