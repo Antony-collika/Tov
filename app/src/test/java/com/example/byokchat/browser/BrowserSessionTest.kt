@@ -267,7 +267,7 @@ private fun passwordEl() = DistilledElement(
 )
 
 private fun usernameEl() = DistilledElement(
-    selector = "input#user", role = "textbox", label = "Email", type = "text",
+    selector = "input#user", role = "textbox", label = "Email", type = "email",
 )
 
 class BrowserSessionTest {

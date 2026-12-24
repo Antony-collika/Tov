@@ -233,7 +233,11 @@ class BrowserAuditLog(
                 entries += AgentLogEntry(event.ts, event.event, event.detail)
             }
         }
-        return entries.sortedByDescending { it.ts }.take(limit)
+        return entries.withIndex()
+            .sortedWith(compareByDescending<IndexedValue<AgentLogEntry>> { it.value.ts }
+                .thenByDescending { it.index })
+            .map { it.value }
+            .take(limit)
     }
 
     /** Delete the whole log. The current session file is recreated empty. */

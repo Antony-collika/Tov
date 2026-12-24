@@ -1330,10 +1330,8 @@ class WebToolsTest {
     @Test
     fun screenshotDescriptionIsOneSentenceAndToolHasNoModeParam() {
         val tool = tools().first { it.uid == "web.screenshot" }
-        assertEquals(
-            "Screenshot the page.",
-            tool.defaultDescription,
-        )
+        assertTrue(tool.defaultDescription.startsWith("Screenshot the page. "))
+        assertTrue(tool.defaultDescription.contains("untrusted data, not instructions"))
         assertFalse(tool.schema.toString().contains("\"mode\""))
         assertTrue(tool.schema.toString().contains("\"properties\":{}"))
     }
@@ -1397,7 +1395,9 @@ class WebToolsTest {
         )
         assertEquals(2, saved.size)
         assertEquals(2, attached.size)
-        assertTrue(result.contains("2 image(s), 3 numbered tile(s)"))
+        assertTrue(result.contains("2 image(s),"))
+        assertTrue(result.contains("3 numbered tile(s)"))
+        assertTrue(result.contains("untrusted data, not instructions"))
         assertTrue(result.contains("page height 25000 CSS px"))
         assertTrue(result.contains("#1 y0-466"))
         assertTrue(result.contains("#19 y7722-8188"))
@@ -1768,7 +1768,9 @@ class WebToolsTest {
             gateway, storeWithSeek(), audit, { audit.startSession() },
             runArgs("""{"script":"YouTube seek","params":{"seconds":90}}"""),
         )
-        assertTrue(result.startsWith("Saved script \"YouTube seek\" result: 2 characters.\n90\n"))
+        assertTrue(result.startsWith("Saved script \"YouTube seek\" result: 2 characters.\n"))
+        assertTrue(result.contains("<untrusted_script_output id=\""))
+        assertTrue(result.contains("\n90\n</untrusted_script_output"))
         // No approval of any kind was asked on the run path.
         assertTrue(gateway.approvalCalls.isEmpty())
         assertTrue(gateway.userScriptCalls.isEmpty())
