@@ -1,7 +1,6 @@
 package com.example.byokchat.ui
 
 import com.example.byokchat.browser.BrowserOwnership
-import com.example.byokchat.browser.PrivacyMode
 import com.example.byokchat.browser.SitePermissionEntry
 import com.example.byokchat.browser.SitePermissionKind
 import kotlin.math.abs
@@ -186,19 +185,14 @@ object BrowserMenuItems {
 
     /**
      * FOR THIS SITE rows: the two toggle cards, plus the Strict
-     * exception row under them — only while Strict is on for the
-     * whole browser, because in Normal mode the switch would
-     * promise a difference that does not exist.
+     * row under them. The Strict row always shows so the user
+     * can see the site's state; in Normal mode its switch is
+     * off and disabled.
      */
-    fun forThisSiteItems(mode: PrivacyMode): List<String> =
-        if (mode == PrivacyMode.STRICT) {
-            listOf(
-                "Desktop site", "Block ads on this site",
-                "Strict for this site",
-            )
-        } else {
-            listOf("Desktop site", "Block ads on this site")
-        }
+    fun forThisSiteItems(): List<String> = listOf(
+        "Desktop site", "Block ads on this site",
+        "Strict for this site",
+    )
 }
 
 /**

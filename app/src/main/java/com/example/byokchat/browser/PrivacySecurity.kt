@@ -781,20 +781,31 @@ object SiteDataPolicy {
 
 /**
  * The per-site Strict exception in the overflow menu (FOR THIS
- * SITE). It only shows while Strict is on for the whole browser:
- * in Normal mode every site already uses Normal rules, so the
- * switch would promise a difference that does not exist. While
- * Strict is on, the switch is on when this site uses Strict
- * rules and off when it is on the Normal-rules list; flipping
- * it adds/removes the site and reloads the page.
+ * SITE). The row always shows for a real site so the user can
+ * see whether this site follows Strict or Normal rules. While
+ * Strict is on for the whole browser, the switch is on when
+ * this site uses Strict rules and off when it is on the
+ * Normal-rules list; flipping it adds/removes the site and
+ * reloads the page. In Normal mode the switch is off and
+ * disabled: every site uses Normal rules until Strict is
+ * turned on in Settings.
  */
 object StrictSiteToggle {
 
-    fun visible(mode: PrivacyMode, host: String): Boolean =
-        mode == PrivacyMode.STRICT && HostFamily.bare(host).isNotBlank()
+    fun visible(host: String): Boolean =
+        HostFamily.bare(host).isNotBlank()
+
+    /** Flipping only means something while Strict is on. */
+    fun enabled(mode: PrivacyMode): Boolean =
+        mode == PrivacyMode.STRICT
 
     /** Switch position: true = Strict rules for this site. */
-    fun checked(host: String, normalRulesHosts: Set<String>): Boolean {
+    fun checked(
+        mode: PrivacyMode,
+        host: String,
+        normalRulesHosts: Set<String>,
+    ): Boolean {
+        if (mode != PrivacyMode.STRICT) return false
         val bare = HostFamily.bare(host)
         return normalRulesHosts.none { HostFamily.bare(it) == bare }
     }

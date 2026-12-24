@@ -241,6 +241,7 @@ import com.example.byokchat.browser.GrantExpiry
 import com.example.byokchat.browser.HostFamily
 import com.example.byokchat.browser.AdBlockManager
 import com.example.byokchat.browser.AdFilterLists
+import com.example.byokchat.browser.FilterEngineBucket
 import com.example.byokchat.browser.ClearCategory
 import com.example.byokchat.browser.FilterListGroup
 import com.example.byokchat.browser.FilterListPolicy
@@ -4813,20 +4814,21 @@ fun BrowserScreen(
                             )
                         }
                     }
-                    // Strict exception for this site, under the two
-                    // cards. Only while Strict is on for the whole
-                    // browser: in Normal mode every site already
-                    // uses Normal rules.
-                    if (StrictSiteToggle.visible(
-                            browserSettings.privacyMode, adBlockHost,
+                    // Strict state for this site, under the two
+                    // cards. Always shown for a real site; the
+                    // switch only flips while Strict is on for
+                    // the whole browser.
+                    if (StrictSiteToggle.visible(adBlockHost)) {
+                        val strictEnabled = StrictSiteToggle.enabled(
+                            browserSettings.privacyMode,
                         )
-                    ) {
                         val normalHosts = remember(
                             adBlockHost, adBlockTick, showMenuSheet,
                         ) {
                             session.strictWhitelistHosts().toSet()
                         }
                         val strictOn = StrictSiteToggle.checked(
+                            browserSettings.privacyMode,
                             adBlockHost, normalHosts,
                         )
                         Row(
@@ -4845,7 +4847,7 @@ fun BrowserScreen(
                                     ),
                                     RoundedCornerShape(16.dp),
                                 )
-                                .clickable {
+                                .clickable(enabled = strictEnabled) {
                                     session.setStrictWhitelistHost(
                                         adBlockHost, strictOn,
                                     )
@@ -4873,10 +4875,14 @@ fun BrowserScreen(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    if (strictOn) {
-                                        "Strict rules on $adBlockHost"
-                                    } else {
-                                        "Normal rules on $adBlockHost"
+                                    when {
+                                        strictOn ->
+                                            "Strict rules on $adBlockHost"
+                                        !strictEnabled ->
+                                            "Normal rules · Strict " +
+                                                "is off in Settings"
+                                        else ->
+                                            "Normal rules on $adBlockHost"
                                     },
                                     fontSize = 12.sp,
                                     lineHeight = 15.sp,
@@ -4886,6 +4892,7 @@ fun BrowserScreen(
                             }
                             Switch(
                                 checked = strictOn,
+                                enabled = strictEnabled,
                                 onCheckedChange = { on ->
                                     session.setStrictWhitelistHost(
                                         adBlockHost, !on,
@@ -5104,6 +5111,10 @@ fun BrowserScreen(
     // never part of this grid.
     if (showTabsSheet) {
         var tabQuery by remember { mutableStateOf("") }
+        // Undo belongs to the tab closed in this grid visit
+        // only; an incognito/blank close records nothing and
+        // must not resurrect an older Undo bar.
+        var undoClosedUrl by remember { mutableStateOf<String?>(null) }
         BackHandler { showTabsSheet = false }
         Surface(
             color = MaterialTheme.colorScheme.surface,
@@ -5266,7 +5277,19 @@ fun BrowserScreen(
                                             // Stay in the grid; Undo
                                             // below brings it back.
                                             scope.launch {
+                                                val before =
+                                                    session.lastClosedTab()
                                                 session.closeTabByUser(tab.id)
+                                                val after =
+                                                    session.lastClosedTab()
+                                                undoClosedUrl =
+                                                    if (after != null &&
+                                                        after != before
+                                                    ) {
+                                                        after.url
+                                                    } else {
+                                                        null
+                                                    }
                                                 libraryTick++
                                             }
                                         },
@@ -5314,6 +5337,7 @@ fun BrowserScreen(
                     }
                 }
                 val closedTab = session.lastClosedTab()
+                    ?.takeIf { it.url == undoClosedUrl }
                 if (closedTab != null) {
                     Spacer(Modifier.height(8.dp))
                     Surface(
@@ -5344,6 +5368,7 @@ fun BrowserScreen(
                                     // card returns, viewed tab
                                     // does not change.
                                     session.reopenClosedTab(activate = false)
+                                    undoClosedUrl = null
                                     libraryTick++
                                 }
                             }) { Text("Undo") }
@@ -5529,17 +5554,19 @@ fun BrowserScreen(
         )
     }
 
-    // ---------- History (full screen, separate from the
-    // tab grid, Duy 24/12/2026): search, tap to open. ----------
+    // ---------- History (full-screen bottom sheet, separate
+    // from the tab grid, Duy 24/12/2026): search, tap to open.
+    // Swipe down or Back closes it. ----------
     if (showHistorySheet) {
         var historyQuery by remember { mutableStateOf("") }
-        BackHandler { showHistorySheet = false }
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxSize(),
+        ModalBottomSheet(
+            onDismissRequest = { showHistorySheet = false },
+            sheetState = rememberModalBottomSheetState(
+                skipPartiallyExpanded = true,
+            ),
         ) {
             Column(
-                Modifier.fillMaxSize().statusBarsPadding()
+                Modifier.fillMaxWidth().fillMaxHeight(0.96f)
                     .navigationBarsPadding().imePadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
@@ -6890,6 +6917,33 @@ fun BrowserScreen(
                                                             .colorScheme
                                                             .onSurfaceVariant,
                                                     )
+                                                    val waitingFor = when {
+                                                        !status.enabled -> null
+                                                        def.bucket ==
+                                                            FilterEngineBucket
+                                                                .NOTICES &&
+                                                            !draft.hideNotices ->
+                                                            "Waiting for Hide " +
+                                                                "cookie notices"
+                                                        def.bucket ==
+                                                            FilterEngineBucket
+                                                                .CORE &&
+                                                            !draft.adBlock ->
+                                                            "Waiting for Block " +
+                                                                "ads and trackers"
+                                                        else -> null
+                                                    }
+                                                    if (waitingFor != null) {
+                                                        Text(
+                                                            waitingFor,
+                                                            style = MaterialTheme
+                                                                .typography
+                                                                .bodySmall,
+                                                            color = MaterialTheme
+                                                                .colorScheme
+                                                                .onSurfaceVariant,
+                                                        )
+                                                    }
                                                     status.lastError?.let { error ->
                                                         Text(
                                                             error,
@@ -6933,10 +6987,18 @@ fun BrowserScreen(
                                     }
                                 }
                             }
-                            if (customFilterLists.isNotEmpty()) {
+                            val visibleCustom = customFilterLists.filter {
+                                filterSearch.isBlank() ||
+                                    it.name.contains(
+                                        filterSearch, ignoreCase = true,
+                                    ) || (it.url?.contains(
+                                        filterSearch, ignoreCase = true,
+                                    ) == true)
+                            }
+                            if (visibleCustom.isNotEmpty()) {
                                 SectionTitle("Your lists")
                                 BrowserSettingsCard {
-                                    customFilterLists.forEachIndexed { index, custom ->
+                                    visibleCustom.forEachIndexed { index, custom ->
                                         if (index > 0) SettingsRowDivider()
                                         val status = filterStatuses[custom.id]
                                         Row(
@@ -7013,7 +7075,13 @@ fun BrowserScreen(
                                 }
                             }
                             Spacer(Modifier.height(16.dp))
+                            if (filterSearch.isBlank() ||
+                                "user filters".contains(
+                                    filterSearch.lowercase(),
+                                )
+                            ) {
                             BrowserSettingsCard {
+                                if (filterSearch.isBlank()) {
                                 SettingsActionRow("+ Add from URL") {
                                     addFilterError = null
                                     showAddFilterUrl = true
@@ -7024,13 +7092,26 @@ fun BrowserScreen(
                                     importFilterFile.launch(arrayOf("*/*"))
                                 }
                                 SettingsRowDivider()
+                                }
                                 SettingsRow(
                                     "User filters",
-                                    if (userFiltersEnabled) "On" else "Off",
+                                    (if (userFiltersEnabled) {
+                                        "On"
+                                    } else {
+                                        "Off"
+                                    }) + (
+                                        filterStatuses[
+                                            AdBlockManager.USER_FILTERS_ID
+                                        ]?.let { status ->
+                                            " · " + FilterListPolicy
+                                                .metaLine(status, nowMs)
+                                        } ?: ""
+                                        ),
                                 ) {
                                     settingsPage =
                                         BrowserSettingsPage.USER_FILTERS
                                 }
+                            }
                             }
                             if (addingFilterList) {
                                 BrowserSettingsFootnote("Adding list…")

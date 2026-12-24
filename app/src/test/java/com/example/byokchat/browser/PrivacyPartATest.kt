@@ -108,22 +108,30 @@ class PrivacyPartATest {
     }
 
     @Test
-    fun strictSiteToggleOnlyShowsInStrictMode() {
-        assertTrue(
-            StrictSiteToggle.visible(PrivacyMode.STRICT, "example.com"),
-        )
+    fun strictSiteToggleAlwaysShowsForARealSite() {
+        assertTrue(StrictSiteToggle.visible("example.com"))
+        assertFalse(StrictSiteToggle.visible(""))
+        // Flipping only works while Strict is on; in Normal mode
+        // the row shows off and disabled.
+        assertTrue(StrictSiteToggle.enabled(PrivacyMode.STRICT))
+        assertFalse(StrictSiteToggle.enabled(PrivacyMode.NORMAL))
         assertFalse(
-            StrictSiteToggle.visible(PrivacyMode.NORMAL, "example.com"),
+            StrictSiteToggle.checked(
+                PrivacyMode.NORMAL, "news.example", emptySet(),
+            ),
         )
-        assertFalse(StrictSiteToggle.visible(PrivacyMode.STRICT, ""))
     }
 
     @Test
     fun strictSiteToggleFlipsNormalRulesMembership() {
         val normal = setOf("example.com", "other.example")
         // On the Normal-rules list: switch off.
-        assertFalse(StrictSiteToggle.checked("www.example.com", normal))
-        assertTrue(StrictSiteToggle.checked("news.example", normal))
+        assertFalse(StrictSiteToggle.checked(
+                PrivacyMode.STRICT, "www.example.com", normal,
+            ))
+        assertTrue(StrictSiteToggle.checked(
+                PrivacyMode.STRICT, "news.example", normal,
+            ))
         // Turning Strict on removes the site (www/bare pair).
         assertEquals(
             setOf("other.example"),

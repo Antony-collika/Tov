@@ -1,7 +1,6 @@
 package com.example.byokchat.ui
 
 import com.example.byokchat.browser.BrowserOwnership
-import com.example.byokchat.browser.PrivacyMode
 import com.example.byokchat.browser.BrowserStore
 import com.example.byokchat.browser.SitePermissionEntry
 import com.example.byokchat.browser.SitePermissionKind
@@ -114,17 +113,13 @@ class BrowserChromeLogicTest {
     }
 
     @Test
-    fun forThisSiteAddsStrictRowOnlyInStrictMode() {
-        assertEquals(
-            listOf("Desktop site", "Block ads on this site"),
-            BrowserMenuItems.forThisSiteItems(PrivacyMode.NORMAL),
-        )
+    fun forThisSiteAlwaysShowsStrictRow() {
         assertEquals(
             listOf(
                 "Desktop site", "Block ads on this site",
                 "Strict for this site",
             ),
-            BrowserMenuItems.forThisSiteItems(PrivacyMode.STRICT),
+            BrowserMenuItems.forThisSiteItems(),
         )
     }
 
