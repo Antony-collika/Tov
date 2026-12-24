@@ -250,6 +250,12 @@ import com.example.byokchat.browser.SiteDataPolicy
 import com.example.byokchat.browser.SiteDataSite
 import com.example.byokchat.browser.StrictSiteToggle
 import com.example.byokchat.browser.TimedGrant
+import com.example.byokchat.browser.BookmarkEntry
+import com.example.byokchat.browser.HistoryEntry
+import com.example.byokchat.browser.ShortcutAddResult
+import com.example.byokchat.browser.ShortcutEditResult
+import com.example.byokchat.browser.ShortcutEntry
+import com.example.byokchat.browser.Shortcuts
 import com.example.byokchat.browser.TabGridPolicy
 import com.example.byokchat.browser.TabMode
 import com.example.byokchat.browser.SystemBackAction
@@ -1104,6 +1110,305 @@ private fun AgentSiteListCard(
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+/** Shortcut being added (id null) or edited in the Shortcuts screen. */
+private data class ShortcutDraft(
+    val id: String?,
+    val name: String,
+    val url: String,
+)
+
+/**
+ * The shortcut board (Duy, 24/12/2026): five columns of round
+ * favicon icons with a one-line name, and a + cell at the end.
+ * Shared by the new-tab page and the address editor. Long
+ * press opens edit / delete / reorder.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ShortcutGrid(
+    shortcuts: List<ShortcutEntry>,
+    faviconFor: (ShortcutEntry) -> Bitmap?,
+    refreshKey: Int,
+    onOpen: (ShortcutEntry) -> Unit,
+    onAdd: () -> Unit,
+    onLongPress: (ShortcutEntry) -> Unit,
+) {
+    val cells: List<ShortcutEntry?> = shortcuts + listOf(null)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        cells.chunked(5).forEach { rowCells ->
+            Row(Modifier.fillMaxWidth()) {
+                rowCells.forEach { entry ->
+                    Box(
+                        Modifier.weight(1f),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        if (entry == null) {
+                            Column(
+                                Modifier.combinedClickable(
+                                    onClick = onAdd,
+                                ).padding(vertical = 2.dp),
+                                horizontalAlignment =
+                                    Alignment.CenterHorizontally,
+                            ) {
+                                Box(
+                                    Modifier.size(48.dp).background(
+                                        MaterialTheme.colorScheme
+                                            .surfaceContainerHigh,
+                                        CircleShape,
+                                    ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Default.Add,
+                                        contentDescription = "Add shortcut",
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "Add",
+                                    maxLines = 1,
+                                    style = MaterialTheme.typography
+                                        .bodySmall,
+                                )
+                            }
+                        } else {
+                            val favicon = remember(
+                                entry.id, entry.url, refreshKey,
+                            ) { faviconFor(entry) }
+                            Column(
+                                Modifier.combinedClickable(
+                                    onClick = { onOpen(entry) },
+                                    onLongClick = { onLongPress(entry) },
+                                ).padding(vertical = 2.dp),
+                                horizontalAlignment =
+                                    Alignment.CenterHorizontally,
+                            ) {
+                                FaviconOrLetter(
+                                    bitmap = favicon,
+                                    label = entry.name,
+                                    size = 48.dp,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    entry.name,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography
+                                        .bodySmall,
+                                )
+                            }
+                        }
+                    }
+                }
+                repeat(5 - rowCells.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The Shortcuts screen behind the + cell: display name, URL,
+ * and Bookmark / History quick-pick lists that fill both
+ * fields. Short rows, one short description, search to pick
+ * fast (Duy's settings style, 24/12/2026).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ShortcutEditorSheet(
+    draft: ShortcutDraft,
+    bookmarks: List<BookmarkEntry>,
+    history: List<HistoryEntry>,
+    duplicateOf: (String) -> ShortcutEntry?,
+    onDismiss: () -> Unit,
+    onSave: (name: String, url: String) -> Unit,
+) {
+    var name by remember(draft) { mutableStateOf(draft.name) }
+    var url by remember(draft) { mutableStateOf(draft.url) }
+    var pickHistory by remember(draft) { mutableStateOf(false) }
+    var pickQuery by remember(draft) { mutableStateOf("") }
+    val normalized = Shortcuts.normalizeUrl(url)
+    val duplicate = normalized?.let { duplicateOf(it) }
+        ?.takeIf { it.id != draft.id }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+        ),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                .navigationBarsPadding().imePadding()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                if (draft.id == null) "Shortcuts" else "Edit shortcut",
+                style = MaterialTheme.typography.titleLarge,
+            )
+            Text(
+                "Shown on the new-tab page and when you tap the address.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                singleLine = true,
+                label = { Text("Display name") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                singleLine = true,
+                label = { Text("Web address") },
+                placeholder = { Text("example.com") },
+                isError = url.isNotBlank() && normalized == null,
+                supportingText = when {
+                    url.isNotBlank() && normalized == null -> {
+                        { Text("Enter a web address, like example.com") }
+                    }
+                    duplicate != null -> {
+                        {
+                            Text(
+                                "This address already has a shortcut " +
+                                    "(${duplicate.name}). Saving updates it.",
+                            )
+                        }
+                    }
+                    else -> null
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = { onSave(name, url) },
+                    enabled = normalized != null,
+                ) { Text("Save") }
+            }
+            HorizontalDivider()
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AssistChip(
+                    onClick = { pickHistory = false },
+                    label = { Text("Bookmarks") },
+                    leadingIcon = if (!pickHistory) {
+                        {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+                AssistChip(
+                    onClick = { pickHistory = true },
+                    label = { Text("History") },
+                    leadingIcon = if (pickHistory) {
+                        {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+            OutlinedTextField(
+                value = pickQuery,
+                onValueChange = { pickQuery = it },
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        if (pickHistory) {
+                            "Search history"
+                        } else {
+                            "Search bookmarks"
+                        },
+                    )
+                },
+                leadingIcon = {
+                    Icon(Icons.Default.Search, contentDescription = null)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            val picks: List<Pair<String, String>> = if (pickHistory) {
+                history.map { it.title.ifBlank { it.url } to it.url }
+            } else {
+                bookmarks.map { it.title.ifBlank { it.url } to it.url }
+            }.filter { (title, pickUrl) ->
+                pickQuery.isBlank() ||
+                    title.contains(pickQuery, ignoreCase = true) ||
+                    pickUrl.contains(pickQuery, ignoreCase = true)
+            }.take(30)
+            if (picks.isEmpty()) {
+                Text(
+                    if (pickHistory) {
+                        "No history pages match."
+                    } else {
+                        "No bookmarks match."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            picks.forEach { (title, pickUrl) ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable {
+                            name = title
+                            url = pickUrl
+                        }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        if (pickHistory) {
+                            Icons.Default.History
+                        } else {
+                            Icons.Default.Star
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            title,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            AddressInput.hostOf(pickUrl)
+                                .ifBlank { pickUrl },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
 @Composable
 fun BrowserScreen(
     conversationId: String?,
@@ -1396,6 +1701,13 @@ fun BrowserScreen(
         }
     }
     var longPressLink by remember { mutableStateOf<LongPressTarget?>(null) }
+    var shortcutTick by remember { mutableStateOf(0) }
+    var shortcutDraft by remember { mutableStateOf<ShortcutDraft?>(null) }
+    var shortcutMenuFor by remember { mutableStateOf<ShortcutEntry?>(null) }
+
+    val shortcuts = remember(shortcutTick, libraryTick) {
+        session.store?.shortcuts().orEmpty()
+    }
 
     // Throttled hint shown when the user tries to drive while the
     // agent is driving. Only the Take over / Hand back buttons switch
@@ -2773,19 +3085,14 @@ fun BrowserScreen(
                         }
                     }
                     // New-tab start page over the (blank) WebView:
-                    // search, bookmarks and recent pages.
+                    // the shortcut board only (Duy, 24/12/2026) —
+                    // no big search box, no Recent pages; the
+                    // address bar above is the search entry.
                     // Not while loading: a foreground about:blank
                     // popup writing its own content must stay visible.
                     if ((currentUrl.isBlank() || currentUrl == "about:blank") &&
                         activeTab?.loading != true
                     ) {
-                        var startQuery by rememberSaveable { mutableStateOf("") }
-                        val startBookmarks = remember(libraryTick, bookmarkTick) {
-                            session.store?.bookmarks().orEmpty()
-                        }
-                        val startHistory = remember(libraryTick) {
-                            session.store?.history().orEmpty().take(8)
-                        }
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
                             modifier = Modifier.fillMaxSize(),
@@ -2794,7 +3101,8 @@ fun BrowserScreen(
                                 Modifier.fillMaxSize()
                                     .verticalScroll(rememberScrollState())
                                     .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement =
+                                    Arrangement.spacedBy(12.dp),
                             ) {
                                 Text(
                                     if (activeMode == TabMode.INCOGNITO) {
@@ -2802,102 +3110,40 @@ fun BrowserScreen(
                                     } else {
                                         "New tab"
                                     },
-                                    style = MaterialTheme.typography.titleLarge,
+                                    style = MaterialTheme.typography
+                                        .titleLarge,
                                 )
                                 if (activeMode == TabMode.INCOGNITO) {
                                     Text(
                                         "Pages you open here are not saved to history.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography
+                                            .bodyMedium,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
                                     )
                                 }
-                                OutlinedTextField(
-                                    value = startQuery,
-                                    onValueChange = { startQuery = it },
-                                    singleLine = true,
-                                    placeholder = {
-                                        Text("Search with ${browserSettings.searchEngine.label} or enter a web address")
-                                    },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Search, contentDescription = null)
-                                    },
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                                    keyboardActions = KeyboardActions(
-                                        onGo = { goTo(startQuery) },
-                                    ),
-                                    modifier = Modifier.fillMaxWidth(),
+                                Text(
+                                    "Shortcuts",
+                                    style = MaterialTheme.typography
+                                        .titleSmall,
                                 )
-                                if (startBookmarks.isNotEmpty()) {
-                                    Text(
-                                        "Bookmarks",
-                                        style = MaterialTheme.typography.titleSmall,
-                                    )
-                                    Row(
-                                        Modifier.fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        startBookmarks.take(12).forEach { bookmark ->
-                                            AssistChip(
-                                                onClick = { goTo(bookmark.url) },
-                                                label = {
-                                                    Text(
-                                                        bookmark.title.ifBlank {
-                                                            AddressInput.hostOf(bookmark.url)
-                                                        },
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        Icons.Default.Star,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                                if (startHistory.isNotEmpty()) {
-                                    Text(
-                                        "Recent pages",
-                                        style = MaterialTheme.typography.titleSmall,
-                                    )
-                                    startHistory.forEach { entry ->
-                                        Row(
-                                            Modifier.fillMaxWidth()
-                                                .clickable { goTo(entry.url) }
-                                                .padding(vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Icon(
-                                                Icons.Default.History,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(20.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            Spacer(Modifier.width(12.dp))
-                                            Column(Modifier.weight(1f)) {
-                                                Text(
-                                                    entry.title.ifBlank { entry.url },
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                )
-                                                Text(
-                                                    AddressInput.hostOf(entry.url)
-                                                        .ifBlank { entry.url },
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                                ShortcutGrid(
+                                    shortcuts = shortcuts,
+                                    faviconFor = { entry ->
+                                        storedFavicon(
+                                            session.store, entry.url,
+                                        )
+                                    },
+                                    refreshKey = shortcutTick,
+                                    onOpen = { goTo(it.url) },
+                                    onAdd = {
+                                        shortcutDraft =
+                                            ShortcutDraft(null, "", "")
+                                    },
+                                    onLongPress = {
+                                        shortcutMenuFor = it
+                                    },
+                                )
                             }
                         }
                     }
@@ -3501,11 +3747,11 @@ fun BrowserScreen(
                     ) {
                         Column(
                             Modifier.fillMaxWidth()
-                                .heightIn(max = 340.dp)
+                                .heightIn(max = 440.dp)
                                 .verticalScroll(rememberScrollState()),
                         ) {
-                            // Soul-style: copied text (paste + enter)
-                            // and saved / frequent sites.
+                            // Copied text (paste + enter) above
+                            // the shortcut board.
                             val copied = remember(editingAddress) {
                                 runCatching { clipboard.getText()?.text }
                                     .getOrNull()?.trim()
@@ -3560,62 +3806,43 @@ fun BrowserScreen(
                                 }
                                 HorizontalDivider()
                             }
-                            val frequentSites = remember(libraryTick) {
-                                val store = session.store
-                                val saved = store?.bookmarks().orEmpty()
-                                    .map { it.title.ifBlank { it.url } to it.url }
-                                val frequent = store?.history().orEmpty()
-                                    .groupBy { AddressInput.hostOf(it.url) }
-                                    .filterKeys { it.isNotBlank() }
-                                    .entries.sortedByDescending { it.value.size }
-                                    .map { (_, entries) ->
-                                        val first = entries.first()
-                                        first.title.ifBlank { first.url } to first.url
-                                    }
-                                (saved + frequent)
-                                    .distinctBy { AddressInput.hostOf(it.second) }
-                                    .take(8)
+                            // Shortcut board, same as the new-tab
+                            // page (Duy, 24/12/2026), replacing the
+                            // old recent/frequent row. Copied text
+                            // stays above it.
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .padding(
+                                        horizontal = 12.dp, vertical = 10.dp,
+                                    ),
+                            ) {
+                                Text(
+                                    "Shortcuts",
+                                    style = MaterialTheme.typography
+                                        .titleSmall,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                ShortcutGrid(
+                                    shortcuts = shortcuts,
+                                    faviconFor = { entry ->
+                                        storedFavicon(
+                                            session.store, entry.url,
+                                        )
+                                    },
+                                    refreshKey = shortcutTick,
+                                    onOpen = { goTo(it.url) },
+                                    onAdd = {
+                                        editingAddress = false
+                                        keyboard?.hide()
+                                        shortcutDraft =
+                                            ShortcutDraft(null, "", "")
+                                    },
+                                    onLongPress = {
+                                        shortcutMenuFor = it
+                                    },
+                                )
                             }
-                            if (frequentSites.isNotEmpty()) {
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                ) {
-                                    frequentSites.forEach { (label, url) ->
-                                        Column(
-                                            Modifier.width(64.dp)
-                                                .clickable { goTo(url) },
-                                            horizontalAlignment =
-                                                Alignment.CenterHorizontally,
-                                        ) {
-                                            Box(
-                                                Modifier.size(48.dp).background(
-                                                    MaterialTheme.colorScheme
-                                                        .surfaceContainerHigh,
-                                                    CircleShape,
-                                                ),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text(
-                                                    label.trim().firstOrNull()
-                                                        ?.uppercase() ?: "?",
-                                                    fontWeight = FontWeight.Bold,
-                                                )
-                                            }
-                                            Spacer(Modifier.height(4.dp))
-                                            Text(
-                                                label,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                style = MaterialTheme.typography.bodySmall,
-                                            )
-                                        }
-                                    }
-                                }
-                                HorizontalDivider()
-                            }
+                            HorizontalDivider()
                             if (currentUrl.isNotBlank() &&
                                 currentUrl != "about:blank"
                             ) {
@@ -5722,6 +5949,129 @@ fun BrowserScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearDataDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // ---------- Shortcuts editor + long-press menu ----------
+    shortcutDraft?.let { draft ->
+        ShortcutEditorSheet(
+            draft = draft,
+            bookmarks = remember(libraryTick, shortcutTick) {
+                session.store?.bookmarks().orEmpty()
+            },
+            history = remember(libraryTick, shortcutTick) {
+                session.store?.history().orEmpty()
+            },
+            duplicateOf = { url -> session.store?.shortcutForUrl(url) },
+            onDismiss = { shortcutDraft = null },
+            onSave = { name, url ->
+                val store = session.store
+                if (store == null) {
+                    toast(context, "Shortcuts are not available.")
+                } else if (draft.id == null) {
+                    when (store.addShortcut(name, url)) {
+                        ShortcutAddResult.ADDED ->
+                            toast(context, "Shortcut added")
+                        ShortcutAddResult.UPDATED_EXISTING ->
+                            toast(context, "Shortcut updated")
+                        ShortcutAddResult.INVALID ->
+                            toast(context, "Enter a web address, like example.com")
+                    }
+                } else {
+                    when (store.editShortcut(draft.id, name, url)) {
+                        ShortcutEditResult.UPDATED ->
+                            toast(context, "Shortcut saved")
+                        ShortcutEditResult.MERGED_DUPLICATE ->
+                            toast(
+                                context,
+                                "Saved. The duplicate shortcut was removed.",
+                            )
+                        ShortcutEditResult.NOT_FOUND ->
+                            toast(context, "That shortcut is gone.")
+                        ShortcutEditResult.INVALID ->
+                            toast(context, "Enter a web address, like example.com")
+                    }
+                }
+                shortcutTick++
+                shortcutDraft = null
+            },
+        )
+    }
+    shortcutMenuFor?.let { entry ->
+        val index = shortcuts.indexOfFirst { it.id == entry.id }
+        AlertDialog(
+            onDismissRequest = { shortcutMenuFor = null },
+            title = { Text(entry.name, maxLines = 1) },
+            text = {
+                Column {
+                    Text(
+                        AddressInput.hostOf(entry.url).ifBlank { entry.url },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = {
+                            shortcutMenuFor = null
+                            shortcutDraft = ShortcutDraft(
+                                entry.id, entry.name, entry.url,
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Edit", modifier = Modifier.fillMaxWidth()) }
+                    TextButton(
+                        onClick = {
+                            session.store?.moveShortcut(entry.id, -1)
+                            shortcutTick++
+                            shortcutMenuFor = null
+                        },
+                        enabled = index > 0,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Move earlier",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            session.store?.moveShortcut(entry.id, 1)
+                            shortcutTick++
+                            shortcutMenuFor = null
+                        },
+                        enabled = index in 0 until shortcuts.lastIndex,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Move later",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            session.store?.removeShortcut(entry.id)
+                            shortcutTick++
+                            shortcutMenuFor = null
+                            toast(context, "Shortcut deleted")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Delete",
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { shortcutMenuFor = null }) {
+                    Text("Cancel")
+                }
             },
         )
     }
