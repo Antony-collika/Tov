@@ -149,6 +149,13 @@ sealed interface DriverEvent {
         val agentGesture: Boolean = false,
     ) : DriverEvent
     data class PopupBlocked(val url: String) : DriverEvent
+    /**
+     * A second pop-up from one tap was stopped by the tab-under
+     * gate before loading; [url] is the destination captured
+     * without loading it (blank when it never navigated), so the
+     * notice can still offer Open.
+     */
+    data class PopupTabUnderBlocked(val url: String) : DriverEvent
     /** Page called window.close() (login popup finishing, B02). */
     data object CloseWindow : DriverEvent
     data class Download(
@@ -1075,6 +1082,29 @@ class WebViewDriver(
     var onRedirectHeld: ((url: String) -> Unit)? = null
 
     /**
+     * Tab-under gate: asked synchronously for every pop-up,
+     * main/iframe navigation and external link this tab tries.
+     * The session owns the per-tab gate, the notice with Open,
+     * the external-link queue and the pop-up/redirect log; the
+     * driver only stops or lets through what it decides. Null
+     * (tests) keeps the old behaviour.
+     */
+    var tabUnderHandler: ((TabUnderAttempt) -> TabUnderResult)? = null
+
+    /** When the user's own finger last touched this page. */
+    @Volatile
+    private var lastUserTouchAtMs: Long = 0L
+
+    private fun tabUnderOrigin(hasGesture: Boolean): GestureOrigin = when {
+        agentTouchActive -> GestureOrigin.AGENT
+        hasGesture -> GestureOrigin.USER
+        else -> GestureOrigin.NONE
+    }
+
+    private fun tabUnderGestureAtMs(): Long? =
+        lastUserTouchAtMs.takeIf { it > 0L && !agentTouchActive }
+
+    /**
      * B02: session creates the popup's real tab (same mode/profile
      * as this tab) and returns its WebView for the transport.
      * Returning null refuses the window.
@@ -1898,6 +1928,10 @@ class WebViewDriver(
             // WebView handles it, so their tap opens the keyboard
             // normally. Agent touches never clear it.
             if (!agentTouchActive && event.actionMasked == MotionEvent.ACTION_DOWN) {
+                // Real user touch: the tab-under gate tells a new
+                // tap from a script reusing the previous one by
+                // this time. Agent touches never set it.
+                lastUserTouchAtMs = System.currentTimeMillis()
                 if (keyboardGate.onUserTouch()) restoreKeyboardForUserTap(wv, event)
             }
             trackUserMediaTouch(event)
@@ -2101,6 +2135,50 @@ class WebViewDriver(
                     return true
                 }
                 val scheme = request.url.scheme?.lowercase()
+                // Tab-under gate first, for every navigation and
+                // external link that passes here (main and
+                // iframe, gesture and redirect flags included).
+                // POST and server-side redirects never pass this
+                // callback, so they are never held here. A BLOCK
+                // stops the load before it starts; the session
+                // already showed the notice with Open. An
+                // external ASK (or the old behaviour with the
+                // gate off) falls through to the ask box below.
+                val tabUnder = tabUnderHandler
+                if (tabUnder != null && scheme !in setOf("about", "data", "blob")) {
+                    val isWeb = scheme == "http" || scheme == "https"
+                    val refererHost = request.requestHeaders
+                        ?.entries?.firstOrNull {
+                            it.key.equals("Referer", ignoreCase = true)
+                        }?.value?.let { AddressInput.hostOf(it) }
+                    val attempt = TabUnderAttempt(
+                        kind = when {
+                            !isWeb -> TabUnderActionKind.EXTERNAL
+                            request.isForMainFrame ->
+                                TabUnderActionKind.MAIN_NAVIGATION
+                            else -> TabUnderActionKind.IFRAME_NAVIGATION
+                        },
+                        sourceHost = refererHost?.takeIf { it.isNotBlank() }
+                            ?: AddressInput.hostOf(view.url ?: currentPageUrl),
+                        targetUrl = url,
+                        targetHost = if (isWeb) {
+                            AddressInput.hostOf(url)
+                        } else {
+                            TabUnderPolicy.externalHostOf(url)
+                        },
+                        hasGesture = request.hasGesture(),
+                        isRedirect = request.isRedirect(),
+                        isMainFrame = request.isForMainFrame,
+                        method = request.method ?: "GET",
+                        origin = tabUnderOrigin(request.hasGesture()),
+                        gestureAtMs = tabUnderGestureAtMs(),
+                    )
+                    val verdict = runCatching { tabUnder(attempt) }
+                        .getOrNull()
+                    if (verdict?.decision == TabUnderDecision.BLOCK) {
+                        return true
+                    }
+                }
                 if ((scheme == "http" || scheme == "https") &&
                     request.isForMainFrame &&
                     (request.method ?: "GET").equals("GET", ignoreCase = true)
@@ -2214,12 +2292,47 @@ class WebViewDriver(
                 isUserGesture: Boolean,
                 resultMsg: Message,
             ): Boolean {
-                if (blockPopups && !isUserGesture &&
-                    !PopupAllowlist.matches(
-                        AddressInput.hostOf(view.url ?: ""),
-                        popupAllowlistProvider(),
-                    )
-                ) {
+                val sourceHost = AddressInput.hostOf(view.url ?: "")
+                val alwaysAllowed = PopupAllowlist.matches(
+                    sourceHost, popupAllowlistProvider(),
+                )
+                val blockedBySettings =
+                    blockPopups && !isUserGesture && !alwaysAllowed
+                // Tab-under gate: a pop-up is one outside action.
+                // The destination is not known yet; the session
+                // notes it when the pop-up tab first navigates,
+                // so a later source move can be compared with it.
+                val verdict = tabUnderHandler?.let { handler ->
+                    runCatching {
+                        handler(
+                            TabUnderAttempt(
+                                kind = TabUnderActionKind.POPUP,
+                                sourceHost = sourceHost,
+                                hasGesture = isUserGesture,
+                                isMainFrame = true,
+                                origin = tabUnderOrigin(isUserGesture),
+                                gestureAtMs = tabUnderGestureAtMs(),
+                                popupAlwaysAllowed = alwaysAllowed,
+                                popupBlockedBySettings = blockedBySettings,
+                            ),
+                        )
+                    }.getOrNull()
+                }
+                if (verdict?.decision == TabUnderDecision.BLOCK) {
+                    if (verdict.reason == "popup-blocked-no-gesture") {
+                        // The old pop-up card, with its gear.
+                        emit(DriverEvent.PopupBlocked(""))
+                        return false
+                    }
+                    // Second pop-up from one tap: stopped before
+                    // loading, but its first destination is
+                    // captured without loading it so the notice
+                    // can still offer Open.
+                    return capturePopupUrl(resultMsg, blankValue = "") { url ->
+                        emit(DriverEvent.PopupTabUnderBlocked(url))
+                    }
+                }
+                if (verdict == null && blockedBySettings) {
                     emit(DriverEvent.PopupBlocked(""))
                     return false
                 }
@@ -2238,6 +2351,24 @@ class WebViewDriver(
                 }
                 // Fallback (no session hook, e.g. tests): capture the
                 // first URL, then let the session open it as a tab.
+                return capturePopupUrl(resultMsg, blankValue = "about:blank") { url ->
+                    emit(DriverEvent.Popup(url, isUserGesture, agentTouchActive))
+                }
+            }
+
+            /**
+             * Hand the pop-up a throwaway WebView that reports its
+             * first destination without loading it, then dies. An
+             * about:blank pop-up that never navigates reports
+             * blank after a beat instead of living hidden.
+             */
+            private fun capturePopupUrl(
+                resultMsg: Message,
+                blankValue: String,
+                report: (String) -> Unit,
+            ): Boolean {
+                val transport = resultMsg.obj as? WebView.WebViewTransport
+                    ?: return false
                 val popup = WebView(webViewCreationContext())
                 popup.layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2246,25 +2377,23 @@ class WebViewDriver(
                 popup.settings.javaScriptEnabled = true
                 SafeBrowsingSupport.enable(popup)
                 var reported = false
-                fun report(url: String) {
+                fun reportOnce(url: String) {
                     if (reported) return
                     reported = true
-                    emit(DriverEvent.Popup(url, isUserGesture, agentTouchActive))
+                    report(url)
                     runCatching { popup.stopLoading(); popup.destroy() }
                 }
                 popup.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
-                        report(request.url.toString())
+                        reportOnce(request.url.toString())
                         return true
                     }
 
                     override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
-                        if (url.isNotBlank() && url != "about:blank") report(url)
+                        if (url.isNotBlank() && url != "about:blank") reportOnce(url)
                     }
                 }
-                // An about:blank popup that never navigates must not
-                // live hidden: report it as a blank tab after a beat.
-                popup.postDelayed({ report("about:blank") }, 1500)
+                popup.postDelayed({ reportOnce(blankValue) }, 1500)
                 transport.webView = popup
                 resultMsg.sendToTarget()
                 return true

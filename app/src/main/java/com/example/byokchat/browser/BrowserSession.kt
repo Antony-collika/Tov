@@ -57,6 +57,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.net.URI
 import java.security.MessageDigest
 import java.util.UUID
@@ -322,6 +323,14 @@ data class BrowserNotice(
     val actionLabel: String? = null,
     val tabId: String? = null,
     val downloadId: String? = null,
+    /**
+     * Tab-under block: Open loads this URL — in [openTabId] when
+     * the source tab was held, else in a new tab of [openMode];
+     * a non-web URL goes to the external-link ask box instead.
+     */
+    val openUrl: String? = null,
+    val openTabId: String? = null,
+    val openMode: TabMode? = null,
 )
 
 /**
@@ -496,6 +505,8 @@ private class TabState(val id: String, var mode: TabMode = TabMode.USER) {
     var popupOpenedAtMs: Long? = null
     /** Tab that opened this popup (window.opener); closing returns there. */
     var openerTabId: String? = null
+    /** First destination already noted on the opener's tab-under gate. */
+    var popupDestinationNoted: Boolean = false
     /** Soul-style ask: loaded in background, card offers foreground. */
     var popupAsk: Boolean = false
     /** User pressed + : foreground as soon as layout is ready. */
@@ -782,8 +793,39 @@ class BrowserSession(
     val notice: StateFlow<BrowserNotice?> = _notice.asStateFlow()
 
     private val _externalLink = MutableStateFlow<String?>(null)
-    /** tel:/mailto:/geo:/intent: link the page tried to open; UI asks/opens, then clears. */
+    /**
+     * tel:/mailto:/geo:/intent: link the page tried to open; UI
+     * asks/opens, then clears. Queued: a second intent never
+     * overwrites the box already waiting, duplicates dedupe.
+     */
     val externalLink: StateFlow<String?> = _externalLink.asStateFlow()
+    private val externalLinkQueue = ExternalLinkQueue()
+
+    /** One tab-under gate per source tab (see TabUnderGate). */
+    private val tabUnderGates = ConcurrentHashMap<String, TabUnderGate>()
+
+    /**
+     * Pop-up and redirect log file (private folder, capped).
+     * Written only while its switch is on; old lines stay
+     * readable, copyable, exportable and clearable either way.
+     */
+    private val popupRedirectLog = PopupRedirectLogFile(
+        appContext?.filesDir?.let { File(it, PopupRedirectLogFile.DIR_NAME) },
+    )
+
+    /** Gate settings cache: attempts arrive per navigation, iframe included. */
+    @Volatile
+    private var cachedGateSettings: BrowserSettings? = null
+
+    private fun gateSettings(): BrowserSettings =
+        cachedGateSettings ?: browserSettings().also {
+            cachedGateSettings = it
+        }
+
+    fun popupRedirectLogText(): String = popupRedirectLog.readText()
+    fun popupRedirectLogLines(): Int = popupRedirectLog.lineCount()
+    fun popupRedirectLogBytes(): Long = popupRedirectLog.totalBytes()
+    fun clearPopupRedirectLog() = popupRedirectLog.clear()
 
     private val _permissionAsk = MutableStateFlow<PermissionAsk?>(null)
     val permissionAsk: StateFlow<PermissionAsk?> = _permissionAsk.asStateFlow()
@@ -1973,6 +2015,7 @@ class BrowserSession(
         val backgroundWasEnabled = browserSettings().backgroundPlayback
         val scriptScopeWas = browserSettings().scriptScope
         store?.saveSettings(settings)
+        cachedGateSettings = settings
         backgroundPlaybackEnabled = settings.backgroundPlayback
         if (!settings.backgroundPlayback) {
             backgroundMedia?.stopAll()
@@ -2089,6 +2132,10 @@ class BrowserSession(
                 // while the agent drives, ask, then load.
                 driver.redirectGate = { url -> shouldHoldRedirect(tab, url) }
                 driver.onRedirectHeld = { url -> onRedirectHeld(tab, url) }
+                // Tab-under gate: one tap, one outside action.
+                driver.tabUnderHandler = { attempt ->
+                    onTabUnderAttempt(tab, attempt)
+                }
                 driver.onSendSelectedText = { text ->
                     if (text.isNotBlank()) _selectedTextForAi.value = text
                 }
@@ -2652,7 +2699,49 @@ class BrowserSession(
     }
 
     fun clearNotice() { _notice.value = null }
-    fun clearExternalLink() { _externalLink.value = null }
+
+    /** Answer the waiting external-link box; the next queued link shows. */
+    fun clearExternalLink() {
+        _externalLink.value = synchronized(externalLinkQueue) {
+            externalLinkQueue.popHead()
+        }
+    }
+
+    /**
+     * Queue an external link for the ask box. A link already
+     * waiting is deduped and a second intent never overwrites
+     * the box on screen.
+     */
+    fun enqueueExternalLink(url: String) {
+        synchronized(externalLinkQueue) {
+            if (externalLinkQueue.enqueue(url)) {
+                _externalLink.value = externalLinkQueue.head
+            }
+        }
+    }
+
+    /**
+     * Notice Open for a tab-under block: load the held URL in
+     * its source tab, open a blocked pop-up in a new tab of the
+     * source mode, or send a blocked app link to the ask box.
+     * This is the user's explicit choice, so it bypasses the
+     * gate (loadUrl never passes shouldOverrideUrlLoading).
+     */
+    fun openNotice(notice: BrowserNotice) {
+        val url = notice.openUrl ?: return
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            enqueueExternalLink(url)
+            return
+        }
+        val tab = notice.openTabId?.let { tabsMap[it] }
+        scope.launch {
+            if (tab != null && tab.id in tabsMap) {
+                runCatching { driverFor(tab).loadUrl(url) }
+            } else {
+                openUserTab(notice.openMode ?: TabMode.USER, url)
+            }
+        }
+    }
 
     internal fun onDriverEvent(tabId: String, event: DriverEvent) {
         val tab = tabsMap[tabId] ?: return
@@ -2678,6 +2767,47 @@ class BrowserSession(
                     logAutoRunSkips(
                         tab, event.url, AutoRunTiming.EARLY, "load",
                     )
+                    // Tab-under: the pop-up's first destination
+                    // is now known; note it on the opener's gate
+                    // so a source move to the same family is the
+                    // return leg and a different family stays held.
+                    val openerId = tab.openerTabId
+                    if (openerId != null && !tab.popupDestinationNoted &&
+                        (event.url.startsWith("http://") ||
+                            event.url.startsWith("https://"))
+                    ) {
+                        tab.popupDestinationNoted = true
+                        tabUnderGates[openerId]
+                            ?.notePopupDestination(host)
+                        val settings = gateSettings()
+                        popupRedirectLog.record(
+                            settings.popupRedirectLogEnabled,
+                            PopupRedirectLog.Entry(
+                                atMs = System.currentTimeMillis(),
+                                kind = TabUnderActionKind.POPUP_DESTINATION,
+                                origin = GestureOrigin.NONE,
+                                hasGesture = false,
+                                isRedirect = false,
+                                isMainFrame = true,
+                                sourceHost = tabsMap[openerId]
+                                    ?.let { AddressInput.hostOf(it.url) }
+                                    ?: "",
+                                targetUrl = event.url,
+                                targetHost = host,
+                                decision = "allow",
+                                reason = "destination-known",
+                                popupAlwaysAllowed = isPopupAllowed(
+                                    AddressInput.hostOf(
+                                        tabsMap[openerId]?.url ?: "",
+                                    ),
+                                    tab.mode,
+                                ),
+                                blockTabUnderOn =
+                                    settings.blockTabUnderRedirects,
+                                blockPopupsOn = settings.blockPopups,
+                            ),
+                        )
+                    }
                 }
             }
             is DriverEvent.Finished -> {
@@ -2871,6 +3001,29 @@ class BrowserSession(
                     )
                 }
             }
+            is DriverEvent.PopupTabUnderBlocked -> {
+                // Second pop-up from one tap, stopped before
+                // loading; its captured destination can still be
+                // opened from the notice.
+                popupEvents.enqueue(
+                    PopupEvent(opened = false, url = event.url),
+                )
+                val host = AddressInput.hostOf(event.url)
+                _notice.value = BrowserNotice(
+                    message = if (host.isNotBlank()) {
+                        "Blocked a pop-up to $host opened by the same tap."
+                    } else {
+                        "Blocked a pop-up opened by the same tap."
+                    },
+                    actionLabel = if (event.url.startsWith("http")) {
+                        "Open"
+                    } else {
+                        null
+                    },
+                    openUrl = event.url.takeIf { it.startsWith("http") },
+                    openMode = tab.mode,
+                )
+            }
             is DriverEvent.InsecurePage -> {
                 _notice.value = BrowserNotice(
                     "This page loaded over HTTP, not HTTPS. " +
@@ -2878,7 +3031,7 @@ class BrowserSession(
                 )
             }
             is DriverEvent.Download -> startDownload(tab, event)
-            is DriverEvent.ExternalLink -> _externalLink.value = event.url
+            is DriverEvent.ExternalLink -> enqueueExternalLink(event.url)
             is DriverEvent.FindResult -> _findResult.value = event.activeMatch to event.totalMatches
             is DriverEvent.Fullscreen -> {
                 _fullscreenView.value = event.view
@@ -6021,6 +6174,129 @@ class BrowserSession(
         )
     }
 
+    /**
+     * Tab-under gate for one source tab, called synchronously
+     * from the driver. One real tap buys one outside action
+     * (pop-up, this tab moving to another host family, or an
+     * app link); the second is stopped before loading with a
+     * short notice and Open. With the switch off the old
+     * behaviour runs and the log records would-block, so a case
+     * can be replayed either way. Agent attempts keep their own
+     * ledger and never raise a user card.
+     */
+    private fun onTabUnderAttempt(
+        tab: TabState,
+        rawAttempt: TabUnderAttempt,
+    ): TabUnderResult {
+        val settings = gateSettings()
+        val alwaysAllowed = rawAttempt.popupAlwaysAllowed ||
+            isPopupAllowed(rawAttempt.sourceHost, tab.mode)
+        // An agent action can land after its touch dispatch ends,
+        // so the driver may report no agent touch. While the
+        // agent drives an AI tab and no real user touch is
+        // recent, the attempt belongs to the agent's ledger —
+        // it must not spend the user's right or raise their card.
+        val agentDriving =
+            _ownership.value == BrowserOwnership.AgentDriving ||
+                _ownership.value == BrowserOwnership.CheckingChanges
+        val recentUserTouch = rawAttempt.gestureAtMs?.let {
+            rawAttempt.nowMs - it <= TabUnderPolicy.WINDOW_MS
+        } == true
+        val origin = if (tab.mode == TabMode.AI_COLLAB &&
+            agentDriving && !recentUserTouch
+        ) {
+            GestureOrigin.AGENT
+        } else {
+            rawAttempt.origin
+        }
+        val attempt = rawAttempt.copy(
+            popupAlwaysAllowed = alwaysAllowed,
+            origin = origin,
+        )
+        val enriched = attempt
+        val gate = tabUnderGates.getOrPut(tab.id) { TabUnderGate() }
+        val result = synchronized(gate) {
+            gate.evaluate(enriched, settings.blockTabUnderRedirects)
+        }
+        // Log main-frame and pop-up/external attempts; iframe
+        // navigations only when they cross host families, so an
+        // ad frame cannot flood the capped log.
+        val loggable = attempt.kind != TabUnderActionKind.IFRAME_NAVIGATION ||
+            !TabUnderPolicy.sameFamily(
+                attempt.sourceHost, attempt.targetHost,
+            )
+        if (loggable) {
+            popupRedirectLog.record(
+                settings.popupRedirectLogEnabled,
+                PopupRedirectLog.Entry(
+                    atMs = attempt.nowMs,
+                    kind = attempt.kind,
+                    origin = attempt.origin,
+                    hasGesture = attempt.hasGesture,
+                    isRedirect = attempt.isRedirect,
+                    isMainFrame = attempt.isMainFrame,
+                    method = attempt.method,
+                    sourceHost = attempt.sourceHost,
+                    targetUrl = attempt.targetUrl,
+                    targetHost = attempt.targetHost,
+                    decision = when {
+                        result.wouldBlock -> "would-block"
+                        result.decision == TabUnderDecision.BLOCK -> "block"
+                        result.decision == TabUnderDecision.ASK -> "ask"
+                        else -> "allow"
+                    },
+                    reason = result.reason,
+                    popupAlwaysAllowed = alwaysAllowed,
+                    blockTabUnderOn = settings.blockTabUnderRedirects,
+                    blockPopupsOn = settings.blockPopups,
+                ),
+            )
+        }
+        if (result.decision != TabUnderDecision.BLOCK) return result
+        when {
+            attempt.origin == GestureOrigin.AGENT -> {
+                // No user card for the agent; the agent hears why.
+                appendNotice(
+                    "An external link (${TabUnderPolicy.schemeOf(attempt.targetUrl)}:) " +
+                        "was not opened. External apps are never opened " +
+                        "from an agent action.",
+                )
+            }
+            attempt.kind == TabUnderActionKind.MAIN_NAVIGATION -> {
+                val host = attempt.targetHost.ifBlank { "another site" }
+                _notice.value = BrowserNotice(
+                    message = "Blocked a redirect to $host. " +
+                        "This tab stayed on the page you were on.",
+                    actionLabel = "Open",
+                    openUrl = attempt.targetUrl,
+                    openTabId = tab.id,
+                    openMode = tab.mode,
+                )
+            }
+            attempt.kind == TabUnderActionKind.EXTERNAL &&
+                result.reason != "blocked-scheme" -> {
+                val scheme = TabUnderPolicy.schemeOf(attempt.targetUrl)
+                _notice.value = BrowserNotice(
+                    message = if (result.reason == "auto-external") {
+                        "Blocked a link that tried to open another " +
+                            "app ($scheme:) by itself."
+                    } else {
+                        "Blocked opening another app ($scheme:) " +
+                            "from the same tap."
+                    },
+                    actionLabel = "Open",
+                    openUrl = attempt.targetUrl,
+                    openMode = tab.mode,
+                )
+            }
+            // Pop-up blocks report through PopupTabUnderBlocked
+            // once the destination is captured; the old pop-up
+            // card covers popup-blocked-no-gesture.
+            else -> Unit
+        }
+        return result
+    }
+
     /** Hosts with a held redirect ask already in flight. */
     private val heldRedirectHosts = mutableSetOf<String>()
 
@@ -8319,6 +8595,7 @@ class BrowserSession(
         val ids = tabsMap.keys.toList()
         val index = ids.indexOf(id)
         tabsMap.remove(id)
+        tabUnderGates.remove(id)
         backgroundMedia?.onTabClosed(id)
         runCatching { drivers.remove(id)?.destroy() }
         if (tabsMap.isEmpty()) {
