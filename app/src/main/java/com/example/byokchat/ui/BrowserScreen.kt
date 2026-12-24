@@ -1102,7 +1102,6 @@ private fun AgentSiteListCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 /** Shortcut being added (id null) or edited in the Shortcuts screen. */
 private data class ShortcutDraft(
     val id: String?,
@@ -1131,6 +1130,7 @@ private fun ShortcutGrid(
         cells.chunked(5).forEach { rowCells ->
             Row(Modifier.fillMaxWidth()) {
                 rowCells.forEach { entry ->
+                  key(entry?.id ?: "add-shortcut") {
                     Box(
                         Modifier.weight(1f),
                         contentAlignment = Alignment.TopCenter,
@@ -1192,6 +1192,7 @@ private fun ShortcutGrid(
                             }
                         }
                     }
+                  }
                 }
                 repeat(5 - rowCells.size) {
                     Spacer(Modifier.weight(1f))
@@ -1402,6 +1403,7 @@ private fun ShortcutEditorSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun BrowserScreen(
     conversationId: String?,
