@@ -934,6 +934,12 @@ class BrowserStore(context: Context) : UserScriptStore {
             forceEnableZoom = o.optBoolean("forceEnableZoom", defaults.forceEnableZoom),
             thirdPartyCookies = o.optBoolean("thirdPartyCookies", defaults.thirdPartyCookies),
             blockPopups = o.optBoolean("blockPopups", defaults.blockPopups),
+            blockTabUnderRedirects = o.optBoolean(
+                "blockTabUnderRedirects", defaults.blockTabUnderRedirects,
+            ),
+            popupRedirectLogEnabled = o.optBoolean(
+                "popupRedirectLogEnabled", defaults.popupRedirectLogEnabled,
+            ),
             backgroundPlayback = o.optBoolean("backgroundPlayback", defaults.backgroundPlayback),
             youtubeAdBlock = o.optBoolean("youtubeAdBlock", defaults.youtubeAdBlock),
             adBlock = o.optBoolean("adBlock", defaults.adBlock),
@@ -1000,6 +1006,8 @@ class BrowserStore(context: Context) : UserScriptStore {
             .put("forceEnableZoom", s.forceEnableZoom)
             .put("thirdPartyCookies", s.thirdPartyCookies)
             .put("blockPopups", s.blockPopups)
+            .put("blockTabUnderRedirects", s.blockTabUnderRedirects)
+            .put("popupRedirectLogEnabled", s.popupRedirectLogEnabled)
             .put("backgroundPlayback", s.backgroundPlayback)
             .put("youtubeAdBlock", s.youtubeAdBlock)
             .put("adBlock", s.adBlock)

@@ -414,6 +414,19 @@ data class BrowserSettings(
     /** Standing user-agent identity; Desktop site overrides per tab. */
     val userAgent: UserAgentChoice = UserAgentChoice.DEFAULT,
     val blockPopups: Boolean = true,
+    /**
+     * One tap buys one outside action (pop-up, this tab moving
+     * to another site family, or an app link); a second one from
+     * the same tap is stopped before it loads (tab-under).
+     * On by default.
+     */
+    val blockTabUnderRedirects: Boolean = true,
+    /**
+     * Record the pop-up and redirect log for replaying a
+     * tab-under case. Off by default; turning it off stops new
+     * lines, old lines stay readable until cleared.
+     */
+    val popupRedirectLogEnabled: Boolean = false,
     /** Keep web media playing with the screen off / while multitasking. */
     val backgroundPlayback: Boolean = true,
     /** Remove ads from YouTube videos so playback is not interrupted. */

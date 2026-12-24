@@ -230,6 +230,7 @@ import com.example.byokchat.browser.SiteApproval
 import com.example.byokchat.browser.SitePermissionKind
 import com.example.byokchat.browser.GrantExpiry
 import com.example.byokchat.browser.HostFamily
+import com.example.byokchat.browser.PopupRedirectLog
 import com.example.byokchat.browser.PrivacyMode
 import com.example.byokchat.browser.TimedGrant
 import com.example.byokchat.browser.TabMode
@@ -3147,6 +3148,8 @@ fun BrowserScreen(
                                 currentNotice.actionLabel?.let { label ->
                                     TextButton(onClick = {
                                         when {
+                                            currentNotice.openUrl != null ->
+                                                session.openNotice(currentNotice)
                                             currentNotice.tabId != null ->
                                                 scope.launch {
                                                     session.switchTabByUser(
@@ -5555,6 +5558,33 @@ fun BrowserScreen(
         var clearSiteText by remember { mutableStateOf("") }
         var clearSiteConfirm by remember { mutableStateOf<String?>(null) }
         var whitelistAddText by remember { mutableStateOf("") }
+        val popupRedirectLogLines = remember(libraryTick) {
+            session.popupRedirectLogLines()
+        }
+        val popupRedirectLogKb = remember(libraryTick) {
+            session.popupRedirectLogBytes() / 1024
+        }
+        var showPopupRedirectLog by remember { mutableStateOf(false) }
+        var confirmClearPopupRedirectLog by remember { mutableStateOf(false) }
+        // Export writes the masked log text to a file the user picks.
+        val exportPopupRedirectLog = rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("text/plain"),
+        ) { uri ->
+            if (uri != null) {
+                val written = runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(
+                            session.popupRedirectLogText()
+                                .toByteArray(Charsets.UTF_8),
+                        )
+                    } ?: error("no output stream")
+                }.isSuccess
+                toast(
+                    context,
+                    if (written) "Log exported." else "Export failed.",
+                )
+            }
+        }
         fun expiryLabels(entries: List<TimedGrant>): Map<String, String> {
             val now = System.currentTimeMillis()
             return entries.filter { it.grantedAt > 0 }
@@ -5921,6 +5951,16 @@ fun BrowserScreen(
                                 ) { saveSettings(draft.copy(blockPopups = it)) }
                                 SettingsRowDivider()
                                 BrowserToggleRow(
+                                    "Block tab-under redirects",
+                                    "One tap can open one pop-up, move this tab to another site, or open an app link. A second one from the same tap is stopped and you can still open it from the notice.",
+                                    draft.blockTabUnderRedirects,
+                                ) {
+                                    saveSettings(
+                                        draft.copy(blockTabUnderRedirects = it),
+                                    )
+                                }
+                                SettingsRowDivider()
+                                BrowserToggleRow(
                                     "Block ads and trackers",
                                     "Community filter lists (uBlock Origin, EasyList), updated automatically",
                                     draft.adBlock,
@@ -6072,6 +6112,131 @@ fun BrowserScreen(
                                         }) { Text("Remove") }
                                     }
                                 }
+                            }
+                            SectionTitle("Pop-up and redirect log")
+                            BrowserSettingsCard {
+                                BrowserToggleRow(
+                                    "Record pop-up and redirect log",
+                                    "For replaying a pop-up or redirect case. Off by default; turning it off stops new lines and old lines stay here until you clear them.",
+                                    draft.popupRedirectLogEnabled,
+                                ) {
+                                    saveSettings(
+                                        draft.copy(
+                                            popupRedirectLogEnabled = it,
+                                        ),
+                                    )
+                                }
+                                SettingsRowDivider()
+                                BrowserSettingsFootnote(
+                                    "Each line records the time, tap, pop-up, " +
+                                        "main or iframe navigation, gesture and " +
+                                        "redirect flags, source and destination " +
+                                        "hosts, the decision and reason, app-link " +
+                                        "scheme and host, always-allow and the " +
+                                        "switch states. Query values and tokens " +
+                                        "are masked. Kept to the newest " +
+                                        "${PopupRedirectLog.MAX_LINES} lines " +
+                                        "(${PopupRedirectLog.MAX_BYTES / 1024} KB). " +
+                                        "Now: $popupRedirectLogLines " +
+                                        "lines, $popupRedirectLogKb KB.",
+                                )
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    TextButton(onClick = {
+                                        showPopupRedirectLog = true
+                                    }) { Text("View") }
+                                    TextButton(onClick = {
+                                        val text =
+                                            session.popupRedirectLogText()
+                                        if (text.isBlank()) {
+                                            toast(context, "The log is empty.")
+                                        } else {
+                                            clipboard.setText(
+                                                AnnotatedString(text),
+                                            )
+                                            toast(context, "Log copied.")
+                                        }
+                                    }) { Text("Copy") }
+                                    TextButton(onClick = {
+                                        if (session.popupRedirectLogText()
+                                                .isBlank()
+                                        ) {
+                                            toast(context, "The log is empty.")
+                                        } else {
+                                            exportPopupRedirectLog.launch(
+                                                "popup-redirect-log.txt",
+                                            )
+                                        }
+                                    }) { Text("Export") }
+                                    TextButton(onClick = {
+                                        confirmClearPopupRedirectLog = true
+                                    }) { Text("Clear") }
+                                }
+                            }
+                            if (showPopupRedirectLog) {
+                                val logText = session.popupRedirectLogText()
+                                AlertDialog(
+                                    onDismissRequest = {
+                                        showPopupRedirectLog = false
+                                    },
+                                    title = {
+                                        Text("Pop-up and redirect log")
+                                    },
+                                    text = {
+                                        Column(
+                                            Modifier.heightIn(max = 420.dp)
+                                                .verticalScroll(
+                                                    rememberScrollState(),
+                                                ),
+                                        ) {
+                                            Text(
+                                                logText.ifBlank {
+                                                    "No lines yet. Turn the " +
+                                                        "log on, then replay " +
+                                                        "the case."
+                                                },
+                                                style = MaterialTheme
+                                                    .typography.bodySmall,
+                                            )
+                                        }
+                                    },
+                                    confirmButton = {
+                                        TextButton(onClick = {
+                                            showPopupRedirectLog = false
+                                        }) { Text("Close") }
+                                    },
+                                )
+                            }
+                            if (confirmClearPopupRedirectLog) {
+                                AlertDialog(
+                                    onDismissRequest = {
+                                        confirmClearPopupRedirectLog = false
+                                    },
+                                    title = {
+                                        Text("Clear pop-up and redirect log")
+                                    },
+                                    text = {
+                                        Text(
+                                            "Delete every log line? " +
+                                                "This cannot be undone.",
+                                        )
+                                    },
+                                    confirmButton = {
+                                        TextButton(onClick = {
+                                            session.clearPopupRedirectLog()
+                                            confirmClearPopupRedirectLog = false
+                                            libraryTick++
+                                            toast(context, "Log cleared.")
+                                        }) { Text("Clear") }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = {
+                                            confirmClearPopupRedirectLog = false
+                                        }) { Text("Cancel") }
+                                    },
+                                )
                             }
                         }
                         BrowserSettingsPage.MEDIA -> {
