@@ -238,6 +238,8 @@ data class TabInfo(
      * page restores on switch/agent use. Never the viewed tab.
      */
     val discarded: Boolean = false,
+    /** Tab that opened this one; null for a root tab. */
+    val openerTabId: String? = null,
     /** Friendly display name: title, else host, else "New tab". Never a machine id. */
     val name: String = title.ifBlank { AddressInput.hostOf(url).ifBlank { "New tab" } },
 )
@@ -300,6 +302,8 @@ data class PopupBlockedCard(
     val tabId: String? = null,
     val loading: Boolean = false,
     val waitingForeground: Boolean = false,
+    /** Tab the pop-up came from; the opened tab returns there on Back. */
+    val openerTabId: String? = null,
 )
 
 /** First-download folder ask (Duy, 13/12/2026): shown in Browser,
@@ -331,6 +335,8 @@ data class BrowserNotice(
     val openUrl: String? = null,
     val openTabId: String? = null,
     val openMode: TabMode? = null,
+    /** Source tab of a blocked pop-up opened from the notice. */
+    val openerTabId: String? = null,
 )
 
 /**
@@ -1065,7 +1071,7 @@ class BrowserSession(
             // can open; never a blank tab.
             if (card.url.isBlank()) return
             _popupBlockedCard.value = null
-            scope.launch { openUserTab(card.mode, card.url) }
+            scope.launch { openUserTab(card.mode, card.url, card.openerTabId) }
             return
         }
         val tab = tabsMap[tabId] ?: run {
@@ -1368,6 +1374,7 @@ class BrowserSession(
                 tab.title = p.title
                 tab.desktopSite = p.desktopSite
                 tab.ownerConversationId = p.ownerConversationId
+                tab.openerTabId = p.openerTabId
                 tab.lastUsedAt = p.lastUsedAt
                 tab.pendingRestoreUrl = p.url.takeIf { it.isNotBlank() && it != "about:blank" }
                 val stateBytes = TabStateBounds.decodeStateBytes(p.stateBase64)
@@ -1377,6 +1384,13 @@ class BrowserSession(
                     )
                 }
                 tabsMap[tab.id] = tab
+            }
+            // Opener survives restart only when the opener tab
+            // itself was restored; a dangling id makes a root tab.
+            tabsMap.values.forEach { tab ->
+                tab.openerTabId = OpenerPolicy.validOpener(
+                    tab.openerTabId, tab.id, tabsMap.keys.toSet(),
+                )
             }
             viewedTabIdInternal = restored.firstOrNull { it.isActive }?.id ?: tabsMap.keys.first()
             agentTabIdInternal = tabsMap.values
@@ -2163,6 +2177,7 @@ class BrowserSession(
                         else tab.savedState?.scrollX ?: 0,
                     scrollY = if (tab.mode == TabMode.INCOGNITO) 0
                         else tab.savedState?.scrollY ?: 0,
+                    openerTabId = tab.openerTabId,
                 )
             },
         )
@@ -2828,7 +2843,7 @@ class BrowserSession(
             if (tab != null && tab.id in tabsMap) {
                 runCatching { driverFor(tab).loadUrl(url) }
             } else {
-                openUserTab(notice.openMode ?: TabMode.USER, url)
+                openUserTab(notice.openMode ?: TabMode.USER, url, notice.openerTabId)
             }
         }
     }
@@ -2995,6 +3010,7 @@ class BrowserSession(
                     val newTabId = createBackgroundTab(
                         tab.mode, event.url, tab.ownerConversationId,
                         watchPopup = !alwaysAllowed && !foreground,
+                        openerTabId = tab.id,
                     )
                     if (alwaysAllowed && event.userGesture) {
                         // Always-allow site + the user's own tap:
@@ -3023,6 +3039,7 @@ class BrowserSession(
                                 sourceHost = AddressInput.hostOf(tab.url),
                                 tabId = newTab.id,
                                 loading = true,
+                                openerTabId = tab.id,
                             )
                             scope.launch {
                                 runCatching {
@@ -3060,6 +3077,7 @@ class BrowserSession(
                         url = event.url,
                         mode = tab.mode,
                         sourceHost = AddressInput.hostOf(tab.url),
+                        openerTabId = tab.id,
                     )
                 }
             }
@@ -3084,6 +3102,7 @@ class BrowserSession(
                     },
                     openUrl = event.url.takeIf { it.startsWith("http") },
                     openMode = tab.mode,
+                    openerTabId = tab.id,
                 )
             }
             is DriverEvent.InsecurePage -> {
@@ -5108,6 +5127,7 @@ class BrowserSession(
         desktopSite = desktopSite,
         isAgentActive = id == agentTabIdInternal,
         discarded = discarded,
+        openerTabId = openerTabId,
     )
 
     private fun updateTabsFlow() {
@@ -8322,13 +8342,20 @@ class BrowserSession(
     }
 
     /** User opens a tab: fast, no questions, default user-only normal. */
-    suspend fun openUserTab(mode: TabMode = TabMode.USER, url: String? = null): BrowserSnapshot {
+    suspend fun openUserTab(
+        mode: TabMode = TabMode.USER,
+        url: String? = null,
+        openerTabId: String? = null,
+    ): BrowserSnapshot {
         if (mode == TabMode.INCOGNITO && !incognitoSupported) {
             return errorSnapshot(
                 "Incognito is not available on this device's WebView, so it is not offered rather than faked.",
             )
         }
-        return openTab(mode = mode, url = url, agentDriven = false, activate = true)
+        return openTab(
+            mode = mode, url = url, agentDriven = false,
+            activate = true, openerTabId = openerTabId,
+        )
     }
 
     /**
@@ -8369,6 +8396,7 @@ class BrowserSession(
                 sourceHost = AddressInput.hostOf(source.url),
                 tabId = tab.id,
                 loading = true,
+                openerTabId = source.id,
             )
         } else {
             popupEvents.enqueue(
@@ -8397,9 +8425,13 @@ class BrowserSession(
         url: String,
         ownerConversationId: String? = null,
         watchPopup: Boolean = true,
+        openerTabId: String? = null,
     ): String {
         val tab = TabState(newTabId(), mode)
         tab.ownerConversationId = ownerConversationId
+        tab.openerTabId = OpenerPolicy.validOpener(
+            openerTabId, tab.id, tabsMap.keys.toSet(),
+        )
         tab.desktopSite = browserSettings().desktopDefault
         tab.url = url
         tab.pendingRestoreUrl = url
@@ -8469,8 +8501,16 @@ class BrowserSession(
         url: String?,
         agentDriven: Boolean,
         activate: Boolean,
+        openerTabId: String? = null,
+        ownerConversationId: String? = null,
     ): BrowserSnapshot {
         val tab = TabState(newTabId(), mode)
+        tab.openerTabId = OpenerPolicy.validOpener(
+            openerTabId, tab.id, tabsMap.keys.toSet(),
+        )
+        if (ownerConversationId != null) {
+            tab.ownerConversationId = ownerConversationId
+        }
         if (mode == TabMode.AI_COLLAB && agentDriven) {
             tab.ownerConversationId = currentConversationId
         }
@@ -8610,17 +8650,28 @@ class BrowserSession(
 
     suspend fun closeTabByUser(id: String): BrowserSnapshot = closeTabInternal(id, agentDriven = false)
 
-    private suspend fun closeTabInternal(id: String, agentDriven: Boolean): BrowserSnapshot {
+    private suspend fun closeTabInternal(
+        id: String,
+        agentDriven: Boolean,
+        preferredNextId: String? = null,
+    ): BrowserSnapshot {
         val tab = tabsMap[id] ?: return errorSnapshot("No tab with id $id.")
+        // Recently closed, for Undo / reopen. Incognito tabs
+        // never enter the list (privacy rule); a blank tab has
+        // nothing to reopen.
         if (tab.mode != TabMode.INCOGNITO && tab.url.isNotBlank()) {
             closedTabs.addLast(
-                PersistedTab(tab.id, tab.url, tab.title, tab.mode, 0, tab.lastUsedAt, tab.desktopSite),
+                PersistedTab(
+                    tab.id, tab.url, tab.title, tab.mode, 0,
+                    tab.lastUsedAt, tab.desktopSite,
+                    ownerConversationId = tab.ownerConversationId,
+                    openerTabId = tab.openerTabId,
+                ),
             )
             while (closedTabs.size > 10) closedTabs.removeFirst()
         }
         val wasActive = id == viewedTabIdInternal
         val ids = tabsMap.keys.toList()
-        val index = ids.indexOf(id)
         tabsMap.remove(id)
         tabUnderGates.remove(id)
         backgroundMedia?.onTabClosed(id)
@@ -8630,11 +8681,11 @@ class BrowserSession(
             tabsMap[fresh.id] = fresh
             viewedTabIdInternal = fresh.id
         } else if (wasActive) {
-            // Neighbour tab, predictable: next, else previous.
-            val neighbour = ids.getOrNull(index + 1)?.takeIf { it in tabsMap }
-                ?: ids.getOrNull(index - 1)?.takeIf { it in tabsMap }
-                ?: tabsMap.keys.first()
-            viewedTabIdInternal = neighbour
+            // Opener first on a Back-close, else the neighbour
+            // tab, predictable: next, else previous.
+            viewedTabIdInternal = TabGridPolicy.viewedAfterClose(
+                ids, id, preferredNextId,
+            ) ?: tabsMap.keys.first()
         }
         if (agentTabIdInternal == id) {
             agentTabIdInternal = tabsMap.values.filter { isAgentVisible(it) }
@@ -8678,10 +8729,112 @@ class BrowserSession(
 
     fun hasClosedTab(): Boolean = closedTabs.isNotEmpty()
 
-    suspend fun reopenClosedTab(): BrowserSnapshot {
+    /** Most recently closed tab, for the Undo label. */
+    fun lastClosedTab(): PersistedTab? = closedTabs.lastOrNull()
+
+    /**
+     * Reopen the most recently closed tab. From the tab grid
+     * Undo passes activate=false so the grid stays put and
+     * the card simply comes back; the user taps it to open.
+     */
+    suspend fun reopenClosedTab(activate: Boolean = true): BrowserSnapshot {
         val closed = closedTabs.removeLastOrNull()
             ?: return errorSnapshot("No recently closed tab.")
-        return openTab(mode = closed.mode, url = closed.url, agentDriven = false, activate = true)
+        return openTab(
+            mode = closed.mode, url = closed.url, agentDriven = false,
+            activate = activate, openerTabId = closed.openerTabId,
+            ownerConversationId = closed.ownerConversationId,
+        )
+    }
+
+    /**
+     * System Back on the viewed tab (Duy, 24/12/2026): history
+     * first; a child tab at the start of its history closes
+     * back to its opener (and joins the recently-closed list);
+     * a root tab reports GO_TO_CHAT and stays untouched. While
+     * the agent drives the web, Back is blocked. Agent back
+     * ([back] with agentDriven) is unchanged.
+     */
+    suspend fun systemBack(): SystemBackAction {
+        val agentDrivingWeb =
+            _ownership.value == BrowserOwnership.AgentDriving ||
+                _ownership.value == BrowserOwnership.CheckingChanges
+        val tab = viewedTab()
+            ?: return if (agentDrivingWeb) {
+                SystemBackAction.BLOCKED_AGENT_DRIVING
+            } else {
+                SystemBackAction.GO_TO_CHAT
+            }
+        val driver = drivers[tab.id]
+        val canGoBack = if (driver != null) {
+            driverCanGoBack(driver)
+        } else {
+            tab.canGoBack
+        }
+        val opener = tab.openerTabId?.let { tabsMap[it] }
+            ?.takeIf { it.id != tab.id }
+        return when (
+            SystemBackPolicy.decide(canGoBack, opener != null, agentDrivingWeb)
+        ) {
+            SystemBackAction.HISTORY_BACK -> {
+                back(agentDriven = false)
+                SystemBackAction.HISTORY_BACK
+            }
+            SystemBackAction.CLOSE_TO_OPENER -> {
+                closeTabInternal(
+                    tab.id, agentDriven = false,
+                    preferredNextId = opener?.id,
+                )
+                // The opener may be discarded/pending: load it
+                // the same way a tab switch would.
+                val next = viewedTab()
+                if (next != null &&
+                    (next.discarded || next.pendingRestoreUrl != null)
+                ) {
+                    activateTab(next, agentDriven = false)
+                }
+                _webViewGeneration.value++
+                SystemBackAction.CLOSE_TO_OPENER
+            }
+            SystemBackAction.GO_TO_CHAT -> SystemBackAction.GO_TO_CHAT
+            SystemBackAction.BLOCKED_AGENT_DRIVING ->
+                SystemBackAction.BLOCKED_AGENT_DRIVING
+        }
+    }
+
+    /** Favicon of any live tab, for the tab grid. Null = letter icon. */
+    fun tabFavicon(id: String): android.graphics.Bitmap? =
+        (drivers[id] as? WebViewDriver)?.favicon
+
+    /**
+     * Save the viewed tab's favicon for its host so shortcut
+     * and tab icons survive without a fetch. Normal tabs
+     * only — an incognito icon is never written to disk.
+     */
+    fun captureViewedFavicon() {
+        val tab = viewedTab() ?: return
+        if (tab.mode == TabMode.INCOGNITO) return
+        val host = AddressInput.hostOf(tab.url)
+        if (host.isBlank()) return
+        val icon = (drivers[tab.id] as? WebViewDriver)?.favicon ?: return
+        val scaled = if (icon.width > 64 || icon.height > 64) {
+            runCatching {
+                android.graphics.Bitmap.createScaledBitmap(icon, 64, 64, true)
+            }.getOrNull() ?: icon
+        } else {
+            icon
+        }
+        val out = java.io.ByteArrayOutputStream()
+        val ok = runCatching {
+            scaled.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+        }.getOrDefault(false)
+        if (!ok || out.size() == 0) return
+        store?.saveFavicon(
+            host,
+            android.util.Base64.encodeToString(
+                out.toByteArray(), android.util.Base64.NO_WRAP,
+            ),
+        )
     }
 
     /**
@@ -8791,6 +8944,7 @@ class BrowserSession(
                 appContext?.let { WebViewDatabase.getInstance(it).clearFormData() }
             }
             store?.clearLoginSkipKeys()
+            store?.clearFavicons()
             loginResolvedKeys.clear()
         }
         if (cache) {
@@ -8866,6 +9020,11 @@ class BrowserSession(
         }
         if (ClearCategory.HISTORY in categories) {
             store?.deleteHistoryForHosts(bareHosts)
+        }
+        if (ClearCategory.COOKIES in categories ||
+            ClearCategory.SITE_DATA in categories
+        ) {
+            store?.deleteFaviconsForHosts(bareHosts)
         }
         auditLog.log(
             sessionId, "clear_site_data",

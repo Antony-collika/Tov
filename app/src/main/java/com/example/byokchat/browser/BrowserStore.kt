@@ -143,6 +143,82 @@ class BrowserStore(context: Context) : UserScriptStore {
         readBookmarks().any { it.url == url }
     }
 
+
+    // ------------------------------------------------------------- shortcuts
+
+    /** Shortcuts in the user's own order. */
+    fun shortcuts(): List<ShortcutEntry> = synchronized(lock) { readShortcuts() }
+
+    /**
+     * Adds a shortcut. A URL that already has one updates that
+     * shortcut's name in place — never a duplicate.
+     */
+    fun addShortcut(name: String, url: String): ShortcutAddResult =
+        synchronized(lock) {
+            val (updated, result) = Shortcuts.add(
+                readShortcuts(),
+                java.util.UUID.randomUUID().toString().take(8),
+                name, url, System.currentTimeMillis(),
+            )
+            if (result != ShortcutAddResult.INVALID) writeShortcuts(updated)
+            result
+        }
+
+    fun editShortcut(id: String, name: String, url: String): ShortcutEditResult =
+        synchronized(lock) {
+            val (updated, result) = Shortcuts.edit(readShortcuts(), id, name, url)
+            if (result == ShortcutEditResult.UPDATED ||
+                result == ShortcutEditResult.MERGED_DUPLICATE
+            ) {
+                writeShortcuts(updated)
+            }
+            result
+        }
+
+    fun removeShortcut(id: String) {
+        synchronized(lock) { writeShortcuts(Shortcuts.remove(readShortcuts(), id)) }
+    }
+
+    /** Move a shortcut one step earlier (-1) or later (+1). */
+    fun moveShortcut(id: String, delta: Int) {
+        synchronized(lock) { writeShortcuts(Shortcuts.move(readShortcuts(), id, delta)) }
+    }
+
+    fun shortcutForUrl(url: String): ShortcutEntry? = synchronized(lock) {
+        Shortcuts.byUrl(readShortcuts(), url)
+    }
+
+    // -------------------------------------------------------------- favicons
+
+    fun favicons(): List<FaviconEntry> = synchronized(lock) { readFavicons() }
+
+    fun faviconForUrl(url: String): FaviconEntry? = synchronized(lock) {
+        FaviconCache.forUrl(readFavicons(), url)
+    }
+
+    /** Saves/refreshes one host's icon (normal tabs only; caller checks). */
+    fun saveFavicon(host: String, pngBase64: String) {
+        synchronized(lock) {
+            writeFavicons(
+                FaviconCache.upsert(
+                    readFavicons(), host, pngBase64,
+                    System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    fun deleteFaviconsForHosts(hosts: Collection<String>) {
+        if (hosts.isEmpty()) return
+        synchronized(lock) {
+            writeFavicons(FaviconCache.withoutHosts(readFavicons(), hosts))
+        }
+    }
+
+    fun clearFavicons() {
+        synchronized(lock) { writeFavicons(emptyList()) }
+    }
+
     // ------------------------------------------------------------- downloads
 
     /** Download records, newest first. This is the list only, not the files. */
@@ -735,6 +811,8 @@ class BrowserStore(context: Context) : UserScriptStore {
                         .takeIf { TabStateBounds.decodeStateBytes(it) != null },
                     scrollX = o.optInt("scrollX", 0),
                     scrollY = o.optInt("scrollY", 0),
+                    openerTabId = o.optString("openerTabId")
+                        .ifBlank { null },
                 )
             }.getOrNull() ?: continue
             result.add(tab)
@@ -760,6 +838,7 @@ class BrowserStore(context: Context) : UserScriptStore {
                     .put("stateBase64", tab.stateBase64 ?: "")
                     .put("scrollX", tab.scrollX)
                     .put("scrollY", tab.scrollY)
+                    .put("openerTabId", tab.openerTabId ?: "")
             )
         }
         writeArray(KEY_SESSION_TABS, array)
@@ -829,6 +908,75 @@ class BrowserStore(context: Context) : UserScriptStore {
             )
         }
         writeArray(KEY_BOOKMARKS, array)
+    }
+
+
+    // --------------------------------------------------- shortcuts JSON
+
+    private fun readShortcuts(): List<ShortcutEntry> {
+        val array = readArray(KEY_SHORTCUTS)
+        val result = mutableListOf<ShortcutEntry>()
+        for (i in 0 until array.length()) {
+            val o = array.optJSONObject(i) ?: continue
+            val id = o.optString("id")
+            val url = o.optString("url")
+            if (id.isBlank() || url.isBlank()) continue
+            if (result.any { it.url == url }) continue
+            result.add(
+                ShortcutEntry(
+                    id = id,
+                    name = o.optString("name"),
+                    url = url,
+                    createdAt = o.optLong("createdAt", 0L),
+                ),
+            )
+        }
+        return result
+    }
+
+    private fun writeShortcuts(entries: List<ShortcutEntry>) {
+        val array = JSONArray()
+        for (entry in entries) {
+            array.put(
+                JSONObject()
+                    .put("id", entry.id)
+                    .put("name", entry.name)
+                    .put("url", entry.url)
+                    .put("createdAt", entry.createdAt),
+            )
+        }
+        writeArray(KEY_SHORTCUTS, array)
+    }
+
+    private fun readFavicons(): List<FaviconEntry> {
+        val array = readArray(KEY_FAVICONS)
+        val result = mutableListOf<FaviconEntry>()
+        for (i in 0 until array.length()) {
+            val o = array.optJSONObject(i) ?: continue
+            val host = o.optString("host")
+            val data = o.optString("png")
+            if (host.isBlank() || data.isBlank() ||
+                data.length > FaviconCache.MAX_BASE64_CHARS
+            ) {
+                continue
+            }
+            if (result.any { it.host == host }) continue
+            result.add(FaviconEntry(host, data, o.optLong("updatedAt", 0L)))
+        }
+        return result.take(FaviconCache.CAP)
+    }
+
+    private fun writeFavicons(entries: List<FaviconEntry>) {
+        val array = JSONArray()
+        for (entry in entries) {
+            array.put(
+                JSONObject()
+                    .put("host", entry.host)
+                    .put("png", entry.pngBase64)
+                    .put("updatedAt", entry.updatedAt),
+            )
+        }
+        writeArray(KEY_FAVICONS, array)
     }
 
     // --------------------------------------------------- downloads JSON
@@ -1061,6 +1209,8 @@ class BrowserStore(context: Context) : UserScriptStore {
         private const val KEY_SESSION_TABS = "v1_session_tabs"
         private const val KEY_HISTORY = "v1_history"
         private const val KEY_BOOKMARKS = "v1_bookmarks"
+        private const val KEY_SHORTCUTS = "v1_shortcuts"
+        private const val KEY_FAVICONS = "v1_favicons"
         private const val KEY_DOWNLOADS = "v1_downloads"
         private const val KEY_DOWNLOAD_FOLDER_KIND = "v1_download_folder_kind"
         private const val KEY_DOWNLOAD_FOLDER_URI = "v1_download_folder_uri"
@@ -1103,19 +1253,33 @@ class BrowserStore(context: Context) : UserScriptStore {
          * decodes within the bound — corrupt or oversized state
          * from an older build never reaches disk again.
          */
-        internal fun persistableTabs(tabs: List<PersistedTab>): List<PersistedTab> =
+        internal fun persistableTabs(tabs: List<PersistedTab>): List<PersistedTab> {
             // Length check only here: this runs on every persist,
             // and full decode validation happens once at read.
-            tabs.filter { it.mode != TabMode.INCOGNITO }.map { tab ->
-                if (tab.stateBase64 != null &&
-                    tab.stateBase64.length >
+            val kept = tabs.filter { it.mode != TabMode.INCOGNITO }
+            val keptIds = kept.map { it.id }.toSet()
+            return kept.map { tab ->
+                // An opener that is not itself persisted (closed,
+                // or incognito) must not reach disk: the child
+                // becomes a root tab instead.
+                val opener = OpenerPolicy.validOpener(
+                    tab.openerTabId, tab.id, keptIds,
+                )
+                val based = if (opener == tab.openerTabId) {
+                    tab
+                } else {
+                    tab.copy(openerTabId = opener)
+                }
+                if (based.stateBase64 != null &&
+                    based.stateBase64.length >
                     TabStateBounds.MAX_STATE_BYTES.toLong() * 4 / 3 + 8
                 ) {
-                    tab.copy(stateBase64 = null, scrollX = 0, scrollY = 0)
+                    based.copy(stateBase64 = null, scrollX = 0, scrollY = 0)
                 } else {
-                    tab
+                    based
                 }
             }
+        }
 
         /**
          * New history after a visit, newest first. A repeat of the newest URL

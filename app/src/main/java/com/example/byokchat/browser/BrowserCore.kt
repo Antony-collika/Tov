@@ -552,6 +552,14 @@ data class PersistedTab(
     /** Page scroll (CSS px) at save time. */
     val scrollX: Int = 0,
     val scrollY: Int = 0,
+    /**
+     * Tab that opened this one (popup, popup card, long-press
+     * new tab), so system Back can close back to it after a
+     * restart too. Null for root tabs. Incognito tabs are
+     * never persisted, so an incognito opener never reaches
+     * disk; a dangling id is dropped on restore.
+     */
+    val openerTabId: String? = null,
 )
 
 data class HistoryEntry(val url: String, val title: String, val visitedAt: Long)
