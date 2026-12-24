@@ -212,6 +212,7 @@ object TabUnderPolicy {
             }
             return ""
         }
+        if (!url.contains("://")) return ""
         return AddressInput.hostOf(url)
     }
 }
