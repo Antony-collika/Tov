@@ -215,6 +215,7 @@ import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.AutoScreenshotAfterMotionPolicy
 import com.example.byokchat.browser.AgentRunEnd
 import com.example.byokchat.browser.BrowserNarrationGate
+import com.example.byokchat.browser.BlankBrowserHealPolicy
 import com.example.byokchat.browser.BrowserOwnership
 import com.example.byokchat.browser.BrowserScreenTransition
 import com.example.byokchat.browser.BrowserSettings
@@ -276,6 +277,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
@@ -1418,6 +1422,12 @@ fun BrowserScreen(
     // STARTED while entering, RESUMED once settled, PAUSED
     // while leaving.
     val transitionToken = remember { Any() }
+    // Blank-browser self-heal (Duy, 24/12/2026): paint is only
+    // requested and confirmed once Browser has settled (RESUMED),
+    // never mid-transition. resumeSeq marks each fresh settle so
+    // the check runs again on every return from Chat.
+    var browserResumed by remember { mutableStateOf(lifecycleOwner == null) }
+    var browserResumeSeq by remember { mutableStateOf(0) }
     DisposableEffect(lifecycleOwner) {
         val owner = lifecycleOwner
         if (owner == null) {
@@ -1425,7 +1435,14 @@ fun BrowserScreen(
         } else {
             BrowserScreenTransition.claim(transitionToken)
             val lifecycle = owner.lifecycle
+            var wasResumed = false
             fun report() {
+                val resumedNow =
+                    lifecycle.currentState ==
+                        androidx.lifecycle.Lifecycle.State.RESUMED
+                browserResumed = resumedNow
+                if (resumedNow && !wasResumed) browserResumeSeq++
+                wasResumed = resumedNow
                 BrowserScreenTransition.mark(
                     when (lifecycle.currentState) {
                         androidx.lifecycle.Lifecycle.State.RESUMED ->
@@ -1524,6 +1541,9 @@ fun BrowserScreen(
     // AndroidView re-attaches and repaints instead of leaving a
     // white page area (Duy, 16/12/2026).
     var webViewHealTick by remember { mutableStateOf(0) }
+    // Bumped on every real attach so the paint-confirmation check
+    // runs again for the fresh surface.
+    var webViewAttachSeq by remember { mutableStateOf(0) }
     var webViewReleasing by remember { mutableStateOf(false) }
     val webViewGeneration by session.webViewGeneration.collectAsState()
     // B05: also re-fetch when the WebView is recreated under the
@@ -1671,6 +1691,89 @@ fun BrowserScreen(
     var dragStart by remember { mutableStateOf<Offset?>(null) }
     var dragEnd by remember { mutableStateOf<Offset?>(null) }
     var webAreaSize by remember { mutableStateOf(IntSize.Zero) }
+    // Blank-browser self-heal (Duy, 24/12/2026): after Browser
+    // settles, after every re-attach, and after the web area
+    // settles at a new size, ask Chromium to paint AND confirm
+    // the frame with postVisualStateCallback. No confirmation in
+    // time = the paint was dropped: repaint once, then re-attach
+    // the WebView once (the manual Chat round-trip, automated),
+    // then stop and log. One incident = one tab + one settle +
+    // one size; the re-attach itself must not start a new loop.
+    var paintHealIncident by remember { mutableStateOf("") }
+    var paintHealReattached by remember { mutableStateOf(false) }
+    LaunchedEffect(
+        webView, browserResumed, browserResumeSeq,
+        webViewAttachSeq, webAreaSize, viewedVirtualHosted,
+    ) {
+        val wv = webView ?: return@LaunchedEffect
+        if (!browserResumed) return@LaunchedEffect
+        // Let size changes (keyboard, rotation) settle first.
+        delay(BlankBrowserHealPolicy.SIZE_SETTLE_MS)
+        val incident = "$activeTabId|$browserResumeSeq|" +
+            "${webAreaSize.width}x${webAreaSize.height}"
+        if (incident != paintHealIncident) {
+            paintHealIncident = incident
+            paintHealReattached = false
+        }
+        suspend fun confirmPaint(): Boolean {
+            if (!BlankBrowserHealPolicy.shouldCheck(
+                    browserResumed = browserResumed,
+                    attached = wv.isAttachedToWindow,
+                    shown = wv.isShown &&
+                        wv.windowVisibility == View.VISIBLE,
+                    widthPx = wv.width,
+                    heightPx = wv.height,
+                    virtualHosted = session.isViewedWebViewVirtualHosted(),
+                )
+            ) return true // nothing to heal right now
+            if (wv.alpha != 1f) wv.alpha = 1f
+            if (wv.visibility != View.VISIBLE) {
+                wv.visibility = View.VISIBLE
+            }
+            wv.onResume()
+            wv.requestLayout()
+            wv.invalidate()
+            return withTimeoutOrNull(
+                BlankBrowserHealPolicy.CONFIRM_TIMEOUT_MS,
+            ) {
+                suspendCancellableCoroutine<Boolean> { cont ->
+                    wv.postVisualStateCallback(
+                        System.nanoTime(),
+                        object : WebView.VisualStateCallback() {
+                            override fun onComplete(requestId: Long) {
+                                if (cont.isActive) cont.resume(true)
+                            }
+                        },
+                    )
+                }
+            } ?: false
+        }
+        var repaintTried = false
+        while (true) {
+            val confirmed = confirmPaint()
+            when (BlankBrowserHealPolicy.nextStep(
+                confirmed = confirmed,
+                repaintTried = repaintTried,
+                reattachTried = paintHealReattached,
+            )) {
+                BlankBrowserHealPolicy.Step.CONFIRMED -> return@LaunchedEffect
+                BlankBrowserHealPolicy.Step.REPAINT -> {
+                    repaintTried = true
+                    session.logBlankBrowserHeal("repaint", incident)
+                }
+                BlankBrowserHealPolicy.Step.REATTACH -> {
+                    paintHealReattached = true
+                    session.logBlankBrowserHeal("reattach", incident)
+                    webViewHealTick++
+                    return@LaunchedEffect
+                }
+                BlankBrowserHealPolicy.Step.GIVE_UP -> {
+                    session.logBlankBrowserHeal("unresolved", incident)
+                    return@LaunchedEffect
+                }
+            }
+        }
+    }
     // Pull-to-reload progress (px) for the indicator; 0 = idle.
     var pullDyPx by remember { mutableFloatStateOf(0f) }
     var briefTarget by remember { mutableStateOf<BriefTarget?>(null) }
@@ -2828,19 +2931,34 @@ fun BrowserScreen(
                                 (v as? WebView)?.onResume()
                                 v.requestLayout()
                                 v.post { v.invalidate() }
+                                // Fresh surface: the paint check
+                                // confirms this attach really drew.
+                                webViewAttachSeq++
                             }
 
                             override fun onViewDetachedFromWindow(v: View) {
                                 if (!webViewReleasing) {
                                     // Only heal if still homeless when
-                                    // the post runs — a normal
+                                    // the check runs — a normal
                                     // re-attach (key change) must not
-                                    // loop the tick.
-                                    v.post {
-                                        if (v.parent == null && !webViewReleasing) {
-                                            webViewHealTick++
-                                        }
-                                    }
+                                    // loop the tick. Scheduled on the
+                                    // main looper, NOT v.post: a
+                                    // detached view's queue does not
+                                    // run until re-attach, which is
+                                    // exactly what never happens in
+                                    // the blank case (Duy, 24/12/2026).
+                                    Handler(Looper.getMainLooper())
+                                        .postDelayed({
+                                            if (v.parent == null &&
+                                                !webViewReleasing
+                                            ) {
+                                                session.logBlankBrowserHeal(
+                                                    "detached_reattach",
+                                                    "attach_seq=$webViewAttachSeq",
+                                                )
+                                                webViewHealTick++
+                                            }
+                                        }, BlankBrowserHealPolicy.DETACH_CHECK_MS)
                                 }
                             }
                         }

@@ -599,6 +599,19 @@ class BrowserSession(
     /** Clear the agent log (Browser settings > Agent > Agent log). */
     fun clearAgentLog() = auditLog.clearAll()
 
+    /**
+     * Short diagnostic line each time the blank-browser self-heal
+     * acts (repaint retry, re-attach, unresolved), so the real
+     * trigger can be read from the agent log after the fact
+     * instead of guessed (Duy, 24/12/2026). No URL, no page text.
+     */
+    fun logBlankBrowserHeal(action: String, trigger: String) {
+        auditLog.log(
+            sessionId, "blank_browser_heal",
+            mapOf("action" to action, "trigger" to trigger),
+        )
+    }
+
     private val _ownership = MutableStateFlow(BrowserOwnership.UserDriving)
     val ownership: StateFlow<BrowserOwnership> = _ownership.asStateFlow()
 

@@ -16,6 +16,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -141,6 +143,15 @@ fun AppNav() {
             composable(
                 "browser?cid={cid}",
                 arguments = listOf(navArgument("cid") { type = NavType.StringType; nullable = true; defaultValue = null }),
+                // No crossfade for Browser (Duy, 24/12/2026): the
+                // WebView re-attaches and paints on entry, and a
+                // paint requested mid-fade can be dropped by
+                // Chromium, leaving a blank page area. Browser
+                // appears at once; the paint is then confirmed.
+                enterTransition = { EnterTransition.None },
+                exitTransition = { ExitTransition.None },
+                popEnterTransition = { EnterTransition.None },
+                popExitTransition = { ExitTransition.None },
             ) { entry ->
                 BrowserScreen(
                     conversationId = entry.arguments?.getString("cid"),
