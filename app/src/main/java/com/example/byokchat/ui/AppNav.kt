@@ -16,8 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.navigation.NavType
@@ -99,31 +98,34 @@ fun AppNav() {
             }
             composable(
                 "chat",
-                // Chat <-> Browser switches at once, no fade on
-                // either side (Duy, 24/12/2026). Turning the fade
-                // off only on Browser left Chat fading in over an
-                // empty background for ~700ms, which felt like a
-                // one-second delay leaving Browser. Other routes
-                // keep the default fade.
+                // Chat <-> Browser: short matched fade on both
+                // sides. One side instant and the other fading
+                // exposed an empty background for ~700ms; the
+                // default fade is also long enough that a WebView
+                // paint requested mid-fade can be dropped. 180ms
+                // both ways keeps the switch soft and near-instant,
+                // and the blank-browser paint check self-heals if
+                // a frame is still dropped. Other routes keep the
+                // default fade.
                 enterTransition = {
                     if (initialState.destination.route
                             ?.startsWith("browser") == true
-                    ) EnterTransition.None else fadeIn()
+                    ) fadeIn(tween(180)) else fadeIn()
                 },
                 exitTransition = {
                     if (targetState.destination.route
                             ?.startsWith("browser") == true
-                    ) ExitTransition.None else fadeOut()
+                    ) fadeOut(tween(180)) else fadeOut()
                 },
                 popEnterTransition = {
                     if (initialState.destination.route
                             ?.startsWith("browser") == true
-                    ) EnterTransition.None else fadeIn()
+                    ) fadeIn(tween(180)) else fadeIn()
                 },
                 popExitTransition = {
                     if (targetState.destination.route
                             ?.startsWith("browser") == true
-                    ) ExitTransition.None else fadeOut()
+                    ) fadeOut(tween(180)) else fadeOut()
                 },
             ) {
                 val id = chatId
@@ -173,15 +175,13 @@ fun AppNav() {
             composable(
                 "browser?cid={cid}",
                 arguments = listOf(navArgument("cid") { type = NavType.StringType; nullable = true; defaultValue = null }),
-                // No crossfade for Browser (Duy, 24/12/2026): the
-                // WebView re-attaches and paints on entry, and a
-                // paint requested mid-fade can be dropped by
-                // Chromium, leaving a blank page area. Browser
-                // appears at once; the paint is then confirmed.
-                enterTransition = { EnterTransition.None },
-                exitTransition = { ExitTransition.None },
-                popEnterTransition = { EnterTransition.None },
-                popExitTransition = { ExitTransition.None },
+                // Same 180ms fade as the Chat side, matched both
+                // ways. The WebView paint is confirmed after entry
+                // and self-heals if Chromium drops a frame.
+                enterTransition = { fadeIn(tween(180)) },
+                exitTransition = { fadeOut(tween(180)) },
+                popEnterTransition = { fadeIn(tween(180)) },
+                popExitTransition = { fadeOut(tween(180)) },
             ) { entry ->
                 BrowserScreen(
                     conversationId = entry.arguments?.getString("cid"),
