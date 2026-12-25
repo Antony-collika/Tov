@@ -9492,19 +9492,11 @@ class BrowserSession(
     // ---------- Task lifecycle / takeover ----------
 
     /**
-     * Starts a task with fresh state (brief §5 layer 6): new audit
-     * session, step counter reset, task-only approvals cleared. Unless
-     * [keepLogin] is true, tab state is reset to a single blank tab
-     * (background tabs' WebViews are destroyed; the active tab's
-     * WebView is kept — it may be on screen — and blanked instead).
-     */
-    /**
      * Starts a task. The user's tabs are NEVER reset: the agent works
      * in an AI-collab tab (existing or newly opened) and user/incognito
-     * tabs stay untouched and invisible. [keepLogin] is kept for call
-     * compatibility; login state always survives now.
+     * tabs stay untouched and invisible; login state always survives.
      */
-    suspend fun startTask(taskBrief: String, keepLogin: Boolean = false) {
+    suspend fun startTask(taskBrief: String) {
         // During a live takeover, only Hand back or a new explicit
         // user message (new Main run, handled in beginAgentRun)
         // returns driving rights to the agent.
@@ -9549,7 +9541,6 @@ class BrowserSession(
         appendNotice(browserGlance())
         ensureAgentTask()
         updateTabsFlow()
-        auditLog.log(sessionId, "task_start", mapOf("keep_login" to keepLogin.toString()))
     }
 
     /**
