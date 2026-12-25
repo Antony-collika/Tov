@@ -51,8 +51,9 @@ fn into_handle(engine: Engine) -> jlong {
 }
 
 /// Borrow the engine behind a handle. The caller (Kotlin) owns the
-/// handle and must not free it while calls are in flight; Tov never
-/// frees a superseded engine for exactly that reason.
+/// handle and must not free it while calls are in flight; the
+/// Kotlin engine slot frees a superseded engine only once no call
+/// is using it.
 fn from_handle<'a>(handle: jlong) -> Option<&'a SharedEngine> {
     if handle == 0 {
         None
@@ -193,9 +194,8 @@ pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeSer
     )
 }
 
-/// Free an engine handle. Tov currently leaks superseded engines
-/// instead of calling this (requests may still be in flight on the
-/// old handle); it exists for completeness and tests.
+/// Free an engine handle. The caller guarantees no call is in
+/// flight on it; freeing the same handle twice is a caller bug.
 #[no_mangle]
 pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeFree<'local>(
     _env: JNIEnv<'local>,
