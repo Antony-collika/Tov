@@ -5,7 +5,6 @@ import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.chat.SystemPart
 import com.example.byokchat.chat.SystemSource
 import com.example.byokchat.tools.SubAgentTools
-import com.example.byokchat.tools.migrateToolUids
 import kotlinx.serialization.Serializable
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -91,9 +90,7 @@ data class RequestCard(
      * cho thẻ Tools, nên RCP, Preview và đường gửi luôn khớp nhau.
      */
     fun effectiveSelectedToolUids(allUids: List<String>): List<String> =
-        // A selection saved before the tool grouping (21/12/2026)
-        // names member tools; migrate it to their sets.
-        migrateToolUids(selectedToolUids ?: allUids)
+        (selectedToolUids ?: allUids).distinct()
             .filter { it != SubAgentTools.WAKE_TOOL_UID && it != SubAgentRunner.SEND_TOOL_UID }
     /** Tên hiển thị trên Panel. Đợt 8: thẻ System cũng dùng label khi user đặt tên (màn sửa có ô Name); mặc định vẫn là "System". */
     fun displayName(): String = when (kind) {

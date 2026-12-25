@@ -49,13 +49,9 @@ class ToolPrefs(context: Context) {
 
     private fun load(): Map<String, ToolPref> {
         val raw = plain.getString("prefs", null) ?: return emptyMap()
-        // Edits saved for member tools migrate to their grouped set
-        // (21/12/2026): most restrictive mode wins, a description
-        // edited for one member is dropped (see migrateToolPrefs).
-        return migrateToolPrefs(
-            runCatching { json.decodeFromString(ser, raw) }.getOrDefault(emptyMap())
-                .mapValues { (_, pref) -> stripOverrides(pref) },
-        )
+        return runCatching { json.decodeFromString(ser, raw) }.getOrDefault(emptyMap())
+            .mapValues { (_, pref) -> stripOverrides(pref) }
+            .filterValues { !it.isEmpty() }
     }
 
     companion object {

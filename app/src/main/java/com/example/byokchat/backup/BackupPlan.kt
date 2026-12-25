@@ -10,8 +10,6 @@ import com.example.byokchat.data.RecentlyPlayedEntity
 import com.example.byokchat.data.SubRunEntity
 import com.example.byokchat.data.TodoEntity
 import com.example.byokchat.tools.ToolPref
-import com.example.byokchat.tools.migrateToolPrefs
-import com.example.byokchat.tools.migrateToolUid
 
 /**
  * Restore rule (Duy, 2026-11-17 ~15:11): never replace — append where
@@ -215,12 +213,10 @@ fun computeRestorePlan(current: CurrentBackupState, backup: BackupData): Restore
     // (see BackupApply): mode from the backup, description = the backup's
     // effective description unless it equals this device's default.
     val newToolPrefs = mutableMapOf<String, ToolPref>()
-    // A backup from before the tool grouping (21/12/2026) edits
-    // member tools; migrate those edits to their sets.
-    val backupPrefs = migrateToolPrefs(backup.toolPrefs)
+    val backupPrefs = backup.toolPrefs.filterValues { !it.isEmpty() }
     val toolUids = (backupPrefs.keys +
-        backup.toolNames.keys.map(::migrateToolUid) +
-        backup.toolDescriptions.keys.map(::migrateToolUid)).toSet()
+        backup.toolNames.keys +
+        backup.toolDescriptions.keys).toSet()
     for (uid in toolUids.sorted()) {
         val currentName = current.toolNames[uid]
         val backupName = backup.toolNames[uid]

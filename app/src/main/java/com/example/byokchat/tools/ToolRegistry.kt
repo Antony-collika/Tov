@@ -231,9 +231,7 @@ class ToolRegistry(
      * được mới trả về. Main và sub dùng chung (sub cũng thấy mô tả đã sửa).
      */
     override fun definitionsForUids(uids: List<String>): List<Pair<String, ToolDef>> {
-        // Stored lists from before the grouping (21/12/2026) name the
-        // member tools; migrate so they keep their tools as sets.
-        val wanted = migrateToolUids(uids).toSet()
+        val wanted = uids.toSet()
         return all.filter { it.uid in wanted && isAvailable(it) }
             .map { it.uid to ToolDef(it.defaultName, effectiveDescription(it), effectiveSchema(it)) }
     }
@@ -246,7 +244,7 @@ class ToolRegistry(
      */
     override fun definitionsForAgent(agent: com.example.byokchat.chat.SubAgentConfig, uids: List<String>): List<Pair<String, ToolDef>> {
         val folder = agent.workspaceFolder.trim()
-        val wanted = migrateToolUids(uids).toSet()
+        val wanted = uids.toSet()
         return all.filter { it.uid in wanted && isAvailable(it) }
             .filterNot { folder.isEmpty() && it.needsWorkspace }
             // ask_user is Main-only (08/12/2026): a sub asking would have

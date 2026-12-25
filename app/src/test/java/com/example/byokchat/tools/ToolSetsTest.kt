@@ -14,8 +14,7 @@ import org.junit.Test
 
 /**
  * Grouped tool sets (Duy, 21/12/2026): the 13 approved sets, closed
- * action enums, specific validation errors, per-action risk, and
- * migration of stored member uids / prefs.
+ * action enums, specific validation errors, and per-action risk.
  */
 class ToolSetsTest {
 
@@ -190,34 +189,5 @@ class ToolSetsTest {
                 )
             }
         }
-    }
-
-    @Test
-    fun storedMemberUidsMigrateToTheirSets() {
-        assertEquals(
-            listOf("note", "todo", "web.url", "txt.read_set", "fs.manage"),
-            migrateToolUids(
-                listOf(
-                    "note.list", "note.save", "todo.add", "web.new_tab",
-                    "txt.read_many", "fs.delete",
-                ),
-            ),
-        )
-        assertEquals("web.search", migrateToolUid("web.search"))
-    }
-
-    @Test
-    fun prefsMigrationKeepsMostRestrictiveModeAndDropsMemberDescription() {
-        val migrated = migrateToolPrefs(
-            mapOf(
-                "note.list" to ToolPref(mode = "AUTO", description = "List only."),
-                "note.delete" to ToolPref(mode = "ASK"),
-                "web.search" to ToolPref(mode = "OFF", description = "Search."),
-            ),
-        )
-        assertEquals("ASK", migrated["note"]!!.mode)
-        assertNull(migrated["note"]!!.description)
-        assertEquals("OFF", migrated["web.search"]!!.mode)
-        assertEquals("Search.", migrated["web.search"]!!.description)
     }
 }
