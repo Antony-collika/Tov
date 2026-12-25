@@ -188,6 +188,8 @@ class BrowserResultPolicyTest {
         assertTrue(needs(width = 0, height = 0))
     }
 
+    @Test
+    fun virtualHostedNeverClassifiesAsFull() {
         // Shown + visible window inside the virtual Presentation is
         // still virtual, never FULL/PixelCopy.
         assertEquals(
