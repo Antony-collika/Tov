@@ -1,7 +1,6 @@
 package com.example.byokchat.tools
 
 import com.example.byokchat.weather.OpenMeteoApi
-import kotlinx.serialization.json.JsonObject
 
 /**
  * Weather tool (2026-11-14). One tool only:

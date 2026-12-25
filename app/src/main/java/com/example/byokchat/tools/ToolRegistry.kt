@@ -5,7 +5,6 @@ import com.example.byokchat.ai.ToolDef
 import com.example.byokchat.chat.ActiveToolPhase
 import com.example.byokchat.chat.AgentActivityStatus
 import com.example.byokchat.chat.ModelFacingText
-import com.example.byokchat.chat.TokenEstimator
 import com.example.byokchat.chat.ToolOutcome
 import com.example.byokchat.chat.ToolRuntime
 import com.example.byokchat.data.normalizeWriteSubfolder

@@ -76,7 +76,6 @@ import com.example.byokchat.data.CardKind
 import com.example.byokchat.data.RequestCard
 import com.example.byokchat.data.FreeRole
 import com.example.byokchat.data.HistoryPolicy
-import com.example.byokchat.data.ProviderType
 import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.ui.theme.TovShapes

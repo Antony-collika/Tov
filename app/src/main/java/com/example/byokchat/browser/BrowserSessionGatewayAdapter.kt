@@ -8,7 +8,6 @@ import com.example.byokchat.tools.RefEntry
 import com.example.byokchat.tools.ScreenshotCapture
 import com.example.byokchat.tools.Snapshot
 import com.example.byokchat.tools.TabInfo as ToolsTabInfo
-import kotlinx.coroutines.sync.withLock
 
 /**
  * Adapts [BrowserSession] to the tools wave's [BrowserSessionGateway]
