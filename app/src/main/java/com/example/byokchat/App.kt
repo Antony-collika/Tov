@@ -73,23 +73,6 @@ class App : Application() {
         CoroutineScope(Dispatchers.IO).launch {
             container.db.messages().markInterrupted()
             container.fs.refresh()
-            // Diagnostics removed entirely (Duy, 22/12/2026): delete
-            // the Typing log's stored file + prefs and any exported
-            // Browser/Typing log copies left in cache. The Browser
-            // log itself was in-memory only. Page log, the Glassbox
-            // request log and the browser audit log are untouched.
-            runCatching {
-                java.io.File(filesDir, "typing-log").deleteRecursively()
-                getSharedPreferences("typing_log", Context.MODE_PRIVATE)
-                    .edit().clear().apply()
-                java.io.File(cacheDir, "page-log").listFiles()
-                    ?.filter {
-                        it.name.startsWith("browser-log-") ||
-                            it.name.startsWith("typing-log-")
-                    }
-                    ?.forEach { it.delete() }
-            }
-        }
         keepServiceWhileAnswering()
     }
 
