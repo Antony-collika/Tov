@@ -660,6 +660,7 @@ class BrowserSessionTest {
         assertNotNull(stopped)
         assertFalse(stopped!!.agentWaiting)
 
+        session.beginAgentRun("run-2", "chat-a")
         session.startTask("sign in again")
         session.navigate("https://example.com/login")
         assertNotNull(
