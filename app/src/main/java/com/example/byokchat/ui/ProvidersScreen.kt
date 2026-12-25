@@ -2,9 +2,7 @@ package com.example.byokchat.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -13,7 +11,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -25,7 +22,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -77,21 +73,7 @@ fun ProvidersScreen(onBack: () -> Unit, onAdd: (ProviderType) -> Unit, onEdit: (
                 )
             },
         ) { padding ->
-            // Đợt bỏ provider 12/11/2026: thông báo một lần khi provider đã lưu
-            // được migrate (DeepSeek → Custom, Anthropic bị gỡ) — hiện trên đầu
-            // danh sách cho tới khi user tắt.
-            val notice by settings.providerMigrationNotice.collectAsState()
             LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-                if (notice != null) {
-                    item {
-                        Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(notice!!, style = MaterialTheme.typography.bodyMedium)
-                                TextButton(onClick = { settings.dismissProviderMigrationNotice() }) { Text("Dismiss") }
-                            }
-                        }
-                    }
-                }
                 if (providers.isEmpty()) {
                     item {
                         Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {

@@ -294,15 +294,6 @@ class SettingsRepository(context: Context) {
         plain.edit().putBoolean("notif_permission_asked", asked).apply()
     }
 
-    /** Thông báo một lần khi provider đã lưu được migrate (xem [loadProviders]): null = không có gì để báo. */
-    private val _providerMigrationNotice = MutableStateFlow(plain.getString("provider_migration_notice", null))
-    val providerMigrationNotice: StateFlow<String?> = _providerMigrationNotice.asStateFlow()
-
-    fun dismissProviderMigrationNotice() {
-        _providerMigrationNotice.value = null
-        plain.edit().remove("provider_migration_notice").apply()
-    }
-
     /**
      * Edit history is one app-wide switch (14/12/2026, Duy): enabling it
      * in any session's History screen unlocks history editing in every
@@ -602,8 +593,7 @@ class SettingsRepository(context: Context) {
      * Đợt bỏ provider 12/11/2026: hãng Anthropic và loại DeepSeek riêng lẻ
      * đã bỏ. Kho lưu cũ vẫn còn JSON với "type":"CLAUDE" / "DEEPSEEK" — enum
      * mới không còn hai giá trị đó nên decode cả danh sách sẽ lỗi và mất
-     * hết provider đã lưu. Vì vậy đọc từng provider một, ghi nhận số lượng
-     * để báo user một lần (xem [providerMigrationNotice]):
+     * hết provider đã lưu. Vì vậy đọc từng provider một:
      * - DeepSeek → chuyển sang Custom, giữ nguyên key + địa chỉ (địa chỉ
      *   trống thì ghi https://api.deepseek.com, vì Custom không có địa chỉ
      *   mặc định); cuộc chat DeepSeek cũ tiếp tục chạy;
@@ -651,33 +641,17 @@ class SettingsRepository(context: Context) {
     private fun ensureSecureLoaded() {
         if (_ready.value) return
         _providers.value = migrateIncludeUsage(loadProviders())
-        // Key tìm kiếm web theo từng engine (2026-11-14): key cũ dùng chung
-        // "search_key" chuyển một lần vào ngăn của engine đang chọn (key đó
-        // nhập lúc đang dùng engine này), rồi xóa key cũ.
-        val legacyKey = secure.getString("search_key", "") ?: ""
         for (engine in listOf("BRAVE", "TAVILY", "SERPER")) {
             searchKeys[engine] = secure.getString("search_key_${engine.lowercase()}", "") ?: ""
         }
-        if (legacyKey.isNotBlank() && searchKeys.values.all { it.isBlank() }) {
-            val current = _searchProvider.value
-            if (current in searchKeys) {
-                searchKeys[current] = legacyKey
-                secure.edit().putString("search_key_${current.lowercase()}", legacyKey).apply()
-            }
-        }
-        if (secure.contains("search_key")) secure.edit().remove("search_key").apply()
         _searchKey.value = searchKeys[_searchProvider.value] ?: ""
         _youtubeKey.value = secure.getString("youtube_key", "") ?: ""
         // Đợt bỏ provider 12/11/2026 (xem loadProviders): danh sách đã
         // migrate thì ghi đè xuống kho; lựa chọn model toàn cục / provider
-        // mặc định đang trỏ tới provider Anthropic đã bỏ thì dọn, rồi báo
-        // user một lần bằng lời dễ hiểu (hiện ở màn AI providers cho tới
-        // khi user tắt).
-        var modelCleared = false
+        // mặc định đang trỏ tới provider Anthropic đã bỏ thì dọn.
         if (migrationRemovedIds.isNotEmpty()) {
             if (_currentModelProviderId.value in migrationRemovedIds) {
                 setCurrentModel(null, null)
-                modelCleared = true
             }
             if (_activeProviderId.value in migrationRemovedIds) {
                 setActiveProvider(_providers.value.firstOrNull()?.id)
@@ -685,19 +659,6 @@ class SettingsRepository(context: Context) {
         }
         if (migrationConvertedDeepSeek > 0 || migrationRemovedAnthropic > 0) {
             secure.edit().putString("providers", json.encodeToString(listSer, _providers.value)).apply()
-            val parts = mutableListOf<String>()
-            if (migrationConvertedDeepSeek > 0) {
-                parts += "DeepSeek is now set up as a Custom provider with the same API key and address (https://api.deepseek.com) — your DeepSeek chats keep working."
-            }
-            if (migrationRemovedAnthropic > 0) {
-                parts += "Anthropic (Claude) is no longer available in this app, so its saved provider was removed. Your old Claude chats are kept, but they can't send to Claude anymore."
-            }
-            if (modelCleared) {
-                parts += "The model you had chosen was a Claude model, so it was cleared — pick another model in the chat."
-            }
-            val notice = parts.joinToString(" ")
-            _providerMigrationNotice.value = notice
-            plain.edit().putString("provider_migration_notice", notice).apply()
         }
         // Mặc định effort theo hãng (quyết định 15): khi user chưa từng
         // lưu Metadata thì mặc định đi theo provider đang chọn (NONE cho
