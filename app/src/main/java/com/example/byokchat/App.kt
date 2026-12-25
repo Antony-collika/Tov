@@ -73,6 +73,7 @@ class App : Application() {
         CoroutineScope(Dispatchers.IO).launch {
             container.db.messages().markInterrupted()
             container.fs.refresh()
+        }
         keepServiceWhileAnswering()
     }
 
