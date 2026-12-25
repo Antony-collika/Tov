@@ -4,7 +4,6 @@ import com.example.byokchat.ai.AiToolCall
 import com.example.byokchat.ai.Role
 import com.example.byokchat.data.ConversationEntity
 import com.example.byokchat.data.MessageEntity
-import com.example.byokchat.data.resolveGlobalHistoryEditing
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -160,20 +159,6 @@ class EditHistoryReasoningTest {
         // changes the remaining history.
         assertFalse(HistoryEditPolicy.deleteResetsReasoning(deletedTurnMaxSeq = 12, conversationMaxSeq = 12))
         assertTrue(HistoryEditPolicy.deleteResetsReasoning(deletedTurnMaxSeq = 8, conversationMaxSeq = 12))
-    }
-
-    @Test
-    fun historyEditingSwitchIsGlobalAndDefaultsOff() {
-        // No configured global value and no legacy per-conversation
-        // enablement: off for every conversation.
-        assertFalse(resolveGlobalHistoryEditing(null, legacyAnyConversationEnabled = false))
-        // Legacy PR build enabled editing in at least one conversation:
-        // that seeds the one global switch on.
-        assertTrue(resolveGlobalHistoryEditing(null, legacyAnyConversationEnabled = true))
-        // Once configured, the global value wins over stale legacy flags
-        // in either direction, so toggling it applies app-wide.
-        assertFalse(resolveGlobalHistoryEditing(false, legacyAnyConversationEnabled = true))
-        assertTrue(resolveGlobalHistoryEditing(true, legacyAnyConversationEnabled = false))
     }
 
     @Test

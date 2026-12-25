@@ -62,14 +62,6 @@ data class ConversationEntity(
     /** True after the first history-edit warning has been accepted in this conversation. */
     @ColumnInfo(defaultValue = "0") val historyEditWarningShown: Boolean = false,
     /**
-     * Legacy per-conversation Edit history flag from the first PR build.
-     * The switch is app-wide now (SettingsRepository); this column is
-     * kept only so installs on DB v20 open without a table rebuild. It
-     * seeds the global switch once, then is cleared and never read as
-     * a source of truth again.
-     */
-    @ColumnInfo(defaultValue = "0") val historyEditingEnabled: Boolean = false,
-    /**
      * True when an external history.md edit reset reasoning while the
      * user was outside the session; consumed as an in-app notice when
      * the session is re-entered.
@@ -163,11 +155,6 @@ data class MessageEntity(
     val reasoningReplay: String? = null,
     /** Hãng đã sinh ra suy luận của tin này ("openai" / "custom" / "deepseek" — "deepseek" là dữ liệu cũ, nay DeepSeek dùng qua Custom; "anthropic" là dữ liệu cũ, hãng đó đã bỏ). */
     val reasoningProvider: String? = null,
-    /**
-     * Kept unused for DB v14 compatibility (see MIGRATION_13_14);
-     * @mention itself is parked on feat/group-chat-ui.
-     */
-    val mentionAgentId: String? = null,
     /**
      * Ghost turn (08/12/2026, Duy): a turn the user inserted by hand
      * (Add ghost turn) instead of a real Q&A with the model. Treated
