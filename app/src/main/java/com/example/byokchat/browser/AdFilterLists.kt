@@ -474,13 +474,6 @@ object AdFilterLists {
     val DEFAULT_LISTS: List<FilterListDef> =
         CATALOGUE.filter { it.defaultEnabled }
 
-    // Kept names for the two engine buckets over the defaults.
-    val CORE_LISTS: List<FilterListDef> =
-        DEFAULT_LISTS.filter { it.bucket == FilterEngineBucket.CORE }
-    val NOTICE_LISTS: List<FilterListDef> =
-        DEFAULT_LISTS.filter { it.bucket == FilterEngineBucket.NOTICES }
-    val ALL_LISTS: List<FilterListDef> = CATALOGUE
-
     fun byId(id: String): FilterListDef? = CATALOGUE.firstOrNull { it.id == id }
 
     fun inGroup(group: FilterListGroup): List<FilterListDef> =

@@ -54,7 +54,6 @@ interface ToolRuntime {
     fun uidForName(name: String, exposed: List<ParsedTool>? = null): String?
     /** Tên model thấy của tool [uid] (tên trong danh sách đã chọn nếu có, không thì tên gốc). */
     fun nameForUid(uid: String, exposed: List<ParsedTool>? = null): String?
-    fun estimateToolTokens(): Int
     /** Tool definitions for the given uids, in registry order (not the order the uids were given), with the effective description. Only tools that are available are returned. */
     fun definitionsForUids(uids: List<String>): List<Pair<String, ToolDef>>
     /**
@@ -66,8 +65,6 @@ interface ToolRuntime {
      */
     fun definitionsForAgent(agent: SubAgentConfig, uids: List<String>): List<Pair<String, ToolDef>> =
         definitionsForUids(uids)
-    /** uid -> mô tả gốc của mọi tool; 17/11/2026 — bỏ hẳn file tools.md ngoài: không còn chỗ nào trong app dùng nữa, chỉ còn ToolsMdParser (chỉ test dùng). */
-    fun originDescriptions(): Map<String, String>
     /**
      * UID của mọi tool trong registry, theo thứ tự nhóm + registry mặc
      * định (17/11/2026): thẻ Tools chưa có lựa chọn nào lưu thì mặc định

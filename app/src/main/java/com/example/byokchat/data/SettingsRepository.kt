@@ -553,8 +553,6 @@ class SettingsRepository(context: Context) {
 
     fun provider(id: String?): ProviderConfig? = _providers.value.firstOrNull { it.id == id }
 
-    fun defaultProvider(): ProviderConfig? = provider(_activeProviderId.value) ?: _providers.value.firstOrNull()
-
     fun saveProvider(p: ProviderConfig, makeDefault: Boolean = false) {
         ensureSecureLoaded() // không ghi đè danh sách bằng rỗng khi chưa đọc xong
         val list = _providers.value.toMutableList()

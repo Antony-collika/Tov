@@ -362,12 +362,6 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
         return d
     }
 
-    fun requireDir(path: String): DocumentFile {
-        val d = require(path)
-        if (!d.isDirectory) throw ToolException("'${display(path)}' is not a folder.")
-        return d
-    }
-
     fun requireFileUnder(root: DocumentFile, path: String): DocumentFile {
         val d = requireUnder(root, path)
         if (d.isDirectory) throw ToolException("'${display(path)}' is a folder, not a file.")
@@ -411,7 +405,6 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
     fun isDir(d: DocumentFile): Boolean = meta[d.uri.toString()]?.isDir ?: d.isDirectory
     fun sizeOf(d: DocumentFile): Long = meta[d.uri.toString()]?.size ?: d.length()
     fun modifiedOf(d: DocumentFile): Long = meta[d.uri.toString()]?.modified ?: d.lastModified()
-    fun mimeOf(d: DocumentFile): String? = meta[d.uri.toString()]?.mime ?: d.type
 
     /**
      * Liệt kê thư mục: một truy vấn lấy đủ thông tin; nếu lỗi thì rơi về cách cũ (chậm nhưng chắc chắn).
@@ -544,9 +537,6 @@ class WorkspaceFs(private val ctx: Context, private val settings: SettingsReposi
 
     /** File có tồn tại trong Session storage không (Đợt E). */
     fun sessionExists(path: String): Boolean = findSession(path) != null
-
-    /** Giờ sửa file trong Session storage, null nếu không có file (Đợt E). */
-    fun sessionLastModified(path: String): Long? = findSession(path)?.let { modifiedOf(it) }
 
     /**
      * Đọc tệp văn bản chỉ MỘT lần. Trả về null nếu là tệp nhị phân, quá lớn, hoặc không đọc được.

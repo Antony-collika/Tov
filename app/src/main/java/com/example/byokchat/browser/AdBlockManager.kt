@@ -445,8 +445,6 @@ object AdBlockManager {
         executor.execute { runCatching { rebuildEngines() } }
     }
 
-    val engineReady: Boolean get() = coreHandle != 0L
-
     // ------------------------------------------------------------ queries
 
     /**

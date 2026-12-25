@@ -24,9 +24,6 @@ object AgentRunEndPolicy {
      *  the user (player tap, notification, media keys) does. */
     fun stopsMedia(kind: AgentRunEnd): Boolean = false
 
-    /** Ownership after any run end is Paused (idle), unless the
-     *  user had taken over — their hands stay on the wheel. */
-    fun keepsUserDriving(currentIsUserDriving: Boolean): Boolean = currentIsUserDriving
 }
 
 /**
@@ -506,7 +503,6 @@ object AutoScreenshotAfterMotionPolicy {
     const val INTERVAL_DEFAULT_SECONDS = 2.0
     const val RECHECKS_MIN = 0
     const val RECHECKS_MAX = 5
-    const val RECHECKS_DEFAULT = 1
     const val FINAL_AWAIT_SECONDS = 3.0
 
     fun normalizeIntervalSeconds(value: Double): Double {

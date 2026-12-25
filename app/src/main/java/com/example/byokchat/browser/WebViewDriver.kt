@@ -420,16 +420,6 @@ interface BrowserDriver {
         throw IllegalStateException("A full-page screenshot is not available in this browser session.")
     }
 
-    /**
-     * Zoom one cell: crop and enlarge the kept full-resolution
-     * original of the latest agent screenshot (masked, no grid),
-     * drawn with only that region's main-grid labels.
-     * No kept screenshot = specific-cause error, never a recapture
-     * of a page that may have moved since the model saw it.
-     */
-    suspend fun screenshotZoom(col: Int, row: Int): DriverScreenshot =
-        screenshotZoomRegion(col, row, col, row)
-
     /** Zoom an area A1:F5 (any rows/cols) from the kept screenshot. */
     suspend fun screenshotZoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): DriverScreenshot {
         throw IllegalStateException(

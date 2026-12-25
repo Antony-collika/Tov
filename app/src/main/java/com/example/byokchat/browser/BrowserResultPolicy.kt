@@ -373,9 +373,6 @@ object CellGrid {
             )
         }
     }
-    /** One parent cell for zoom; null when invalid. */
-    fun parseParent(spec: String): Cell? = parseCell(spec)
-
     /** Zoom region, spreadsheet area A1:F5: any rows/cols within the grid. */
     data class Region(val col0: Int, val row0: Int, val col1: Int, val row1: Int) {
         val cols: Int get() = col1 - col0 + 1

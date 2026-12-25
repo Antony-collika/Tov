@@ -53,19 +53,6 @@ class AgentKeyboardGate {
     }
 }
 
-/** What kind of character was just inserted, for pause classification. */
-enum class TypedCharKind { ORDINARY, SPACE, PUNCTUATION, NEWLINE }
-
-fun typedCharKind(text: String): TypedCharKind {
-    val ch = text.lastOrNull() ?: return TypedCharKind.ORDINARY
-    return when {
-        ch == '\n' || ch == '\r' -> TypedCharKind.NEWLINE
-        ch.isWhitespace() -> TypedCharKind.SPACE
-        ch in ".,;:!?…。！？、" -> TypedCharKind.PUNCTUATION
-        else -> TypedCharKind.ORDINARY
-    }
-}
-
 /** How one planned unit reaches the field. */
 enum class TypingAction { INSERT, REPLACE_LAST, PASTE }
 

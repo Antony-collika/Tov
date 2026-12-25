@@ -386,17 +386,3 @@ private fun ToolSheet(
         }
     }
 }
-
-@Composable
-private fun ModeBadge(mode: ToolMode, risk: Risk) {
-    val color = when (mode) {
-        ToolMode.AUTO -> MaterialTheme.colorScheme.primary
-        ToolMode.ASK -> MaterialTheme.colorScheme.tertiary
-        ToolMode.OFF -> MaterialTheme.colorScheme.outline
-    }
-    Text(
-        mode.label + if (risk == Risk.DELETE && mode != ToolMode.OFF) " (always)" else "",
-        style = MaterialTheme.typography.labelMedium,
-        color = color,
-    )
-}

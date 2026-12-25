@@ -361,7 +361,6 @@ interface BrowserSessionGateway {
             "A full-page screenshot is not available in this browser session.",
         )
 
-    suspend fun zoom(col: Int, row: Int): ScreenshotCapture = zoomRegion(col, row, col, row)
     suspend fun zoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): ScreenshotCapture =
         throw IllegalStateException("Zoom is not available in this browser session.")
     suspend fun dragPoint(fromX: Int, fromY: Int, toX: Int, toY: Int, target: String? = null): Snapshot = Snapshot(

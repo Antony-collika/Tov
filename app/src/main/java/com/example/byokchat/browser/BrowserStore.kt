@@ -190,8 +190,6 @@ class BrowserStore(context: Context) : UserScriptStore {
 
     // -------------------------------------------------------------- favicons
 
-    fun favicons(): List<FaviconEntry> = synchronized(lock) { readFavicons() }
-
     fun faviconForUrl(url: String): FaviconEntry? = synchronized(lock) {
         FaviconCache.forUrl(readFavicons(), url)
     }
@@ -323,17 +321,6 @@ class BrowserStore(context: Context) : UserScriptStore {
             }
             entry.allowed
         }
-
-    /** Clears ONLY this host's permissions (www + bare pair). Other
-     *  sites keep theirs (B04: clearing one site's data used to wipe
-     *  every site's camera/microphone/location decisions). */
-    fun clearSitePermissionsForHost(host: String) {
-        val variants = HostFamily.variants(normalizeHost(host))
-        if (variants.isEmpty()) return
-        synchronized(lock) {
-            writePermissions(permissionsAfterHostClear(readPermissions(), variants))
-        }
-    }
 
     /** Revokes ONE saved decision (host + kind + profile); every
      *  other site and kind keeps its decision. The site is asked
@@ -558,22 +545,6 @@ class BrowserStore(context: Context) : UserScriptStore {
             val current = readStringList(KEY_ADBLOCK_ALLOWLIST).toMutableSet()
             if (allowlisted) current.add(root) else current.remove(root)
             writeStringList(KEY_ADBLOCK_ALLOWLIST, current.toList())
-        }
-    }
-
-    // ------------------------------------------------------- login skip keys
-
-    /** Opaque keys for logins the user chose not to save / not to be asked about. */
-    fun loginSkipKeys(): Set<String> = synchronized(lock) {
-        readStringList(KEY_LOGIN_SKIP_KEYS).toSet()
-    }
-
-    fun addLoginSkipKey(key: String) {
-        if (key.isBlank()) return
-        synchronized(lock) {
-            val current = readStringList(KEY_LOGIN_SKIP_KEYS).toMutableSet()
-            current.add(key)
-            writeStringList(KEY_LOGIN_SKIP_KEYS, current.toList())
         }
     }
 
@@ -1370,13 +1341,6 @@ class BrowserStore(context: Context) : UserScriptStore {
          *  without a trailing dot, so lookups match however the caller cased it. */
         internal fun normalizeHost(host: String): String =
             host.trim().lowercase().trimEnd('.')
-
-        /** Permissions left after clearing [variants] (one host family). */
-        internal fun permissionsAfterHostClear(
-            existing: List<SitePermissionEntry>,
-            variants: Set<String>,
-        ): List<SitePermissionEntry> =
-            existing.filterNot { normalizeHost(it.host) in variants }
 
         /** Permissions left after revoking one host + kind + profile. */
         internal fun permissionsAfterRevoke(

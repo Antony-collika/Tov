@@ -222,15 +222,6 @@ class ToolRegistry(
     override fun nameForUid(uid: String, exposed: List<ParsedTool>?): String? =
         exposed?.firstOrNull { it.uid == uid }?.name ?: byUid[uid]?.defaultName
 
-    /**
-     * uid -> mô tả gốc của mọi tool. 17/11/2026 — bỏ hẳn file tools.md
-     * ngoài: không còn chỗ nào trong app dùng nữa (chỉ còn
-     * ToolsMdParser.collectUids, mà cũng chỉ test dùng). Giữ lại vì là
-     * một phần của ToolRuntime, để sau này quyết có xóa hay không.
-     */
-    override fun originDescriptions(): Map<String, String> =
-        all.associate { it.uid to it.defaultDescription }
-
     override fun allUids(): List<String> = all.map { it.uid }
 
     /**
@@ -281,10 +272,6 @@ class ToolRegistry(
         is JsonPrimitive -> if (element.isString) JsonPrimitive(ModelFacingText.jailToolText(element.content)) else element
         else -> element
     }
-
-    override fun estimateToolTokens(): Int =
-        all.filter { isAvailable(it) }
-            .sumOf { TokenEstimator.text(it.defaultName + effectiveDescription(it) + effectiveSchema(it).toString()) }
 
     /**
      * Folder workspace của sub đang gọi tool (chroot, 12/2026): null = Main

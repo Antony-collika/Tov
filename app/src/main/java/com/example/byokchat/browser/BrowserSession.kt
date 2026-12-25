@@ -645,9 +645,6 @@ class BrowserSession(
      */
     val webViewGeneration: StateFlow<Int> = _webViewGeneration.asStateFlow()
 
-    private val _currentSnapshot = MutableStateFlow<BrowserSnapshot?>(null)
-    val currentSnapshot: StateFlow<BrowserSnapshot?> = _currentSnapshot.asStateFlow()
-
     private val _taskBrief = MutableStateFlow<String?>(null)
     val taskBrief: StateFlow<String?> = _taskBrief.asStateFlow()
 
@@ -871,17 +868,6 @@ class BrowserSession(
     fun currentSiteHost(): String =
         AddressInput.hostOf(viewedTab()?.url ?: "")
 
-    /** Recent history hosts, newest first, one row per site. */
-    fun historyHosts(limit: Int = 10): List<String> {
-        val seen = linkedSetOf<String>()
-        for (entry in store?.history().orEmpty()) {
-            val host = HostFamily.bare(AddressInput.hostOf(entry.url))
-            if (host.isNotBlank()) seen += host
-            if (seen.size >= limit) break
-        }
-        return seen.toList()
-    }
-
     /**
      * Every host the browser already knows: history, bookmarks,
      * the current site, site permissions, pop-up grants and
@@ -983,7 +969,6 @@ class BrowserSession(
     private val downloadPromptMutex = Mutex()
     private val _popupBlockedCard = MutableStateFlow<PopupBlockedCard?>(null)
     val popupBlockedCard: StateFlow<PopupBlockedCard?> = _popupBlockedCard.asStateFlow()
-    fun clearPopupBlockedCard() { _popupBlockedCard.value = null }
 
     /** Watchers for explicit + / Always allow foreground requests. */
     private val popupForegroundJobs = ConcurrentHashMap<String, Job>()
@@ -5233,11 +5218,6 @@ class BrowserSession(
         return errorSnapshot(error)
     }
 
-    fun activeTabInfo(): TabInfo? = viewedTab()?.toInfo()
-
-    fun activeFavicon(): android.graphics.Bitmap? =
-        viewedTab()?.let { (drivers[it.id] as? WebViewDriver)?.favicon }
-
     /** True while the viewed tab's WebView is in the virtual Presentation. */
     fun isViewedWebViewVirtualHosted(): Boolean {
         val tab = viewedTab() ?: return false
@@ -5931,7 +5911,6 @@ class BrowserSession(
             effect = effect, presentation = presentation,
             longBlocks = longBlocks,
         )
-        _currentSnapshot.value = snap
         updateTabsFlow()
         detectLogin(tab, scanned.allEntries, scanned.url, scanned.loginFields)
         return snap
