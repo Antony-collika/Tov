@@ -688,7 +688,7 @@ class BrowserSessionTest {
             val formJson = """
                 {"k":"form","token":"tok","doc":"d1",
                  "url":"https://example.com/login","hasPassword":true,
-                 "error":false,
+                 "error":false,"focused":"input#user",
                  "fields":[
                    {"selector":"input#user","type":"email",
                     "autocomplete":"username","label":"Email",
@@ -697,6 +697,12 @@ class BrowserSessionTest {
                     "autocomplete":"current-password","label":"Password",
                     "hidden":false,"formKey":"#form","order":1}]}
             """.trimIndent()
+            session.onPasswordPageMessage(
+                tabId,
+                formJson.replace("\"focused\":\"input#user\",", ""),
+                "tok", "https", "example.com", -1,
+            )
+            assertNull(session.passwordBoxes.value[tabId])
             session.onPasswordPageMessage(
                 tabId, formJson, "tok", "https", "example.com", -1,
             )
