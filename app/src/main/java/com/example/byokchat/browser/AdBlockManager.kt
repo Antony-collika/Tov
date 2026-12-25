@@ -5,6 +5,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -109,11 +110,11 @@ object AdBlockManager {
     /** Status id of the user's own rules. */
     const val USER_FILTERS_ID = "user-filters"
 
-    @Volatile
-    private var coreHandle: Long = 0L
+    private val coreEngine = NativeEngineSlot(::freeNativeEngine)
 
-    @Volatile
-    private var noticesHandle: Long = 0L
+    private val noticesEngine = NativeEngineSlot(::freeNativeEngine)
+
+    private val engineGeneration = AtomicLong(0L)
 
     @Volatile
     private var hostTable: Set<String> = emptySet()
@@ -161,6 +162,8 @@ object AdBlockManager {
     /** Whether the user's own rules are in use. */
     val userFiltersEnabled: StateFlow<Boolean> =
         _userFiltersEnabled.asStateFlow()
+
+    private val cacheLock = Any()
 
     private val decisionCache = DecisionCache(capacity = 512)
 
@@ -480,20 +483,25 @@ object AdBlockManager {
         val cacheKey = url + '\n' + pageHost + '\n' + requestType
         decisionCache.get(cacheKey)?.let { return it }
 
-        val handle = coreHandle
-        val decided: Boolean? = if (handle != 0L && AdBlockNative.available) {
-            val flags = runCatching {
-                AdBlockNative.nativeCheck(handle, url, sourceUrl, requestType, method)
-            }.getOrDefault(-1)
-            if (flags < 0) {
-                null
+        val generation = engineGeneration.get()
+        val decided: Boolean? = coreEngine.useCurrent { handle ->
+            if (handle != 0L && AdBlockNative.available) {
+                val flags = runCatching {
+                    AdBlockNative.nativeCheck(
+                        handle, url, sourceUrl, requestType, method,
+                    )
+                }.getOrDefault(-1)
+                if (flags < 0) {
+                    null
+                } else {
+                    // $important wins over exceptions; otherwise an
+                    // exception (incl. unbreak) lets the request pass.
+                    (flags and 2) != 0 ||
+                        ((flags and 1) != 0 && (flags and 4) == 0)
+                }
             } else {
-                // $important wins over exceptions; otherwise an
-                // exception (incl. unbreak) lets the request pass.
-                (flags and 2) != 0 || ((flags and 1) != 0 && (flags and 4) == 0)
+                null
             }
-        } else {
-            null
         }
         val result = decided ?: run {
             val table = hostTable
@@ -504,7 +512,11 @@ object AdBlockManager {
         // Only cache once something real decided, so the first
         // page of the first run does not pin "allow" answers.
         if (decided != null || hostTable.isNotEmpty()) {
-            decisionCache.put(cacheKey, result)
+            synchronized(cacheLock) {
+                if (generation == engineGeneration.get()) {
+                    decisionCache.put(cacheKey, result)
+                }
+            }
         }
         return result
     }
@@ -512,12 +524,19 @@ object AdBlockManager {
     /** Site-specific cosmetic CSS + procedural rules for [url]. */
     fun cosmeticPage(url: String, includeAds: Boolean, includeNotices: Boolean): CosmeticPage {
         val key = url + '|' + includeAds + '|' + includeNotices
-        synchronized(pageStates) { pageStates[key]?.let { return it.page } }
+        synchronized(cacheLock) { pageStates[key]?.let { return it.page } }
 
-        val core = if (includeAds) urlCosmetic(coreHandle, url) else null
-        val notices = if (includeNotices) urlCosmetic(noticesHandle, url) else null
-        val ready = (!includeAds || coreHandle != 0L || !AdBlockNative.available) &&
-            (!includeNotices || noticesHandle != 0L || !AdBlockNative.available)
+        val generation = engineGeneration.get()
+        val core = if (includeAds) urlCosmetic(coreEngine, url) else null
+        val notices = if (includeNotices) {
+            urlCosmetic(noticesEngine, url)
+        } else {
+            null
+        }
+        val ready = (!includeAds || core?.enginePresent == true ||
+            !AdBlockNative.available) &&
+            (!includeNotices || notices?.enginePresent == true ||
+                !AdBlockNative.available)
         val hideSelectors = (core?.hide ?: emptyList()) + (notices?.hide ?: emptyList())
         val procedural = CosmeticBridge.filterProcedural(
             (core?.procedural ?: emptyList()) + (notices?.procedural ?: emptyList()),
@@ -530,14 +549,17 @@ object AdBlockManager {
             ready = ready,
         )
         if (ready) {
-            synchronized(pageStates) {
-                pageStates[key] = PageState(
-                    page = page,
-                    coreExceptions = core?.exceptions ?: emptyList(),
-                    coreGenerichide = core?.generichide ?: true,
-                    noticesExceptions = notices?.exceptions ?: emptyList(),
-                    noticesGenerichide = notices?.generichide ?: true,
-                )
+            synchronized(cacheLock) {
+                if (generation == engineGeneration.get()) {
+                    pageStates[key] = PageState(
+                        page = page,
+                        coreExceptions = core?.exceptions ?: emptyList(),
+                        coreGenerichide = core?.generichide ?: true,
+                        noticesExceptions = notices?.exceptions
+                            ?: emptyList(),
+                        noticesGenerichide = notices?.generichide ?: true,
+                    )
+                }
             }
         }
         return page
@@ -557,37 +579,61 @@ object AdBlockManager {
     ): String {
         if (classes.isEmpty() && ids.isEmpty()) return ""
         val key = url + '|' + includeAds + '|' + includeNotices
-        val state = synchronized(pageStates) { pageStates[key] } ?: run {
+        val state = synchronized(cacheLock) { pageStates[key] } ?: run {
             cosmeticPage(url, includeAds, includeNotices)
-            synchronized(pageStates) { pageStates[key] }
+            synchronized(cacheLock) { pageStates[key] }
         } ?: return ""
         val selectors = ArrayList<String>()
         if (includeAds && !state.coreGenerichide) {
-            selectors += hiddenSelectors(coreHandle, classes, ids, state.coreExceptions)
+            selectors += hiddenSelectors(
+                coreEngine, classes, ids, state.coreExceptions,
+            )
         }
         if (includeNotices && !state.noticesGenerichide) {
             selectors += hiddenSelectors(
-                noticesHandle, classes, ids, state.noticesExceptions,
+                noticesEngine, classes, ids, state.noticesExceptions,
             )
         }
         return CosmeticBridge.buildHideCss(selectors)
     }
 
     private class UrlCosmetic(
+        val enginePresent: Boolean,
         val generichide: Boolean,
         val hide: List<String>,
         val procedural: List<String>,
         val exceptions: List<String>,
     )
 
-    private fun urlCosmetic(handle: Long, url: String): UrlCosmetic? {
-        if (handle == 0L || !AdBlockNative.available) return null
-        val parts = runCatching { AdBlockNative.nativeUrlCosmetic(handle, url) }
-            .getOrNull() ?: return null
-        if (parts.size < 4) return null
+    private fun urlCosmetic(
+        engine: NativeEngineSlot,
+        url: String,
+    ): UrlCosmetic = engine.useCurrent { handle ->
+        if (handle == 0L || !AdBlockNative.available) {
+            return@useCurrent UrlCosmetic(
+                enginePresent = handle != 0L,
+                generichide = true,
+                hide = emptyList(),
+                procedural = emptyList(),
+                exceptions = emptyList(),
+            )
+        }
+        val parts = runCatching {
+            AdBlockNative.nativeUrlCosmetic(handle, url)
+        }.getOrNull()
+        if (parts == null || parts.size < 4) {
+            return@useCurrent UrlCosmetic(
+                enginePresent = true,
+                generichide = true,
+                hide = emptyList(),
+                procedural = emptyList(),
+                exceptions = emptyList(),
+            )
+        }
         fun lines(index: Int): List<String> =
             parts[index].split('\n').filter { it.isNotBlank() }
-        return UrlCosmetic(
+        UrlCosmetic(
+            enginePresent = true,
             generichide = parts[0] == "1",
             hide = lines(1),
             procedural = lines(2),
@@ -596,13 +642,15 @@ object AdBlockManager {
     }
 
     private fun hiddenSelectors(
-        handle: Long,
+        engine: NativeEngineSlot,
         classes: List<String>,
         ids: List<String>,
         exceptions: List<String>,
-    ): List<String> {
-        if (handle == 0L || !AdBlockNative.available) return emptyList()
-        return runCatching {
+    ): List<String> = engine.useCurrent { handle ->
+        if (handle == 0L || !AdBlockNative.available) {
+            return@useCurrent emptyList()
+        }
+        runCatching {
             AdBlockNative.nativeHiddenSelectors(
                 handle,
                 classes.toTypedArray(),
@@ -863,9 +911,8 @@ object AdBlockManager {
 
     /**
      * Rebuild both engines from the enabled lists and swap them
-     * in. The superseded handles are intentionally leaked:
-     * requests may still be in flight on them, and a rebuild
-     * happens only when the user changes lists or an update lands.
+     * in. Each slot frees its superseded engine once no request
+     * is still using it, so a rebuild leaks nothing.
      */
     private fun rebuildEngines() {
         val coreTexts = enabledTexts(FilterEngineBucket.CORE)
@@ -879,12 +926,21 @@ object AdBlockManager {
             saveHostTable()
         }
         val meta = readMeta()
-        coreHandle = loadEngine("core", coreTexts, MODE_ALL, meta)
-        noticesHandle = loadEngine(
-            "notices", noticeTexts, MODE_COSMETIC_ONLY, meta,
+        coreEngine.replaceWith(loadEngine("core", coreTexts, MODE_ALL, meta))
+        noticesEngine.replaceWith(
+            loadEngine("notices", noticeTexts, MODE_COSMETIC_ONLY, meta),
         )
-        decisionCache.clear()
-        synchronized(pageStates) { pageStates.clear() }
+        synchronized(cacheLock) {
+            engineGeneration.incrementAndGet()
+            decisionCache.clear()
+            pageStates.clear()
+        }
+    }
+
+    private fun freeNativeEngine(handle: Long) {
+        if (handle != 0L && AdBlockNative.available) {
+            runCatching { AdBlockNative.nativeFree(handle) }
+        }
     }
 
     /**
