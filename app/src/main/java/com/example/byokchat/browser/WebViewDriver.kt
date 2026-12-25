@@ -968,7 +968,7 @@ class WebViewDriver(
     /** Standing UA identity from settings; Desktop site overrides it. */
     var userAgentChoice: UserAgentChoice = UserAgentChoice.DEFAULT
     var textZoom: Int = 100
-    var thirdPartyCookies: Boolean = true
+    var blockThirdPartyCookies: Boolean = false
     var blockPopups: Boolean = true
 
     /** Privacy mode from settings; Strict rules apply per site. */
@@ -1010,7 +1010,7 @@ class WebViewDriver(
         runCatching {
             IncognitoProfiles.cookieManager(profileName)
                 ?.setAcceptThirdPartyCookies(
-                    wv, thirdPartyCookies && !strict,
+                    wv, !blockThirdPartyCookies && !strict,
                 )
         }
     }

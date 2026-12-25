@@ -1061,7 +1061,18 @@ class BrowserStore(context: Context) : UserScriptStore {
             textZoom = if (textZoom > 0) textZoom else defaults.textZoom,
             desktopDefault = o.optBoolean("desktopDefault", defaults.desktopDefault),
             forceEnableZoom = o.optBoolean("forceEnableZoom", defaults.forceEnableZoom),
-            thirdPartyCookies = o.optBoolean("thirdPartyCookies", defaults.thirdPartyCookies),
+            blockThirdPartyCookies = ThirdPartyCookieSetting.blockFromStored(
+                if (o.has("blockThirdPartyCookies")) {
+                    o.optBoolean("blockThirdPartyCookies")
+                } else {
+                    null
+                },
+                if (o.has("thirdPartyCookies")) {
+                    o.optBoolean("thirdPartyCookies")
+                } else {
+                    null
+                },
+            ),
             blockPopups = o.optBoolean("blockPopups", defaults.blockPopups),
             blockTabUnderRedirects = o.optBoolean(
                 "blockTabUnderRedirects", defaults.blockTabUnderRedirects,
@@ -1136,7 +1147,7 @@ class BrowserStore(context: Context) : UserScriptStore {
             .put("textZoom", s.textZoom)
             .put("desktopDefault", s.desktopDefault)
             .put("forceEnableZoom", s.forceEnableZoom)
-            .put("thirdPartyCookies", s.thirdPartyCookies)
+            .put("blockThirdPartyCookies", s.blockThirdPartyCookies)
             .put("blockPopups", s.blockPopups)
             .put("blockTabUnderRedirects", s.blockTabUnderRedirects)
             .put("backgroundPlayback", s.backgroundPlayback)

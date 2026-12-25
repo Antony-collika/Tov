@@ -27,6 +27,35 @@ enum class FilterListGroup(val title: String) {
  */
 enum class FilterEngineBucket { CORE, NOTICES }
 
+object AdBlockingPolicy {
+    fun effectiveHideNotices(
+        masterEnabled: Boolean,
+        hideNoticesSelected: Boolean,
+    ): Boolean = masterEnabled && hideNoticesSelected
+
+    fun listChecked(
+        masterEnabled: Boolean,
+        listSelected: Boolean,
+    ): Boolean = masterEnabled && listSelected
+
+    fun filterListsLabel(masterEnabled: Boolean, selectedCount: Int): String =
+        if (masterEnabled) "$selectedCount lists on" else "Off"
+
+    fun siteCardChecked(
+        masterEnabled: Boolean,
+        hasHost: Boolean,
+        siteAllowlisted: Boolean,
+    ): Boolean = masterEnabled && hasHost && !siteAllowlisted
+
+    fun siteCardEnabled(masterEnabled: Boolean, hasHost: Boolean): Boolean =
+        masterEnabled && hasHost
+
+    fun blockOtherSiteCookiesChecked(
+        strict: Boolean,
+        blockSelected: Boolean,
+    ): Boolean = strict || blockSelected
+}
+
 data class FilterListDef(
     val id: String,
     val name: String,

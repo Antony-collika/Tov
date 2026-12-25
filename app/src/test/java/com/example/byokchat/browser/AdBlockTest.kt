@@ -70,17 +70,110 @@ class AdBlockTest {
     }
 
     @Test
-    fun filterWarmUpOnlyWhenFilteringEnabled() {
-        // App-start warm-up downloads lists only when a filtering
-        // toggle is on; both off means no network at startup.
-        assertTrue(AdBlockManager.shouldWarmUp(adBlock = true, hideNotices = false))
-        assertTrue(AdBlockManager.shouldWarmUp(adBlock = false, hideNotices = true))
-        assertTrue(AdBlockManager.shouldWarmUp(adBlock = true, hideNotices = true))
-        assertFalse(AdBlockManager.shouldWarmUp(adBlock = false, hideNotices = false))
-        // Defaults: filtering on, so a fresh install warms up.
+    fun filterWarmUpOnlyWhenMasterEnabled() {
+        assertTrue(AdBlockManager.shouldWarmUp(adBlock = true))
+        assertFalse(AdBlockManager.shouldWarmUp(adBlock = false))
+        assertTrue(AdBlockManager.shouldWarmUp(BrowserSettings().adBlock))
+    }
+
+    @Test
+    fun masterOffStopsListsAndNoticesButKeepsSelections() {
+        val selectedLists = listOf(true, false, true)
+        assertEquals(
+            listOf(false, false, false),
+            selectedLists.map {
+                AdBlockingPolicy.listChecked(masterEnabled = false, it)
+            },
+        )
+        assertEquals(
+            selectedLists,
+            selectedLists.map {
+                AdBlockingPolicy.listChecked(masterEnabled = true, it)
+            },
+        )
+        assertFalse(
+            AdBlockingPolicy.effectiveHideNotices(
+                masterEnabled = false, hideNoticesSelected = true,
+            ),
+        )
         assertTrue(
-            AdBlockManager.shouldWarmUp(
-                BrowserSettings().adBlock, BrowserSettings().hideNotices,
+            AdBlockingPolicy.effectiveHideNotices(
+                masterEnabled = true, hideNoticesSelected = true,
+            ),
+        )
+        assertFalse(
+            AdBlockingPolicy.effectiveHideNotices(
+                masterEnabled = true, hideNoticesSelected = false,
+            ),
+        )
+        assertEquals(
+            "Off", AdBlockingPolicy.filterListsLabel(false, 11),
+        )
+        assertEquals(
+            "11 lists on", AdBlockingPolicy.filterListsLabel(true, 11),
+        )
+        assertEquals(
+            "0 lists on", AdBlockingPolicy.filterListsLabel(true, 0),
+        )
+    }
+
+    @Test
+    fun siteCardFollowsMasterAndAllowlist() {
+        assertTrue(
+            AdBlockingPolicy.siteCardChecked(
+                masterEnabled = true, hasHost = true,
+                siteAllowlisted = false,
+            ),
+        )
+        assertFalse(
+            AdBlockingPolicy.siteCardChecked(
+                masterEnabled = true, hasHost = true,
+                siteAllowlisted = true,
+            ),
+        )
+        assertFalse(
+            AdBlockingPolicy.siteCardChecked(
+                masterEnabled = false, hasHost = true,
+                siteAllowlisted = false,
+            ),
+        )
+        assertFalse(
+            AdBlockingPolicy.siteCardEnabled(
+                masterEnabled = false, hasHost = true,
+            ),
+        )
+        assertTrue(
+            AdBlockingPolicy.siteCardEnabled(
+                masterEnabled = true, hasHost = true,
+            ),
+        )
+        assertFalse(
+            AdBlockingPolicy.siteCardEnabled(
+                masterEnabled = true, hasHost = false,
+            ),
+        )
+    }
+
+    @Test
+    fun strictForcesBlockOtherSiteCookiesOn() {
+        assertTrue(
+            AdBlockingPolicy.blockOtherSiteCookiesChecked(
+                strict = true, blockSelected = false,
+            ),
+        )
+        assertTrue(
+            AdBlockingPolicy.blockOtherSiteCookiesChecked(
+                strict = true, blockSelected = true,
+            ),
+        )
+        assertFalse(
+            AdBlockingPolicy.blockOtherSiteCookiesChecked(
+                strict = false, blockSelected = false,
+            ),
+        )
+        assertTrue(
+            AdBlockingPolicy.blockOtherSiteCookiesChecked(
+                strict = false, blockSelected = true,
             ),
         )
     }

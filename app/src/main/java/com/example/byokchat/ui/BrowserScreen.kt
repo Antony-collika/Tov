@@ -237,6 +237,7 @@ import com.example.byokchat.browser.SitePermissionKind
 import com.example.byokchat.browser.GrantExpiry
 import com.example.byokchat.browser.HostFamily
 import com.example.byokchat.browser.AdBlockManager
+import com.example.byokchat.browser.AdBlockingPolicy
 import com.example.byokchat.browser.AdFilterLists
 import com.example.byokchat.browser.FilterEngineBucket
 import com.example.byokchat.browser.ClearCategory
@@ -4941,11 +4942,20 @@ fun BrowserScreen(
                             title = "Block ads on this site",
                             description = when {
                                 adBlockHost.isBlank() -> "Open a page first"
+                                !browserSettings.adBlock ->
+                                    "Block ads and trackers is off"
                                 siteAllowlisted -> "Off for $adBlockHost"
                                 else -> "$blockedCount blocked on this page"
                             },
-                            checked = adBlockHost.isNotBlank() && !siteAllowlisted,
-                            enabled = adBlockHost.isNotBlank(),
+                            checked = AdBlockingPolicy.siteCardChecked(
+                                browserSettings.adBlock,
+                                adBlockHost.isNotBlank(),
+                                siteAllowlisted,
+                            ),
+                            enabled = AdBlockingPolicy.siteCardEnabled(
+                                browserSettings.adBlock,
+                                adBlockHost.isNotBlank(),
+                            ),
                             onCheckedChange = { enabled ->
                                 session.setAdBlockAllowlisted(adBlockHost, !enabled)
                                 adBlockTick++
@@ -6891,8 +6901,8 @@ fun BrowserScreen(
                                                 Arrangement.spacedBy(6.dp),
                                         ) {
                                             Text(
-                                                "• Cookies from other " +
-                                                    "sites are blocked",
+                                                "• Other sites' cookies " +
+                                                    "are blocked",
                                             )
                                             Text(
                                                 "• HTTP addresses are " +
@@ -6945,8 +6955,10 @@ fun BrowserScreen(
                                 SettingsRowDivider()
                                 SettingsRow(
                                     "Filter lists",
-                                    "${AdBlockManager.enabledListCount()} " +
-                                        "lists on",
+                                    AdBlockingPolicy.filterListsLabel(
+                                        draft.adBlock,
+                                        AdBlockManager.enabledListCount(),
+                                    ),
                                 ) {
                                     settingsPage =
                                         BrowserSettingsPage.FILTER_LISTS
@@ -6970,33 +6982,51 @@ fun BrowserScreen(
                                         ),
                                     )
                                 }
-                                SettingsRowDivider()
+                            }
+                            SectionTitle("Cookies")
+                            BrowserSettingsCard {
                                 BrowserToggleRow(
-                                    "Hide cookie notices", null,
-                                    draft.hideNotices,
+                                    "Hide cookie notices",
+                                    if (draft.adBlock) {
+                                        null
+                                    } else {
+                                        "Block ads and trackers is off"
+                                    },
+                                    AdBlockingPolicy.effectiveHideNotices(
+                                        draft.adBlock, draft.hideNotices,
+                                    ),
+                                    enabled = draft.adBlock,
                                 ) {
                                     saveSettings(
                                         draft.copy(hideNotices = it),
                                     )
                                 }
-                            }
-                            SectionTitle("Cookies")
-                            BrowserSettingsCard {
+                                SettingsRowDivider()
                                 if (draft.privacyMode == PrivacyMode.STRICT) {
                                     BrowserToggleRow(
-                                        "Cookies from other sites",
+                                        "Block other site's cookies",
                                         "Blocked by Strict",
-                                        checked = false,
+                                        checked = AdBlockingPolicy
+                                            .blockOtherSiteCookiesChecked(
+                                                strict = true,
+                                                blockSelected = draft
+                                                    .blockThirdPartyCookies,
+                                            ),
                                         enabled = false,
                                     ) {}
                                 } else {
                                     BrowserToggleRow(
-                                        "Cookies from other sites", null,
-                                        draft.thirdPartyCookies,
+                                        "Block other site's cookies", null,
+                                        AdBlockingPolicy
+                                            .blockOtherSiteCookiesChecked(
+                                                strict = false,
+                                                blockSelected = draft
+                                                    .blockThirdPartyCookies,
+                                            ),
                                     ) {
                                         saveSettings(
                                             draft.copy(
-                                                thirdPartyCookies = it,
+                                                blockThirdPartyCookies = it,
                                             ),
                                         )
                                     }
@@ -7037,6 +7067,11 @@ fun BrowserScreen(
                             )
                         }
                         BrowserSettingsPage.FILTER_LISTS -> {
+                            if (!draft.adBlock) {
+                                BrowserSettingsFootnote(
+                                    "Block ads and trackers is off",
+                                )
+                            }
                             val nowMs = System.currentTimeMillis()
                             val deviceLanguage = remember {
                                 java.util.Locale.getDefault().language
@@ -7112,19 +7147,15 @@ fun BrowserScreen(
                                                             .onSurfaceVariant,
                                                     )
                                                     val waitingFor = when {
-                                                        !status.enabled -> null
+                                                        !status.enabled ||
+                                                            !draft.adBlock ->
+                                                            null
                                                         def.bucket ==
                                                             FilterEngineBucket
                                                                 .NOTICES &&
                                                             !draft.hideNotices ->
                                                             "Waiting for Hide " +
                                                                 "cookie notices"
-                                                        def.bucket ==
-                                                            FilterEngineBucket
-                                                                .CORE &&
-                                                            !draft.adBlock ->
-                                                            "Waiting for Block " +
-                                                                "ads and trackers"
                                                         else -> null
                                                     }
                                                     if (waitingFor != null) {
@@ -7159,6 +7190,7 @@ fun BrowserScreen(
                                                 )
                                                 Spacer(Modifier.width(8.dp))
                                             } else if (
+                                                draft.adBlock &&
                                                 status?.lastError != null &&
                                                 status.enabled
                                             ) {
@@ -7168,14 +7200,20 @@ fun BrowserScreen(
                                                 }) { Text("Retry") }
                                             }
                                             Switch(
-                                                checked = status?.enabled
-                                                    ?: def.defaultEnabled,
+                                                checked = AdBlockingPolicy
+                                                    .listChecked(
+                                                        draft.adBlock,
+                                                        status?.enabled
+                                                            ?: def
+                                                                .defaultEnabled,
+                                                    ),
                                                 onCheckedChange = { on ->
                                                     AdBlockManager
                                                         .setListEnabled(
                                                             def.id, on,
                                                         )
                                                 },
+                                                enabled = draft.adBlock,
                                             )
                                         }
                                     }
@@ -7256,13 +7294,18 @@ fun BrowserScreen(
                                                     .removeCustomList(custom.id)
                                             }) { Text("Remove") }
                                             Switch(
-                                                checked = custom.enabled,
+                                                checked = AdBlockingPolicy
+                                                    .listChecked(
+                                                        draft.adBlock,
+                                                        custom.enabled,
+                                                    ),
                                                 onCheckedChange = { on ->
                                                     AdBlockManager
                                                         .setListEnabled(
                                                             custom.id, on,
                                                         )
                                                 },
+                                                enabled = draft.adBlock,
                                             )
                                         }
                                     }
@@ -7275,7 +7318,9 @@ fun BrowserScreen(
                                 )
                             ) {
                             BrowserSettingsCard {
-                                if (filterSearch.isBlank()) {
+                                if (filterSearch.isBlank() &&
+                                    draft.adBlock
+                                ) {
                                 SettingsActionRow("+ Add from URL") {
                                     addFilterError = null
                                     showAddFilterUrl = true
@@ -7289,7 +7334,9 @@ fun BrowserScreen(
                                 }
                                 SettingsRow(
                                     "User filters",
-                                    (if (userFiltersEnabled) {
+                                    (if (!draft.adBlock) {
+                                        "Off"
+                                    } else if (userFiltersEnabled) {
                                         "On"
                                     } else {
                                         "Off"
@@ -7409,6 +7456,11 @@ fun BrowserScreen(
                             }
                         }
                         BrowserSettingsPage.USER_FILTERS -> {
+                            if (!draft.adBlock) {
+                                BrowserSettingsFootnote(
+                                    "Block ads and trackers is off",
+                                )
+                            }
                             BrowserSettingsCard {
                                 BrowserSettingsFootnote(
                                     "One rule per line, Adblock Plus syntax.",
@@ -7429,7 +7481,10 @@ fun BrowserScreen(
                                 SettingsRowDivider()
                                 BrowserToggleRow(
                                     "Use my rules", null,
-                                    userFiltersEnabled,
+                                    AdBlockingPolicy.listChecked(
+                                        draft.adBlock, userFiltersEnabled,
+                                    ),
+                                    enabled = draft.adBlock,
                                 ) {
                                     AdBlockManager.setUserFiltersEnabled(it)
                                 }

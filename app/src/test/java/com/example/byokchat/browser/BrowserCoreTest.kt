@@ -36,10 +36,37 @@ class BrowserCoreTest {
 
     @Test
     fun chromeLikeSettingsDefaults() {
-        // Audit 16/12/2026: third-party cookies on like Chrome (a
-        // stored choice is still respected by the store), Default UA.
-        assertTrue(BrowserSettings().thirdPartyCookies)
+        assertFalse(BrowserSettings().blockThirdPartyCookies)
         assertEquals(UserAgentChoice.DEFAULT, BrowserSettings().userAgent)
+    }
+
+    @Test
+    fun blockOtherSiteCookiesMigratesFromAllowSetting() {
+        assertFalse(
+            ThirdPartyCookieSetting.blockFromStored(
+                storedBlock = null, storedAllow = true,
+            ),
+        )
+        assertTrue(
+            ThirdPartyCookieSetting.blockFromStored(
+                storedBlock = null, storedAllow = false,
+            ),
+        )
+        assertTrue(
+            ThirdPartyCookieSetting.blockFromStored(
+                storedBlock = true, storedAllow = true,
+            ),
+        )
+        assertFalse(
+            ThirdPartyCookieSetting.blockFromStored(
+                storedBlock = false, storedAllow = false,
+            ),
+        )
+        assertFalse(
+            ThirdPartyCookieSetting.blockFromStored(
+                storedBlock = null, storedAllow = null,
+            ),
+        )
     }
 
     @Test

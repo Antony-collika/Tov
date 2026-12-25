@@ -964,7 +964,9 @@ class BrowserSession(
     /** Start the filter-list catalogue (download checks included). */
     fun ensureFilterListsReady() {
         appContext?.let { AdBlockManager.init(it) }
-        AdBlockManager.ensureUpdating()
+        if (browserSettings().adBlock) {
+            AdBlockManager.ensureUpdating()
+        }
     }
     private val downloadPromptMutex = Mutex()
     private val _popupBlockedCard = MutableStateFlow<PopupBlockedCard?>(null)
@@ -2128,7 +2130,7 @@ class BrowserSession(
             d.userAgentChoice = settings.userAgent
             d.textZoom = settings.textZoom
             d.forceEnableZoom = settings.forceEnableZoom
-            d.thirdPartyCookies = settings.thirdPartyCookies
+            d.blockThirdPartyCookies = settings.blockThirdPartyCookies
             d.privacyMode = settings.privacyMode
             d.passwordOfferEnabled = settings.offerToSavePasswords
             d.passwordAutofillEnabled = settings.passwordAutofill
@@ -2136,7 +2138,9 @@ class BrowserSession(
             d.blockPopups = settings.blockPopups
             d.youtubeAdBlock = settings.youtubeAdBlock
             d.adBlockEnabled = settings.adBlock
-            d.hideNotices = settings.hideNotices
+            d.hideNotices = AdBlockingPolicy.effectiveHideNotices(
+                settings.adBlock, settings.hideNotices,
+            )
             d.typingSimulationEnabled = settings.typingSimulationEnabled
             d.autoTypingGapSpeedMultiplier = settings.autoTypingGapSpeedMultiplier
             d.autoTypingHesitationSpeedMultiplier =
@@ -2203,7 +2207,7 @@ class BrowserSession(
                 driver.userAgentChoice = settings.userAgent
                 driver.textZoom = settings.textZoom
                 driver.forceEnableZoom = settings.forceEnableZoom
-                driver.thirdPartyCookies = settings.thirdPartyCookies
+                driver.blockThirdPartyCookies = settings.blockThirdPartyCookies
                 driver.privacyMode = settings.privacyMode
                 driver.passwordOfferEnabled =
                     settings.offerToSavePasswords
@@ -2218,7 +2222,9 @@ class BrowserSession(
                 driver.blockPopups = settings.blockPopups
                 driver.youtubeAdBlock = settings.youtubeAdBlock
                 driver.adBlockEnabled = settings.adBlock
-                driver.hideNotices = settings.hideNotices
+                driver.hideNotices = AdBlockingPolicy.effectiveHideNotices(
+                    settings.adBlock, settings.hideNotices,
+                )
                 driver.typingSimulationEnabled = settings.typingSimulationEnabled
                 driver.autoTypingGapSpeedMultiplier = settings.autoTypingGapSpeedMultiplier
                 driver.autoTypingHesitationSpeedMultiplier =

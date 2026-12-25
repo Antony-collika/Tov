@@ -61,13 +61,10 @@ class App : Application() {
         // disk (host table first, then deserialize) and, when
         // filtering is enabled in settings, due list downloads /
         // refresh start now too. Nothing here blocks startup, and
-        // a user who turned both toggles off downloads nothing.
+        // a user who turned filtering off downloads nothing.
         AdBlockManager.init(this)
         val browserSettings = container.browserSession.browserSettings()
-        if (AdBlockManager.shouldWarmUp(
-                browserSettings.adBlock, browserSettings.hideNotices,
-            )
-        ) {
+        if (AdBlockManager.shouldWarmUp(browserSettings.adBlock)) {
             AdBlockManager.ensureUpdating()
         }
         CoroutineScope(Dispatchers.IO).launch {

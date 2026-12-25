@@ -386,6 +386,13 @@ enum class SearchEngine(val label: String) {
     }
 }
 
+object ThirdPartyCookieSetting {
+    fun blockFromStored(
+        storedBlock: Boolean?,
+        storedAllow: Boolean?,
+    ): Boolean = storedBlock ?: storedAllow?.not() ?: false
+}
+
 data class BrowserSettings(
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val restoreTabs: Boolean = true,
@@ -394,9 +401,7 @@ data class BrowserSettings(
     val desktopDefault: Boolean = false,
     /** Force pages to allow pinch zoom, like Chrome/Firefox. */
     val forceEnableZoom: Boolean = true,
-    /** Chrome-like default on: embedded players need their own cookies
-     *  or they spin forever (audit 16/12/2026). Stored choices are kept. */
-    val thirdPartyCookies: Boolean = true,
+    val blockThirdPartyCookies: Boolean = false,
     /** Standing user-agent identity; Desktop site overrides per tab. */
     val userAgent: UserAgentChoice = UserAgentChoice.DEFAULT,
     val blockPopups: Boolean = true,

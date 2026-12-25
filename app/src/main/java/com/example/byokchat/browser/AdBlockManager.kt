@@ -206,8 +206,7 @@ object AdBlockManager {
     }
 
     /** Warm-up gate: only fetch lists when some filtering is on. */
-    internal fun shouldWarmUp(adBlock: Boolean, hideNotices: Boolean): Boolean =
-        adBlock || hideNotices
+    internal fun shouldWarmUp(adBlock: Boolean): Boolean = adBlock
 
     /**
      * Download/refresh enabled lists in the background when due.
