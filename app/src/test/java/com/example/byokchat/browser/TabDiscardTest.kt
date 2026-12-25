@@ -2,6 +2,7 @@ package com.example.byokchat.browser
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -209,5 +210,24 @@ class TabDiscardTest {
             DownloadCookieProfile.NORMAL,
             DownloadCookiePolicy.profileFor(null),
         )
+    }
+
+    @Test
+    fun `form values apply only on the exact saved URL and clear after restore`() {
+        val state = SavedTabState(
+            stateBytes = byteArrayOf(1), scrollX = 3, scrollY = 4,
+            formJson = "[{\"s\":\"#q\",\"v\":\"x\"}]",
+            url = "https://example.com/form?a=1#top",
+        )
+        assertTrue(state.formAppliesTo("https://example.com/form?a=1"))
+        assertTrue(state.formAppliesTo("https://example.com/form?a=1#other"))
+        assertFalse(state.formAppliesTo("https://example.com/form?a=2"))
+        assertFalse(state.formAppliesTo("https://example.com/other?a=1"))
+        assertFalse(state.formAppliesTo("https://other.example/form?a=1"))
+        val cleared = state.withoutForm()
+        assertNull(cleared.formJson)
+        assertEquals(3, cleared.scrollX)
+        assertEquals(state.url, cleared.url)
+        assertFalse(cleared.formAppliesTo(state.url))
     }
 }

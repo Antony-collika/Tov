@@ -79,6 +79,38 @@ class PrivacySecurityChunk2Test {
         assertNull(classify(type = "checkbox", label = "Save card"))
     }
 
+    @Test
+    fun shownPasswordAndMultiTokenAutocompleteAreLocked() {
+        assertEquals("password", classify(type = "text", label = "Mật khẩu"))
+        assertEquals(
+            "password",
+            classify(autocomplete = "section-login current-password"),
+        )
+        assertEquals(
+            "payment",
+            classify(autocomplete = "section-payment cc-number"),
+        )
+        assertEquals("password", classify(name = "mypasswordfield"))
+        assertEquals(
+            "otp",
+            SensitiveFieldClassifier.classify(
+                "input", "text", "", "pin", "", "",
+                inputMode = "numeric",
+            ),
+        )
+    }
+
+    @Test
+    fun generatedJsCarriesTheSameRuleTable() {
+        val js = SensitiveFieldClassifier.jsFunction("sensitive")
+        assertTrue(js.contains("function sensitive(el, label)"))
+        assertTrue(js.contains("\"mat khau\"") || js.contains("mat khau"))
+        assertTrue(js.contains("current-password"))
+        assertTrue(js.contains("indexOf('cc-') === 0"))
+        assertTrue(js.contains("label[for="))
+        assertTrue(js.contains("return 'unknown'"))
+    }
+
     // ---------- Autofill ----------
 
     private fun field(
@@ -98,6 +130,22 @@ class PrivacySecurityChunk2Test {
         field("#user", "text", autocomplete = "username", order = 1),
         field("#pass", "password", autocomplete = "current-password", order = 2),
     )
+
+    @Test
+    fun shownPasswordFieldAsksInsteadOfFilling() {
+        val fields = listOf(
+            field("#user", "text", autocomplete = "username", order = 1),
+            field(
+                "#pass", "text",
+                autocomplete = "section-login current-password",
+                label = "Mật khẩu", order = 2,
+            ),
+        )
+        val decision = AutofillPolicy.decide(
+            "https://example.com/login", "example.com", fields,
+        )
+        assertTrue(decision is AutofillPolicy.Decision.Ask)
+    }
 
     @Test
     fun exactHttpsOriginFills() {

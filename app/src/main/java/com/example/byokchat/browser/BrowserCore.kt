@@ -789,9 +789,15 @@ object FillFieldClassifier {
         label: String,
         isLocked: Boolean,
         sensitiveKind: String?,
+        autocomplete: String = "",
     ): FillFieldKind {
         val t = type.lowercase().trim()
-        if (isLocked || sensitiveKind != null || t == "password") return FillFieldKind.LOCKED
+        val tag = if (t == "textarea" || t == "select") t else "input"
+        if (isLocked || sensitiveKind != null ||
+            SensitiveFieldClassifier.classify(
+                tag, t, autocomplete, "", "", label,
+            ) != null
+        ) return FillFieldKind.LOCKED
         if (t in PERSONAL_TYPES) return FillFieldKind.PERSONAL
         val l = label.lowercase()
         if (PERSONAL_LABELS.any { it in l }) return FillFieldKind.PERSONAL

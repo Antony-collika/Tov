@@ -35,11 +35,6 @@ import kotlinx.serialization.json.contentOrNull
  */
 object WebConventionTable {
 
-    /** Editable field kinds by input type / autocomplete token. */
-    val LOCKED_FIELD_TYPES = setOf("password")
-    val LOCKED_AUTOCOMPLETE = setOf(
-        "current-password", "new-password", "one-time-code",
-    )
     val PERSONAL_FIELD_TYPES = setOf("email", "tel")
     val PERSONAL_AUTOCOMPLETE = setOf(
         "email", "tel", "username", "name", "given-name",
@@ -53,16 +48,19 @@ object WebConventionTable {
         "file",
     )
 
-    /** Field kind of one editable field, for same-form context. */
-    fun fieldKind(type: String, autocomplete: String): String {
+    fun fieldKind(
+        type: String,
+        autocomplete: String,
+        label: String = "",
+    ): String {
         val t = type.lowercase().trim()
+        val tag = if (t == "textarea" || t == "select") t else "input"
+        SensitiveFieldClassifier.classify(
+            tag, t, autocomplete, "", "", label,
+        )?.let { return it }
         val ac = autocomplete.lowercase().split(Regex("\\s+"))
             .filter { it.isNotEmpty() }
         return when {
-            ac.any { it == "one-time-code" } -> "otp"
-            t in LOCKED_FIELD_TYPES ||
-                ac.any { it in LOCKED_AUTOCOMPLETE } -> "password"
-            ac.any { it.startsWith("cc-") } -> "payment"
             t in PERSONAL_FIELD_TYPES ||
                 ac.any { it in PERSONAL_AUTOCOMPLETE } -> "personal"
             t in ORDINARY_FIELD_TYPES -> "ordinary"

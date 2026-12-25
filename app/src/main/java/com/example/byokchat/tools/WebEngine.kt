@@ -1,5 +1,6 @@
 package com.example.byokchat.tools
 
+import com.example.byokchat.browser.SensitiveFieldClassifier
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -635,46 +636,7 @@ object WebDomDistiller {
             }
             return parts.join(' > ');
           }
-          function foldText(s) {
-            return (s || '').toLowerCase().normalize('NFD').split('')
-              .filter(function(c) { var n = c.charCodeAt(0); return n < 768 || n > 879; })
-              .join('').replace(/đ/g, 'd');
-          }
-          // Mirrors SensitiveFieldClassifier (chunk 2): password,
-          // one-time code, payment (card/CVV/expiry in a plain text
-          // field, by cc-* autocomplete or label/name) and identity
-          // documents (national id, CCCD/CMND, passport), including
-          // a contenteditable whose label says so. Only editable
-          // fields classify.
-          function sensitive(el, label) {
-            var tag = el.tagName;
-            var type = (el.getAttribute('type') || '').toLowerCase();
-            var editable = !!el.isContentEditable || tag === 'TEXTAREA' ||
-              tag === 'SELECT' || (tag === 'INPUT' &&
-                ['button','submit','checkbox','radio','file','image','reset'].indexOf(type) === -1);
-            if (!editable) return null;
-            var ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
-            var nameId = foldText((el.getAttribute('name') || '') + ' ' + (el.id || ''));
-            var joined = nameId.replace(/[^a-z0-9]/g, '');
-            var lab = foldText(label || '');
-            if (type === 'password' || ac.indexOf('current-password') !== -1 ||
-                ac.indexOf('new-password') !== -1 ||
-                nameId.indexOf('password') !== -1 || nameId.indexOf('passwd') !== -1 ||
-                lab.indexOf('password') !== -1 || lab.indexOf('mat khau') !== -1) return 'password';
-            if (ac.indexOf('one-time-code') !== -1) return 'otp';
-            var im = (el.getAttribute('inputmode') || '').toLowerCase();
-            if (im === 'numeric' && /(otp|code|verify|pin)/.test(nameId)) return 'otp';
-            if (/(one-time code|one time code|otp|verification code|ma xac thuc|ma otp)/.test(lab) ||
-                /(^|[^a-z])otp([^a-z]|$)/.test(nameId)) return 'otp';
-            for (var i = 0; i < ac.length; i++) {
-              if (ac[i].indexOf('cc-') === 0) return 'payment';
-            }
-            if (/(card number|credit card|debit card|payment card|so the|the tin dung|the ghi no|the thanh toan|cvv|cvc|security code|ma bao mat the|card expiry|card expiration|expiry date|expiration date|exp date|han the|ngay het han|het han the)/.test(lab) ||
-                /(cardnumber|ccnumber|ccnum|cardnum|cvv|cvc|ccexp|cardexpiry|expiry|expdate)/.test(joined)) return 'payment';
-            if (/(national id|identity card|id card number|identity number|passport|ho chieu|can cuoc|cccd|cmnd|chung minh nhan dan|ma dinh danh ca nhan)/.test(lab) ||
-                /(cccd|cmnd|passport|nationalid|identitynumber)/.test(joined)) return 'identity';
-            return null;
-          }
+          ${SensitiveFieldClassifier.jsFunction("sensitive")}
           function roleOf(el) {
             var tag = el.tagName.toLowerCase();
             if (el.getAttribute('role')) return el.getAttribute('role').toLowerCase();
@@ -724,7 +686,11 @@ object WebDomDistiller {
                 if (wrap) l = wrap.innerText || wrap.textContent || '';
               }
             }
-            if (!l && el.tagName === 'INPUT' && !sens) l = el.value || '';
+            if (!l && el.tagName === 'INPUT' && !sens &&
+                ['submit','button','reset','image'].indexOf(
+                  (el.getAttribute('type') || '').toLowerCase()) !== -1) {
+              l = el.value || '';
+            }
             if (!l) {
               var img = el.querySelector ? el.querySelector('img[alt]') : null;
               if (img) l = img.getAttribute('alt') || '';
@@ -899,7 +865,11 @@ object WebDomDistiller {
             var role = roleOf(el);
             var rawLabel = labelRawOf(el, role, 'pending');
             var sens = sensitive(el, rawLabel);
-            if (!sens && !rawLabel && el.tagName === 'INPUT') rawLabel = el.value || '';
+            if (!sens && !rawLabel && el.tagName === 'INPUT' &&
+                ['submit','button','reset','image'].indexOf(
+                  (el.getAttribute('type') || '').toLowerCase()) !== -1) {
+              rawLabel = el.value || '';
+            }
             var label = clean(rawLabel);
             var long = sens ? null : longText(rawLabel);
             if (!label && role !== 'textbox' && role !== 'checkbox' && role !== 'radio' && role !== 'img' && role !== 'canvas' && role !== 'iframe' && !media) continue;
@@ -1054,16 +1024,15 @@ object WebDomDistiller {
             if (lel.tagName !== 'INPUT') continue;
             var ltype = (lel.getAttribute('type') || 'text').toLowerCase();
             var lac = (lel.getAttribute('autocomplete') || '').toLowerCase();
-            var isPw = ltype === 'password' ||
-              lac.split(/\s+/).indexOf('current-password') !== -1 ||
-              lac.split(/\s+/).indexOf('new-password') !== -1;
+            var llabel = clean(labelRawOf(lel, 'textbox', 'pending'));
+            var isPw = sensitive(lel, llabel) === 'password';
             var isUser = lac.split(/\s+/).indexOf('username') !== -1 ||
               lac.split(/\s+/).indexOf('email') !== -1 || ltype === 'email';
             if (!isPw && !isUser) continue;
             loginFields.push({
               selector: collected[li].prefix + selPath(lel),
               type: ltype, autocomplete: lac,
-              label: clean(labelRawOf(lel, 'textbox', 'pending')),
+              label: llabel,
               hidden: ltype === 'hidden' || !isRendered(lel),
               formKey: lel.form ? collected[li].prefix + selPath(lel.form) : '',
               order: li
@@ -1502,7 +1471,7 @@ sealed interface CheckpointResult {
 object ScriptCheckpoint {
 
     private val passwordSelector = Regex(
-        """type\s*=\s*["']password["']|autocomplete\s*=\s*["'](current-password|new-password|one-time-code|cc-number|cc-exp|cc-csc)["']""",
+        """type\s*=\s*["']password["']|autocomplete\s*=\s*["'][^"']*\b(current-password|new-password|one-time-code|cc-[a-z-]+)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val passwordNameInQuery = Regex(

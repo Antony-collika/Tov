@@ -65,6 +65,29 @@ class WebEngineTest {
     }
 
     @Test
+    fun distillerUsesGeneratedSensitiveClassifier() {
+        val js = WebDomDistiller.DISTILLER_JS
+        assertTrue(js.contains("function sensitive(el, label)"))
+        assertTrue(js.contains("__tovFieldLabel"))
+        assertTrue(js.contains("mat khau"))
+        assertTrue(js.contains("return 'unknown'"))
+    }
+
+    @Test
+    fun scriptCheckpointCatchesMultiTokenAutocomplete() {
+        val password = ScriptCheckpoint.check(
+            "document.querySelector('[autocomplete=\"section-login current-password\"]')",
+            "https://example.com",
+        )
+        assertTrue(password is CheckpointResult.Blocked)
+        val payment = ScriptCheckpoint.check(
+            "document.querySelector('[autocomplete=\"section-payment cc-number\"]')",
+            "https://example.com",
+        )
+        assertTrue(payment is CheckpointResult.Blocked)
+    }
+
+    @Test
     fun distillerParsesJsonAndToleratesBadInput() {
         val parsed = WebDomDistiller.parse(
             """{"elements":[{"selector":"button:nth-of-type(1)","role":"button","label":"Search","type":"button","isPassword":false,"isLocked":false,"sensitiveKind":null,"valuePresent":false,"depth":1,"bounds":{"x":10,"y":20,"width":80,"height":30}}]}""",

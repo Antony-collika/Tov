@@ -422,12 +422,11 @@ object SafeBrowsingText {
  * (card number / CVV / expiry in an ordinary text field, by
  * autocomplete cc-* or by label/name) and identity documents
  * (national id, CCCD/CMND, passport), including a contenteditable
- * whose label says so. Pure Kotlin; the distiller and screenshot
- * JS mirror these patterns in the page.
+ * whose label says so. In-page JS is generated from this
+ * same rule table.
  */
 object SensitiveFieldClassifier {
 
-    /** Fold case and diacritics so Vietnamese labels match plainly. */
     fun fold(text: String): String {
         val decomposed = java.text.Normalizer.normalize(
             text.lowercase(), java.text.Normalizer.Form.NFD,
@@ -443,6 +442,9 @@ object SensitiveFieldClassifier {
                 .filter { it.isNotEmpty() }
         }.toSet()
 
+    private val NON_EDITABLE_TYPES = listOf(
+        "button", "submit", "checkbox", "radio", "file", "image", "reset",
+    )
     private val PAYMENT_PHRASES = listOf(
         "card number", "credit card", "debit card", "payment card",
         "so the", "the tin dung", "the ghi no", "the thanh toan",
@@ -460,20 +462,18 @@ object SensitiveFieldClassifier {
         "one-time code", "one time code", "otp", "verification code",
         "ma xac thuc", "ma otp",
     )
-    private val PAYMENT_TOKENS = setOf(
+    private val PAYMENT_TOKENS = listOf(
         "cardnumber", "ccnumber", "ccnum", "cardnum", "cvv", "cvc",
         "cvv2", "cvc2", "ccexp", "cardexpiry", "expiry", "expdate",
     )
-    private val IDENTITY_TOKENS = setOf(
+    private val IDENTITY_TOKENS = listOf(
         "cccd", "cmnd", "passport", "passportnumber", "nationalid",
         "identitynumber",
     )
+    private val OTP_INPUTMODE_NAME_PARTS = listOf(
+        "otp", "code", "verify", "pin",
+    )
 
-    /**
-     * "password" | "otp" | "payment" | "identity" | null.
-     * Only editable fields classify: a button or heading that
-     * mentions a card or passport is page text, not a secret field.
-     */
     fun classify(
         tag: String,
         type: String,
@@ -482,43 +482,131 @@ object SensitiveFieldClassifier {
         id: String,
         label: String,
         contentEditable: Boolean = false,
+        inputMode: String = "",
     ): String? {
         val t = type.lowercase().trim()
+        val tagLower = tag.lowercase().trim()
         val editable = contentEditable ||
-            tag.lowercase() in setOf("textarea", "select") ||
-            (tag.lowercase() == "input" &&
-                t !in setOf("button", "submit", "checkbox", "radio", "file", "image", "reset"))
+            tagLower in setOf("textarea", "select") ||
+            (tagLower == "input" && t !in NON_EDITABLE_TYPES)
         if (!editable) return null
         val acTokens = autocomplete.lowercase().split(Regex("\\s+"))
             .filter { it.isNotEmpty() }
+        val foldedLabel = fold(label)
+        val foldedNameId = fold("$name $id")
+        val nameTokens = tokensOf(name, id)
+        val joinedName = foldedNameId.replace(Regex("[^a-z0-9]"), "")
         if (t == "password" || acTokens.any {
                 it == "current-password" || it == "new-password"
-            }
-        ) return "password"
-        if (acTokens.any { it == "one-time-code" }) return "otp"
-        if (acTokens.any { it.startsWith("cc-") }) return "payment"
-        val foldedLabel = fold(label)
-        val nameTokens = tokensOf(name, id)
-        val joinedName = nameTokens.joinToString("")
-        if ("password" in nameTokens || "passwd" in nameTokens ||
+            } || "password" in joinedName || "passwd" in joinedName ||
             "mat khau" in foldedLabel || "password" in foldedLabel
         ) return "password"
+        if (acTokens.any { it == "one-time-code" }) return "otp"
+        if (inputMode.lowercase().trim() == "numeric" &&
+            OTP_INPUTMODE_NAME_PARTS.any { it in foldedNameId }
+        ) return "otp"
         if (OTP_PHRASES.any { it in foldedLabel } || "otp" in nameTokens) {
             return "otp"
         }
+        if (acTokens.any { it.startsWith("cc-") }) return "payment"
         if (PAYMENT_PHRASES.any { it in foldedLabel } ||
-            nameTokens.any { it in PAYMENT_TOKENS } ||
-            joinedName in PAYMENT_TOKENS ||
-            // name="card_number" / id="cc-num": joined tokens spell it.
-            joinedName.contains("cardnumber") || joinedName.contains("ccnumber")
+            PAYMENT_TOKENS.any { it in joinedName }
         ) return "payment"
         if (IDENTITY_PHRASES.any { it in foldedLabel } ||
-            nameTokens.any { it in IDENTITY_TOKENS } ||
-            joinedName in IDENTITY_TOKENS ||
-            joinedName.contains("passport") || joinedName.contains("nationalid")
+            IDENTITY_TOKENS.any { it in joinedName }
         ) return "identity"
         return null
     }
+
+    private fun jsArray(values: List<String>): String =
+        values.joinToString(",", "[", "]") { "\"$it\"" }
+
+    fun jsFunction(functionName: String): String = """
+        function __tovFold(s) {
+          return (s || '').toLowerCase().normalize('NFD').split('')
+            .filter(function(c) { var n = c.charCodeAt(0); return n < 768 || n > 879; })
+            .join('').replace(/đ/g, 'd');
+        }
+        function __tovFieldLabel(el) {
+          var l = el.getAttribute('aria-label') || el.getAttribute('title') ||
+            el.getAttribute('placeholder') ||
+            el.getAttribute('aria-placeholder') || '';
+          if (!l) {
+            var ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/);
+            var parts = [];
+            for (var i = 0; i < ids.length; i++) {
+              if (!ids[i]) continue;
+              var root = el.getRootNode ? el.getRootNode() : document;
+              var ref = root.getElementById ? root.getElementById(ids[i]) : null;
+              if (ref) parts.push(ref.innerText || ref.textContent || '');
+            }
+            l = parts.join(' ');
+          }
+          if (!l && el.id) {
+            var root2 = el.getRootNode ? el.getRootNode() : document;
+            var lab = root2.querySelector
+              ? root2.querySelector('label[for="' + el.id + '"]') : null;
+            if (lab) l = lab.textContent || '';
+          }
+          if (!l) {
+            var wrap = el.closest ? el.closest('label') : null;
+            if (wrap) l = wrap.innerText || wrap.textContent || '';
+          }
+          return l;
+        }
+        function __tovAnyIn(text, parts) {
+          for (var i = 0; i < parts.length; i++) {
+            if (text.indexOf(parts[i]) !== -1) return true;
+          }
+          return false;
+        }
+        function $functionName(el, label) {
+          try {
+            var tag = (el.tagName || '').toLowerCase();
+            var type = (el.getAttribute('type') || '').toLowerCase();
+            var editable = !!el.isContentEditable || tag === 'textarea' ||
+              tag === 'select' || (tag === 'input' &&
+                ${jsArray(NON_EDITABLE_TYPES)}.indexOf(type) === -1);
+            if (!editable) return null;
+            var ac = (el.getAttribute('autocomplete') || '')
+              .toLowerCase().split(/\s+/);
+            var nameId = __tovFold(
+              (el.getAttribute('name') || '') + ' ' + (el.id || ''));
+            var joined = nameId.replace(/[^a-z0-9]/g, '');
+            var lab = __tovFold(
+              label == null ? __tovFieldLabel(el) : label);
+            if (type === 'password' ||
+                ac.indexOf('current-password') !== -1 ||
+                ac.indexOf('new-password') !== -1 ||
+                joined.indexOf('password') !== -1 ||
+                joined.indexOf('passwd') !== -1 ||
+                lab.indexOf('password') !== -1 ||
+                lab.indexOf('mat khau') !== -1) return 'password';
+            if (ac.indexOf('one-time-code') !== -1) return 'otp';
+            var im = (el.getAttribute('inputmode') || '').toLowerCase();
+            if (im === 'numeric' &&
+                __tovAnyIn(nameId, ${jsArray(OTP_INPUTMODE_NAME_PARTS)})) {
+              return 'otp';
+            }
+            if (__tovAnyIn(lab, ${jsArray(OTP_PHRASES)}) ||
+                /(^|[^a-z])otp([^a-z]|$)/.test(nameId)) return 'otp';
+            for (var i = 0; i < ac.length; i++) {
+              if (ac[i].indexOf('cc-') === 0) return 'payment';
+            }
+            if (__tovAnyIn(lab, ${jsArray(PAYMENT_PHRASES)}) ||
+                __tovAnyIn(joined, ${jsArray(PAYMENT_TOKENS)})) {
+              return 'payment';
+            }
+            if (__tovAnyIn(lab, ${jsArray(IDENTITY_PHRASES)}) ||
+                __tovAnyIn(joined, ${jsArray(IDENTITY_TOKENS)})) {
+              return 'identity';
+            }
+            return null;
+          } catch (e) {
+            return 'unknown';
+          }
+        }
+    """.trimIndent()
 }
 
 /** One field of a possible sign-in form, as the scan reports it. */
@@ -613,6 +701,12 @@ object AutofillPolicy {
             )
         }
         val password = visiblePasswords.single()
+        if (password.type.lowercase() != "password") {
+            return Decision.Ask(
+                "The password field on this page is shown as plain " +
+                    "text, so the saved login was not filled automatically.",
+            )
+        }
         if (password.autocomplete.lowercase().split(Regex("\\s+"))
                 .any { it == "new-password" }
         ) {
@@ -655,9 +749,9 @@ object AutofillPolicy {
     }
 
     private fun isPasswordField(field: AutofillFieldInfo): Boolean =
-        field.type.lowercase() == "password" ||
-            field.autocomplete.lowercase().split(Regex("\\s+"))
-                .any { it == "current-password" || it == "new-password" }
+        SensitiveFieldClassifier.classify(
+            "input", field.type, field.autocomplete, "", "", field.label,
+        ) == "password"
 
     private fun isUsernameField(field: AutofillFieldInfo): Boolean =
         field.autocomplete.lowercase().split(Regex("\\s+"))

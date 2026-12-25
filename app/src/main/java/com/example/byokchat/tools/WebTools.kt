@@ -1503,6 +1503,7 @@ object WebTools {
         val kind = FillFieldClassifier.classify(
             entry.element.type, entry.element.label,
             entry.element.isLocked, entry.element.sensitiveKind,
+            entry.element.autocomplete,
         )
         if (kind == FillFieldKind.LOCKED) {
             return webError(
@@ -1562,7 +1563,7 @@ object WebTools {
         }
         val kinds = sameForm.map { field ->
             field.sensitiveKind ?: WebConventionTable.fieldKind(
-                field.type, field.autocomplete,
+                field.type, field.autocomplete, field.label,
             )
         }.toSet()
         return ActionContext(
@@ -1865,6 +1866,7 @@ object WebTools {
                         ?: WebConventionTable.fieldKind(
                             entry.element.type,
                             entry.element.autocomplete,
+                            entry.element.label,
                         )
                 }.toSet(),
                 inForm = refs.any { it.element.formKey.isNotBlank() },

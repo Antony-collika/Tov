@@ -2463,6 +2463,7 @@ class BrowserSession(
                     tab.title = runCatching { driver.currentTitle() }
                         .getOrDefault(tab.title)
                     tab.loading = false
+                    tab.savedState = tab.savedState?.withoutForm()
                     auditLog.log(
                         sessionId, "tab_restored",
                         mapOf(
@@ -2487,6 +2488,7 @@ class BrowserSession(
                 runCatching { driver.loadUrl(url) }.getOrNull()
             }
             tab.loading = loaded == null
+            tab.savedState = tab.savedState?.withoutForm()
             tab.url = runCatching { driver.currentUrl() }.getOrDefault(tab.url)
             tab.title = runCatching { driver.currentTitle() }.getOrDefault(tab.title)
             if (fallbackCause != null) {
@@ -8035,9 +8037,7 @@ class BrowserSession(
             val entry = resolveRef(tab, ref)
             if (entry.element.isLocked) throw lockedRefError()
             label = entry.element.label
-            sensitive = entry.element.sensitiveKind != null ||
-                entry.element.isPassword ||
-                entry.element.type.lowercase() in setOf("password", "otp", "one-time-code")
+            sensitive = entry.element.isLocked
             // The filled TEXT is deliberately not in the audit detail:
             // a field's content is never logged. The result note
             // confirms the final value to the model that typed it,

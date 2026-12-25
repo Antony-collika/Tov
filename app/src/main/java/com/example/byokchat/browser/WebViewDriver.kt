@@ -587,10 +587,12 @@ internal fun parseScrollAndForm(raw: String): Triple<Int, Int, String?> {
 internal fun restoredScrollAndFormJs(state: SavedTabState): String {
     val fields = state.formJson
         ?.takeIf { it.startsWith("[") && it.endsWith("]") } ?: "[]"
-    return "(function(){try{var items=" + fields + ";" +
+    return "(function(){try{" +
+        SensitiveFieldClassifier.jsFunction("__tovSensitive") +
+        "var items=" + fields + ";" +
         "for(var k=0;k<items.length;k++){var item=items[k];" +
         "var el=null;try{el=document.querySelector(item.s);}catch(e){}" +
-        "if(!el)continue;" +
+        "if(!el||__tovSensitive(el)!==null)continue;" +
         "if('c' in item){el.checked=!!item.c;}" +
         "else if('v' in item){el.value=item.v;}" +
         "el.dispatchEvent(new Event('input',{bubbles:true}));" +
@@ -1825,8 +1827,8 @@ class WebViewDriver(
 
     /**
      * First finished load after a restore: put scroll and
-     * ordinary form values back. Applied once, only on the
-     * same host the state was saved from, then dropped — a
+     * ordinary form values back. Applied once; form values
+     * only on the exact URL they were saved from, then dropped — a
      * later navigation must never inherit stale form values.
      */
     private fun applyPendingRestoredState(view: WebView, url: String) {
@@ -1835,9 +1837,12 @@ class WebViewDriver(
         pendingRestoredState = null
         val savedHost = AddressInput.hostOf(state.url)
         if (savedHost.isNotBlank() && savedHost != AddressInput.hostOf(url)) return
-        if (state.scrollX == 0 && state.scrollY == 0 && state.formJson == null) return
+        val effective = if (state.formAppliesTo(url)) state else state.withoutForm()
+        if (effective.scrollX == 0 && effective.scrollY == 0 &&
+            effective.formJson == null
+        ) return
         runCatching {
-            view.evaluateJavascript(restoredScrollAndFormJs(state), null)
+            view.evaluateJavascript(restoredScrollAndFormJs(effective), null)
         }
     }
 
@@ -3505,21 +3510,14 @@ class WebViewDriver(
     override suspend fun probeRefElement(selector: String): RefElementProbe {
         val js = "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
             "if(!el) return JSON.stringify({exists:false});" +
+            SensitiveFieldClassifier.jsFunction("__tovSensitive") +
             "var tag=(el.tagName||'').toLowerCase();" +
             "var type=tag==='input'?(el.getAttribute('type')||'text').toLowerCase():tag;" +
-            "var ac=(el.getAttribute('autocomplete')||'').toLowerCase();" +
-            "var nameId=((el.getAttribute('name')||'')+' '+(el.id||'')).toLowerCase();" +
-            "var kind=null;" +
-            "if(tag==='input'&&(type==='password'||ac==='current-password'||" +
-            "ac==='new-password'||nameId.indexOf('password')!==-1))kind='password';" +
-            "else if(tag==='input'&&ac==='one-time-code')kind='otp';" +
-            "else if(tag==='input'&&((el.getAttribute('inputmode')||'').toLowerCase()==='numeric'&&" +
-            "/(otp|code|verify|pin)/.test(nameId)))kind='otp';" +
-            "else if(tag==='input'&&(ac==='cc-number'||ac==='cc-exp'||ac==='cc-csc'))kind='payment';" +
+            "var kind=__tovSensitive(el);" +
             "var label=el.getAttribute('aria-label')||el.getAttribute('title')||'';" +
             "if(!label&&tag==='input'){" +
             "if(type==='submit'||type==='button')label=el.value||'';" +
-            "else label=el.getAttribute('placeholder')||'';}" +
+            "else label=__tovFieldLabel(el);}" +
             "if(!label&&tag!=='input'&&tag!=='textarea'&&tag!=='select')" +
             "label=(el.innerText||el.textContent||'');" +
             "label=label.replace(/\\s+/g,' ').trim().slice(0,200);" +
@@ -5699,24 +5697,12 @@ class WebViewDriver(
           }
           if (!el) return JSON.stringify({ label: '', locked: false });
           var hit = interactive || el;
-          function sensitive(node) {
-            if (node.tagName !== 'INPUT') return false;
-            var type = (node.getAttribute('type') || '').toLowerCase();
-            var ac = (node.getAttribute('autocomplete') || '').toLowerCase();
-            var nameId = ((node.getAttribute('name') || '') + ' ' + (node.id || '')).toLowerCase();
-            if (type === 'password' || ac === 'current-password' || ac === 'new-password' ||
-                nameId.indexOf('password') !== -1) return true;
-            if (ac === 'one-time-code') return true;
-            var im = (node.getAttribute('inputmode') || '').toLowerCase();
-            if (im === 'numeric' && /(otp|code|verify|pin)/.test(nameId)) return true;
-            if (ac === 'cc-number' || ac === 'cc-exp' || ac === 'cc-csc') return true;
-            return false;
-          }
+          ${SensitiveFieldClassifier.jsFunction("__tovSensitive")}
           var label = hit.getAttribute('aria-label') || hit.getAttribute('title') || '';
           if (!label && hit.tagName === 'INPUT') {
             var t = (hit.getAttribute('type') || 'text').toLowerCase();
             if (t === 'submit' || t === 'button') label = hit.value || '';
-            else label = hit.getAttribute('placeholder') || '';
+            else label = __tovFieldLabel(hit);
           }
           // Only an interactive element's own text is its label; a
           // tap on plain page area must not inherit the whole block's
@@ -5741,11 +5727,13 @@ class WebViewDriver(
               var f = fields[fi];
               var ft = (f.getAttribute('type') || '').toLowerCase();
               var fac = (f.getAttribute('autocomplete') || '').toLowerCase();
-              var kind = 'ordinary';
-              if (fac.indexOf('one-time-code') !== -1) kind = 'otp';
-              else if (fac.indexOf('cc-') !== -1) kind = 'payment';
-              else if (ft === 'password' || fac.indexOf('password') !== -1) kind = 'password';
-              else if (ft === 'email' || ft === 'tel') kind = 'personal';
+              var kind = __tovSensitive(f) || 'ordinary';
+              if (kind === 'ordinary' &&
+                  (ft === 'email' || ft === 'tel' ||
+                   fac.split(/\s+/).indexOf('username') !== -1 ||
+                   fac.split(/\s+/).indexOf('email') !== -1)) {
+                kind = 'personal';
+              }
               if (kinds.indexOf(kind) === -1) kinds.push(kind);
             }
           }
@@ -5763,7 +5751,7 @@ class WebViewDriver(
               : (hit.tagName === 'BUTTON' || hitType === 'submit' ||
                  hitType === 'button') ? 'button' : '';
           }
-          return JSON.stringify({ label: label, locked: sensitive(hit),
+          return JSON.stringify({ label: label, locked: __tovSensitive(hit) !== null,
             role: hitRole, type: hitType,
             autocomplete: (hit.getAttribute('autocomplete') || '').toLowerCase(),
             formAction: formAction,
@@ -5915,59 +5903,9 @@ class WebViewDriver(
          * as the distiller; only geometry and counts leave the page,
          * never a value or page content.
          */
-        const val SCREENSHOT_METRICS_JS = """
+        val SCREENSHOT_METRICS_JS: String = """
             (function() {
-              function foldText(s) {
-                return (s || '').toLowerCase().normalize('NFD').split('')
-                  .filter(function(c) { var n = c.charCodeAt(0); return n < 768 || n > 879; })
-                  .join('').replace(/đ/g, 'd');
-              }
-              function labelOf(el) {
-                var l = el.getAttribute('aria-label') || el.getAttribute('title') ||
-                  el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || '';
-                if (!l && el.id) {
-                  var root = el.getRootNode ? el.getRootNode() : document;
-                  var lab = root.querySelector ? root.querySelector('label[for="' + el.id + '"]') : null;
-                  if (lab) l = lab.textContent || '';
-                }
-                if (!l) {
-                  var wrap = el.closest ? el.closest('label') : null;
-                  if (wrap) l = wrap.textContent || '';
-                }
-                return l;
-              }
-              // Mirrors SensitiveFieldClassifier (chunk 2), including
-              // card/CVV/expiry and identity fields in plain text
-              // inputs and a labelled contenteditable.
-              function sensitive(el) {
-                var tag = el.tagName;
-                var type = (el.getAttribute('type') || '').toLowerCase();
-                var editable = !!el.isContentEditable || tag === 'TEXTAREA' ||
-                  tag === 'SELECT' || (tag === 'INPUT' &&
-                    ['button','submit','checkbox','radio','file','image','reset'].indexOf(type) === -1);
-                if (!editable) return false;
-                var ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
-                var nameId = foldText((el.getAttribute('name') || '') + ' ' + (el.id || ''));
-                var joined = nameId.replace(/[^a-z0-9]/g, '');
-                var lab = foldText(labelOf(el));
-                if (type === 'password' || ac.indexOf('current-password') !== -1 ||
-                    ac.indexOf('new-password') !== -1 ||
-                    nameId.indexOf('password') !== -1 || nameId.indexOf('passwd') !== -1 ||
-                    lab.indexOf('password') !== -1 || lab.indexOf('mat khau') !== -1) return true;
-                if (ac.indexOf('one-time-code') !== -1) return true;
-                var im = (el.getAttribute('inputmode') || '').toLowerCase();
-                if (im === 'numeric' && /(otp|code|verify|pin)/.test(nameId)) return true;
-                if (/(one-time code|one time code|otp|verification code|ma xac thuc|ma otp)/.test(lab) ||
-                    /(^|[^a-z])otp([^a-z]|$)/.test(nameId)) return true;
-                for (var i = 0; i < ac.length; i++) {
-                  if (ac[i].indexOf('cc-') === 0) return true;
-                }
-                if (/(card number|credit card|debit card|payment card|so the|the tin dung|the ghi no|the thanh toan|cvv|cvc|security code|ma bao mat the|card expiry|card expiration|expiry date|expiration date|exp date|han the|ngay het han|het han the)/.test(lab) ||
-                    /(cardnumber|ccnumber|ccnum|cardnum|cvv|cvc|ccexp|cardexpiry|expiry|expdate)/.test(joined)) return true;
-                if (/(national id|identity card|id card number|identity number|passport|ho chieu|can cuoc|cccd|cmnd|chung minh nhan dan|ma dinh danh ca nhan)/.test(lab) ||
-                    /(cccd|cmnd|passport|nationalid|identitynumber)/.test(joined)) return true;
-                return false;
-              }
+              ${SensitiveFieldClassifier.jsFunction("sensitive")}
               function hasValue(el) {
                 if (el.isContentEditable) return !!(el.innerText || '').trim();
                 return !!el.value;
@@ -5988,7 +5926,7 @@ class WebViewDriver(
                 } catch (e) { return; }
                 for (var i = 0; i < fields.length; i++) {
                   var el = fields[i];
-                  if (!sensitive(el) || !hasValue(el)) continue;
+                  if (sensitive(el) === null || !hasValue(el)) continue;
                   var r = el.getBoundingClientRect();
                   if (r.width <= 0 || r.height <= 0) continue;
                   var x = r.x + offsetX, y = r.y + offsetY;
@@ -6146,14 +6084,15 @@ class WebViewDriver(
                 "y:Math.round(window.scrollY||0),fields:[]});})()"
 
         /**
-         * Ordinary form values for discard/restore. Password,
-         * hidden, file and payment/one-time-code fields are
-         * never captured; values are capped per field and in
+         * Ordinary form values for discard/restore. A form
+         * holding any sensitive field contributes nothing;
+         * values are capped per field and in
          * count, and the whole JSON is size-bounded again in
          * Kotlin. In-memory only — never written to disk.
          */
-        const val FORM_AND_SCROLL_CAPTURE_JS = """
+        val FORM_AND_SCROLL_CAPTURE_JS: String = """
             (function(){try{
+              ${SensitiveFieldClassifier.jsFunction("__tovSensitive")}
               function esc(id){return (window.CSS&&CSS.escape)?CSS.escape(id):id.replace(/[^a-zA-Z0-9_-]/g,'\\$&');}
               function path(el){var parts=[];var n=el;
                 while(n&&n.nodeType===1&&parts.length<8){
@@ -6165,23 +6104,45 @@ class WebViewDriver(
                   while((s=s.previousElementSibling)!=null){if(s.tagName===n.tagName)i++;}
                   parts.unshift(tag+':nth-of-type('+i+')');n=p;}
                 return parts.join('>');}
-              var out=[];var els=document.querySelectorAll('input,textarea,select');
-              for(var k=0;k<els.length&&out.length<100;k++){
-                var el=els[k];var type=(el.type||'').toLowerCase();
-                if(type==='password'||type==='hidden'||type==='file'||
-                   type==='submit'||type==='button'||type==='reset'||
-                   type==='image')continue;
-                var ac=(el.getAttribute('autocomplete')||'').toLowerCase();
-                if(ac.indexOf('cc-')===0||ac==='one-time-code'||
-                   ac==='current-password'||ac==='new-password')continue;
-                var item={s:path(el)};
-                if(type==='checkbox'||type==='radio'){item.c=!!el.checked;}
-                else if(el.tagName==='SELECT'){item.v=el.value;}
-                else{if(!el.value)continue;item.v=String(el.value).slice(0,2000);}
-                out.push(item);}
+              var els=document.querySelectorAll(
+                'input,textarea,select,[contenteditable]:not([contenteditable="false"])');
+              var groups=[];
+              function groupFor(el){
+                var f=el.form||(el.closest?el.closest('form'):null);
+                for(var i=0;i<groups.length;i++){
+                  if(groups[i].form===f)return groups[i];
+                }
+                var g={form:f,sensitive:false,items:[]};
+                groups.push(g);return g;
+              }
+              for(var k=0;k<els.length;k++){
+                var g=groupFor(els[k]);
+                if(__tovSensitive(els[k])!==null)g.sensitive=true;
+                g.items.push(els[k]);
+              }
+              var out=[];
+              for(var gi=0;gi<groups.length&&out.length<100;gi++){
+                if(groups[gi].sensitive)continue;
+                var items=groups[gi].items;
+                for(var j=0;j<items.length&&out.length<100;j++){
+                  var el=items[j];
+                  if(el.isContentEditable)continue;
+                  var type=(el.type||'').toLowerCase();
+                  if(type==='password'||type==='hidden'||type==='file'||
+                     type==='submit'||type==='button'||type==='reset'||
+                     type==='image')continue;
+                  var item={s:path(el)};
+                  if(type==='checkbox'||type==='radio'){item.c=!!el.checked;}
+                  else if(el.tagName==='SELECT'){item.v=el.value;}
+                  else{if(!el.value)continue;item.v=String(el.value).slice(0,2000);}
+                  out.push(item);
+                }
+              }
               return JSON.stringify({x:Math.round(window.scrollX||0),
                 y:Math.round(window.scrollY||0),fields:out});
-            }catch(e){return JSON.stringify({x:0,y:0,fields:[]});}})()
+            }catch(e){return JSON.stringify({
+              x:Math.round(window.scrollX||0),
+              y:Math.round(window.scrollY||0),fields:[]});}})()
         """
 
         val REAL_KEYS = mapOf(

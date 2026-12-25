@@ -107,6 +107,13 @@ class SavedTabState(
     val url: String = "",
 ) {
     val hasStateBytes: Boolean get() = stateBytes != null && stateBytes.isNotEmpty()
+
+    fun withoutForm(): SavedTabState =
+        SavedTabState(stateBytes, scrollX, scrollY, formJson = null, url = url)
+
+    fun formAppliesTo(pageUrl: String): Boolean =
+        formJson != null && url.isNotBlank() &&
+            url.substringBefore('#') == pageUrl.substringBefore('#')
 }
 
 /** Outcome of one restore attempt; [cause] names the real reason. */
