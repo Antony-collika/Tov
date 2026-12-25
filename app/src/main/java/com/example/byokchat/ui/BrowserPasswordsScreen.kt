@@ -3,12 +3,9 @@ package com.example.byokchat.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.os.PersistableBundle
 import android.widget.Toast
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -65,8 +62,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
-import androidx.fragment.app.FragmentActivity
 import com.example.byokchat.data.BrowserVault
 import com.example.byokchat.data.normalizeBrowserHost
 import com.example.byokchat.ui.theme.TovShapes
@@ -93,18 +88,41 @@ fun BrowserPasswordsScreen(
                 vault = vault,
                 onDone = { onNavChange(PasswordsNav.List) },
             )
-            is PasswordsNav.Detail -> PasswordDetail(
+            is PasswordsNav.Detail -> PasswordSiteDetail(
                 vault = vault,
                 host = nav.host,
                 favicon = faviconForHost(nav.host),
-                onEdit = { onNavChange(PasswordsNav.Edit(nav.host)) },
-                onDeleted = { onNavChange(PasswordsNav.List) },
+                onOpenAccount = { username ->
+                    onNavChange(PasswordsNav.Account(nav.host, username))
+                },
                 onBackToList = { onNavChange(PasswordsNav.List) },
+            )
+            is PasswordsNav.Account -> PasswordDetail(
+                vault = vault,
+                host = nav.host,
+                username = nav.username,
+                favicon = faviconForHost(nav.host),
+                onEdit = {
+                    onNavChange(PasswordsNav.Edit(nav.host, nav.username))
+                },
+                onDeleted = {
+                    onNavChange(
+                        if (vault.usernames(nav.host).isEmpty()) {
+                            PasswordsNav.List
+                        } else {
+                            PasswordsNav.Detail(nav.host)
+                        },
+                    )
+                },
+                onBackToList = { onNavChange(PasswordsNav.Detail(nav.host)) },
             )
             is PasswordsNav.Edit -> EditPassword(
                 vault = vault,
                 host = nav.host,
-                onDone = { onNavChange(PasswordsNav.Detail(nav.host)) },
+                username = nav.username,
+                onDone = { editedUsername ->
+                    onNavChange(PasswordsNav.Account(nav.host, editedUsername))
+                },
             )
         }
     }
@@ -152,8 +170,10 @@ private fun PasswordList(
     onAdd: () -> Unit,
     faviconForHost: (String) -> Bitmap?,
 ) {
-    val hosts = remember { vault.listHosts() }
-    val shown = filterPasswordHosts(hosts, query)
+    var refreshTick by remember { mutableStateOf(0) }
+    val sites = remember(refreshTick) { vault.listSites() }
+    val shown = filterPasswordSites(sites, query)
+    val neverHosts = remember(refreshTick) { vault.neverSaveHosts() }
     OutlinedTextField(
         value = query,
         onValueChange = onQueryChange,
@@ -197,7 +217,7 @@ private fun PasswordList(
     PasswordsCard {
         if (shown.isEmpty()) {
             Text(
-                if (hosts.isEmpty()) {
+                if (sites.isEmpty()) {
                     "No saved passwords yet. Add one above, or save a " +
                         "password when a site asks."
                 } else {
@@ -208,18 +228,132 @@ private fun PasswordList(
                 modifier = Modifier.padding(16.dp),
             )
         }
-        shown.forEachIndexed { index, host ->
+        shown.forEachIndexed { index, site ->
             if (index > 0) SettingsRowDivider()
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                    .clickable { onOpenHost(host) }
+                    .clickable { onOpenHost(site.host) }
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                HostAvatar(host, remember(host) { faviconForHost(host) })
+                HostAvatar(
+                    site.host,
+                    remember(site.host) { faviconForHost(site.host) },
+                )
                 Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        site.host,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        accountCountLabel(site.usernames.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+    if (neverHosts.isNotEmpty()) {
+        SectionTitle("Never saved for")
+        PasswordsCard {
+            neverHosts.forEachIndexed { index, host ->
+                if (index > 0) SettingsRowDivider()
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        host,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        vault.setNeverSave(host, false)
+                        refreshTick++
+                    }) { Text("Remove") }
+                }
+            }
+        }
+    }
+    Text(
+        "Passwords are stored encrypted on this device. The agent " +
+            "can fill a saved password on its site but cannot read it.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 16.dp),
+    )
+}
+
+@Composable
+private fun PasswordSiteDetail(
+    vault: BrowserVault,
+    host: String,
+    favicon: Bitmap?,
+    onOpenAccount: (String) -> Unit,
+    onBackToList: () -> Unit,
+) {
+    val usernames = remember(host) { vault.usernames(host) }
+    if (usernames.isEmpty()) {
+        PasswordsCard {
+            Text(
+                "No saved passwords for this site.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(16.dp),
+            )
+        }
+        Button(
+            onClick = onBackToList,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        ) { Text("Back to list") }
+        return
+    }
+    PasswordsCard {
+        Row(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HostAvatar(host, favicon)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
                 Text(
                     host,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    accountCountLabel(usernames.size),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        usernames.forEachIndexed { index, username ->
+            if (index > 0) SettingsRowDivider()
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    .clickable { onOpenAccount(username) }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    username.ifBlank { "No username" },
                     style = MaterialTheme.typography.bodyLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -234,30 +368,32 @@ private fun PasswordList(
             }
         }
     }
-    Text(
-        "Passwords are stored encrypted on this device. The agent " +
-            "can fill a saved password on its site but cannot read it.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 16.dp),
-    )
 }
 
 @Composable
 private fun PasswordDetail(
     vault: BrowserVault,
     host: String,
+    username: String,
     favicon: Bitmap?,
     onEdit: () -> Unit,
     onDeleted: () -> Unit,
     onBackToList: () -> Unit,
 ) {
     val context = LocalContext.current
-    val username = remember(host) { vault.getUsername(host) }
-    var unlockedPassword by remember(host) { mutableStateOf<String?>(null) }
-    var revealed by remember(host) { mutableStateOf(false) }
-    var authMessage by remember(host) { mutableStateOf<String?>(null) }
-    var showDeleteDialog by remember(host) { mutableStateOf(false) }
+    val accountExists = remember(host, username) {
+        vault.getLogin(host, username) != null
+    }
+    var unlockedPassword by remember(host, username) {
+        mutableStateOf<String?>(null)
+    }
+    var revealed by remember(host, username) { mutableStateOf(false) }
+    var authMessage by remember(host, username) {
+        mutableStateOf<String?>(null)
+    }
+    var showDeleteDialog by remember(host, username) {
+        mutableStateOf(false)
+    }
 
     fun unlock(subtitle: String, onUnlocked: (String) -> Unit) {
         val already = unlockedPassword
@@ -266,11 +402,11 @@ private fun PasswordDetail(
             onUnlocked(already)
             return
         }
-        authenticate(context, subtitle) { error ->
+        authenticateDevice(context, subtitle) { error ->
             if (error != null) {
                 authMessage = error
             } else {
-                val password = vault.getLogin(host)?.password
+                val password = vault.getLogin(host, username)?.password
                 if (password == null) {
                     authMessage = "This saved password no longer exists."
                 } else {
@@ -282,7 +418,7 @@ private fun PasswordDetail(
         }
     }
 
-    if (username == null) {
+    if (!accountExists) {
         PasswordsCard {
             Text(
                 "This saved password no longer exists.",
@@ -432,7 +568,7 @@ private fun PasswordDetail(
                 Button(
                     onClick = {
                         showDeleteDialog = false
-                        vault.deleteLogin(host)
+                        vault.deleteLogin(host, username)
                         toast(context, "Password deleted")
                         onDeleted()
                     },
@@ -508,7 +644,12 @@ private fun AddPassword(vault: BrowserVault, onDone: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
 
     fun save() {
-        val problem = validateNewPassword(host, password, vault.listHosts())
+        val problem = validateNewPassword(
+            host,
+            username,
+            password,
+            vault.usernames(normalizeBrowserHost(host)),
+        )
         if (problem != null) {
             error = problem
             return
@@ -558,22 +699,39 @@ private fun AddPassword(vault: BrowserVault, onDone: () -> Unit) {
 }
 
 @Composable
-private fun EditPassword(vault: BrowserVault, host: String, onDone: () -> Unit) {
+private fun EditPassword(
+    vault: BrowserVault,
+    host: String,
+    username: String,
+    onDone: (String) -> Unit,
+) {
     val context = LocalContext.current
-    val login = remember(host) { vault.getLogin(host) }
-    var username by remember(host) { mutableStateOf(login?.username.orEmpty()) }
-    var password by remember(host) { mutableStateOf(login?.password.orEmpty()) }
-    var error by remember(host) { mutableStateOf<String?>(null) }
+    val login = remember(host, username) { vault.getLogin(host, username) }
+    var editedUsername by remember(host, username) {
+        mutableStateOf(login?.username.orEmpty())
+    }
+    var password by remember(host, username) {
+        mutableStateOf(login?.password.orEmpty())
+    }
+    var error by remember(host, username) { mutableStateOf<String?>(null) }
 
     fun save() {
-        val problem = validateEditedPassword(password)
+        val problem = validateEditedPassword(
+            editedUsername,
+            password,
+            vault.usernames(host).filterNot { it == username },
+        )
         if (problem != null) {
             error = problem
             return
         }
-        vault.saveLogin(host, username.trim(), password)
+        val trimmedUsername = editedUsername.trim()
+        if (trimmedUsername != username) {
+            vault.deleteLogin(host, username)
+        }
+        vault.saveLogin(host, trimmedUsername, password)
         toast(context, "Password updated")
-        onDone()
+        onDone(trimmedUsername)
     }
 
     SectionTitle("Edit password")
@@ -591,8 +749,8 @@ private fun EditPassword(vault: BrowserVault, host: String, onDone: () -> Unit) 
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
-                value = username,
-                onValueChange = { username = it },
+                value = editedUsername,
+                onValueChange = { editedUsername = it },
                 label = { Text("Username") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -608,7 +766,10 @@ private fun EditPassword(vault: BrowserVault, host: String, onDone: () -> Unit) 
             }
         }
     }
-    SaveDiscardRow(onSave = ::save, onDiscard = onDone)
+    SaveDiscardRow(
+        onSave = ::save,
+        onDiscard = { onDone(username) },
+    )
 }
 
 private fun toast(context: Context, message: String) {
@@ -623,93 +784,4 @@ private fun copySensitive(context: Context, label: String, text: String) {
         putBoolean("android.content.extra.IS_SENSITIVE", true)
     }
     clipboard.setPrimaryClip(clip)
-}
-
-private fun findFragmentActivity(context: Context): FragmentActivity? {
-    var current: Context? = context
-    while (current is ContextWrapper) {
-        if (current is FragmentActivity) return current
-        current = current.baseContext
-    }
-    return null
-}
-
-private fun authenticate(
-    context: Context,
-    subtitle: String,
-    onResult: (String?) -> Unit,
-) {
-    val activity = findFragmentActivity(context)
-    if (activity == null) {
-        onResult("Device authentication is not available here.")
-        return
-    }
-    val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
-        BiometricManager.Authenticators.DEVICE_CREDENTIAL
-    when (BiometricManager.from(activity).canAuthenticate(authenticators)) {
-        BiometricManager.BIOMETRIC_SUCCESS -> Unit
-        BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
-            onResult(
-                "No screen lock is set up. Add a PIN, pattern, password " +
-                    "or fingerprint in Android Settings, then try again.",
-            )
-            return
-        }
-        BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> {
-            onResult(
-                "Device authentication is unavailable right now. " +
-                    "Try again later.",
-            )
-            return
-        }
-        BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> {
-            onResult(
-                "A security update is required before device " +
-                    "authentication can be used.",
-            )
-            return
-        }
-        else -> {
-            onResult(
-                "This device cannot verify it's you, so saved " +
-                    "passwords stay hidden.",
-            )
-            return
-        }
-    }
-    val prompt = BiometricPrompt(
-        activity,
-        ContextCompat.getMainExecutor(activity),
-        object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(
-                result: BiometricPrompt.AuthenticationResult,
-            ) {
-                onResult(null)
-            }
-
-            override fun onAuthenticationError(
-                errorCode: Int,
-                errString: CharSequence,
-            ) {
-                val cancelled = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
-                    errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
-                    errorCode == BiometricPrompt.ERROR_CANCELED
-                if (!cancelled) {
-                    onResult(
-                        errString.toString().ifBlank {
-                            "Device authentication failed. Try again."
-                        },
-                    )
-                }
-            }
-        },
-    )
-    prompt.authenticate(
-        BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Verify it's you")
-            .setSubtitle(subtitle)
-            .setAllowedAuthenticators(authenticators)
-            .setConfirmationRequired(false)
-            .build(),
-    )
 }

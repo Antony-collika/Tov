@@ -83,14 +83,14 @@ import okhttp3.Request
  *  1. Every scan that finds a password/OTP/payment field calls
  *     [detectLogin]. When the agent loop is running (ownership ==
  *     AgentDriving and a task is active) it creates a
- *     [CompletableDeferred] gate and emits a [LoginNeededEvent] for the
- *     UI wave's login sheet.
+ *     [CompletableDeferred] gate and attaches it to the tab's
+ *     password box.
  *  2. The NEXT tool call that would act on the page ([click], [fill],
  *     [select], [key], [scroll], [navigate], [runScriptApproved])
  *     calls [awaitLoginGateIfNeeded] first and SUSPENDS on the gate.
  *     Read-only calls ([readPage], [find], [getText], [screenshot])
  *     are not gated — observing the page is harmless.
- *  3. The UI resolves the gate via [fillLoginFromVault] (harness fill,
+ *  3. The UI resolves the gate via [fillPasswordBox] (harness fill,
  *     values never leave this class) or [resolveLogin] (user typed
  *     manually / skipped). The gate completes, the suspended tool call
  *     resumes, and the session re-scans for a fresh snapshot.
@@ -406,21 +406,6 @@ data class DownloadApprovalRequest(
     val warning: String? = null,
 )
 
-/** A login pause waiting for the user (brief §5): what the login sheet shows. The password itself is never here — only the masked account name. */
-data class LoginNeededEvent(
-    val host: String,
-    /** e.g. `a***@gmail.com`, null when no account is saved for this host. */
-    val maskedUsername: String?,
-    val hasVaultLogin: Boolean,
-    val isLookalike: Boolean,
-    /**
-     * Why the saved login cannot be filled here (chunk 2 autofill
-     * policy: not HTTPS, different origin, unusual form). When set,
-     * the sheet offers typing it manually instead of filling.
-     */
-    val warning: String? = null,
-)
-
 /** What hand-back found (brief §7): the page before takeover vs now, in plain language. */
 data class HandbackState(
     val urlBefore: String,
@@ -704,8 +689,11 @@ class BrowserSession(
     private val _takeoverExpired = MutableStateFlow(false)
     val takeoverExpired: StateFlow<Boolean> = _takeoverExpired.asStateFlow()
 
-    private val _loginNeeded = MutableStateFlow<LoginNeededEvent?>(null)
-    val loginNeeded: StateFlow<LoginNeededEvent?> = _loginNeeded.asStateFlow()
+    private val passwordController = PasswordBoxController(vault) {
+        browserSettings()
+    }
+    val passwordBoxes: StateFlow<Map<String, PasswordBox>> =
+        passwordController.boxesFlow
 
     private val _pendingScriptApproval = MutableStateFlow<ScriptApprovalRequest?>(null)
     val pendingScriptApproval: StateFlow<ScriptApprovalRequest?> = _pendingScriptApproval.asStateFlow()
@@ -1422,7 +1410,8 @@ class BrowserSession(
         scope.launch {
             combine(
                 combine(
-                    _loginNeeded, _pendingScriptApproval, _pendingSiteApproval,
+                    passwordController.boxesFlow, _pendingScriptApproval,
+                    _pendingSiteApproval,
                     _pendingSensitiveApproval, _jsDialogAsk,
                 ) { login, script, site, sensitive, js ->
                     listOf(login, script, site, sensitive, js)
@@ -1437,7 +1426,9 @@ class BrowserSession(
                 val downloadAsk = downloadPair.first
                 val downloadApproval = downloadPair.second
                 val userScriptApproval = downloadPair.third
-                val login = parts[0] as LoginNeededEvent?
+                val login = (parts[0] as Map<*, *>).values
+                    .filterIsInstance<PasswordBox>()
+                    .firstOrNull { it.agentWaiting }
                 val script = parts[1] as ScriptApprovalRequest?
                 val site = parts[2] as SiteApprovalRequest?
                 val sensitive = parts[3] as SensitiveApprovalRequest?
@@ -2132,6 +2123,7 @@ class BrowserSession(
         val backgroundWasEnabled = browserSettings().backgroundPlayback
         val scriptScopeWas = browserSettings().scriptScope
         store?.saveSettings(settings)
+        passwordController.settingsChanged(settings)
         cachedGateSettings = settings
         backgroundPlaybackEnabled = settings.backgroundPlayback
         if (!settings.backgroundPlayback) {
@@ -2153,6 +2145,9 @@ class BrowserSession(
             d.forceEnableZoom = settings.forceEnableZoom
             d.thirdPartyCookies = settings.thirdPartyCookies
             d.privacyMode = settings.privacyMode
+            d.passwordOfferEnabled = settings.offerToSavePasswords
+            d.passwordAutofillEnabled = settings.passwordAutofill
+            d.applyPasswordCapture()
             d.blockPopups = settings.blockPopups
             d.youtubeAdBlock = settings.youtubeAdBlock
             d.adBlockEnabled = settings.adBlock
@@ -2225,6 +2220,13 @@ class BrowserSession(
                 driver.forceEnableZoom = settings.forceEnableZoom
                 driver.thirdPartyCookies = settings.thirdPartyCookies
                 driver.privacyMode = settings.privacyMode
+                driver.passwordOfferEnabled =
+                    settings.offerToSavePasswords
+                driver.passwordAutofillEnabled = settings.passwordAutofill
+                driver.onPasswordMessage = { json, token, scheme, host, port ->
+                    onPasswordPageMessage(tab, json, token, scheme, host, port)
+                }
+                driver.applyPasswordCapture()
                 driver.strictWhitelistProvider = {
                     store?.strictWhitelistHosts() ?: emptySet()
                 }
@@ -2328,14 +2330,15 @@ class BrowserSession(
                 _taskBrief.value != null ||
                     _ownership.value == BrowserOwnership.AgentDriving ||
                     _ownership.value == BrowserOwnership.CheckingChanges ||
-                    _loginNeeded.value != null ||
+                    passwordController.hasBoxOrPending(tab.id) ||
                     _pendingScriptApproval.value != null ||
                     _pendingSiteApproval.value != null ||
                     _pendingSensitiveApproval.value != null ||
                     _pendingUserScriptApproval.value != null ||
                     _pendingDownloadApproval.value != null
                 ) -> TabProtectReason.AGENT_TASK
-            jsDialogQueue.any { it.tabId == tab.id } ||
+            passwordController.hasBoxOrPending(tab.id) ||
+                jsDialogQueue.any { it.tabId == tab.id } ||
                 permissionQueue.any { it.tabId == tab.id } ||
                 geolocationQueue.any { it.tabId == tab.id } ||
                 fileChooserQueue.any { it.tabId == tab.id } ->
@@ -2865,6 +2868,7 @@ class BrowserSession(
         val tab = tabsMap[tabId] ?: return
         when (event) {
             is DriverEvent.Started -> {
+                passwordController.onNavigationStarted(tabId, event.url)
                 // Full navigation: the old document's media is gone.
                 backgroundMedia?.onTabNavigated(tabId)
                 tab.loading = true; tab.progress = 0; tab.error = null
@@ -2909,6 +2913,7 @@ class BrowserSession(
                 }
                 if (event.title.isNotBlank()) tab.title = event.title
                 recordHistory(tab)
+                passwordController.onPageFinished(tabId, event.url)
                 refreshNavState(tab)
                 captureStateForPersistence(tab)
                 scheduleDiscardPass()
@@ -2955,6 +2960,7 @@ class BrowserSession(
                 if (event.percent >= 80) tab.layoutReady = true
             }
             is DriverEvent.PageError -> {
+                passwordController.onPageFinished(tabId, event.url)
                 tab.loading = false; tab.error = event.message
                 tab.layoutReady = true
                 if (event.url.isNotBlank()) tab.url = event.url
@@ -5927,7 +5933,7 @@ class BrowserSession(
         )
         _currentSnapshot.value = snap
         updateTabsFlow()
-        detectLogin(scanned.allEntries, scanned.url, scanned.loginFields)
+        detectLogin(tab, scanned.allEntries, scanned.url, scanned.loginFields)
         return snap
     }
 
@@ -5961,32 +5967,80 @@ class BrowserSession(
         }
     }
 
-    // ---------- Login detection + gate ----------
+    internal fun onPasswordPageMessage(
+        tabId: String,
+        raw: String,
+        token: String,
+        scheme: String,
+        host: String,
+        port: Int,
+    ) {
+        val tab = tabsMap[tabId] ?: return
+        if (!scheme.equals("https", ignoreCase = true)) return
+        val cleanHost = host.trim().lowercase().trimEnd('.')
+        if (cleanHost.isBlank()) return
+        val originHost = if (port == -1 || port == 443) {
+            cleanHost
+        } else {
+            "$cleanHost:$port"
+        }
+        val message = PasswordPageMessages.parse(raw, token) ?: return
+        if (AutofillPolicy.httpsOriginHost(message.url) != originHost) return
+        when (message) {
+            is PasswordPageMessage.Form -> passwordController.onFormState(
+                PasswordFormState(
+                    tabId = tabId,
+                    host = originHost,
+                    url = message.url,
+                    documentId = message.documentId,
+                    fields = message.fields,
+                    hasPasswordForm = message.hasPasswordForm,
+                    hasError = message.hasError,
+                ),
+                incognito = tab.mode == TabMode.INCOGNITO,
+            )
+            is PasswordPageMessage.Submit -> passwordController.onCandidate(
+                PasswordCandidate(
+                    tabId = tabId,
+                    host = originHost,
+                    username = message.username,
+                    password = message.password,
+                    formKind = message.formKind,
+                    url = message.url,
+                    documentId = message.documentId,
+                    incognito = tab.mode == TabMode.INCOGNITO,
+                ),
+            )
+        }
+    }
 
-    /**
-     * Runs on every scan (brief §5 login flow). A password/OTP/payment
-     * field on the page:
-     * - on a previously-approved host with a saved login, and while the
-     *   agent loop is running → harness-only auto-fill (never through
-     *   model code), then return without pausing;
-     * - otherwise → emit a [LoginNeededEvent] for the login sheet, and
-     *   (only while the agent loop is running) create the [loginGate]
-     *   that the next acting tool call suspends on.
-     * When the login field is gone, a pending gate completes as Skipped
-     * — the loop must never wait on a form that no longer exists.
-     */
+    private fun onPasswordPageMessage(
+        tab: TabState,
+        raw: String,
+        token: String,
+        scheme: String,
+        host: String,
+        port: Int,
+    ) {
+        onPasswordPageMessage(tab.id, raw, token, scheme, host, port)
+    }
+
     private suspend fun detectLogin(
+        tab: TabState,
         entries: List<RefEntry>,
         url: String,
         loginFields: List<LoginFieldInfo> = emptyList(),
     ) {
-        val locked = entries.firstOrNull { it.element.isLocked || it.element.isPassword }
+        val locked = entries.firstOrNull {
+            it.element.isLocked || it.element.isPassword
+        }
         if (locked == null) {
             if (loginGate != null) {
                 loginGate?.complete(LoginResolution.Skipped)
                 loginGate = null
+                passwordController.agentStopped()
+                passwordController.removeLoginBox(tab.id)
             }
-            if (_loginNeeded.value != null) _loginNeeded.value = null
             return
         }
         val host = hostOf(url)
@@ -5994,14 +6048,11 @@ class BrowserSession(
         val formKind = locked.element.sensitiveKind ?: "password"
         val key = loginResolvedKey(url, formKind)
         if (key in loginResolvedKeys) return
-        // Exact HTTPS origin, port included (chunk 2): the saved
-        // login for example.com never fills example.com:8443 or an
-        // HTTP page. A login saved for another origin is still
-        // found so the sheet can say why it was not filled.
         val originHost = AutofillPolicy.httpsOriginHost(url)
-        val login = originHost?.let { vault.getLogin(it) } ?: vault.getLogin(host)
+        val accounts = originHost?.let { vault.getLogins(it) }
+            ?: vault.getLogins(host)
         val fields = autofillFields(entries, loginFields)
-        val decision = login?.let {
+        val decision = accounts.firstOrNull()?.let {
             AutofillPolicy.decide(url, it.host, fields)
         }
         val warning = when (decision) {
@@ -6011,43 +6062,40 @@ class BrowserSession(
                     "so the saved login was not filled."
             else -> null
         }
-        val lookalike = isLookalikeHost(host, hostPolicy.approvedHosts())
-        val masked = login?.username?.let { maskUsername(it) }
-        val agentRunning = _ownership.value == BrowserOwnership.AgentDriving && _taskBrief.value != null
-        if (agentRunning && isHostApproved(host) && login != null &&
+        val agentRunning = _ownership.value == BrowserOwnership.AgentDriving &&
+            _taskBrief.value != null
+        if (agentRunning && isHostApproved(host) && accounts.size == 1 &&
+            browserSettings().passwordAutofill &&
             decision is AutofillPolicy.Decision.Fill
         ) {
-            if (fillLoginHarness(login, decision)) {
+            val login = accounts.single()
+            if (fillLoginHarness(tab, login, decision)) {
+                passwordController.removeBox(tab.id)
                 loginResolvedKeys += key
                 auditLog.log(
                     sessionId, "vault_fill",
-                    mapOf("host" to (originHost ?: host), "username" to (masked ?: "***")),
+                    mapOf(
+                        "host" to (originHost ?: host),
+                        "username" to maskUsername(login.username),
+                    ),
                 )
                 return
             }
-            // Fill failed (form changed under us) — fall through to asking the user.
         }
-        // Manual browsing never gets a login sheet: the user can see
-        // the form themselves. Only an agent task pauses for login.
         if (!agentRunning) return
-        val displayHost = originHost ?: host
-        val current = _loginNeeded.value
-        if (current?.host != displayHost || current.warning != warning) {
-            _loginNeeded.value = LoginNeededEvent(
-                displayHost, masked, login != null, lookalike, warning,
-            )
-        }
+        passwordController.showLoginBox(
+            tabId = tab.id,
+            host = originHost ?: host,
+            usernames = accounts.map { it.username },
+            warning = warning,
+            lookalike = isLookalikeHost(host, hostPolicy.approvedHosts()),
+            incognito = tab.mode == TabMode.INCOGNITO,
+        )
         if (loginGate == null) {
             loginGate = CompletableDeferred()
         }
     }
 
-    /**
-     * Sign-in fields for [AutofillPolicy]: the scan's login fields
-     * (hidden ones included) when present; otherwise synthesized
-     * from snapshot entries, where only a type=email field can be
-     * the username — never the first text box.
-     */
     private fun autofillFields(
         entries: List<RefEntry>,
         loginFields: List<LoginFieldInfo>,
@@ -6073,23 +6121,22 @@ class BrowserSession(
             }
         }
 
-    /**
-     * Harness-only fill of the fields [AutofillPolicy] chose
-     * (brief §5 vault fill note): through the driver, NEVER through
-     * model code. The values are passed only to the driver and
-     * never logged. False when the form changed under us.
-     */
     private suspend fun fillLoginHarness(
+        tab: TabState,
         login: BrowserLogin,
         decision: AutofillPolicy.Decision.Fill,
     ): Boolean {
-        val tab = agentTab() ?: return false
         val driver = driverFor(tab)
         return try {
             if (decision.usernameSelector != null) {
-                driver.fillField(decision.usernameSelector, login.username)
+                driver.fillSavedLoginField(
+                    decision.usernameSelector, login.username,
+                )
             }
-            driver.fillField(decision.passwordSelector, login.password)
+            driver.fillSavedLoginField(decision.passwordSelector, login.password)
+            passwordController.noteHarnessFill(
+                tab.id, login.host, login.username, login.password,
+            )
             true
         } catch (e: CancellationException) {
             throw e
@@ -6098,19 +6145,15 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Suspends the calling tool call until the login pause is
-     * resolved, at most [approvalTimeoutMs] (A06: never forever).
-     * False = timed out; the caller must stop with a clear error
-     * instead of acting on a page the user never signed in to.
-     */
     private suspend fun awaitLoginGateIfNeeded(): Boolean {
         val gate = loginGate ?: return true
         if (gate.isCompleted) return true
-        val done = awaitingUser { withTimeoutOrNull(approvalTimeoutMs) { gate.await() } }
+        val done = awaitingUser {
+            withTimeoutOrNull(approvalTimeoutMs) { gate.await() }
+        }
         if (done == null) {
             if (loginGate == gate) loginGate = null
-            _loginNeeded.value = null
+            passwordController.agentStopped()
             _loginManualTyping.value = false
             auditLog.log(sessionId, "login_gate_timeout", emptyMap())
             return false
@@ -6123,7 +6166,11 @@ class BrowserSession(
             "finished and stopped waiting, so this step was not done. Ask the user to " +
             "sign in, then try again."
 
-    private fun completeLoginGate(resolution: LoginResolution, url: String? = null) {
+    private fun completeLoginGate(
+        resolution: LoginResolution,
+        url: String? = null,
+        tabId: String? = agentTab()?.id,
+    ) {
         loginGate?.complete(resolution)
         loginGate = null
         _loginManualTyping.value = false
@@ -6131,15 +6178,11 @@ class BrowserSession(
             val kind = agentTab()?.lastEntries
                 ?.firstOrNull { it.element.isLocked || it.element.isPassword }
                 ?.element?.sensitiveKind ?: "password"
-            // Session-only memory (A06): the same form does not
-            // re-pause right away, but nothing is persisted, so a
-            // later visit asks again instead of skipping silently.
             loginResolvedKeys += loginResolvedKey(url, kind)
         }
-        _loginNeeded.value = null
+        if (tabId != null) passwordController.removeBox(tabId)
     }
 
-    /** host|path|kind — skipping one form never suppresses another page's pause. */
     private fun loginResolvedKey(url: String, kind: String): String {
         val path = try {
             URI(url).path?.ifBlank { "/" } ?: "/"
@@ -6149,71 +6192,121 @@ class BrowserSession(
         return "${hostOf(url)}|$path|$kind"
     }
 
-    /**
-     * "I'll type it myself" (A06): the gate STAYS shut and the user
-     * gets the wheel to type in the page. The agent only resumes
-     * when the user taps Done ([resolveLogin] Manual) or Skip.
-     */
     fun beginManualLogin() {
-        if (_loginNeeded.value == null) return
+        if (passwordController.agentWaitingBox() == null) return
         _loginManualTyping.value = true
         takeoverActive = true
         _ownership.value = BrowserOwnership.UserDriving
         auditLog.log(sessionId, "login_manual_typing", emptyMap())
     }
 
-    /** Fills the saved login for the host in [loginNeeded] (harness-only) and resumes the loop with a fresh snapshot. */
-    suspend fun fillLoginFromVault(): BrowserSnapshot {
-        val event = _loginNeeded.value ?: return _currentSnapshot.value ?: blankSnapshot()
-        val tab = agentTab() ?: return errorSnapshot("No AI tab is open.")
-        val login = vault.getLogin(event.host)
-            ?: vault.getLogin(hostOf(tab.url))
-            ?: return errorSnapshot("No saved login for ${event.host}.")
-        // The user's tap does not widen the policy: exact HTTPS
-        // origin and a recognisable sign-in form, or no fill.
-        val decision = AutofillPolicy.decide(
-            tab.url, login.host,
-            autofillFields(tab.lastEntries, tab.lastLoginFields),
-        )
+    suspend fun fillPasswordBox(tabId: String, username: String): String? {
+        val box = passwordController.box(tabId)
+            ?: return "This password box is no longer open."
+        val tab = tabsMap[tabId] ?: return "This tab is no longer open."
+        if (!browserSettings().passwordAutofill) {
+            return "Autofill is off in Privacy and security."
+        }
+        val login = vault.getLogin(box.host, username)
+            ?: return "No saved login for ${box.host}."
+        if (AutofillPolicy.httpsOriginHost(tab.url) != box.host) {
+            return "This page is not on the exact HTTPS origin " +
+                "the login was saved for, so it was not filled."
+        }
+        val fields = passwordController.formFields(tabId).ifEmpty {
+            autofillFields(tab.lastEntries, tab.lastLoginFields)
+        }
+        val decision = AutofillPolicy.decide(tab.url, login.host, fields)
         when (decision) {
-            is AutofillPolicy.Decision.Ask ->
-                return errorSnapshot(decision.reason)
+            is AutofillPolicy.Decision.Ask -> return decision.reason
             AutofillPolicy.Decision.NoForm ->
-                return errorSnapshot(
-                    "No sign-in password field was found on this page, " +
-                        "so the saved login was not filled.",
-                )
+                return "No sign-in password field was found on this page, " +
+                    "so the saved login was not filled."
             is AutofillPolicy.Decision.Fill -> {
-                if (!fillLoginHarness(login, decision)) {
-                    return errorSnapshot("Could not fill the sign-in form on this page.")
+                if (!fillLoginHarness(tab, login, decision)) {
+                    return "Could not fill the sign-in form on this page."
                 }
             }
         }
-        auditLog.log(sessionId, "vault_fill", mapOf("host" to event.host, "username" to maskUsername(login.username)))
-        completeLoginGate(LoginResolution.Filled, tab.url)
-        if (_ownership.value == BrowserOwnership.UserDriving) {
+        auditLog.log(
+            sessionId, "vault_fill",
+            mapOf(
+                "host" to box.host,
+                "username" to maskUsername(login.username),
+            ),
+        )
+        if (box.agentWaiting) {
+            completeLoginGate(LoginResolution.Filled, tab.url, tabId)
+            if (_ownership.value == BrowserOwnership.UserDriving &&
+                _taskBrief.value != null
+            ) {
+                takeoverActive = false
+                _ownership.value = BrowserOwnership.AgentDriving
+            }
+            if (agentTab()?.id == tabId) scanCurrentTab(null)
+        } else {
+            passwordController.removeBox(tabId)
+        }
+        return null
+    }
+
+    fun savePasswordBox(tabId: String, chosenUsername: String?) {
+        val box = passwordController.box(tabId) ?: return
+        val candidate = passwordController.consumeSaveCandidate(
+            tabId, chosenUsername,
+        ) ?: return
+        vault.saveLogin(candidate.host, candidate.username, candidate.password)
+        auditLog.log(
+            sessionId, "vault_save",
+            mapOf(
+                "host" to candidate.host,
+                "username" to maskUsername(candidate.username),
+            ),
+        )
+        if (box.agentWaiting) {
+            completeLoginGate(LoginResolution.Manual, tabsMap[tabId]?.url, tabId)
+            restoreAgentDrivingAfterBox()
+        }
+    }
+
+    fun neverSavePasswordBox(tabId: String) {
+        val box = passwordController.box(tabId) ?: return
+        passwordController.neverSave(tabId)
+        if (box.agentWaiting) {
+            completeLoginGate(LoginResolution.Manual, tabsMap[tabId]?.url, tabId)
+            restoreAgentDrivingAfterBox()
+        }
+    }
+
+    fun dismissPasswordBox(tabId: String) {
+        val box = passwordController.box(tabId) ?: return
+        if (box.agentWaiting) {
+            passwordController.removeBox(tabId)
+            completeLoginGate(LoginResolution.Manual, tabsMap[tabId]?.url, tabId)
+            restoreAgentDrivingAfterBox()
+        } else {
+            passwordController.dismissBox(tabId)
+        }
+    }
+
+    private fun restoreAgentDrivingAfterBox() {
+        if (_ownership.value == BrowserOwnership.UserDriving &&
+            _taskBrief.value != null
+        ) {
             takeoverActive = false
             _ownership.value = BrowserOwnership.AgentDriving
         }
-        return scanCurrentTab(null)
     }
 
-    /** Resolves the login pause: Filled (user filled it another way), Manual (user typed it in the page), or Skipped (continue without signing in). */
     suspend fun resolveLogin(resolution: LoginResolution): BrowserSnapshot {
-        val url = agentTab()?.url
-        completeLoginGate(resolution, url)
-        auditLog.log(sessionId, "login_resolved", mapOf("resolution" to resolution.name))
-        if (_ownership.value == BrowserOwnership.UserDriving && _taskBrief.value != null) {
-            // Manual typing finished (or skipped): hand the wheel back.
-            takeoverActive = false
-            _ownership.value = BrowserOwnership.AgentDriving
-        }
+        val tab = agentTab()
+        completeLoginGate(resolution, tab?.url, tab?.id)
+        auditLog.log(
+            sessionId, "login_resolved",
+            mapOf("resolution" to resolution.name),
+        )
+        restoreAgentDrivingAfterBox()
         return scanCurrentTab(null)
-    }
-
-    /** Saves a login the user typed (login sheet "save" choice). The password is stored encrypted, never logged. */
-    fun saveLogin(host: String, username: String, password: String) {
-        vault.saveLogin(host, username, password)
     }
 
     // ---------- Approvals (suspend-until-UI) ----------
@@ -8686,6 +8779,7 @@ class BrowserSession(
         val wasActive = id == viewedTabIdInternal
         val ids = tabsMap.keys.toList()
         tabsMap.remove(id)
+        passwordController.removeTab(id)
         tabUnderGates.remove(id)
         backgroundMedia?.onTabClosed(id)
         runCatching { drivers.remove(id)?.destroy() }
@@ -9441,7 +9535,7 @@ class BrowserSession(
         taskGeneration++
         loginGate?.complete(LoginResolution.Skipped)
         loginGate = null
-        _loginNeeded.value = null
+        passwordController.agentStopped()
         _loginManualTyping.value = false
         _pendingScriptApproval.value?.result?.complete(ApprovalOutcome.Cancelled)
         _pendingScriptApproval.value = null
@@ -9513,7 +9607,7 @@ class BrowserSession(
         taskGeneration++
         loginGate?.complete(LoginResolution.Skipped)
         loginGate = null
-        _loginNeeded.value = null
+        passwordController.agentStopped()
         _loginManualTyping.value = false
         _pendingScriptApproval.value?.result?.complete(ApprovalOutcome.Cancelled)
         _pendingScriptApproval.value = null

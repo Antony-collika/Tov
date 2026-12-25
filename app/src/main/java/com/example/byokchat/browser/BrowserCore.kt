@@ -482,6 +482,8 @@ data class BrowserSettings(
      * never grants rights either way.
      */
     val actionCheckerEnabled: Boolean = true,
+    val offerToSavePasswords: Boolean = true,
+    val passwordAutofill: Boolean = true,
 )
 
 /** Normalized view of the verification-screenshot settings. */

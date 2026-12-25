@@ -152,63 +152,134 @@ class EncryptedBrowserVaultStore(context: Context) : BrowserVaultStore {
     }
 }
 
-/** Dạng lưu trong kho: một JSON nhỏ cho mỗi host. */
 @Serializable
 private data class StoredLogin(val username: String, val password: String)
 
-/**
- * Vault mật khẩu web (11/12/2026, web-session MVP, brief §5 layer 1):
- * mật khẩu/OTP/token mã hóa trong EncryptedSharedPreferences, model
- * không bao giờ thấy. Chỉ auto-fill trên host khớp EXACT (đã duyệt),
- * qua harness — không bao giờ qua code của model.
- *
- * Đồng bộ (như SharedPreferences): gọi được từ Main thread lẫn IO.
- * Test dùng [BrowserVault] với fake [BrowserVaultStore]; app dùng
- * [create] để lấy bản EncryptedSharedPreferences.
- */
+@Serializable
+private data class StoredLogins(val accounts: List<StoredLogin> = emptyList())
+
+data class BrowserPasswordSite(
+    val host: String,
+    val usernames: List<String>,
+)
+
 class BrowserVault(private val store: BrowserVaultStore) {
     private val json = Json { ignoreUnknownKeys = true }
 
+    @Synchronized
     fun saveLogin(host: String, username: String, password: String) {
         val norm = normalizeBrowserHost(host)
-        if (norm.isBlank()) return
-        store.putString(
-            keyFor(norm),
-            json.encodeToString(StoredLogin.serializer(), StoredLogin(username, password)),
-        )
+        if (norm.isBlank() || password.isEmpty()) return
+        val accounts = readAccounts(norm).toMutableList()
+        val index = accounts.indexOfFirst { it.username == username }
+        if (index >= 0) {
+            accounts[index] = StoredLogin(username, password)
+        } else {
+            accounts += StoredLogin(username, password)
+        }
+        writeAccounts(norm, accounts)
     }
 
-    /** Exact-host match: chỉ trả về khi host đã chuẩn hóa trùng đúng host đã lưu. */
-    fun getLogin(host: String): BrowserLogin? {
+    @Synchronized
+    fun getLogins(host: String): List<BrowserLogin> {
         val norm = normalizeBrowserHost(host)
-        if (norm.isBlank()) return null
-        val raw = store.getString(keyFor(norm)) ?: return null
-        val stored = runCatching {
-            json.decodeFromString(StoredLogin.serializer(), raw)
-        }.getOrNull() ?: return null
-        return BrowserLogin(host = norm, username = stored.username, password = stored.password)
+        if (norm.isBlank()) return emptyList()
+        return readAccounts(norm).map {
+            BrowserLogin(host = norm, username = it.username, password = it.password)
+        }
     }
 
-    fun getUsername(host: String): String? = getLogin(host)?.username
+    @Synchronized
+    fun getLogin(host: String, username: String): BrowserLogin? =
+        getLogins(host).firstOrNull { it.username == username }
 
-    fun deleteLogin(host: String) {
+    @Synchronized
+    fun usernames(host: String): List<String> =
+        getLogins(host).map { it.username }
+
+    @Synchronized
+    fun deleteLogin(host: String, username: String) {
+        val norm = normalizeBrowserHost(host)
+        if (norm.isBlank()) return
+        val remaining = readAccounts(norm).filterNot { it.username == username }
+        if (remaining.isEmpty()) {
+            store.remove(keyFor(norm))
+        } else {
+            writeAccounts(norm, remaining)
+        }
+    }
+
+    @Synchronized
+    fun deleteSite(host: String) {
         val norm = normalizeBrowserHost(host)
         if (norm.isBlank()) return
         store.remove(keyFor(norm))
     }
 
-    /** Mọi host đã lưu, đã chuẩn hóa, xếp theo thứ tự chữ cái. */
+    @Synchronized
     fun listHosts(): List<String> =
         store.keys().filter { it.startsWith(KEY_PREFIX) }
             .map { it.removePrefix(KEY_PREFIX) }
+            .filter { readAccounts(it).isNotEmpty() }
             .sorted()
+
+    @Synchronized
+    fun listSites(): List<BrowserPasswordSite> =
+        listHosts().map { BrowserPasswordSite(it, usernames(it)) }
+
+    @Synchronized
+    fun isNeverSave(host: String): Boolean {
+        val norm = normalizeBrowserHost(host)
+        return norm.isNotBlank() && store.getString(neverKeyFor(norm)) != null
+    }
+
+    @Synchronized
+    fun setNeverSave(host: String, never: Boolean) {
+        val norm = normalizeBrowserHost(host)
+        if (norm.isBlank()) return
+        if (never) {
+            store.putString(neverKeyFor(norm), "1")
+        } else {
+            store.remove(neverKeyFor(norm))
+        }
+    }
+
+    @Synchronized
+    fun neverSaveHosts(): List<String> =
+        store.keys().filter { it.startsWith(NEVER_PREFIX) }
+            .map { it.removePrefix(NEVER_PREFIX) }
+            .sorted()
+
+    private fun readAccounts(normalizedHost: String): List<StoredLogin> {
+        val raw = store.getString(keyFor(normalizedHost)) ?: return emptyList()
+        val current = runCatching {
+            json.decodeFromString(StoredLogins.serializer(), raw)
+        }.getOrNull()
+        if (current != null && current.accounts.isNotEmpty()) {
+            return current.accounts.distinctBy { it.username }
+        }
+        val legacy = runCatching {
+            json.decodeFromString(StoredLogin.serializer(), raw)
+        }.getOrNull() ?: return emptyList()
+        return listOf(legacy)
+    }
+
+    private fun writeAccounts(normalizedHost: String, accounts: List<StoredLogin>) {
+        store.putString(
+            keyFor(normalizedHost),
+            json.encodeToString(StoredLogins.serializer(), StoredLogins(accounts)),
+        )
+    }
 
     companion object {
         private const val KEY_PREFIX = "login_"
+        private const val NEVER_PREFIX = "never_save_"
 
         private fun keyFor(normalizedHost: String): String = KEY_PREFIX + normalizedHost
 
-        /** Bản dùng trong app: backend là EncryptedSharedPreferences. */
+        private fun neverKeyFor(normalizedHost: String): String =
+            NEVER_PREFIX + normalizedHost
+
         fun create(context: Context): BrowserVault =
             BrowserVault(EncryptedBrowserVaultStore(context))
     }

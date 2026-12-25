@@ -46,7 +46,6 @@ import com.example.byokchat.browser.DownloadFolderKind
 import com.example.byokchat.browser.DownloadOwner
 import com.example.byokchat.browser.GeolocationAsk
 import com.example.byokchat.browser.SafeBrowsingText
-import com.example.byokchat.browser.LoginResolution
 import com.example.byokchat.browser.PermissionAsk
 import com.example.byokchat.browser.FileChooserAsk
 import com.example.byokchat.browser.SiteApproval
@@ -80,7 +79,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
     val pendingSensitive by session.pendingSensitiveApproval.collectAsState()
     val pendingDownload by session.pendingDownloadApproval.collectAsState()
     val pendingUserScript by session.pendingUserScriptApproval.collectAsState()
-    val loginNeeded by session.loginNeeded.collectAsState()
+    val passwordBoxes by session.passwordBoxes.collectAsState()
     val loginManualTyping by session.loginManualTyping.collectAsState()
     val downloadFolderAsk by session.downloadFolderAsk.collectAsState()
     val permissionAsk by session.permissionAsk.collectAsState()
@@ -622,71 +621,14 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         )
     }
 
-    // ---------- Login (masked account only, never a password) ----------
-    // While the user types it themselves this dialog stays away and
-    // Browser's banner carries Done/Skip, so the page + keyboard are
-    // usable and the agent stays paused until Done.
-    loginNeeded?.takeIf { !loginManualTyping }?.let { event ->
-        AlertDialog(
-            onDismissRequest = { /* must choose a button */ },
-            properties = AgentPromptDialogProperties,
-            title = { Text("Sign in to ${event.host}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (event.maskedUsername != null) {
-                        Text("Saved account: ${event.maskedUsername}")
-                    }
-                    if (event.isLookalike) {
-                        Text(
-                            "This address looks very similar to a site you already " +
-                                "trust. Double-check it before signing in.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    if (event.warning != null) {
-                        Text(
-                            event.warning,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    if (event.hasVaultLogin && event.warning == null) {
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    val result = session.fillLoginFromVault()
-                                    if (!result.ok) {
-                                        Toast.makeText(
-                                            context,
-                                            result.error
-                                                ?: "Could not sign in with the saved account.",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Use saved login") }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            session.beginManualLogin()
-                            onOpenBrowser()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("I'll type it myself") }
-                    TextButton(
-                        onClick = {
-                            scope.launch { session.resolveLogin(LoginResolution.Skipped) }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Skip login") }
-                }
-            },
-            confirmButton = {},
-        )
-    }
+    passwordBoxes.values.firstOrNull { it.agentWaiting }
+        ?.takeIf { !loginManualTyping }?.let { box ->
+            PasswordBoxDialog(
+                box = box,
+                session = session,
+                onOpenBrowser = onOpenBrowser,
+            )
+        }
 
     // ---------- First-download folder ask ----------
     downloadFolderAsk?.let { ask ->

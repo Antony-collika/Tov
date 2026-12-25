@@ -341,6 +341,9 @@ interface BrowserDriver {
     fun noteExplicitUserMediaPause() {}
     /** Fill a field; returns the field's final value read back, or null when it cannot be read. */
     suspend fun fillField(selector: String, value: String): String?
+    suspend fun fillSavedLoginField(selector: String, value: String) {
+        fillField(selector, value)
+    }
     suspend fun selectOptions(selector: String, values: List<String>)
     /** Scroll; returns where the page now sits (edges included). */
     suspend fun scroll(direction: String, amount: Int): ScrollPosition
@@ -819,6 +822,13 @@ class WebViewDriver(
 
     /** Page media started/stopped (playing=true on play/playing). Arms background playback at once. */
     var onMediaPlaybackSignal: ((playing: Boolean) -> Unit)? = null
+    var onPasswordMessage:
+        ((json: String, token: String, scheme: String, host: String, port: Int) -> Unit)? =
+        null
+    var passwordOfferEnabled: Boolean = true
+    var passwordAutofillEnabled: Boolean = true
+    val passwordCaptureEnabled: Boolean
+        get() = passwordOfferEnabled || passwordAutofillEnabled
 
     /** C1: this tab's autoplay rule; see [mediaAutoplayPolicy]. */
     var mediaAutoplayPolicy: MediaAutoplayPolicy = MediaAutoplayPolicy.MUTED_ONLY
@@ -1375,6 +1385,77 @@ class WebViewDriver(
         }.getOrDefault(false)
     }
 
+    private val passwordToken: String =
+        java.util.UUID.randomUUID().toString()
+    private var passwordBridgeInstalled: Boolean = false
+    private var passwordCaptureHandler: ScriptHandler? = null
+    private var passwordCaptureKey: String? = null
+
+    fun applyPasswordCapture() {
+        val wv = webView ?: return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            applyPasswordCapture(wv)
+        } else {
+            wv.post { applyPasswordCapture(wv) }
+        }
+    }
+
+    private fun applyPasswordCapture(wv: WebView) {
+        applyPasswordBridge(wv)
+        if (!documentStartSupported) return
+        val key = if (passwordCaptureEnabled) {
+            passwordOfferEnabled.toString()
+        } else {
+            null
+        }
+        if (key != null && passwordCaptureKey != key) {
+            runCatching { passwordCaptureHandler?.remove() }
+            passwordCaptureHandler = runCatching {
+                WebViewCompat.addDocumentStartJavaScript(
+                    wv,
+                    PasswordCaptureScript.script(
+                        passwordToken, passwordOfferEnabled,
+                    ),
+                    setOf("*"),
+                )
+            }.getOrNull()
+            passwordCaptureKey = if (passwordCaptureHandler != null) {
+                key
+            } else {
+                null
+            }
+        } else if (key == null && passwordCaptureHandler != null) {
+            runCatching { passwordCaptureHandler?.remove() }
+            passwordCaptureHandler = null
+            passwordCaptureKey = null
+        }
+    }
+
+    private fun applyPasswordBridge(wv: WebView) {
+        if (passwordBridgeInstalled || !webMessageListenerSupported) return
+        passwordBridgeInstalled = runCatching {
+            WebViewCompat.addWebMessageListener(
+                wv, "tovPasswords", setOf("*"),
+            ) { _, message, sourceOrigin, isMainFrame, _ ->
+                if (!isMainFrame || !passwordCaptureEnabled) {
+                    return@addWebMessageListener
+                }
+                val data = message.data ?: return@addWebMessageListener
+                if (data.length > 64 * 1024) return@addWebMessageListener
+                runCatching {
+                    onPasswordMessage?.invoke(
+                        data,
+                        passwordToken,
+                        sourceOrigin.scheme.orEmpty(),
+                        sourceOrigin.host.orEmpty(),
+                        sourceOrigin.port,
+                    )
+                }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     private fun applyAdBlock(wv: WebView) {
         if (adBlockEnabled || hideNotices) {
             AdBlockManager.init(context)
@@ -1915,6 +1996,7 @@ class WebViewDriver(
         }
         defaultUserAgent = wv.settings.userAgentString
         applyPageDownloadBridge(wv)
+        applyPasswordCapture(wv)
         applyDisplaySettings(wv)
         applyYouTubeAdBlock(wv)
         applyAdBlock(wv)
@@ -1998,6 +2080,16 @@ class WebViewDriver(
                     }
                 }
                 applyCosmeticFallback(view, url)
+                if (!documentStartSupported && passwordCaptureEnabled) {
+                    runCatching {
+                        view.evaluateJavascript(
+                            PasswordCaptureScript.script(
+                                passwordToken, passwordOfferEnabled,
+                            ),
+                            null,
+                        )
+                    }
+                }
                 if (!documentStartSupported) {
                     runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
                     if (mediaAutoplayPolicy == MediaAutoplayPolicy.MUTED_ONLY) {
@@ -2115,6 +2207,9 @@ class WebViewDriver(
                     gpcHandler = null
                     gpcKey = null
                     cosmeticBridgeInstalled = false
+                    passwordBridgeInstalled = false
+                    passwordCaptureHandler = null
+                    passwordCaptureKey = null
                     autoRunHandlers.clear()
                     autoRunBridgeInstalled = false
                 }
@@ -3939,6 +4034,38 @@ class WebViewDriver(
             "var v = el.isContentEditable ? (el.textContent||'') : (el.value==null?'':String(el.value));" +
             "return JSON.stringify({s:'ok',v:v});})()"
 
+    override suspend fun fillSavedLoginField(selector: String, value: String) {
+        val result = unquoteJsResult(
+            evaluateJs(fillSavedLoginJs(selector, value)),
+        )
+        when (result) {
+            "ok" -> Unit
+            "not-found" -> throw IllegalStateException(
+                "Field not found on the page.",
+            )
+            "disabled" -> throw IllegalStateException(
+                "That field is disabled, so it cannot be filled.",
+            )
+            else -> throw IllegalStateException(
+                "Could not fill the field on the page.",
+            )
+        }
+    }
+
+    private fun fillSavedLoginJs(selector: String, value: String): String =
+        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
+            "if(!el) return 'not-found';" +
+            "if(el.disabled) return 'disabled';" +
+            "try {" +
+            "var win=el.ownerDocument.defaultView;" +
+            "var setter=Object.getOwnPropertyDescriptor(" +
+            "win.HTMLInputElement.prototype,'value').set;" +
+            "setter.call(el, ${jsString(value)});" +
+            "el.dispatchEvent(new Event('input',{bubbles:true}));" +
+            "el.dispatchEvent(new Event('change',{bubbles:true}));" +
+            "return 'ok';" +
+            "} catch(e) { return 'error'; }})()"
+
     override suspend fun selectOptions(selector: String, values: List<String>) {
         beginAgentInput()
         val valuesJson = values.joinToString(",", "[", "]") { jsString(it) }
@@ -5382,6 +5509,9 @@ class WebViewDriver(
             webView = null
             autoRunHandlers.clear()
             autoRunBridgeInstalled = false
+            passwordBridgeInstalled = false
+            passwordCaptureHandler = null
+            passwordCaptureKey = null
             runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
             runCatching { wv.stopLoading(); wv.destroy() }
         }

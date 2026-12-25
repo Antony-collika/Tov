@@ -28,33 +28,42 @@ class BrowserPasswordsLogicTest {
         assertEquals("None yet", passwordCountLabel(0))
         assertEquals("1 site", passwordCountLabel(1))
         assertEquals("3 sites", passwordCountLabel(3))
+        assertEquals("1 account", accountCountLabel(1))
+        assertEquals("2 accounts", accountCountLabel(2))
     }
 
     @Test
     fun newPasswordValidation() {
         assertNull(
-            validateNewPassword("example.com", "pw", emptyList()),
+            validateNewPassword("example.com", "alice", "pw", emptyList()),
         )
         assertNull(
-            validateNewPassword("https://Example.com/login", "pw", emptyList()),
+            validateNewPassword(
+                "https://Example.com/login", "alice", "pw", listOf("bob"),
+            ),
         )
-        assertNotNull(validateNewPassword("", "pw", emptyList()))
-        assertNotNull(validateNewPassword("   ", "pw", emptyList()))
-        assertNotNull(validateNewPassword("exa mple.com", "pw", emptyList()))
-        assertNotNull(validateNewPassword("example.com", "", emptyList()))
-        assertNotNull(validateNewPassword("example.com", "   ", emptyList()))
+        assertNotNull(validateNewPassword("", "alice", "pw", emptyList()))
+        assertNotNull(validateNewPassword("   ", "alice", "pw", emptyList()))
+        assertNotNull(
+            validateNewPassword("exa mple.com", "alice", "pw", emptyList()),
+        )
+        assertNotNull(validateNewPassword("example.com", "alice", "", emptyList()))
+        assertNotNull(
+            validateNewPassword("example.com", "alice", "   ", emptyList()),
+        )
         assertNotNull(
             validateNewPassword(
-                "https://example.com", "pw", listOf("example.com"),
+                "https://example.com", "alice", "pw", listOf("alice"),
             ),
         )
     }
 
     @Test
     fun editedPasswordValidation() {
-        assertNull(validateEditedPassword("pw"))
-        assertNotNull(validateEditedPassword(""))
-        assertNotNull(validateEditedPassword("   "))
+        assertNull(validateEditedPassword("alice", "pw", listOf("bob")))
+        assertNotNull(validateEditedPassword("bob", "pw", listOf("bob")))
+        assertNotNull(validateEditedPassword("alice", "", emptyList()))
+        assertNotNull(validateEditedPassword("alice", "   ", emptyList()))
     }
 
     @Test
@@ -73,7 +82,11 @@ class BrowserPasswordsLogicTest {
         )
         assertEquals(
             PasswordsNav.Detail("example.com"),
-            passwordsBackTarget(PasswordsNav.Edit("example.com")),
+            passwordsBackTarget(PasswordsNav.Account("example.com", "alice")),
+        )
+        assertEquals(
+            PasswordsNav.Account("example.com", "alice"),
+            passwordsBackTarget(PasswordsNav.Edit("example.com", "alice")),
         )
         assertEquals(
             BrowserSettingsPage.PRIVACY,

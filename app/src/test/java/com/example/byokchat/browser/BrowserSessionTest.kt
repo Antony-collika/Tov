@@ -560,7 +560,7 @@ class BrowserSessionTest {
         approveExample(session)
         fakeDriver.pageElements = listOf(usernameEl(), passwordEl())
         session.navigate("https://example.com")
-        assertNotNull(session.loginNeeded.value)
+        assertNotNull(session.passwordBoxes.value.values.firstOrNull { it.agentWaiting })
         session.resolveLogin(LoginResolution.Skipped)
         val snap = session.fill(2, "hunter2")
         assertFalse(snap.ok)
@@ -582,11 +582,11 @@ class BrowserSessionTest {
         session.startTask("sign in and read the inbox")
         val snap = session.navigate("https://example.com/login")
         assertTrue(snap.ok)
-        val event = session.loginNeeded.value
+        val event = session.passwordBoxes.value.values.firstOrNull { it.agentWaiting }
         assertNotNull(event)
         assertEquals("example.com", event?.host)
         assertFalse(event!!.hasVaultLogin)
-        assertNull(event.maskedUsername)
+        assertTrue(event!!.usernames.isEmpty())
 
         // The next acting call suspends while the login is unresolved...
         val job = launch { session.click(3) }
@@ -613,7 +613,7 @@ class BrowserSessionTest {
         session.startTask("sign in")
         val snap = session.navigate("https://example.com/login")
         assertTrue(snap.ok)
-        assertNull("auto-fill must not raise a login pause", session.loginNeeded.value)
+        assertNull("auto-fill must not raise a login pause", session.passwordBoxes.value.values.firstOrNull { it.agentWaiting })
         assertEquals(
             listOf("input#user" to "alice@example.com", "input#pw" to "s3cr3t!"),
             fakeDriver.fills,
@@ -630,9 +630,108 @@ class BrowserSessionTest {
         fakeDriver.pageElements = listOf(usernameEl(), passwordEl())
         session.startTask("sign in")
         session.navigate("https://example.com/login")
-        assertNotNull(session.loginNeeded.value)
-        assertFalse(session.loginNeeded.value!!.hasVaultLogin)
+        assertNotNull(session.passwordBoxes.value.values.firstOrNull { it.agentWaiting })
+        assertFalse(session.passwordBoxes.value.values.firstOrNull { it.agentWaiting }!!.hasVaultLogin)
     }
+
+    @Test
+    fun `multiple accounts pause for picker and box survives stop`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        vault.saveLogin("example.com", "alice", "pw1")
+        vault.saveLogin("example.com", "bob", "pw2")
+        fakeDriver.pageElements = listOf(
+            usernameEl(), passwordEl(),
+            DistilledElement(
+                selector = "button:nth-of-type(1)", role = "button",
+                label = "Sign in", type = "button",
+            ),
+        )
+        session.startTask("sign in")
+        session.navigate("https://example.com/login")
+        val waiting = session.passwordBoxes.value.values
+            .firstOrNull { it.agentWaiting }
+        assertNotNull(waiting)
+        assertEquals(listOf("alice", "bob"), waiting?.usernames)
+        assertTrue(fakeDriver.fills.isEmpty())
+
+        session.stop()
+        val stopped = session.passwordBoxes.value.values.firstOrNull()
+        assertNotNull(stopped)
+        assertFalse(stopped!!.agentWaiting)
+
+        session.startTask("sign in again")
+        session.navigate("https://example.com/login")
+        assertNotNull(
+            session.passwordBoxes.value.values
+                .firstOrNull { it.agentWaiting },
+        )
+        val job = launch { session.click(3) }
+        delay(200)
+        assertFalse(job.isCompleted)
+        session.resolveLogin(LoginResolution.Skipped)
+        withTimeoutOrNull(2000) { job.join() }
+        assertTrue(job.isCompleted)
+    }
+
+    @Test
+    fun `manual page message suggests fill and offers save after submit`() =
+        runBlocking {
+            val session = newSession()
+            vault.saveLogin("example.com", "alice", "pw1")
+            fakeDriver.pageElements = listOf(usernameEl(), passwordEl())
+            session.navigate(
+                "https://example.com/login", agentDriven = false,
+            )
+            val tabId = session.tabs.value.first { it.isActive }.id
+            val formJson = """
+                {"k":"form","token":"tok","doc":"d1",
+                 "url":"https://example.com/login","hasPassword":true,
+                 "error":false,
+                 "fields":[
+                   {"selector":"input#user","type":"email",
+                    "autocomplete":"username","label":"Email",
+                    "hidden":false,"formKey":"#form","order":0},
+                   {"selector":"input#pw","type":"password",
+                    "autocomplete":"current-password","label":"Password",
+                    "hidden":false,"formKey":"#form","order":1}]}
+            """.trimIndent()
+            session.onPasswordPageMessage(
+                tabId, formJson, "tok", "https", "example.com", -1,
+            )
+            val fillBox = session.passwordBoxes.value[tabId]
+            assertEquals(PasswordBoxKind.FILL, fillBox?.kind)
+            assertNull(session.fillPasswordBox(tabId, "alice"))
+            assertEquals(
+                listOf("input#user" to "alice", "input#pw" to "pw1"),
+                fakeDriver.fills,
+            )
+
+            val submitJson = """
+                {"k":"submit","token":"tok","doc":"d1",
+                 "url":"https://example.com/login","username":"bob",
+                 "password":"bob-pw","formKind":"login"}
+            """.trimIndent()
+            session.onPasswordPageMessage(
+                tabId, submitJson, "tok", "https", "example.com", -1,
+            )
+            val goneJson = """
+                {"k":"form","token":"tok","doc":"d1",
+                 "url":"https://example.com/home","hasPassword":false,
+                 "error":false,"fields":[]}
+            """.trimIndent()
+            session.onPasswordPageMessage(
+                tabId, goneJson, "tok", "https", "example.com", -1,
+            )
+            val saveBox = session.passwordBoxes.value[tabId]
+            assertEquals(PasswordBoxKind.SAVE, saveBox?.kind)
+            assertEquals("bob", saveBox?.saveUsername)
+            session.savePasswordBox(tabId, null)
+            assertEquals(
+                "bob-pw",
+                vault.getLogin("example.com", "bob")?.password,
+            )
+        }
 
     // ---------- Approvals ----------
 
@@ -1438,7 +1537,7 @@ class BrowserSessionTest {
         fakeDriver.pageElements = listOf(usernameEl(), passwordEl())
         session.startTask("sign in")
         session.navigate("https://example.com/login")
-        assertNotNull(session.loginNeeded.value)
+        assertNotNull(session.passwordBoxes.value.values.firstOrNull { it.agentWaiting })
         // Waiting signal for the chat banner.
         delay(150)
         assertTrue(session.waitingForUser.value?.message?.contains("sign in") == true)
@@ -1448,7 +1547,8 @@ class BrowserSessionTest {
         assertFalse(result.ok)
         assertTrue(result.error!!.contains("waited"))
         assertTrue(fakeDriver.clicks.isEmpty())
-        assertNull(session.loginNeeded.value)
+        assertNull(session.passwordBoxes.value.values.firstOrNull { it.agentWaiting })
+        assertNotNull(session.passwordBoxes.value.values.firstOrNull())
     }
 
     @Test

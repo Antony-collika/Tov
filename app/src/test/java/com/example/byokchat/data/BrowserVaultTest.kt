@@ -36,7 +36,7 @@ class BrowserVaultTest {
     fun `save then get returns the login`() {
         val v = vault()
         v.saveLogin("example.com", "alice", "s3cr3t!")
-        val login = v.getLogin("example.com")
+        val login = v.getLogin("example.com", "alice")
         assertEquals("example.com", login?.host)
         assertEquals("alice", login?.username)
         assertEquals("s3cr3t!", login?.password)
@@ -44,27 +44,60 @@ class BrowserVaultTest {
 
     @Test
     fun `get unknown host returns null`() {
-        assertNull(vault().getLogin("example.com"))
+        assertNull(vault().getLogins("example.com").firstOrNull())
     }
 
     @Test
     fun `delete removes the login`() {
         val v = vault()
         v.saveLogin("example.com", "alice", "pw")
-        v.deleteLogin("example.com")
-        assertNull(v.getLogin("example.com"))
+        v.deleteLogin("example.com", "alice")
+        assertNull(v.getLogin("example.com", "alice"))
         assertTrue(v.listHosts().isEmpty())
     }
 
     @Test
-    fun `save overwrites the previous login for the same host`() {
+    fun `multiple accounts for the same host are kept`() {
         val v = vault()
         v.saveLogin("example.com", "alice", "old")
         v.saveLogin("example.com", "bob", "new")
-        val login = v.getLogin("example.com")
-        assertEquals("bob", login?.username)
-        assertEquals("new", login?.password)
+        v.saveLogin("example.com", "alice", "updated")
+        assertEquals(
+            listOf("alice", "bob"),
+            v.getLogins("example.com").map { it.username },
+        )
+        assertEquals("updated", v.getLogin("example.com", "alice")?.password)
+        assertEquals("new", v.getLogin("example.com", "bob")?.password)
         assertEquals(listOf("example.com"), v.listHosts())
+        assertEquals(2, v.listSites().single().usernames.size)
+    }
+
+    @Test
+    fun `legacy single login format still reads and migrates on save`() {
+        val store = FakeBrowserVaultStore()
+        store.putString(
+            "login_example.com",
+            "{\"username\":\"alice\",\"password\":\"legacy\"}",
+        )
+        val v = BrowserVault(store)
+        assertEquals("legacy", v.getLogin("example.com", "alice")?.password)
+        v.saveLogin("example.com", "bob", "new")
+        assertEquals(
+            listOf("alice", "bob"),
+            v.getLogins("example.com").map { it.username },
+        )
+    }
+
+    @Test
+    fun `never save hosts are stored per site`() {
+        val v = vault()
+        assertFalse(v.isNeverSave("example.com"))
+        v.setNeverSave("Example.com", true)
+        assertTrue(v.isNeverSave("example.com"))
+        assertEquals(listOf("example.com"), v.neverSaveHosts())
+        v.setNeverSave("example.com", false)
+        assertFalse(v.isNeverSave("example.com"))
+        assertTrue(v.neverSaveHosts().isEmpty())
     }
 
     @Test
@@ -79,8 +112,8 @@ class BrowserVaultTest {
     fun `host normalization matches scheme case and trailing dot`() {
         val v = vault()
         v.saveLogin("Example.COM.", "alice", "pw")
-        assertEquals("alice", v.getLogin("https://example.com/")?.username)
-        assertEquals("alice", v.getLogin("EXAMPLE.com")?.username)
+        assertEquals("alice", v.getLogins("https://example.com/").firstOrNull()?.username)
+        assertEquals("alice", v.getLogins("EXAMPLE.com").firstOrNull()?.username)
     }
 
     @Test
@@ -88,17 +121,17 @@ class BrowserVaultTest {
         val v = vault()
         v.saveLogin("example.com", "alice", "pw")
         // Tên miền giả mạo chỉ khác hậu tố — không được khớp.
-        assertNull(v.getLogin("evil-example.com"))
-        assertNull(v.getLogin("notexample.com"))
-        assertNull(v.getLogin("example.com.evil.com"))
+        assertTrue(v.getLogins("evil-example.com").isEmpty())
+        assertTrue(v.getLogins("notexample.com").isEmpty())
+        assertTrue(v.getLogins("example.com.evil.com").isEmpty())
     }
 
     @Test
     fun `subdomain does not match the saved host`() {
         val v = vault()
         v.saveLogin("example.com", "alice", "pw")
-        assertNull(v.getLogin("mail.example.com"))
-        assertNull(v.getLogin("login.example.com"))
+        assertTrue(v.getLogins("mail.example.com").isEmpty())
+        assertTrue(v.getLogins("login.example.com").isEmpty())
     }
 
     @Test
@@ -106,31 +139,32 @@ class BrowserVaultTest {
         val v = vault()
         v.saveLogin("   ", "alice", "pw")
         assertTrue(v.listHosts().isEmpty())
-        assertNull(v.getLogin(""))
+        assertTrue(v.getLogins("").isEmpty())
     }
 
     @Test
     fun `password never appears in toString`() {
         val v = vault()
         v.saveLogin("example.com", "alice", "s3cr3t-password-123")
-        val login = v.getLogin("example.com")!!
+        val login = v.getLogin("example.com", "alice")!!
         assertFalse(login.toString().contains("s3cr3t-password-123"))
         assertTrue(login.toString().contains("***"))
         assertTrue(login.toString().contains("alice"))
     }
 
     @Test
-    fun `getUsername returns only the username`() {
+    fun `usernames returns account names without passwords`() {
         val v = vault()
         v.saveLogin("example.com", "alice", "pw")
-        assertEquals("alice", v.getUsername("example.com"))
-        assertNull(v.getUsername("other.com"))
+        v.saveLogin("example.com", "bob", "pw2")
+        assertEquals(listOf("alice", "bob"), v.usernames("example.com"))
+        assertTrue(v.usernames("other.com").isEmpty())
     }
 
     @Test
     fun `corrupt stored value returns null instead of crashing`() {
         val store = FakeBrowserVaultStore()
         store.putString("login_example.com", "{not json")
-        assertNull(BrowserVault(store).getLogin("example.com"))
+        assertTrue(BrowserVault(store).getLogins("example.com").isEmpty())
     }
 }

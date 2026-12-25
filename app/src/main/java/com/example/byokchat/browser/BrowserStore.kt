@@ -1148,6 +1148,12 @@ class BrowserStore(context: Context) : UserScriptStore {
             actionCheckerEnabled = o.optBoolean(
                 "actionCheckerEnabled", defaults.actionCheckerEnabled,
             ),
+            offerToSavePasswords = o.optBoolean(
+                "offerToSavePasswords", defaults.offerToSavePasswords,
+            ),
+            passwordAutofill = o.optBoolean(
+                "passwordAutofill", defaults.passwordAutofill,
+            ),
         )
     }
 
@@ -1199,6 +1205,8 @@ class BrowserStore(context: Context) : UserScriptStore {
             .put("quickBatchActionEnabled", s.quickBatchActionEnabled)
             .put("privacyMode", s.privacyMode.name)
             .put("actionCheckerEnabled", s.actionCheckerEnabled)
+            .put("offerToSavePasswords", s.offerToSavePasswords)
+            .put("passwordAutofill", s.passwordAutofill)
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }
 

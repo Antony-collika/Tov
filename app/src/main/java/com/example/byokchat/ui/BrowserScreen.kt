@@ -1485,7 +1485,7 @@ fun BrowserScreen(
     val takeoverActive by session.takeoverActiveFlow.collectAsState()
     val takeoverRemaining by session.takeoverSecondsRemaining.collectAsState()
     val takeoverExpired by session.takeoverExpired.collectAsState()
-    val loginNeeded by session.loginNeeded.collectAsState()
+    val passwordBoxes by session.passwordBoxes.collectAsState()
     val loginManualTyping by session.loginManualTyping.collectAsState()
     val pendingScript by session.pendingScriptApproval.collectAsState()
     val pendingSite by session.pendingSiteApproval.collectAsState()
@@ -1526,8 +1526,11 @@ fun BrowserScreen(
     val pasteUserDriving = ownership == BrowserOwnership.UserDriving ||
         ownership == BrowserOwnership.Paused ||
         ownership == BrowserOwnership.Stopped
+    val agentWaitingPasswordBox = passwordBoxes.values
+        .firstOrNull { it.agentWaiting }
     val anyApprovalWaiting = pendingScript != null || pendingSite != null ||
-        pendingSensitive != null || pendingUserScript != null || loginNeeded != null
+        pendingSensitive != null || pendingUserScript != null ||
+        agentWaitingPasswordBox != null
 
     var browserSettings by remember { mutableStateOf(session.browserSettings()) }
     var bookmarkTick by remember { mutableStateOf(0) }
@@ -3544,7 +3547,7 @@ fun BrowserScreen(
                         }
                     }
                 }
-                if (loginManualTyping && loginNeeded != null) {
+                if (loginManualTyping && agentWaitingPasswordBox != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.tertiaryContainer,
                         modifier = Modifier.fillMaxWidth(),
@@ -3775,6 +3778,29 @@ fun BrowserScreen(
                             }
                         }
                     }
+                }
+                if (!overlaysHiddenForScreenshot && !showBrowserSettings) {
+                    activeTabId?.let { passwordBoxes[it] }
+                        ?.takeIf { !it.agentWaiting }
+                        ?.let { box ->
+                            PasswordBoxCard(
+                                box = box,
+                                session = session,
+                                modifier = Modifier.align(Alignment.BottomCenter)
+                                    .padding(
+                                        horizontal = 12.dp,
+                                        vertical = when {
+                                            notice != null &&
+                                                popupBlockedCard != null -> 220.dp
+                                            notice != null -> 76.dp
+                                            popupBlockedCard != null -> 170.dp
+                                            else -> 12.dp
+                                        },
+                                    )
+                                    .fillMaxWidth()
+                                    .imePadding(),
+                            )
+                        }
                 }
                 // Popup ask card (Soul-style): page loads in a
                 // background tab, + foregrounds it once laid
@@ -6796,6 +6822,24 @@ fun BrowserScreen(
                                     passwordsNav = PasswordsNav.List
                                     settingsPage =
                                         BrowserSettingsPage.PASSWORDS
+                                }
+                                SettingsRowDivider()
+                                BrowserToggleRow(
+                                    "Offer to save passwords", null,
+                                    draft.offerToSavePasswords,
+                                ) {
+                                    saveSettings(
+                                        draft.copy(offerToSavePasswords = it),
+                                    )
+                                }
+                                SettingsRowDivider()
+                                BrowserToggleRow(
+                                    "Autofill", null,
+                                    draft.passwordAutofill,
+                                ) {
+                                    saveSettings(
+                                        draft.copy(passwordAutofill = it),
+                                    )
                                 }
                             }
                             SectionTitle("Privacy mode")
