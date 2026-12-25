@@ -298,7 +298,7 @@ class SubAgentsTest {
     }
 }
 
-/** Tests for SubAgentStore: empty team on first launch, save/load, corrupt file, Research drop. */
+/** Tests for SubAgentStore: seeded team on first launch, save/load, corrupt file. */
 class SubAgentStoreTest {
 
     private fun tempFile(): File {
@@ -307,13 +307,23 @@ class SubAgentStoreTest {
         return File(dir, "agents.json")
     }
 
-    @Test fun firstLaunchWritesAnEmptyTeam() {
+    @Test fun firstLaunchSeedsTheWebAgent() {
         val file = tempFile()
         val store = SubAgentStore(file)
-        assertTrue(store.team.value.agents.isEmpty())
+        assertEquals(listOf("web-agent"), store.team.value.agents.map { it.id })
+        assertEquals(6, store.team.value.version)
         assertTrue(file.exists())
-        assertFalse(file.readText().contains("research"))
         assertNull(store.lastLoadError.value)
+        val reloaded = SubAgentStore(file)
+        assertEquals(store.team.value, reloaded.team.value)
+    }
+
+    @Test fun deletingTheWebAgentDoesNotReseedIt() {
+        val file = tempFile()
+        val store = SubAgentStore(file)
+        assertTrue(store.removeAgent("web-agent").isSuccess)
+        val reloaded = SubAgentStore(file)
+        assertTrue(reloaded.team.value.agents.isEmpty())
     }
 
     @Test fun saveAndReloadRoundTrips() {
@@ -338,56 +348,16 @@ class SubAgentStoreTest {
         assertEquals("{ this is not json", file.readText())
     }
 
-    @Test fun storedResearchAgentIsDroppedOnLoadAndOtherAgentsAreKept() {
+    @Test fun storedTeamLoadsUnchangedAndFileIsLeftAlone() {
         val file = tempFile()
         file.parentFile?.mkdirs()
-        file.writeText(teamJson(researchAgentJson(), reviewAgentJson()))
+        val stored = teamJson(reviewAgentJson())
+        file.writeText(stored)
         val store = SubAgentStore(file)
-        // Research bị bỏ; web agent mặc định được gieo thêm (version 3).
-        assertEquals(listOf("review", "web-agent"), store.team.value.agents.map { it.id })
+        assertEquals(listOf("review"), store.team.value.agents.map { it.id })
         assertEquals("Reviews a draft.", store.team.value.byId("review")?.description)
-        // The file was rewritten without Research.
-        assertFalse(file.readText().contains("research"))
-        assertTrue(file.readText().contains("review"))
-    }
-
-    @Test fun storedTeamOfOnlyResearchLoadsOnlySeededWebAgent() {
-        val file = tempFile()
-        file.parentFile?.mkdirs()
-        file.writeText(teamJson(researchAgentJson()))
-        val store = SubAgentStore(file)
-        // Chỉ còn Research thì bị bỏ hết, nhưng web agent mặc định
-        // được gieo thêm (version 3) nên team không rỗng.
-        assertEquals(listOf("web-agent"), store.team.value.agents.map { it.id })
-        assertFalse(file.readText().contains("research"))
-    }
-
-    @Test fun storedWebDoneToolAndInstructionAreRemovedOnLoad() {
-        val file = tempFile()
-        file.parentFile?.mkdirs()
-        val web = JsonObject(
-            mapOf(
-                "id" to JsonPrimitive("web-agent"),
-                "name" to JsonPrimitive("Web"),
-                "role" to JsonPrimitive("Web browsing"),
-                "description" to JsonPrimitive("Browses."),
-                "systemPrompt" to JsonPrimitive(
-                    "Browse. Use web.done to finish and report the result. Report plainly.",
-                ),
-                "toolUids" to JsonArray(
-                    listOf(JsonPrimitive("web.navigate"), JsonPrimitive("web.done")),
-                ),
-                "workspaceFolder" to JsonPrimitive(""),
-            ),
-        )
-        file.writeText(teamJson(web))
-        val store = SubAgentStore(file)
-        val agent = store.team.value.byId("web-agent")!!
-        // web.navigate migrates to the web_url set (21/12/2026).
-        assertEquals(listOf("web.url", "sub.send"), agent.toolUids)
-        assertFalse(agent.systemPrompt.contains("web.done"))
-        assertTrue(agent.systemPrompt.contains("final message"))
-        assertFalse(file.readText().contains("web.done"))
+        assertEquals(6, store.team.value.version)
+        assertEquals(stored, file.readText())
     }
 
     @Test fun updateAgentRejectsUnknownIdAndInvalidAgent() {
@@ -402,31 +372,17 @@ class SubAgentStoreTest {
         val store = SubAgentStore(file)
         assertTrue(store.addAgent(testAgent()).isSuccess)
         assertTrue(store.addAgent(testAgent()).isFailure) // duplicate id
-        assertEquals(listOf("review"), store.team.value.agents.map { it.id })
+        assertEquals(listOf("web-agent", "review"), store.team.value.agents.map { it.id })
         assertTrue(store.removeAgent("review").isSuccess)
         assertTrue(store.removeAgent("review").isFailure)
-        assertTrue(store.team.value.agents.isEmpty())
+        assertEquals(listOf("web-agent"), store.team.value.agents.map { it.id })
     }
 
-    /** An agents.json holding the given agents (raw JSON, e.g. from an older app version). */
+    /** An agents.json holding the given agents (raw JSON). */
     private fun teamJson(vararg agents: JsonObject): String {
         val json = Json { encodeDefaults = true; ignoreUnknownKeys = true; prettyPrint = true }
-        return json.encodeToString(JsonObject(mapOf("version" to JsonPrimitive(1), "agents" to JsonArray(agents.toList()))))
+        return json.encodeToString(JsonObject(mapOf("version" to JsonPrimitive(6), "agents" to JsonArray(agents.toList()))))
     }
-
-    /** The removed Phase 3 seed, as stored on device — including the old defaultGreeting field. */
-    private fun researchAgentJson(): JsonObject = JsonObject(
-        mapOf(
-            "id" to JsonPrimitive("research"),
-            "name" to JsonPrimitive("Research"),
-            "role" to JsonPrimitive("Research agent"),
-            "description" to JsonPrimitive("Researches a topic on the web and reports back with sources."),
-            "systemPrompt" to JsonPrimitive("You are Research. Research the web."),
-            "toolUids" to JsonArray(listOf(JsonPrimitive("web.search"), JsonPrimitive("web.fetch"))),
-            "workspaceFolder" to JsonPrimitive("Research"),
-            "defaultGreeting" to JsonPrimitive("Hi, I'm Research — I'll look into this right away."),
-        ),
-    )
 
     private fun reviewAgentJson(): JsonObject = JsonObject(
         mapOf(

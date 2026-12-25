@@ -120,7 +120,7 @@ data class SubAgentConfig(
 /** The whole team, as stored in agents.json. */
 @Serializable
 data class SubAgentTeam(
-    val version: Int = 1,
+    val version: Int = 6,
     val agents: List<SubAgentConfig> = emptyList(),
 ) {
     fun byId(id: String): SubAgentConfig? = agents.firstOrNull { it.id == id }
