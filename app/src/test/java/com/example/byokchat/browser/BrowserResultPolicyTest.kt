@@ -188,30 +188,6 @@ class BrowserResultPolicyTest {
         assertTrue(needs(width = 0, height = 0))
     }
 
-    @Test
-    fun handbackOnlyWhileTaskAliveAfterTakeover() {
-        assertTrue(
-            HandbackPolicy.visible(
-                TabMode.AI_COLLAB, BrowserOwnership.UserDriving,
-                taskActive = true, takeoverActive = true, takeoverExpired = false,
-            ),
-        )
-        assertFalse(
-            HandbackPolicy.visible(
-                TabMode.AI_COLLAB, BrowserOwnership.UserDriving,
-                taskActive = false, takeoverActive = true, takeoverExpired = false,
-            ),
-        )
-        assertFalse(
-            HandbackPolicy.visible(
-                TabMode.USER, BrowserOwnership.UserDriving,
-                taskActive = true, takeoverActive = true, takeoverExpired = false,
-            ),
-        )
-    }
-
-    @Test
-    fun virtualHostedNeverClassifiesAsFull() {
         // Shown + visible window inside the virtual Presentation is
         // still virtual, never FULL/PixelCopy.
         assertEquals(

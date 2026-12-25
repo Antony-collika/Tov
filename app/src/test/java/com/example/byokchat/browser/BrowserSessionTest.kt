@@ -1383,13 +1383,6 @@ class BrowserSessionTest {
     }
 
     @Test
-    fun `stopping the agent never stops media`() {
-        for (kind in AgentRunEnd.entries) {
-            assertFalse("kind=$kind", AgentRunEndPolicy.stopsMedia(kind))
-        }
-    }
-
-    @Test
     fun `browser stop notifies the runner with the driving run`() = runBlocking {
         val session = newSession()
         approveExample(session)

@@ -112,18 +112,6 @@ class BrowserChromeLogicTest {
         assertTrue(titles.none { it.contains("log", ignoreCase = true) && it.contains("Pop") })
     }
 
-    @Test
-    fun forThisSiteAlwaysShowsStrictRow() {
-        assertEquals(
-            listOf(
-                "Desktop site", "Block ads on this site",
-                "Strict for this site",
-            ),
-            BrowserMenuItems.forThisSiteItems(),
-        )
-    }
-
-    @Test
     fun sitePermissionsGroupByKindForPerSiteRevoke() {
         val entries = listOf(
             SitePermissionEntry("b.com", SitePermissionKind.CAMERA, true, "normal"),

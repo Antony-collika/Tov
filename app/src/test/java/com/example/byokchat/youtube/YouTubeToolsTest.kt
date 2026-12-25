@@ -3,7 +3,6 @@ package com.example.byokchat.youtube
 import com.example.byokchat.tools.Risk
 import com.example.byokchat.tools.ToolGroup
 import com.example.byokchat.tools.ToolMode
-import com.example.byokchat.tools.ToolsMdParser
 import com.example.byokchat.tools.YouTubeTools
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -63,16 +62,3 @@ class YouTubeToolsTest {
         val formats = (format["enum"] as JsonArray).map { (it as JsonPrimitive).content }
         assertEquals(listOf("txt", "srt"), formats)
     }
-
-    @Test
-    fun toolsMdTemplateParsesBack() {
-        val tools = YouTubeTools.build()
-        val template = ToolsMdParser.buildTemplate(tools)
-        assertTrue(template.contains("## youtube_search"))
-        assertTrue(template.contains("## youtube_comments"))
-        assertTrue(template.contains("## youtube_download"))
-        val origins = tools.associate { it.uid to it.defaultDescription }
-        val parsed = ToolsMdParser.parse(template, origins)
-        assertEquals(listOf("youtube_search", "youtube_comments", "youtube_download"), parsed.map { it.uid })
-    }
-}

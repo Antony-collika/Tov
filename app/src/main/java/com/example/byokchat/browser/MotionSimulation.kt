@@ -27,18 +27,6 @@ import kotlin.random.Random
  */
 object MotionSimulation {
 
-    /** Travel deviation tolerated before the app corrects, as a share of the request. */
-    const val DISTANCE_TOLERANCE = 0.05
-
-    /** Absolute tolerance floor (CSS px): short scrolls are not corrected over a few dozen px. */
-    const val TOLERANCE_FLOOR_PX = 80.0
-
-    /** Reverse correction only for a large overshoot, as a share of the request. */
-    const val REVERSE_TOLERANCE = 0.10
-    const val REVERSE_FLOOR_PX = 240.0
-
-    enum class Correction { NONE, FORWARD, REVERSE }
-
     /** Bounded retries at other touch points when an inner frame swallows a scroll. */
     const val MAX_SCROLL_TOUCH_POINTS = 3
 
@@ -387,31 +375,4 @@ object MotionSimulation {
 
     private fun contact(random: Random, density: Double): Float =
         FingerTouchSpec.contactPx(random, density)
-
-    /** Tolerated deviation: max(5% of request, ~80px floor). */
-    fun tolerance(requested: Double): Double =
-        maxOf(requested * DISTANCE_TOLERANCE, TOLERANCE_FLOOR_PX)
-
-    /** True when [actual] travel deviates from [requested] by more than the tolerance. */
-    fun needsCorrection(requested: Double, actual: Double): Boolean {
-        if (requested <= 0) return false
-        return kotlin.math.abs(actual - requested) > tolerance(requested)
-    }
-
-    /**
-     * Correction direction (Duy, 19/12/2026): aim short and correct
-     * FORWARD (same direction, like a human scrolling on) whenever
-     * short beyond tolerance; REVERSE only on a large overshoot
-     * (>10% and >240px) — a small overshoot is accepted and the real
-     * position reported, instead of a visible scroll-back.
-     */
-    fun correction(requested: Double, actual: Double): Correction {
-        if (requested <= 0) return Correction.NONE
-        val missing = requested - actual
-        return when {
-            missing > tolerance(requested) -> Correction.FORWARD
-            -missing > maxOf(requested * REVERSE_TOLERANCE, REVERSE_FLOOR_PX) -> Correction.REVERSE
-            else -> Correction.NONE
-        }
-    }
 }

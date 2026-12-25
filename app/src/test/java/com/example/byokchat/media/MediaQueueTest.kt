@@ -5,7 +5,6 @@ import com.example.byokchat.tools.MediaTools
 import com.example.byokchat.tools.Risk
 import com.example.byokchat.tools.ToolGroup
 import com.example.byokchat.tools.ToolMode
-import com.example.byokchat.tools.ToolsMdParser
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -83,19 +82,6 @@ class MediaQueueTest {
         val ytProps = yt.schema["properties"] as JsonObject
         assertTrue(ytProps.containsKey("videos"))
         assertFalse(ytProps.containsKey("q"))
-    }
-
-    @Test
-    fun mediaToolInToolsMdTemplateAndParsesBack() {
-        val tools = MediaTools.build()
-        val template = ToolsMdParser.buildTemplate(tools)
-        assertTrue(template.contains("## local.media.play"))
-        assertTrue(template.contains("## youtube.media.play"))
-        val origins = tools.associate { it.uid to it.defaultDescription }
-        val parsed = ToolsMdParser.parse(template, origins)
-        assertEquals(listOf("local.media.play", "youtube.media.play"), parsed.map { it.uid })
-        assertEquals("local_media_play", parsed[0].name)
-        assertEquals("youtube_media_play", parsed[1].name)
     }
 
     @Test

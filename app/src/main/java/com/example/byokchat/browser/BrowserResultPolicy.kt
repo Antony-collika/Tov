@@ -249,20 +249,6 @@ object WebViewFramePolicy {
             translationX != 0f || translationY != 0f
 }
 
-/** Hand-back is meaningful only during a live task after takeover. */
-object HandbackPolicy {
-    fun visible(
-        mode: TabMode,
-        ownership: BrowserOwnership,
-        taskActive: Boolean,
-        takeoverActive: Boolean,
-        takeoverExpired: Boolean,
-    ): Boolean =
-        mode == TabMode.AI_COLLAB && taskActive && takeoverActive &&
-            (ownership == BrowserOwnership.UserDriving ||
-                (ownership == BrowserOwnership.Paused && takeoverExpired))
-}
-
 /**
  * Presentation classification. A WebView hosted in the virtual
  * Presentation window reports itself shown with a visible window,

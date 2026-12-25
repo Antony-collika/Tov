@@ -15,17 +15,6 @@ enum class TabMode { USER, INCOGNITO, AI_COLLAB }
  */
 enum class AgentRunEnd { NORMAL, USER_STOP, CAP, TIMEOUT, ERROR, SUPERSEDED }
 
-/** Pure run-end policy, unit-tested without Android. */
-object AgentRunEndPolicy {
-    /** Media follows its own intent (Duy, 16/12/2026): stopping
-     *  the agent ends the task only, never the music. No run end
-     *  silences media — not user stop, cap, timeout, error, or a
-     *  superseding brief. Only an explicit media pause/stop from
-     *  the user (player tap, notification, media keys) does. */
-    fun stopsMedia(kind: AgentRunEnd): Boolean = false
-
-}
-
 /**
  * Whether media may start by itself, and with sound or not
  * (C1, Duy 12/12/2026; Chrome-like muted autoplay, audit 16/12/2026).
@@ -803,59 +792,6 @@ object FillFieldClassifier {
         if (PERSONAL_LABELS.any { it in l }) return FillFieldKind.PERSONAL
         if (t in ORDINARY_TYPES) return FillFieldKind.ORDINARY
         return FillFieldKind.UNKNOWN
-    }
-}
-
-object SensitiveAction {
-    enum class Kind { NONE, SEND_SUBMIT, SENSITIVE }
-
-    private val SENSITIVE_KEYWORDS = listOf(
-        // English
-        "pay", "payment", "checkout", "place order", "buy now", "purchase",
-        "delete", "remove account", "transfer",
-        "confirm order", "subscribe", "book now", "reserve",
-        // Vietnamese
-        "thanh toán", "đặt hàng", "mua ngay", "xóa", "xoá",
-        "chuyển tiền", "xác nhận đơn", "đăng ký trả phí", "đặt vé",
-    )
-
-    private val SEND_SUBMIT_KEYWORDS = listOf(
-        "send", "submit", "publish", "post", "gửi", "đăng bài",
-    )
-
-    /**
-     * Send/submit may be always-allowed per site; truly sensitive
-     * actions (pay, delete, transfer, checkout, ...) still ask every
-     * time, even when the label also says send/submit.
-     */
-    fun classify(label: String, contextText: String = "", url: String = ""): Kind {
-        if (isSensitive(label, contextText, url)) return Kind.SENSITIVE
-        val l = label.lowercase().trim()
-        if (l.isNotBlank() && SEND_SUBMIT_KEYWORDS.any { kw -> containsWord(l, kw) }) {
-            return Kind.SEND_SUBMIT
-        }
-        return Kind.NONE
-    }
-
-    fun isSensitive(label: String, contextText: String = "", url: String = ""): Boolean {
-        val l = label.lowercase().trim()
-        if (l.isNotBlank() && SENSITIVE_KEYWORDS.any { kw -> containsWord(l, kw) }) return true
-        val u = url.lowercase()
-        if (listOf("/checkout", "/payment", "/pay/", "/order/confirm").any { it in u }) {
-            // On a payment page, a submit-like button is sensitive even
-            // when its label says only "Continue".
-            if (l in setOf("continue", "tiếp tục", "confirm", "xác nhận", "next", "submit", "")) return true
-        }
-        val c = contextText.lowercase()
-        if (("card number" in c || "số thẻ" in c || "cvv" in c) &&
-            l in setOf("continue", "tiếp tục", "confirm", "xác nhận", "submit", "pay", "thanh toán")
-        ) return true
-        return false
-    }
-
-    private fun containsWord(text: String, keyword: String): Boolean {
-        if (keyword.contains(' ')) return keyword in text
-        return text.split(Regex("[^\\p{L}\\p{N}]+")).any { it == keyword }
     }
 }
 

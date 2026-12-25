@@ -323,17 +323,6 @@ class BrowserCoreTest {
     }
 
     @Test
-    fun sensitiveActionDetection() {
-        assertTrue(SensitiveAction.isSensitive("Pay now"))
-        assertTrue(SensitiveAction.isSensitive("Thanh toán"))
-        assertTrue(SensitiveAction.isSensitive("Delete account"))
-        assertTrue(SensitiveAction.isSensitive("Continue", url = "https://shop.example/checkout"))
-        assertFalse(SensitiveAction.isSensitive("Continue", url = "https://example.com/article"))
-        assertFalse(SensitiveAction.isSensitive("Read more"))
-        assertFalse(SensitiveAction.isSensitive("Search"))
-    }
-
-    @Test
     fun fillFieldClassification() {
         // Ordinary: search and plain text fill without asking.
         assertEquals(FillFieldKind.ORDINARY,
@@ -353,15 +342,6 @@ class BrowserCoreTest {
         // Unrecognised type asks instead of guessing.
         assertEquals(FillFieldKind.UNKNOWN,
             FillFieldClassifier.classify("weird-widget", "Thing", false, null))
-        // Send/submit is its own per-site permission; truly sensitive
-        // actions still ask every time, even labelled send.
-        assertFalse(SensitiveAction.isSensitive("Send"))
-        assertEquals(SensitiveAction.Kind.SEND_SUBMIT, SensitiveAction.classify("Send"))
-        assertEquals(SensitiveAction.Kind.SEND_SUBMIT, SensitiveAction.classify("Submit"))
-        assertEquals(SensitiveAction.Kind.SEND_SUBMIT, SensitiveAction.classify("Gửi"))
-        assertEquals(SensitiveAction.Kind.SENSITIVE, SensitiveAction.classify("Send payment"))
-        assertEquals(SensitiveAction.Kind.SENSITIVE, SensitiveAction.classify("Delete"))
-        assertEquals(SensitiveAction.Kind.NONE, SensitiveAction.classify("Search"))
     }
 
     @Test

@@ -272,54 +272,6 @@ class BrowserUiTextTest {
         }
     }
 
-    @Test
-    fun mergedMenuKeepsEveryOldItem() {
-        // One merged bottom menu (22/12/2026): every function of
-        // the old top overflow and AI-features sheet is present.
-        val items = BrowserMenuItems.merged
-        assertEquals(
-            listOf("History", "Bookmarks", "Downloads", "New tab"),
-            items.take(4),
-        )
-        for (item in listOf(
-            "New incognito tab", "Bookmark page", "Add to shortcuts",
-            "Share link", "Copy link", "Find in page",
-            "Record script", "Reload", "Desktop site", "Block ads on this site",
-            "Select elements", "Screenshot to Main",
-            "Screenshot part of the page", "Brief for Main",
-            "Copy page log", "Export page log", "Browser settings",
-            "Clear browsing data",
-        )) {
-            assertEquals(true, item in items)
-        }
-        assertEquals(items.size, items.toSet().size)
-        // Approved mockup groups, in English, in order.
-        assertEquals(
-            listOf(
-                "FREQUENTLY USED", "THIS PAGE", "FOR THIS SITE",
-                "AI FEATURES", "OTHER",
-            ),
-            BrowserMenuItems.groups.map { it.title },
-        )
-        // THIS PAGE: two rows of four, exact order (24/12/2026);
-        // Open in other browser was removed.
-        assertEquals(
-            listOf(
-                "Bookmark page", "Add to shortcuts", "Reload",
-                "New incognito tab", "Find in page", "Share link",
-                "Copy link", "Record script",
-            ),
-            BrowserMenuItems.groups[1].items,
-        )
-        assertEquals(false, "Open in other browser" in items)
-        assertEquals(
-            listOf("Desktop site", "Block ads on this site"),
-            BrowserMenuItems.groups[2].items,
-        )
-        assertEquals("Clear browsing data", items.last())
-    }
-
-    @Test
     fun pasteButtonNeedsDrivingClipboardAndFocus() {
         assertEquals(true, BrowserUiText.pasteButtonVisible(true, true, true))
         assertEquals(false, BrowserUiText.pasteButtonVisible(false, true, true))

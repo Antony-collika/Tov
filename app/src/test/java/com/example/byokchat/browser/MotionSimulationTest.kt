@@ -142,19 +142,4 @@ class MotionSimulationTest {
             assertEquals(0.0, profile.curveOffset(1.0), 1e-9)
         }
     }
-
-    @Test fun correctionToleranceFloorAndDirection() {
-        // Floor max(5%, 80px): short scroll not corrected over 40px.
-        assertFalse(MotionSimulation.needsCorrection(600.0, 560.0))
-        assertTrue(MotionSimulation.needsCorrection(600.0, 500.0))
-        assertEquals(MotionSimulation.Correction.FORWARD,
-            MotionSimulation.correction(10000.0, 9000.0))
-        // Small overshoot accepted, no visible scroll-back.
-        assertEquals(MotionSimulation.Correction.NONE,
-            MotionSimulation.correction(10000.0, 10600.0))
-        // Large overshoot only: reverse.
-        assertEquals(MotionSimulation.Correction.REVERSE,
-            MotionSimulation.correction(10000.0, 11500.0))
-        assertFalse(MotionSimulation.needsCorrection(0.0, 100.0))
-    }
 }

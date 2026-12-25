@@ -134,69 +134,6 @@ fun sitePermissionsByKind(
         if (ofKind.isEmpty()) null else kind to ofKind
     }
 
-// ------------------------------------------------------ merged menu
-
-object BrowserMenuItems {
-
-    /** One titled group in the merged bottom menu, in display order. */
-    data class Group(val title: String, val items: List<String>)
-
-    /**
-     * The one merged bottom menu (Duy, 22/12/2026), presented exactly
-     * as the approved mockup, in English: frequently used first, then
-     * this page, the two per-site toggle cards, AI features, and
-     * finally other. The sheet is composed only when opened.
-     */
-    val groups: List<Group> = listOf(
-        Group(
-            "FREQUENTLY USED",
-            listOf("History", "Bookmarks", "Downloads", "New tab"),
-        ),
-        // Two rows of four (Duy, 24/12/2026): Add to
-        // shortcuts sits right after Bookmark page and pushes
-        // the rest along; Open in other browser is gone.
-        Group(
-            "THIS PAGE",
-            listOf(
-                "Bookmark page", "Add to shortcuts", "Reload",
-                "New incognito tab", "Find in page", "Share link",
-                "Copy link", "Record script",
-            ),
-        ),
-        Group(
-            "FOR THIS SITE",
-            listOf("Desktop site", "Block ads on this site"),
-        ),
-        Group(
-            "AI FEATURES",
-            listOf(
-                "Select elements", "Screenshot to Main",
-                "Screenshot part of the page", "Brief for Main",
-            ),
-        ),
-        Group(
-            "OTHER",
-            listOf(
-                "Copy page log", "Export page log", "Browser settings",
-                "Clear browsing data",
-            ),
-        ),
-    )
-
-    val merged: List<String> = groups.flatMap { it.items }
-
-    /**
-     * FOR THIS SITE rows: the two toggle cards, plus the Strict
-     * row under them. The Strict row always shows so the user
-     * can see the site's state; in Normal mode its switch is
-     * off and disabled.
-     */
-    fun forThisSiteItems(): List<String> = listOf(
-        "Desktop site", "Block ads on this site",
-        "Strict for this site",
-    )
-}
-
 /**
  * Geometry of the merged-menu sheet, composed only when opened.
  *
