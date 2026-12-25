@@ -62,3 +62,4 @@ class YouTubeToolsTest {
         val formats = (format["enum"] as JsonArray).map { (it as JsonPrimitive).content }
         assertEquals(listOf("txt", "srt"), formats)
     }
+}

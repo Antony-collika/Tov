@@ -38,3 +38,4 @@ class WeatherToolsTest {
         val required = (tool.schema["required"] as JsonArray).map { (it as JsonPrimitive).content }
         assertEquals(listOf("place"), required)
     }
+}
