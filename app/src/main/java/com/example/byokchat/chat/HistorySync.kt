@@ -313,7 +313,7 @@ class HistorySync(
      *   giữ nguyên. Chưa có tập đã đồng bộ (lần sync đầu / nâng cấp từ bản
      *   cũ) thì dùng lại chốt số lượt cũ (số lượt < next_turn của file) làm
      *   mặc định an toàn. Khi xóa một tin thì dọn luôn dòng tool cùng lượt.
-     * - Hàng turnNo == 0 (dữ liệu cũ) và tin streaming dở dang thì không xóa.
+     * - Tin streaming dở dang thì không xóa.
      */
     private suspend fun applyParsed(
         conversationId: String,
@@ -475,7 +475,6 @@ class HistorySync(
             val deletedTurns = mutableSetOf<Int>()
             for (row in rows) {
                 if (row.role != "user" && row.role != "assistant") continue
-                if (row.turnNo <= 0) continue
                 if (row.status == "streaming") continue
                 val known = if (syncedIds != null) row.id in syncedIds else row.turnNo in knownTurns
                 if (!known) continue

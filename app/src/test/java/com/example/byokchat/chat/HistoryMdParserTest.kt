@@ -35,28 +35,9 @@ class HistoryMdParserTest {
     """.trimIndent()
 
     private val sampleMeta = """
-        {
-            "version": 1,
-            "session": "591577e3",
-            "messages": {
-                "1fae0291-5653-4fe9-97cf-5941559d3c09": {
-                    "attachments": [],
-                    "createdAt": 1794331564545,
-                    "extra_content": null,
-                    "tool_rounds": []
-                },
-                "912f1bc1-7ac9-4780-99dd-22d15419dabd": {
-                    "attachments": [],
-                    "createdAt": 1794331572878,
-                    "extra_content": {
-                        "google": {
-                            "thought_signature": "abc"
-                        }
-                    },
-                    "tool_rounds": []
-                }
-            }
-        }
+        {"version":2,"session":"591577e3"}
+        {"id":"1fae0291-5653-4fe9-97cf-5941559d3c09","attachments":[],"createdAt":1794331564545,"extra_content":null,"tool_rounds":[]}
+        {"id":"912f1bc1-7ac9-4780-99dd-22d15419dabd","attachments":[],"createdAt":1794331572878,"extra_content":{"google":{"thought_signature":"abc"}},"tool_rounds":[]}
     """.trimIndent()
 
     @Test
@@ -83,7 +64,7 @@ class HistoryMdParserTest {
         val conv = ConversationEntity("conv-abcdefgh", "Test chat", 1_700_000_000_000, 1_700_000_000_000)
         val callsJson = json.encodeToString(callsSer, listOf(AiToolCall("call-1", "current_time", "{}")))
         fun msg(id: String, turnId: String, seq: Long, role: String, text: String, extra: MessageEntity.() -> MessageEntity = { this }) =
-            MessageEntity(id = id, conversationId = "conv-abcdefgh", turnId = turnId, seq = seq, role = role, text = text, createdAt = 1_700_000_000_000).extra()
+            MessageEntity(id = id, conversationId = "conv-abcdefgh", turnId = turnId, turnNo = turnId.filter { it.isDigit() }.toIntOrNull() ?: 1, seq = seq, role = role, text = text, createdAt = 1_700_000_000_000).extra()
         val rows = listOf(
             msg("m1", "t1", 1, "user", "What time is it?"),
             msg("m2", "t1", 2, "assistant", "", { copy(toolCallsJson = callsJson) }),
@@ -133,11 +114,9 @@ class HistoryMdParserTest {
     }
 
     @Test
-    fun metaSingleJsonVersionMustBeOne() {
-        // Object JSON đơn với version 2 vẫn bị từ chối — version 2 chỉ
-        // hợp lệ ở dạng JSONL (dòng đầu là header).
+    fun metaMustBeJsonlVersionTwo() {
         assertThrows(HistoryParseException::class.java) {
-            HistoryMdParser.parseMeta("{\"version\": 2, \"session\": \"abc\", \"messages\": {}}")
+            HistoryMdParser.parseMeta("{\"version\": 1, \"session\": \"abc\", \"messages\": {}}")
         }
         assertThrows(HistoryParseException::class.java) {
             HistoryMdParser.parseMeta("not json")

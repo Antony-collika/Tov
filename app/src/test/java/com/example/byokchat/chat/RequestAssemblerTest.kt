@@ -41,7 +41,7 @@ class RequestAssemblerTest {
         toolCallId: String? = null,
         toolUid: String? = null,
         toolName: String? = null,
-        turnNo: Int = 0,
+        turnNo: Int = turnId.filter { it.isDigit() }.toIntOrNull() ?: 1,
     ) = MessageEntity(
         id = id,
         conversationId = "c1",

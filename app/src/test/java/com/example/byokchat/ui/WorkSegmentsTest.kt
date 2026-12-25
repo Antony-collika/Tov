@@ -304,7 +304,6 @@ class WorkSegmentsTest {
             "User denied. Reason: \"Wrong folder\"",
             "System denied. Reason: \"Blocked.\"",
             "Approval timed out: no answer within 10 minutes, so this was not done. The user did not deny it.",
-            ModelFacingText.DENIED_ACTION,
         )) {
             val denied = row(
                 "r1", "t1", 1, role = "tool", toolCallId = "c0",

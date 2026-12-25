@@ -182,34 +182,19 @@ object HistoryMdParser {
     }
 
     /**
-     * Parse history.meta.json — cả hai format:
-     * - v1 (cũ): một object JSON {version: 1, session, messages}.
-     * - v2 JSONL (mới, từ 12/11/2026): dòng đầu là header {version: 2,
-     *   session}, mỗi dòng sau là một [HistoryMetaEntry]; cùng id thì dòng
-     *   sau thắng (để append cập nhật được một tin cũ).
-     * File cũ v1 vẫn đọc được, không cần migrate.
+     * Parse history.meta.json (v2 JSONL, từ 12/11/2026): dòng đầu là
+     * header {version: 2, session}, mỗi dòng sau là một
+     * [HistoryMetaEntry]; cùng id thì dòng sau thắng (để append cập
+     * nhật được một tin cũ).
      */
     fun parseMeta(text: String): HistoryMeta {
-        // Thử format cũ trước: một object JSON duy nhất.
-        runCatching { json.decodeFromString(HistoryMeta.serializer(), text) }.onSuccess { meta ->
-            if (meta.version == 1) {
-                if (meta.session.isBlank()) {
-                    throw HistoryParseException("history.meta.json has no \"session\".")
-                }
-                return meta
-            }
-            throw HistoryParseException(
-                "history.meta.json has unsupported version ${meta.version} (expected 1 or 2).",
-            )
-        }
-        // Không phải một object JSON → thử JSONL.
         val lines = text.lines().filter { it.isNotBlank() }
         if (lines.isEmpty()) throw HistoryParseException("history.meta.json is empty.")
         val header = runCatching { json.decodeFromString(HistoryMetaHeader.serializer(), lines[0]) }.getOrNull()
             ?: throw HistoryParseException("history.meta.json could not be read: the first line is not a valid header.")
         if (header.version != 2) {
             throw HistoryParseException(
-                "history.meta.json has unsupported version ${header.version} (expected 1 or 2).",
+                "history.meta.json has unsupported version ${header.version} (expected 2).",
             )
         }
         if (header.session.isBlank()) {

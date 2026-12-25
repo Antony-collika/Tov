@@ -13,9 +13,6 @@ import com.example.byokchat.tools.UntrustedContent
  * nằm ở đây, vì `ContextBuilder` loại các lượt lỗi khỏi request.
  */
 object ModelFacingText {
-    /** Legacy denial wording (before audit item 2, 23/12/2026): kept only so old history rows are still recognised as a denial, never sent now — new denials are ApprovalText.userDenied. */
-    const val DENIED_ACTION = "The user denied this action. Do not try again unless they ask you to."
-
     /** Kết quả tool khi user bấm Dừng (hoặc gửi lượt mới) giữa lúc tool đang chạy (ChatEngine). Không phải lỗi: model chỉ cần biết là user ngắt, để làm tiếp theo câu mới của user. */
     const val INTERRUPTED = "Interrupted by the user."
 

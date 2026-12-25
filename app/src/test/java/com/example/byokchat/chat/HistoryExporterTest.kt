@@ -21,7 +21,8 @@ class HistoryExporterTest {
 
     private fun msg(id: String, turnId: String, seq: Long, role: String, text: String, extra: MessageEntity.() -> MessageEntity = { this }) =
         MessageEntity(
-            id = id, conversationId = "conv-abcdefgh", turnId = turnId, seq = seq,
+            id = id, conversationId = "conv-abcdefgh", turnId = turnId,
+            turnNo = turnId.filter { it.isDigit() }.toIntOrNull() ?: 1, seq = seq,
             role = role, text = text, createdAt = 1_700_000_000_000,
         ).extra()
 

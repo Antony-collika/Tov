@@ -74,9 +74,7 @@ fun isSuccessfulWriteResult(result: MessageEntity?): Boolean {
     if (result.text.contains(ToolErrorBlocker.REFUSAL_MARKER)) return false
     // A denial / approval timeout / cancellation (audit item 2)
     // carries isError=false but the write never ran: no file card.
-    // The legacy denial wording covers rows written before it.
     if (ApprovalText.classificationOf(result.text) != null) return false
-    if (result.text == ModelFacingText.DENIED_ACTION) return false
     return true
 }
 

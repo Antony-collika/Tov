@@ -21,20 +21,6 @@ class TurnNumbersTest {
     }
 
     @Test
-    fun rowsWithoutNumberGetPositionalFallback() {
-        val rows = listOf(msg("m1", "t1", 1, 0), msg("m2", "t2", 2, 0), msg("m3", "t3", 3, 5))
-        assertEquals(mapOf("t1" to 1, "t2" to 2, "t3" to 5), TurnNumbers.effectiveTurnNumbers(rows))
-        assertEquals(6, TurnNumbers.nextTurnNo(rows))
-    }
-
-    @Test
-    fun fallbackSkipsNumbersAlreadyUsed() {
-        val rows = listOf(msg("m1", "t1", 1, 0), msg("m2", "t2", 2, 1))
-        assertEquals(mapOf("t1" to 2, "t2" to 1), TurnNumbers.effectiveTurnNumbers(rows))
-        assertEquals(3, TurnNumbers.nextTurnNo(rows))
-    }
-
-    @Test
     fun emptyChatStartsAtOne() {
         assertEquals(emptyMap<String, Int>(), TurnNumbers.effectiveTurnNumbers(emptyList()))
         assertEquals(1, TurnNumbers.nextTurnNo(emptyList()))

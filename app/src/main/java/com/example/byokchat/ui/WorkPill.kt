@@ -168,8 +168,7 @@ internal fun WorkStream(
             res == null -> StepStatus.DONE
             res.text == ModelFacingText.INTERRUPTED -> StepStatus.INTERRUPTED
             // Denied is not FAILED (audit item 2) and not DONE either.
-            ApprovalText.isDenial(res.text) ||
-                res.text == ModelFacingText.DENIED_ACTION -> StepStatus.DENIED
+            ApprovalText.isDenial(res.text) -> StepStatus.DENIED
             res.toolIsError -> StepStatus.FAILED
             else -> StepStatus.DONE
         }
