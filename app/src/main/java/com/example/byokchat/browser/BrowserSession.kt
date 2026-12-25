@@ -5996,6 +5996,7 @@ class BrowserSession(
                     fields = message.fields,
                     hasPasswordForm = message.hasPasswordForm,
                     hasError = message.hasError,
+                    focusedSelector = message.focusedSelector,
                 ),
                 incognito = tab.mode == TabMode.INCOGNITO,
             )

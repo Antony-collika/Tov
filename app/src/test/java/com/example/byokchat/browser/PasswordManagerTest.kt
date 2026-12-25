@@ -50,6 +50,7 @@ class PasswordManagerTest {
         hasPasswordForm: Boolean = true,
         hasError: Boolean = false,
         url: String = "https://example.com/login",
+        focusedSelector: String? = "#user",
     ): PasswordFormState = PasswordFormState(
         tabId = "tab1",
         host = "example.com",
@@ -58,6 +59,7 @@ class PasswordManagerTest {
         fields = if (hasPasswordForm) fields() else emptyList(),
         hasPasswordForm = hasPasswordForm,
         hasError = hasError,
+        focusedSelector = focusedSelector,
     )
 
     private fun candidate(
@@ -145,6 +147,40 @@ class PasswordManagerTest {
         controller.dismissBox("tab1")
         assertNull(controller.box("tab1"))
         controller.onFormState(formState(), incognito = false)
+        assertNull(controller.box("tab1"))
+    }
+
+    @Test
+    fun fillSuggestionOnlyShowsWhileCredentialFieldFocused() {
+        vault.saveLogin("example.com", "alice", "pw")
+        controller.onFormState(
+            formState(focusedSelector = null),
+            incognito = false,
+        )
+        assertNull(controller.box("tab1"))
+
+        controller.onFormState(
+            formState(focusedSelector = "#search"),
+            incognito = false,
+        )
+        assertNull(controller.box("tab1"))
+
+        controller.onFormState(
+            formState(focusedSelector = "#user"),
+            incognito = false,
+        )
+        assertEquals(PasswordBoxKind.FILL, controller.box("tab1")?.kind)
+
+        controller.onFormState(
+            formState(focusedSelector = "#pw"),
+            incognito = false,
+        )
+        assertEquals(PasswordBoxKind.FILL, controller.box("tab1")?.kind)
+
+        controller.onFormState(
+            formState(focusedSelector = null),
+            incognito = false,
+        )
         assertNull(controller.box("tab1"))
     }
 
@@ -325,7 +361,7 @@ class PasswordManagerTest {
         val formJson = """
             {"k":"form","token":"tok","doc":"d1",
              "url":"https://example.com/login","hasPassword":true,
-             "error":false,
+             "error":false,"focused":"#pw",
              "fields":[{"selector":"#pw","type":"password",
                "autocomplete":"current-password","label":"Password",
                "hidden":false,"formKey":"#form","order":0}]}
@@ -336,6 +372,7 @@ class PasswordManagerTest {
             "#pw",
             (form as PasswordPageMessage.Form).fields.single().selector,
         )
+        assertEquals("#pw", form.focusedSelector)
         assertNull(PasswordPageMessages.parse(formJson, "wrong"))
 
         val submitJson = """

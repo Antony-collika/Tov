@@ -39,6 +39,7 @@ data class PasswordFormState(
     val fields: List<AutofillFieldInfo>,
     val hasPasswordForm: Boolean,
     val hasError: Boolean,
+    val focusedSelector: String? = null,
 )
 
 class PasswordCandidate(
@@ -361,15 +362,24 @@ class PasswordBoxController(
         if (!settings().passwordAutofill) return
         val existing = boxes[state.tabId]
         if (existing?.kind == PasswordBoxKind.SAVE) return
+        val accounts = vault.getLogins(state.host)
+        if (accounts.isEmpty()) return
+        val decision = AutofillPolicy.decide(state.url, state.host, state.fields)
+        if (decision !is AutofillPolicy.Decision.Fill) return
+        if (!isCredentialFocused(state, decision)) {
+            if (existing != null && existing.kind == PasswordBoxKind.FILL &&
+                !existing.agentWaiting
+            ) {
+                boxes.remove(state.tabId)
+                publish()
+            }
+            return
+        }
         if (existing != null && existing.host == state.host &&
             existing.fillAvailable
         ) {
             return
         }
-        val accounts = vault.getLogins(state.host)
-        if (accounts.isEmpty()) return
-        val decision = AutofillPolicy.decide(state.url, state.host, state.fields)
-        if (decision !is AutofillPolicy.Decision.Fill) return
         if (dismissedKeys[state.tabId] == dismissKey(state) &&
             existing?.agentWaiting != true
         ) {
@@ -393,6 +403,26 @@ class PasswordBoxController(
             )
         }
         publish()
+    }
+
+    private fun isCredentialFocused(
+        state: PasswordFormState,
+        decision: AutofillPolicy.Decision.Fill,
+    ): Boolean {
+        val focused = state.focusedSelector ?: return false
+        if (focused == decision.passwordSelector) return true
+        if (focused == decision.usernameSelector) return true
+        if (decision.usernameSelector != null) return false
+        val password = state.fields.firstOrNull {
+            it.selector == decision.passwordSelector
+        } ?: return false
+        val field = state.fields.firstOrNull { it.selector == focused }
+            ?: return false
+        return !field.hidden &&
+            field.type.lowercase() in setOf("", "text", "email", "tel", "search") &&
+            field.order < password.order &&
+            (field.formKey.isBlank() || password.formKey.isBlank() ||
+                field.formKey == password.formKey)
     }
 
     private fun offerSave(candidate: PasswordCandidate) {
@@ -461,6 +491,7 @@ sealed interface PasswordPageMessage {
         val fields: List<AutofillFieldInfo>,
         val hasPasswordForm: Boolean,
         val hasError: Boolean,
+        val focusedSelector: String? = null,
     ) : PasswordPageMessage
 
     data class Submit(
@@ -490,6 +521,7 @@ object PasswordPageMessages {
                 fields = parseFields(root["fields"] as? JsonArray),
                 hasPasswordForm = root.boolean("hasPassword"),
                 hasError = root.boolean("error"),
+                focusedSelector = root.string("focused"),
             )
             "submit" -> {
                 val password = root.string("password") ?: return null
@@ -641,7 +673,8 @@ object PasswordCaptureScript {
               if (lastSignature !== 'none') {
                 lastSignature = 'none';
                 post({
-                  k: 'form', fields: [], hasPassword: false, error: false
+                  k: 'form', fields: [], hasPassword: false, error: false,
+                  focused: null
                 });
               }
               return;
@@ -671,15 +704,19 @@ object PasswordCaptureScript {
             }
             lastHasPassword = hasPassword;
             var error = hasError();
+            var active = document.activeElement;
+            var focused = (active && active.tagName === 'INPUT')
+              ? selector(active) : null;
             var signature = JSON.stringify([fields, hasPassword, error,
-              location.href]);
+              focused, location.href]);
             if (signature === lastSignature) return;
             lastSignature = signature;
             post({
               k: 'form',
               fields: fields,
               hasPassword: hasPassword,
-              error: error
+              error: error,
+              focused: focused
             });
           }
           function scheduleScan() {
@@ -788,6 +825,7 @@ object PasswordCaptureScript {
             }
           }, true);
           document.addEventListener('focusin', scheduleScan, true);
+          document.addEventListener('focusout', scheduleScan, true);
           window.addEventListener('popstate', scheduleScan);
           window.addEventListener('hashchange', scheduleScan);
           if (window.MutationObserver && document.documentElement) {
