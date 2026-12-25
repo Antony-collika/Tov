@@ -120,6 +120,14 @@ class BrowserVaultTest {
     }
 
     @Test
+    fun `getUsername returns only the username`() {
+        val v = vault()
+        v.saveLogin("example.com", "alice", "pw")
+        assertEquals("alice", v.getUsername("example.com"))
+        assertNull(v.getUsername("other.com"))
+    }
+
+    @Test
     fun `corrupt stored value returns null instead of crashing`() {
         val store = FakeBrowserVaultStore()
         store.putString("login_example.com", "{not json")

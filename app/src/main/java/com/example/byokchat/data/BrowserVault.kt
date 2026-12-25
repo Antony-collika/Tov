@@ -189,6 +189,8 @@ class BrowserVault(private val store: BrowserVaultStore) {
         return BrowserLogin(host = norm, username = stored.username, password = stored.password)
     }
 
+    fun getUsername(host: String): String? = getLogin(host)?.username
+
     fun deleteLogin(host: String) {
         val norm = normalizeBrowserHost(host)
         if (norm.isBlank()) return

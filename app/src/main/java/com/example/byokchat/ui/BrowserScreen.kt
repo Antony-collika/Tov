@@ -1786,6 +1786,9 @@ fun BrowserScreen(
     var settingsPage by remember {
         mutableStateOf(BrowserSettingsPage.ROOT)
     }
+    var passwordsNav by remember {
+        mutableStateOf<PasswordsNav>(PasswordsNav.List)
+    }
     var showUserScriptsSheet by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showFindBar by remember { mutableStateOf(false) }
@@ -1998,6 +2001,10 @@ fun BrowserScreen(
 
     BackHandler {
         when {
+            showBrowserSettings &&
+                settingsPage == BrowserSettingsPage.PASSWORDS &&
+                passwordsNav != PasswordsNav.List ->
+                passwordsNav = passwordsBackTarget(passwordsNav)
             // Settings Back goes one level up before closing.
             showBrowserSettings && settingsPage != BrowserSettingsPage.ROOT ->
                 settingsPage = BrowserSettingsHierarchy.parentOf(settingsPage)
@@ -6545,6 +6552,9 @@ fun BrowserScreen(
         val userFiltersEnabled by
             AdBlockManager.userFiltersEnabled.collectAsState()
         val knownHosts = remember(libraryTick) { session.knownHosts() }
+        val savedPasswordCount = remember(libraryTick, settingsPage) {
+            container.browserVault.listHosts().size
+        }
         var showStrictPopup by remember { mutableStateOf(false) }
         var filterSearch by remember { mutableStateOf("") }
         var showAddFilterUrl by remember { mutableStateOf(false) }
@@ -6676,7 +6686,11 @@ fun BrowserScreen(
                     title = { Text(settingsPage.title) },
                     navigationIcon = {
                         IconButton(onClick = {
-                            if (settingsPage == BrowserSettingsPage.ROOT) {
+                            if (settingsPage == BrowserSettingsPage.PASSWORDS &&
+                                passwordsNav != PasswordsNav.List
+                            ) {
+                                passwordsNav = passwordsBackTarget(passwordsNav)
+                            } else if (settingsPage == BrowserSettingsPage.ROOT) {
                                 showBrowserSettings = false
                             } else {
                                 settingsPage =
@@ -6774,6 +6788,16 @@ fun BrowserScreen(
                             }
                         }
                         BrowserSettingsPage.PRIVACY -> {
+                            BrowserSettingsCard {
+                                SettingsRow(
+                                    "Passwords",
+                                    passwordCountLabel(savedPasswordCount),
+                                ) {
+                                    passwordsNav = PasswordsNav.List
+                                    settingsPage =
+                                        BrowserSettingsPage.PASSWORDS
+                                }
+                            }
                             SectionTitle("Privacy mode")
                             BrowserSettingsCard {
                                 BrowserChoiceRow(
@@ -6959,6 +6983,18 @@ fun BrowserScreen(
                                         BrowserSettingsPage.SITE_PERMISSIONS
                                 }
                             }
+                        }
+                        BrowserSettingsPage.PASSWORDS -> {
+                            BrowserPasswordsScreen(
+                                vault = container.browserVault,
+                                nav = passwordsNav,
+                                onNavChange = { passwordsNav = it },
+                                faviconForHost = { host ->
+                                    storedFavicon(
+                                        session.store, "https://$host",
+                                    )
+                                },
+                            )
                         }
                         BrowserSettingsPage.FILTER_LISTS -> {
                             val nowMs = System.currentTimeMillis()

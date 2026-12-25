@@ -24,6 +24,7 @@ enum class BrowserSettingsPage(val title: String) {
     SITES_NORMAL_RULES("Sites using Normal rules"),
     CLEAR_SITE_DATA("Clear site data"),
     SITE_PERMISSIONS("Site permissions"),
+    PASSWORDS("Passwords"),
     MEDIA("Media"),
     DOWNLOADS("Downloads"),
     HOMEPAGE("Homepage"),
@@ -101,6 +102,7 @@ object BrowserSettingsHierarchy {
 
     /** Sub-screens under Privacy and security. */
     val privacyPages: List<BrowserSettingsPage> = listOf(
+        BrowserSettingsPage.PASSWORDS,
         BrowserSettingsPage.FILTER_LISTS,
         BrowserSettingsPage.SITES_NORMAL_RULES,
         BrowserSettingsPage.CLEAR_SITE_DATA,

@@ -107,6 +107,7 @@ dependencies {
     // tiến trình sandbox riêng, không dùng WebView.
     implementation(libs.androidx.javascriptengine)
     implementation(libs.androidx.webkit)
+    implementation(libs.androidx.biometric)
 
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
