@@ -33,6 +33,7 @@ import com.example.byokchat.browser.UserScriptParam
 import com.example.byokchat.browser.UserScriptStore
 import com.example.byokchat.browser.UserScripts
 import com.example.byokchat.browser.isValidRelativePoint
+import com.example.byokchat.browser.readDownload
 import com.example.byokchat.chat.DEFAULT_TIMEOUT_MS
 import com.example.byokchat.chat.ResolvedRef
 import com.example.byokchat.chat.ScriptCheckInput

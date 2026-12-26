@@ -43,6 +43,9 @@ import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.DownloadFolder
 import com.example.byokchat.browser.DownloadFolderKind
 import com.example.byokchat.browser.DownloadOwner
+import com.example.byokchat.browser.resolveDownloadApproval
+import com.example.byokchat.browser.resolveDownloadFolderAsk
+import com.example.byokchat.browser.resolveDownloadWarning
 import com.example.byokchat.browser.GeolocationAsk
 import com.example.byokchat.browser.SafeBrowsingText
 import com.example.byokchat.browser.PermissionAsk
