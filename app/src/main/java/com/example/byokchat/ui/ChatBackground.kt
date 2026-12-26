@@ -1,9 +1,12 @@
 package com.example.byokchat.ui
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Point
 import android.os.Build
 import android.util.LruCache
 import androidx.annotation.DrawableRes
@@ -31,9 +34,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -133,7 +136,31 @@ internal fun topArtBottomPxFor(artBottomDrawable: Float, screenWidthPx: Float, s
  * inset instead of resizing the window.
  */
 @Composable
-internal fun actualWindowSizePx(): IntSize = LocalWindowInfo.current.containerSize
+internal fun actualWindowSizePx(): IntSize {
+    val config = LocalConfiguration.current
+    var context: Context? = LocalContext.current
+    while (context is ContextWrapper && context !is Activity) {
+        context = context.baseContext
+    }
+    val activity = context as? Activity
+    if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val bounds = activity.windowManager.currentWindowMetrics.bounds
+        return IntSize(bounds.width(), bounds.height())
+    }
+    val decorView = activity?.window?.decorView
+    if (decorView != null && decorView.width > 0 && decorView.height > 0) {
+        return IntSize(decorView.width, decorView.height)
+    }
+    if (activity != null) {
+        @Suppress("DEPRECATION")
+        val realSize = Point().also { activity.windowManager.defaultDisplay.getRealSize(it) }
+        return IntSize(realSize.x, realSize.y)
+    }
+    val density = LocalDensity.current
+    return with(density) {
+        IntSize(config.screenWidthDp.dp.roundToPx(), config.screenHeightDp.dp.roundToPx())
+    }
+}
 
 @Composable
 internal fun fullWindowHeightDp(): Dp {
@@ -484,7 +511,7 @@ private fun renderVectorBitmap(
  * shows behind the top bar and the input bar too.
  *
  * The background keeps the FULL (keyboard-closed) window height even
- * when the IME shrinks the window (adjustResize): [fullWindowHeightDp]
+ * when the keyboard opens: [fullWindowHeightDp]
  * never changes with the keyboard, so the hills / gradient never
  * rescale or move when the keyboard opens or closes. Only the top art
  * moves, by [welcomeOffset] (Duy 03/12/2026, Claude-style: the top art
