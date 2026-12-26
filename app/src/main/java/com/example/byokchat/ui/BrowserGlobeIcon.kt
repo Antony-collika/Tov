@@ -34,12 +34,10 @@ import com.example.byokchat.container
 import com.example.byokchat.ui.theme.TovColors
 import kotlinx.coroutines.delay
 
-/** Topbar globe states approved by Duy (mockup-globe-browser-states). */
 enum class BrowserGlobeState { IDLE, BROWSING, WAITING, DONE }
 
 const val GLOBE_DONE_MS = 2_500L
 
-/** Pure state mapping, unit-tested. Waiting wins over browsing; done only briefly after a normal finish. */
 internal fun browserGlobeState(
     taskActive: Boolean,
     ownership: BrowserOwnership,
@@ -55,11 +53,6 @@ internal fun browserGlobeState(
     else -> BrowserGlobeState.IDLE
 }
 
-/**
- * Standard globe icon with a status ring/badge. The globe itself is
- * never redrawn and no animation library is added: only a geometric
- * arc around it rotates while the agent browses.
- */
 @Composable
 fun BrowserGlobeIcon() {
     val session = LocalContext.current.container.browserSession
@@ -90,7 +83,6 @@ fun BrowserGlobeIcon() {
         BrowserGlobeState.DONE -> TovColors.SemanticSuccess
     }
     val globeColor = if (state == BrowserGlobeState.IDLE) idleColor else ringColor
-    // Animate only while browsing; idle/waiting/done stay still.
     var angle by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     LaunchedEffect(state) {
         if (state == BrowserGlobeState.BROWSING) {

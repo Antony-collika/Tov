@@ -7,20 +7,12 @@ import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 
-/** Whether a live tool call is running or still waiting for approval. */
 enum class ActiveToolPhase { WAITING_APPROVAL, RUNNING, HELD }
 
-/**
- * One tool call currently in flight. [phrase] is chosen once, at the
- * start of this call, from the two phrases for [toolName], and held
- * for the whole call (Duy, 22/12/2026) — it never rotates on a timer
- * while the tool runs.
- */
 data class ActiveToolStatus(
     val id: Long,
     val callId: String,
     val conversationId: String?,
-    /** Null = Main; otherwise the sub-agent id. */
     val agentId: String?,
     val toolName: String,
     val phrase: String,
@@ -28,18 +20,6 @@ data class ActiveToolStatus(
     val turnId: String? = null,
 )
 
-/**
- * The one shared agent-activity source the chat work line and the
- * browser status strip both read, so the two screens always show the
- * same phrase for the same call. Tool phrases come from Duy's
- * vocabulary table (67 tools x 2 phrases); each call picks one of its
- * tool's two at random when it starts and held through the gaps
- * between calls until the whole turn/run finishes, so generic
- * non-tool phrases never interleave inside a tool round. The idle
- * phrase is picked once
- * per idle stretch and held until work resumes — no rotation while
- * resting.
- */
 class AgentActivityStatus(
     private val pickIndex: (Int) -> Int = { bound -> Random.nextInt(bound) },
 ) {
@@ -52,7 +32,6 @@ class AgentActivityStatus(
 
     private fun pickIdle(): String = IDLE_PHRASES[pickIndex(IDLE_PHRASES.size)]
 
-    /** A new idle stretch begins: choose its one phrase, then hold it. */
     fun refreshIdlePhrase() {
         _idlePhrase.value = pickIdle()
     }
@@ -68,8 +47,6 @@ class AgentActivityStatus(
         val phrase = phrases?.get(pickIndex(phrases.size)) ?: "I'm working 👨‍💻"
         val id = nextId.incrementAndGet()
         _activeTools.update { current ->
-            // A new call supersedes this scope's held phrase; other
-            // scopes keep theirs until their own turn/run ends.
             current.filterNot {
                 it.phase == ActiveToolPhase.HELD &&
                     it.conversationId == conversationId && it.agentId == agentId
@@ -93,12 +70,6 @@ class AgentActivityStatus(
         }
     }
 
-    /**
-     * The call returned, but its phrase stays held: the app/model
-     * processing gap before the next call is still inside the tool
-     * round, so no generic phrase may interleave there. Only the
-     * latest held phrase per conversation/agent is kept.
-     */
     fun finish(id: Long) {
         _activeTools.update { list ->
             val done = list.firstOrNull { it.id == id } ?: return@update list
@@ -110,7 +81,6 @@ class AgentActivityStatus(
         }
     }
 
-    /** Whole Main turn finished: held phrases for it end here. */
     fun clearHeldForTurn(turnId: String) {
         _activeTools.update { list ->
             list.filterNot {
@@ -119,7 +89,6 @@ class AgentActivityStatus(
         }
     }
 
-    /** Whole sub run finished: its held phrase ends here. */
     fun clearHeldForAgent(conversationId: String, agentId: String) {
         _activeTools.update { list ->
             list.filterNot {
@@ -137,7 +106,6 @@ class AgentActivityStatus(
             "I'm napping 🌙",
         )
 
-        /** Duy's table: every tool, exactly two phrases. */
         val TOOL_PHRASES: Map<String, List<String>> = mapOf(
         "list_dir" to listOf("I'm listing 📂", "I'm scanning 🗂️"),
         "tree" to listOf("I'm mapping 🌳", "I'm drawing 🗺️"),
@@ -209,14 +177,6 @@ class AgentActivityStatus(
         "web_batch" to listOf("I'm batching 📦", "I'm running 🔗"),
         )
 
-        /**
-         * The status to show: a still-running call always wins over
-         * a held phrase (newest running call first, previous running
-         * call resurfacing when it finishes); only when nothing is
-         * running does the latest held phrase show, bridging the
-         * processing gap inside the tool round. Filters keep one
-         * conversation/agent from wearing another's phrase.
-         */
         fun latest(
             active: List<ActiveToolStatus>,
             conversationId: String? = null,

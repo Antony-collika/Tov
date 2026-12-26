@@ -37,25 +37,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
-/**
- * Bottom sheet for editing a long text (Description for Main, System
- * prompt, Metadata stop phrases, Note, tool description). Mirrors
- * MessageEditSheet (ChatMessages.kt) exactly: a real Material3
- * ModalBottomSheet at 75% of the screen, an Expand button that opens
- * the same editor full screen, and Cancel + Save in a bottom row.
- * The old two-level self-drawn sheet is gone: it sized itself from the
- * screen height and never read the IME insets, so the keyboard covered
- * the bottom of the field once the app went edge-to-edge (adjustResize
- * no longer shrinks the window). A real ModalBottomSheet handles the
- * keyboard in its own dialog window, so the field and the buttons stay
- * above the keyboard and the field scrolls with the cursor.
- * No autofocus: the keyboard only opens when the user taps the field.
- *
- * @param subtitle one short line shown under the title (null = no line).
- * @param validate returns an error message for the current text, or null
- * when it is valid; while an error is shown the field is marked red and
- * Save is disabled. Defaults to always valid.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TwoLevelTextSheet(

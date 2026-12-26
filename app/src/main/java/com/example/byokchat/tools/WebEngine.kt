@@ -6,90 +6,35 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import java.net.URI
 
-/**
- * Engine duyệt web thuần Kotlin cho web-session MVP (brief 2026-12-11).
- *
- * KHÔNG có dependency Android nào trong file này — để test được trên JVM
- * (CI là compiler, không chạy ./gradlew ở VM này). WebView thật
- * (evaluateJavascript, tab, điều hướng) nằm ở lớp harness khác; file này
- * chỉ chứa: distiller JS, gán ref, dựng snapshot cho model, checkpoint
- * chặn script nguy hiểm, và dựng context cho interpreter.
- *
- * Quy tắc an toàn xuyên suốt (brief §3/§5): giá trị của input KHÔNG BAO
- * GIỜ vào snapshot/context/log — chỉ label/type; field mật khẩu/OTP/
- * thanh toán chỉ xuất hiện dưới dạng entry [locked], không giá trị.
- */
-
-/** Một phần tử trang web sau khi distiller quét — đã lược, không có value. */
 @Serializable
 data class DistilledElement(
-    /** Đường selector ổn định để app nhận diện lại phần tử (id > nth-of-type). */
     val selector: String = "",
     val role: String = "",
     val label: String = "",
-    /** Loại phần tử: text/button/link/checkbox/...; input password → "password". */
     val type: String = "",
     val isPassword: Boolean = false,
-    /** Mật khẩu / OTP / thanh toán — model không được đọc/điền. */
     val isLocked: Boolean = false,
-    /** Loại nhạy cảm: "password" | "otp" | "payment" | null. */
     val sensitiveKind: String? = null,
-    /** Chỉ báo có giá trị hay không — KHÔNG BAO GIỜ là giá trị thật. */
     val valuePresent: Boolean = false,
-    /** Độ sâu lồng nhau trong DOM, để snapshot thụt dòng theo. */
     val depth: Int = 0,
     val bounds: DistilledBounds = DistilledBounds(),
-    /**
-     * C3: media playback state for video/audio — "playing", "paused"
-     * or "ended"; null for everything else. Asked straight from the
-     * element, so the agent never has to guess from a Play button's
-     * label. Deliberately NOT part of the ref key: the same element
-     * keeps its ref as its state changes.
-     */
     val mediaState: String? = null,
-    /** C3: playback position, coarsely rounded (see [mediaBucketSeconds]); null when unknown. */
     val mediaTimeSec: Int? = null,
-    /** C3: media duration, coarsely rounded; null when unknown, NaN or Infinity (live streams). */
     val mediaDurationSec: Int? = null,
     val mediaMuted: Boolean = false,
     val mediaVolumePercent: Int? = null,
-    /** False for compact below-the-viewport items (settle/snapshot wave, 12/12/2026). */
     val inView: Boolean = true,
-    /**
-     * True for a merged below-the-viewport item: one ref for a whole
-     * card, label = the semantic text near the main link (title +
-     * channel/meta + duration), never a bare link like "36:50".
-     */
     val compact: Boolean = false,
-    /** Current value of an ordinary (never locked) field, truncated. */
     val value: String? = null,
     val checked: Boolean? = null,
     val selected: Boolean? = null,
     val disabled: Boolean = false,
-    /** Link destination for links, so duplicate labels stay tellable apart. */
     val href: String? = null,
-    /** Nearest card/section heading around the element, for duplicates. */
     val context: String = "",
-    /**
-     * Full text behind a cut label (audit item 4): present only when
-     * the label was cut for length. The snapshot shows an excerpt;
-     * this copy is held behind a marker so the agent can read the
-     * element in full. Never set for locked fields.
-     */
     val fullText: String? = null,
-    /** Full length of that text, even when [fullText] is only a prefix. */
     val fullTextLength: Int = 0,
-    /** Full length of an ordinary field's value ([value] is an excerpt). */
     val valueLength: Int = 0,
-    /** Full label length before excerpting (compact below items). */
     val labelLength: Int = 0,
-    /**
-     * Chunk 3 action-safety context, never rendered in the
-     * snapshot: autocomplete tokens, the enclosing form's
-     * destination (host + path, no query) and identity, and
-     * money text near the control. Used only to classify a
-     * send/submit/click before it runs.
-     */
     val autocomplete: String = "",
     val formAction: String = "",
     val formKey: String = "",
@@ -100,13 +45,6 @@ data class DistilledElement(
     val ariaLabel: String = "",
 )
 
-/**
- * C3: round a media time down to a coarse 10-second bucket. Exact
- * seconds would make every scan of a playing video look like a page
- * change and break no-change detection; a bucket stays stable
- * between scans seconds apart. Non-finite (NaN/Infinity duration on
- * live streams) and negative values become null.
- */
 fun mediaBucketSeconds(seconds: Double?): Int? {
     if (seconds == null || !seconds.isFinite() || seconds < 0) return null
     return (seconds.toInt() / 10) * 10
@@ -120,35 +58,16 @@ data class DistilledBounds(
     val height: Int = 0,
 )
 
-/** Kết quả distiller trả về (JSON.stringify trong trang). */
 @Serializable
 data class DistilledPage(
     val elements: List<DistilledElement> = emptyList(),
-    /** Raw actionable items below the viewport, merged by [BelowFoldMerger]. */
     val below: List<BelowCandidate> = emptyList(),
-    /** Total below-viewport items found, before any cap. */
     val belowTotal: Int = 0,
     val viewportWidth: Int = 0,
     val viewportHeight: Int = 0,
-    /** document.readyState at scan time: loading / interactive / complete. */
     val readyState: String = "",
-    /**
-     * Fraction of sampled viewport points whose topmost covering
-     * element is a large fixed/absolute overlay (0..1), and
-     * whether that overlay is a video player. Reported in the
-     * state line so the agent can judge by screenshot; the app
-     * never removes an unknown overlay itself.
-     */
     val overlayCoverage: Double = 0.0,
     val overlayVideo: Boolean = false,
-    /**
-     * Primary media element on the page (12/12/2026): raw player
-     * facts for the media: line. Present even when the element is
-     * not visible or has no playable source — silence about a
-     * broken player let the model report success on an unavailable
-     * video. [mediaUnavailableText] is a generic page-text signal
-     * ("video unavailable" and kin), not site-specific wording.
-     */
     val mediaPresent: Boolean = false,
     val mediaPaused: Boolean = true,
     val mediaEnded: Boolean = false,
@@ -159,22 +78,13 @@ data class DistilledPage(
     val mediaTimeSec: Int? = null,
     val mediaDurationSec: Int? = null,
     val mediaUnavailableText: Boolean = false,
-    /** Sound state of the primary player (Duy, 20/12/2026). */
     val mediaMuted: Boolean = false,
     val mediaVolumePercent: Int? = null,
-    /** Page is in DOM fullscreen right now. */
     val fullscreen: Boolean = false,
-    /** True when more visible text blocks existed than the scan collects. */
     val textBlocksCapped: Boolean = false,
-    /**
-     * Sign-in form fields (chunk 2 autofill policy), including
-     * hidden ones the snapshot never shows. Selectors and field
-     * kinds only — never a value.
-     */
     val loginFields: List<LoginFieldInfo> = emptyList(),
 )
 
-/** One possible sign-in field; see [DistilledPage.loginFields]. */
 @Serializable
 data class LoginFieldInfo(
     val selector: String = "",
@@ -186,16 +96,8 @@ data class LoginFieldInfo(
     val order: Int = 0,
 )
 
-/**
- * The media: line right under the state line (Duy, 12/12/2026):
- * always present when the page has a player, status word first,
- * cause attached. Never silent about media that cannot play, and
- * uncertainty is said out loud instead of guessed.
- */
 object MediaStatusLine {
     fun line(page: DistilledPage): String? {
-        // No media element/player on the page (a news article, say):
-        // no media line at all — never "media: none" noise.
         if (!page.mediaPresent) return null
         if (page.mediaUnavailableText && page.mediaPaused) {
             return "media: unavailable, the page reports this video cannot be played"
@@ -243,35 +145,18 @@ object MediaStatusLine {
     }
 }
 
-/**
- * One raw actionable element below the viewport, with the semantic
- * context of its card. The text near a link decides what the link
- * means (Duy, 12/12/2026): a bare "36:50" link is useless, the
- * title/channel/duration beside it in the same card make it a
- * choice. [BelowFoldMerger] groups candidates by [cardKey] into one
- * compact item per card.
- */
 @Serializable
 data class BelowCandidate(
     val selector: String = "",
     val role: String = "",
     val label: String = "",
-    /** Selector path of the card ancestor; candidates sharing it merge. */
     val cardKey: String = "",
-    /** Heading text inside the card, or the longest link label there. */
     val cardHeading: String = "",
-    /** Short text fragments near the link (channel, views, duration...). */
     val cardMeta: List<String> = emptyList(),
     val href: String? = null,
     val labelLength: Int = 0,
 )
 
-/**
- * Merges raw below-viewport candidates into compact snapshot items:
- * one ref per card, pointing at the card's main link, labelled with
- * the semantic text near it. Pure Kotlin so it is unit-testable;
- * the distiller JS only collects candidates + card context.
- */
 object BelowFoldMerger {
     const val MAX_BELOW_ITEMS = 30
     const val MAX_COMPACT_LABEL = 180
@@ -279,7 +164,6 @@ object BelowFoldMerger {
     fun merge(candidates: List<BelowCandidate>, cap: Int = MAX_BELOW_ITEMS): List<DistilledElement> =
         mergeWithTotal(candidates, cap).first
 
-    /** Merged items (capped) plus the total number of merged items before the cap. */
     fun mergeWithTotal(
         candidates: List<BelowCandidate>,
         cap: Int = MAX_BELOW_ITEMS,
@@ -324,7 +208,6 @@ object BelowFoldMerger {
     }
 }
 
-/** Page state probed from the page itself: load state, DOM quiet time, viewport size. */
 data class PageStateInfo(
     val readyState: String,
     val quietMs: Long,
@@ -335,13 +218,6 @@ data class PageStateInfo(
     val hasViewport: Boolean get() = viewportWidth > 0 && viewportHeight > 0
 }
 
-/**
- * Settle probe (12/12/2026): installs a MutationObserver once per
- * page and reports document.readyState, how long the DOM has been
- * quiet, and the viewport size. The session polls this after an
- * action instead of returning an acknowledgement and leaving the
- * model to probe with wait/read/screenshot.
- */
 object PageStateProbe {
     val PROBE_JS: String = """
         (function() {
@@ -370,7 +246,6 @@ object PageStateProbe {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    /** Null when the probe could not be read (unknown state — never blocks). */
     fun parse(resultJson: String?): PageStateInfo? {
         if (resultJson.isNullOrBlank()) return null
         val trimmed = resultJson.trim()
@@ -389,14 +264,6 @@ object PageStateProbe {
     }
 }
 
-/**
- * The real state line in every web tool result (Duy, 12/12/2026):
- * ok/changed alone are just an acknowledgement — "received", then
- * silence. This line says what the situation actually is: loaded or
- * still loading, tab on screen or not, how many elements are in
- * view and how many choices sit below it. An empty snapshot always
- * carries its reason, never silent emptiness.
- */
 object StateLine {
     fun build(
         loaded: Boolean,
@@ -415,7 +282,6 @@ object StateLine {
         return "state: $loadPart · $presentationPart · $inViewCount elements in view · $belowTotal more below"
     }
 
-    /** Why the in-view snapshot is empty; null when it is not empty. */
     fun emptyReason(
         loaded: Boolean,
         presentation: String?,
@@ -439,12 +305,6 @@ object StateLine {
     }
 }
 
-/**
- * Browser-status glance (Duy, 13/12/2026): the agent enters the
- * browser like a person opening the app — one line per AI tab with
- * title and domain only, no page content. Untitled tabs fall back
- * to the domain, blank tabs say so; never empty parentheses.
- */
 object BrowserGlance {
     fun domainOf(url: String): String = try {
         URI(url).host?.lowercase()?.removePrefix("www.") ?: ""
@@ -466,7 +326,6 @@ object BrowserGlance {
     }
 
     fun render(tabs: List<Triple<String, String, String>>, activeId: String?): String {
-        // (id, url, title)
         if (tabs.isEmpty()) {
             return "No AI tabs are open. Tabs the user opened themselves are private " +
                 "and are never listed or read. Next step: web_url (action 'current_tab' or 'new_tab') " +
@@ -481,14 +340,6 @@ object BrowserGlance {
     }
 }
 
-/**
- * Snapshot readiness (Duy, 12/12/2026): loaded + DOM quiet is not
- * enough when the tab is not on screen and the viewport has no
- * size — the scanner sees nothing and the model got an empty
- * snapshot marked ok/loaded. Settled requires a real viewport;
- * a zero viewport with no elements is "not ready", never an
- * empty page.
- */
 object SnapshotReadiness {
     fun settled(loaded: Boolean, quietMs: Long, quietNeededMs: Long, viewportWidth: Int, viewportHeight: Int): Boolean =
         loaded && quietMs >= quietNeededMs && viewportWidth > 0 && viewportHeight > 0
@@ -496,7 +347,6 @@ object SnapshotReadiness {
     fun loadedAcceptable(loaded: Boolean, waitedMs: Long, acceptMs: Long, viewportWidth: Int, viewportHeight: Int): Boolean =
         loaded && waitedMs >= acceptMs && viewportWidth > 0 && viewportHeight > 0
 
-    /** True when the scan cannot be trusted as "the page is empty". */
     fun notReady(viewportWidth: Int, viewportHeight: Int, inViewCount: Int): Boolean =
         (viewportWidth <= 0 || viewportHeight <= 0) && inViewCount == 0
 
@@ -507,13 +357,6 @@ object SnapshotReadiness {
             "do not report the task done from this snapshot."
 }
 
-/**
- * When a covering overlay is worth reporting to the agent: it
- * covers most of the sampled viewport and is not a video player
- * (fullscreen video is the content, not a cover). Small dialogs
- * never reach the coverage threshold. Report only — removing an
- * unknown overlay is never automatic.
- */
 object OverlayDetector {
     const val COVERAGE_THRESHOLD = 5.0 / 9.0
 
@@ -531,17 +374,6 @@ object OverlayDetector {
         }
 }
 
-/**
- * Distiller JS chạy trong trang (11/12/2026, theo research browser-use §3):
- * lược script/style/SVG/ẩn/ngoài viewport, chỉ giữ phần tử tương tác +
- * heading + text nhìn thấy. Trả về JSON chuỗi qua evaluateJavascript.
- *
- * Giữ dưới dạng raw string Kotlin — KHÔNG đưa vào string resource Android
- * (aapt2 thay resource > ~32.767 ký tự bằng STRING_TOO_LARGE, bài học
- * Forest 03/12/2026). JS này nhỏ (~4 KB) nên không cần tách.
- *
- * BẮT BUỘC: không bao giờ đưa el.value vào output — chỉ valuePresent.
- */
 object WebDomDistiller {
 
     val DISTILLER_JS: String = """
@@ -1062,12 +894,9 @@ object WebDomDistiller {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    /** Parse chuỗi JSON distiller trả về; chuỗi rỗng/lỗi → trang rỗng, không crash. */
     fun parse(resultJson: String?): DistilledPage {
         if (resultJson.isNullOrBlank()) return DistilledPage()
         val trimmed = resultJson.trim()
-        // evaluateJavascript trả về chuỗi JSON đã encode một lớp ("{...}");
-        // decode một lớp để lấy JSON thật; decode lỗi thì coi như JSON thô.
         val inner = try {
             Json.decodeFromString<JsonPrimitive>(trimmed).content
         } catch (e: Exception) {
@@ -1081,15 +910,8 @@ object WebDomDistiller {
     }
 }
 
-/** Một phần tử đã có ref do app gán — ref là thứ duy nhất model được thấy. */
 data class RefEntry(val ref: Int, val element: DistilledElement)
 
-/**
- * Find matching over everything the snapshot already knows — label,
- * nearby context, href and ordinary field value — ranked so an exact
- * visible label beats a contextual mention. This fixes find missing
- * text that get_text/read_page had just shown.
- */
 object FindMatcher {
     fun matches(entries: List<RefEntry>, query: String): List<RefEntry> {
         val q = normalize(query)
@@ -1133,30 +955,16 @@ object FindMatcher {
         text.lowercase().replace(Regex("\\s+"), " ").trim()
 }
 
-/**
- * Gán ref số nguyên ổn định cho mỗi snapshot (theo Anthropic Browser Use
- * §2b: ref do executor gán, không renumber trong một page state, reset
- * khi điều hướng). Nhận diện phần tử bằng selector + role + label.
- */
 class RefMap {
     private val byKey = linkedMapOf<String, Int>()
     private var nextRef = 1
     private var currentRefs = emptySet<Int>()
-    /** Phần tử đầy đủ của snapshot mới nhất, tra theo ref. */
     private var latestByRef = emptyMap<Int, DistilledElement>()
 
     private fun keyOf(el: DistilledElement): String =
         el.selector + "\n" + el.role + "\n" + el.label
 
-    /**
-     * Gán ref cho snapshot mới: phần tử đã thấy giữ ref cũ, phần tử mới
-     * nhận ref tiếp theo. Trả về danh sách theo đúng thứ tự distiller.
-     */
     fun snapshot(elements: List<DistilledElement>): List<RefEntry> {
-        // Duplicate elements (same selector path, role and label —
-        // identical cards) must still get distinct refs: the nth
-        // occurrence of a key in one snapshot is its own element,
-        // stable while the page order is stable.
         val seen = mutableMapOf<String, Int>()
         val entries = elements.map { el ->
             val base = keyOf(el)
@@ -1171,14 +979,11 @@ class RefMap {
         return entries
     }
 
-    /** Ref còn trong snapshot mới nhất không — không còn thì đã stale. */
     fun isStale(ref: Int): Boolean = ref !in currentRefs
 
-    /** Phần tử của ref, null khi ref đã stale (không còn trên trang). */
     fun resolve(ref: Int): DistilledElement? =
         if (isStale(ref)) null else latestByRef[ref]
 
-    /** Điều hướng / tab mới: ref cũ hết hiệu lực, đếm lại từ 1. */
     fun reset() {
         byKey.clear()
         currentRefs = emptySet()
@@ -1187,13 +992,6 @@ class RefMap {
     }
 }
 
-/**
- * One long block behind a snapshot excerpt (audit item 4): the
- * snapshot line shows the excerpt plus [placeholder]; the tool
- * layer holds [text] in the long-content store and substitutes a
- * marker call for the placeholder, so the agent can read the block
- * in full without it crowding out the other elements.
- */
 data class SnapshotLongBlock(
     val placeholder: String,
     val label: String,
@@ -1202,16 +1000,6 @@ data class SnapshotLongBlock(
     val notHeldNote: String? = null,
 )
 
-/**
- * Operation snapshot (audit item 4): one line per element, each
- * element's content excerpted on its own so one long element (a
- * whole story in one block) cannot crowd out the others, under a
- * total budget of about 20,000 characters. Every cut is labelled
- * with the full length and the way to read it in full: a ref for
- * live re-reading, plus a held copy behind a marker for long text
- * blocks (including ref-less text). Elements beyond the budget are
- * counted in an explicit omitted line, never silently dropped.
- */
 object SnapshotBuilder {
     const val SNAPSHOT_MAX_CHARS = 20_000
     const val TRUNCATION_NOTE =
@@ -1250,8 +1038,6 @@ object SnapshotBuilder {
         val belowLines = belowEntries.map { (ref, el) -> renderer.renderCompactLine(ref, el) }
         val belowRemaining = (belowTotal - belowEntries.size).coerceAtLeast(0)
 
-        // Reserve room for the below section and the closing notes
-        // so in-view lines cannot push them out unseen.
         val belowText = if (belowLines.isEmpty()) "" else
             "Below (compact, click ref to open):\n" + belowLines.joinToString("\n") +
                 if (belowRemaining > 0) "\n+$belowRemaining more below" else ""
@@ -1259,8 +1045,6 @@ object SnapshotBuilder {
         val lines = mutableListOf(header)
         if (belowLines.isNotEmpty()) lines += "In view:"
         var used = lines.sumOf { it.length + 1 }
-        // A placeholder grows by roughly 90 characters when the
-        // tool layer substitutes the marker call; budget for it.
         fun effective(line: String): Int =
             line.length + 1 + if ("⟦long-block:" in line) 90 else 0
         var shownInView = 0
@@ -1295,9 +1079,6 @@ object SnapshotBuilder {
         }
         var text = lines.joinToString("\n")
         if (text.length > maxChars) {
-            // A single line can still exceed the budget (a huge
-            // excerpt chain): cut at a line boundary where possible
-            // and say so, counting what was dropped.
             val cut = text.lastIndexOf('\n', maxChars - TRUNCATION_NOTE.length - 1)
                 .takeIf { it > 0 } ?: (maxChars - TRUNCATION_NOTE.length - 1).coerceAtLeast(0)
             val droppedLines = text.substring(cut).count { it == '\n' }
@@ -1314,7 +1095,6 @@ object SnapshotBuilder {
         if (fullLength <= shown) ""
         else " [$what cut for length: $fullLength characters in full]"
 
-    /** Bucketed seconds as m:ss (or h:mm:ss past an hour). */
     internal fun formatMediaTime(totalSeconds: Int): String {
         val s = totalSeconds.coerceAtLeast(0)
         val hours = s / 3600
@@ -1459,23 +1239,11 @@ object SnapshotBuilder {
     }
 }
 
-/** Kết quả checkpoint tĩnh trên code JS của model (brief §4, bước 2). */
 sealed interface CheckpointResult {
     data object Allowed : CheckpointResult
     data class Blocked(val reason: String) : CheckpointResult
 }
 
-/**
- * Checkpoint xác định (không gọi model): chặn code đọc field nhạy cảm,
- * đọc cookie/storage, hoặc gọi mạng ra ngoài origin của trang.
- *
- * Bảo thủ ở 2 chỗ (ghi rõ để khỏi đoán): (1) `.value` đi kèm bất kỳ truy
- * vấn DOM nào cũng bị chặn — checkpoint tĩnh không chứng minh được target
- * không phải input nhạy cảm; model có web_get_text/web_fill cho việc đó.
- * (2) Lời gọi mạng mà không trích được URL tuyệt đối thì chặn vì "không
- * xác minh được đích" — code viết URL bằng biến lách được kiểm tra tĩnh
- * nên không cho qua. Đây là gate, không phải sandbox hoàn hảo.
- */
 object ScriptCheckpoint {
 
     private val passwordSelector = Regex(
@@ -1508,21 +1276,12 @@ object ScriptCheckpoint {
     private val ajaxCallNoLiteral = Regex("""\$\s*\.\s*ajax\s*\(""")
     private val eventSourceCall = Regex("""new\s+EventSource\s*\(\s*(["'`])([^"'`]*)\1""")
     private val eventSourceNoLiteral = Regex("""new\s+EventSource\s*\(""")
-    // Navigation / submission / exfiltration bypasses (audit A09):
-    // a script the user approved to READ a page must not quietly
-    // leave it, submit a form, or smuggle data out in a URL.
     private val navigation = Regex(
         """\blocation\s*(\.\s*(href|assign|replace)\b|=)|\b(window|document|top|parent|self)\s*\.\s*location\b|\[\s*["']location["']\s*\]""",
     )
     private val windowOpen = Regex("""\bwindow\s*\.\s*open\s*\(|\[\s*["']open["']\s*\]\s*\(""")
     private val formSubmit = Regex("""\.\s*(submit|requestSubmit)\s*\(""")
     private val codeGen = Regex("""\beval\s*\(|new\s+Function\s*\(|\bimport\s*\(""")
-    // Chunk 3: clipboard access, sensitive click(), and indirect
-    // access that tries to slip past this checkpoint (eval and
-    // Function in any spelling, sensitive API names built by
-    // joining string pieces, dynamic window[...] / navigator[...]
-    // lookup of a network or clipboard API, aliasing those APIs
-    // into a variable, Reflect, and constructor chains).
     private val clipboardAccess = Regex(
         """\.\s*clipboard\b|\bClipboardItem\b|execCommand\s*\(\s*["'`](copy|paste|cut)["'`]""",
         RegexOption.IGNORE_CASE,
@@ -1533,10 +1292,6 @@ object ScriptCheckpoint {
     private val reflectAccess = Regex(
         """\bReflect\s*\.\s*(get|apply|construct)\s*\(""",
     )
-    // window[x], globalThis[x], self[x], navigator[x] where x is
-    // not one plain string literal: the member being reached
-    // cannot be verified, so it is blocked. A plain literal is
-    // checked by name below.
     private val dynamicGlobalAccess = Regex(
         """\b(window|globalThis|self|navigator)\s*\[\s*(?!["'`][A-Za-z_$][A-Za-z0-9_$]*["'`]\s*\])""",
     )
@@ -1549,8 +1304,6 @@ object ScriptCheckpoint {
         "localStorage", "sessionStorage", "cookie", "location",
         "open",
     )
-    // const f = fetch; / x = window.fetch / { fetch } = window:
-    // aliasing a checked API into a variable hides later calls.
     private val apiAlias = Regex(
         """(?:=|:|,|\()\s*(?:window\s*\.\s*|globalThis\s*\.\s*|navigator\s*\.\s*)?(fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource)\b(?!\s*\()|\{[^}]*\b(fetch|XMLHttpRequest|sendBeacon|clipboard)\b[^}]*\}\s*=""",
     )
@@ -1568,8 +1321,6 @@ object ScriptCheckpoint {
         """type\s*=\s*["']submit["']|\[type=["']?submit|\b(submit|send|pay|checkout|buy|purchase|transfer|delete|xoa)\b|place\s*order|remove\s*account|confirm\s*payment|thanh\s*toan|dat\s*hang|mua\s*ngay|chuyen\s*tien""",
         RegexOption.IGNORE_CASE,
     )
-    // 'fet' + 'ch', "clip" + "board": string pieces joined with
-    // + whose joined text spells a sensitive API name.
     private val stringJoin = Regex(
         """(["'`])[^"'`]*\1(?:\s*\+\s*(["'`])[^"'`]*\2)+""",
     )
@@ -1617,8 +1368,6 @@ object ScriptCheckpoint {
             )
         }
         for (m in execCommandCall.findAll(code)) {
-            // A computed command name could be copy/paste in
-            // disguise; only plain formatting commands pass.
             if (m.groupValues[2].lowercase() !in SAFE_EXEC_COMMANDS) {
                 return CheckpointResult.Blocked(
                     "The code uses execCommand with a command that cannot be verified as plain formatting. Clipboard commands (copy/paste) are not allowed in a script.",
@@ -1658,10 +1407,6 @@ object ScriptCheckpoint {
                 )
             }
         }
-        // click() on a send or sensitive control: the static
-        // check cannot see the element, so a click whose nearby
-        // code names a submit/send/pay/delete target is blocked;
-        // the page tools ask the user for those steps instead.
         for (m in clickCall.findAll(code)) {
             val from = maxOf(0, m.range.first - 300)
             val to = minOf(code.length, m.range.last + 60)
@@ -1694,9 +1439,6 @@ object ScriptCheckpoint {
                 "The code reads an input value (.value) from the page. Use the page tools to read field content instead.",
             )
         }
-        // Mạng: chỉ cho phép cùng origin với trang; URL không trích được
-        // thì chặn (không xác minh được đích). Quét TẤT CẢ các lời gọi,
-        // không chỉ cái đầu tiên — một fetch tốt không che được fetch xấu.
         for (m in fetchCall.findAll(code)) {
             checkUrl(m.groupValues[2], pageOrigin)?.let { return it }
         }
@@ -1748,10 +1490,6 @@ object ScriptCheckpoint {
         return CheckpointResult.Allowed
     }
 
-    /**
-     * URL tương đối (/path) hoặc cùng origin → cho qua; URL tuyệt đối khác
-     * origin → chặn với lý do rõ. URL rỗng (fetch('')) coi như cùng trang.
-     */
     private fun checkUrl(url: String, pageOrigin: String): CheckpointResult.Blocked? {
         val trimmed = url.trim()
         if (trimmed.contains("\${") || trimmed.any { it.isWhitespace() } || trimmed.contains('\\')) {
@@ -1767,7 +1505,7 @@ object ScriptCheckpoint {
         }
         val origin = try {
             val uri = URI(trimmed)
-            if (uri.scheme == null) return null // đường dẫn tương đối
+            if (uri.scheme == null) return null
             val port = if (uri.port == -1) "" else ":${uri.port}"
             "${uri.scheme.lowercase()}://${uri.host?.lowercase()}$port"
         } catch (e: Exception) {
@@ -1790,7 +1528,6 @@ object ScriptCheckpoint {
     }
 }
 
-/** Một ref mà code chạm tới, kèm mô tả để interpreter hiểu (brief §4.3). */
 data class TouchedRef(
     val ref: Int,
     val role: String,
@@ -1798,14 +1535,8 @@ data class TouchedRef(
     val description: String,
 )
 
-/** Một ref khóa/nhạy cảm đang có trên trang — interpreter phải biết để né. */
 data class LockedRef(val ref: Int, val kind: String)
 
-/**
- * Context cho interpreter (brief §4.4): MID-LEVEL — chỉ code + các ref
- * code chạm tới + ref khóa trên trang + task/brief + URL/title. KHÔNG
- * đưa toàn bộ ref map (tiết kiệm token, tránh lộ trang).
- */
 data class InterpreterContext(
     val code: String,
     val touchedRefs: List<TouchedRef>,
@@ -1842,12 +1573,6 @@ data class InterpreterContext(
 }
 
 object InterpreterContextBuilder {
-    /**
-     * System prompt cố định của interpreter (builder-owned, không cho user
-     * sửa — brief §8): dịch code ra tiếng thường + verdict clean/flagged.
-     * Interpreter chỉ phán xét script TRƯỚC khi chạy, không phải decider
-     * (decider đã park, brief §1.5).
-     */
     const val SYSTEM_PROMPT: String =
         "You review a short JavaScript snippet a browsing agent wants to run on a web page. " +
             "Explain in plain language what the code will do, using only the element descriptions given. " +

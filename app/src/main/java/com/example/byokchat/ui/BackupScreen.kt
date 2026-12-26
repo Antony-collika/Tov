@@ -99,22 +99,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * Backup and restore (17/11/2026): one encrypted file, no online sync.
- * The file follows Duy's ClipNest backup (a JSON envelope a text editor
- * can read the structure of — format, version, cipher, kdf, iterations,
- * salt, nonce, ciphertext). The user presses the button, sets any
- * password she likes (no rules — she decides), and enters the password
- * again to open a backup file. Restoring never replaces: new chats,
- * providers and agents are appended, and where the backup differs from
- * this device she chooses keep current or use backup, once, on one
- * screen after decrypting — and only when there is anything to decide:
- * with no conflicts the restore applies straight away, with no screen
- * at all. The review screen also has keep-all / use-all buttons, so she
- * never has to tap every conflict one by one. DB only: files in the
- * playground, the Request panel, theme, max tool rounds and the request
- * log are not backed up at all.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BackupScreen(onBack: () -> Unit, onOpenArchived: () -> Unit) {
@@ -133,17 +117,13 @@ fun BackupScreen(onBack: () -> Unit, onOpenArchived: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var showExportPassword by remember { mutableStateOf(false) }
-    // The envelope text waiting for its password (import), or the
-    // password waiting for the save picker (export).
     var pendingEnvelope by remember { mutableStateOf<String?>(null) }
     var pendingPassword by remember { mutableStateOf<CharArray?>(null) }
     var plan by remember { mutableStateOf<RestorePlan?>(null) }
     val decisions = remember { mutableStateMapOf<String, ConflictChoice>() }
     var done by remember { mutableStateOf<ApplyResult?>(null) }
     var openSheet by remember { mutableStateOf<BackupSheet?>(null) }
-    // Archived chats, for the count shown in the Archived chats sheet.
     val archived by container.db.conversations().observeArchived().collectAsState(initial = emptyList())
-    // Image bytes of the opened backup, kept until the restore is applied.
     var pendingImages by remember { mutableStateOf<Map<String, ByteArray>>(emptyMap()) }
 
     fun toast(text: String) {
@@ -269,8 +249,6 @@ fun BackupScreen(onBack: () -> Unit, onOpenArchived: () -> Unit) {
                         todoIds = container.db.todos().all().map { it.id }.toSet(),
                     )
                     val computed = computeRestorePlan(current, data)
-                    // Only the image bytes the plan actually imports; a
-                    // missing entry is skipped at apply time.
                     val imageMap = computed.newImageEntries.mapNotNull { entry ->
                         images[entry]?.let { entry to it }
                     }.toMap()
@@ -285,9 +263,6 @@ fun BackupScreen(onBack: () -> Unit, onOpenArchived: () -> Unit) {
                     val (computed, imageMap) = planned
                     pendingImages = imageMap
                     if (!computed.needsReview()) {
-                        // No conflicts: apply straight away, no review
-                        // screen — the user is never asked a question that
-                        // has no decision in it.
                         applyRestore(computed)
                     } else {
                         decisions.clear()
@@ -355,9 +330,6 @@ fun BackupScreen(onBack: () -> Unit, onOpenArchived: () -> Unit) {
                         )
                     }
                     else -> {
-                        // The three actions as rows in one card (05/12/2026):
-                        // the paragraph that used to sit above them now
-                        // lives in the Backup data sheet instead.
                         SectionTitle("Data")
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
@@ -385,7 +357,6 @@ fun BackupScreen(onBack: () -> Unit, onOpenArchived: () -> Unit) {
             }
         }
 
-        // One overlay at a time.
         when (openSheet) {
             BackupSheet.ARCHIVED -> ArchivedInfoSheet(
                 count = archived.size,
@@ -438,10 +409,8 @@ fun BackupScreen(onBack: () -> Unit, onOpenArchived: () -> Unit) {
     }
 }
 
-/** Which overlay is open on the Backup screen. */
 private enum class BackupSheet { ARCHIVED, BACKUP, RESTORE }
 
-/** Archived chats: how many there are, with a way to open the list. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ArchivedInfoSheet(
@@ -463,7 +432,6 @@ private fun ArchivedInfoSheet(
     }
 }
 
-/** Backup data: what goes into the one encrypted file, and what does not. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BackupInfoSheet(
@@ -506,7 +474,6 @@ private fun BackupInfoSheet(
     }
 }
 
-/** Restore data: pick a backup file. New items are added; nothing is replaced. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RestoreInfoSheet(
@@ -532,7 +499,6 @@ private fun RestoreInfoSheet(
     }
 }
 
-/** The review screen shown after a backup file is decrypted. */
 @Composable
 private fun RestoreReview(
     plan: RestorePlan,
@@ -645,12 +611,6 @@ private fun RestoreReview(
     }
 }
 
-/**
- * Password dialog for backup export (asks twice) and import (asks once).
- * Any password works — no length or character rules; the user decides.
- * The only rule is that it must not be empty, because the file is
- * always password-encrypted.
- */
 @Composable
 private fun BackupPasswordDialog(
     title: String,
@@ -732,14 +692,6 @@ private fun BackupPasswordDialog(
     )
 }
 
-/**
- * Archived chats, as its own screen off Backup (drawer fix round 2,
- * 28/11/2026). The "Archived chat" card on the Backup screen is always
- * visible, even with no archived chats; this list opens from it. Rows
- * and their ⋮ menu (Rename / Pin / Select / Unarchive / Delete) are the
- * same as the drawer's, and deleting here has Undo through a snackbar,
- * like the drawer.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArchivedChatsScreen(onBack: () -> Unit, onOpenConversation: (String) -> Unit) {
@@ -747,17 +699,13 @@ fun ArchivedChatsScreen(onBack: () -> Unit, onOpenConversation: (String) -> Unit
     val container = context.container
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    // Archived chats (hidden from the drawer), with the same last-message preview as the drawer.
     val archived by container.db.conversations().observeArchived().collectAsState(initial = emptyList())
     val lastMessages by container.db.messages().observeLastMessages().collectAsState(initial = emptyList())
     val previews = remember(lastMessages) { lastMessages.associate { it.conversationId to previewOf(it.text) } }
-    /** Conversations waiting for their "Undo" time to run out: hidden from the list, deleted for good afterwards. */
     var hidden by remember { mutableStateOf<Set<String>>(emptySet()) }
-    /** Deleting must finish even if this screen goes away, so it does not use the screen's scope. */
     val commitScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
     val visible = remember(archived, hidden) { archived.filter { it.id !in hidden } }
 
-    /** Hides the conversations at once and deletes them for good when the "Undo" bar goes away. */
     fun deleteWithUndo(ids: List<String>) {
         if (ids.isEmpty()) return
         ids.forEach { container.engine.stop(it) }
@@ -773,7 +721,6 @@ fun ArchivedChatsScreen(onBack: () -> Unit, onOpenConversation: (String) -> Unit
                 )
                 undone = result == SnackbarResult.ActionPerformed
             } finally {
-                // Also runs if this screen disappears first, so nothing stays hidden forever.
                 if (undone) {
                     hidden = hidden - ids.toSet()
                 } else {
@@ -822,23 +769,12 @@ fun ArchivedChatsScreen(onBack: () -> Unit, onOpenConversation: (String) -> Unit
                         onDelete = { ids -> deleteWithUndo(ids) },
                     )
                 }
-                // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn,
-                // như màn Members — hàng cuối nằm hẳn trên dải đáy.
                 Spacer(Modifier.height(16.dp))
             }
     }
     }
 }
 
-/**
- * Archived chats list (drawer fix round 2, 28/11/2026): shown on the
- * Archived chat sub-screen off Backup; the screen's top bar carries the
- * title, so there is no section header here. A row opens its chat on
- * tap; its ⋮ menu is Rename / Pin / Select / Unarchive / Delete, with a
- * white background like the drawer's menu. "Select" starts multi-select
- * inside this list (checkboxes + a delete bar); deleting goes through
- * the caller's [onDelete], which shows Undo in a snackbar like the drawer.
- */
 @Composable
 private fun ArchivedSection(
     archived: List<ConversationEntity>,
@@ -903,7 +839,6 @@ private fun ArchivedSection(
     }
 }
 
-/** One archived chat row: thin-outline bubble icon, title 16, preview 14, ⋮ menu. */
 @Composable
 private fun ArchivedRow(
     conversation: ConversationEntity,

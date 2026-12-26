@@ -15,23 +15,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 
-/**
- * YouTube Data API v3 client (YouTube tools, 2026-11-13).
- * Search and comments only — the official API. Subtitles, audio/video
- * streams and downloads go through NewPipeExtractor instead (see
- * YouTubeExtractor), because the API does not give them.
- *
- * Quota (Google docs, 2026-11-13): search.list costs 1 unit in a separate
- * bucket of 100 calls/day; every other endpoint costs 1 unit in the shared
- * 10,000 units/day bucket. Enrichment (videos.list / channels.list /
- * playlists.list) costs 1 unit per batch of up to 50 IDs, inside the same
- * single tool call — the AI calls search once, the app does the rest.
- * No internal pagination loop: more results only when the user asks, via
- * page_token, one API call per extra page.
- */
-
-// ---------- Results ----------
-
 data class SearchVideo(
     val videoId: String,
     val title: String,
@@ -76,8 +59,6 @@ data class SearchResults(val items: List<SearchItem>, val nextPageToken: String?
 data class Comment(val author: String, val text: String, val likeCount: Long?, val publishedAt: String)
 data class CommentThread(val top: Comment, val replies: List<Comment>, val replyCount: Int)
 data class CommentsResult(val threads: List<CommentThread>, val totalResults: Int?, val nextPageToken: String?)
-
-// ---------- Pure JSON parsing (testable without network) ----------
 
 private val json = Json { ignoreUnknownKeys = true }
 
@@ -145,7 +126,6 @@ fun parsePlaylistsList(root: JsonObject): List<SearchPlaylist> =
         )
     } ?: emptyList()
 
-/** search.list response -> bare items (no enrichment yet) + next page token. */
 fun parseSearchList(root: JsonObject): SearchResults {
     val items = root["items"]?.jsonArray?.mapNotNull { el ->
         val o = el.jsonObject
@@ -210,7 +190,6 @@ fun parseCommentThreads(root: JsonObject): CommentsResult {
     return CommentsResult(threads, total, root.str("nextPageToken"))
 }
 
-/** Error reason inside a Google API error body, e.g. "quotaExceeded", "commentsDisabled". */
 fun apiErrorReason(body: String): String? = runCatching {
     json.parseToJsonElement(body).jsonObject
         .obj("error")?.get("errors")?.jsonArray?.firstOrNull()
@@ -221,11 +200,8 @@ fun apiErrorMessage(body: String): String? = runCatching {
     json.parseToJsonElement(body).jsonObject.obj("error")?.str("message")
 }.getOrNull()
 
-// ---------- Model-facing text ----------
-
 fun formatCount(n: Long?): String = n?.let { "%,d".format(it) } ?: "—"
 
-/** Description shown as a labelled excerpt when cut (audit item 4). */
 fun descriptionExcerpt(description: String): String {
     val flat = description.replace("\n", " ")
     return if (flat.length <= 300) flat
@@ -284,8 +260,6 @@ fun formatComments(result: CommentsResult): String {
     return lines.joinToString("\n")
 }
 
-// ---------- HTTP client ----------
-
 class YouTubeApi(
     private val apiKey: String,
     private val http: OkHttpClient = Http.client,
@@ -308,7 +282,6 @@ class YouTubeApi(
         }
     }
 
-    /** HTTP error -> a plain message for the AI, with a Retry hint. Never switch sources silently. */
     fun mapApiError(code: Int, body: String, what: String): String {
         val reason = apiErrorReason(body)
         val detail = apiErrorMessage(body)?.take(200).orEmpty()
@@ -329,8 +302,6 @@ class YouTubeApi(
         }
     }
 
-    // ----- search -----
-
     suspend fun search(
         q: String,
         type: String? = null,
@@ -342,14 +313,9 @@ class YouTubeApi(
         val url = base("search")
             .addQueryParameter("part", "snippet")
             .addQueryParameter("maxResults", maxResults.coerceIn(1, 50).toString())
-        // q may be empty when listing a channel's videos (channelId only).
-        // order is always sent: it used to ride on the q call, so a channel
-        // listing (empty q) silently lost order=date and came back in
-        // relevance order instead of newest-first.
         if (q.isNotBlank()) url.addQueryParameter("q", q)
         url.addQueryParameter("order", order)
         if (!channelId.isNullOrBlank()) {
-            // The API only allows channelId together with type=video.
             url.addQueryParameter("type", "video")
             url.addQueryParameter("channelId", channelId)
         } else if (!type.isNullOrBlank()) {
@@ -360,7 +326,6 @@ class YouTubeApi(
         return enrich(bare)
     }
 
-    /** One search.list call + enrichment in the same tool call (SubGrab pattern). */
     suspend fun enrich(bare: SearchResults): SearchResults {
         val videos = bare.items.filterIsInstance<SearchItem.Video>()
         val channels = bare.items.filterIsInstance<SearchItem.Channel>()
@@ -393,7 +358,6 @@ class YouTubeApi(
         return SearchResults(enriched, bare.nextPageToken)
     }
 
-    /** A direct video link: one videos.list call, no search.list spent. */
     suspend fun videoById(videoId: String): SearchVideo? {
         val url = base("videos")
             .addQueryParameter("part", "snippet,contentDetails,statistics")
@@ -415,7 +379,6 @@ class YouTubeApi(
             .addQueryParameter("forHandle", withAt)
         val found = parseChannelsList(get(url.build(), "channel details")).firstOrNull()
         if (found != null) return found
-        // Fall back to a keyword search for the handle name.
         return search(q = handle, type = "channel", maxResults = 5).items
             .filterIsInstance<SearchItem.Channel>().firstOrNull()?.channel
     }
@@ -427,7 +390,6 @@ class YouTubeApi(
         return parsePlaylistsList(get(url.build(), "playlist details")).firstOrNull()
     }
 
-    /** First page of a playlist's videos, enriched like search results. */
     suspend fun playlistVideos(playlistId: String, maxResults: Int = 20, pageToken: String? = null): SearchResults {
         val url = base("playlistItems")
             .addQueryParameter("part", "snippet,contentDetails")
@@ -446,8 +408,6 @@ class YouTubeApi(
         val videos = parseVideosList(get(videosUrl.build(), "video details"))
         return SearchResults(videos.map { SearchItem.Video(it) }, next)
     }
-
-    // ----- comments -----
 
     suspend fun comments(
         videoId: String,

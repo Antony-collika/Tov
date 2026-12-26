@@ -56,12 +56,6 @@ import androidx.compose.ui.window.DialogProperties
 import java.io.ByteArrayInputStream
 import com.example.byokchat.ui.theme.TovShapes
 
-/**
- * Chỗ giữ chỗ nhẹ cho một khối nặng (bảng, HTML) trong lúc stream
- * (08/12/2026, Duy): khối thật chỉ parse + vẽ sau khi stream xong,
- * nên lúc đang stream ở đây chỉ có một dòng chữ, không có layout nặng
- * nào chạy lại theo từng chunk.
- */
 @Composable
 internal fun HeavyBlockPlaceholder(label: String) {
     Surface(
@@ -78,10 +72,6 @@ internal fun HeavyBlockPlaceholder(label: String) {
     }
 }
 
-/**
- * Thẻ xem HTML trong tin nhắn (08/12/2026): chỉ là thẻ Compose — chưa
- * có WebView nào ở đây. Bấm để mở toàn màn hình ([HtmlViewerDialog]).
- */
 @Composable
 internal fun HtmlCard(html: String) {
     var viewerOpen by remember { mutableStateOf(false) }
@@ -123,20 +113,6 @@ internal fun HtmlCard(html: String) {
     if (viewerOpen) HtmlViewerDialog(html) { viewerOpen = false }
 }
 
-/**
- * Xem HTML toàn màn hình (08/12/2026): WebView chỉ được tạo ở đây, khi
- * user bấm mở — không bao giờ tạo trong lúc stream. JavaScript bật để
- * HTML do agent sinh (thường có script) chạy được; không cho đọc file.
- * Nút chuyển Preview/Code (08/12/2026, Duy): Code hiện đúng mã nguồn
- * của khối HTML, kèm nút Copy. Trạng thái nút chỉ theo lần mở này,
- * mặc định Preview. Khung nội dung cố định: WebView sống suốt vòng đời
- * viewer, sang Code chỉ bị khung mã nền đặc che lên trên — không hủy,
- * không tải lại, không nhảy, giữ vị trí cuộn. Nhốt mạng (08/12/2026,
- * Duy): WebView không tải gì từ mạng — link https:// tuyệt đối trong
- * HTML (ảnh, script, stylesheet, font) đều bị chặn, chỉ nội dung có
- * sẵn trong đoạn HTML (style/script inline, SVG inline, data: URI)
- * mới hiện/chạy được.
- */
 private enum class HtmlViewMode { Preview, Code }
 
 @Composable
@@ -181,10 +157,6 @@ fun HtmlViewerDialog(html: String, onDismiss: () -> Unit) {
                         Icon(Icons.Default.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurface)
                     }
                 }
-                // Khung nội dung CỐ ĐỊNH (08/12/2026, Duy): Preview và Code
-                // cùng nằm trong một khung — cùng vị trí, cùng kích thước.
-                // WebView sống suốt vòng đời viewer, chỉ bị che khi sang Code,
-                // nên chuyển qua lại không tải lại, không nhảy, giữ vị trí cuộn.
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     AndroidView(
                         factory = { ctx ->
@@ -193,16 +165,6 @@ fun HtmlViewerDialog(html: String, onDismiss: () -> Unit) {
                                 settings.domStorageEnabled = true
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
-                                // Nhốt mạng (08/12/2026, Duy): viewer không
-                                // được tải gì từ mạng — link https:// tuyệt
-                                // đối trong HTML (ảnh, script, stylesheet,
-                                // font) đều bị chặn. Chặn ở cả hai chỗ để
-                                // chắc không lọt: setting của WebView, và
-                                // WebViewClient chặn từng request http/https.
-                                // Nội dung trong trang (style/script inline,
-                                // SVG inline, data: URI) không phải mạng nên
-                                // vẫn hiện/chạy như thường; loadDataWithBaseURL
-                                // nạp dữ liệu trực tiếp, không qua mạng.
                                 settings.blockNetworkLoads = true
                                 settings.blockNetworkImage = true
                                 webViewClient = object : WebViewClient() {
@@ -212,18 +174,12 @@ fun HtmlViewerDialog(html: String, onDismiss: () -> Unit) {
                                     ): WebResourceResponse? {
                                         val scheme = request.url.scheme?.lowercase()
                                         return if (scheme == "http" || scheme == "https") {
-                                            // Trả về rỗng thay vì tải — ảnh
-                                            // ngoài hiện hỏng, script ngoài
-                                            // không chạy, đúng luật đã đặt.
                                             WebResourceResponse(
                                                 "text/plain",
                                                 "UTF-8",
                                                 ByteArrayInputStream(ByteArray(0)),
                                             )
                                         } else {
-                                            // data:, blob:, about:... — nội
-                                            // dung trong trang, không phải
-                                            // mạng, để WebView xử lý thường.
                                             super.shouldInterceptRequest(view, request)
                                         }
                                     }
@@ -231,8 +187,6 @@ fun HtmlViewerDialog(html: String, onDismiss: () -> Unit) {
                             }
                         },
                         update = { webView ->
-                            // Nạp lại chỉ khi nội dung đổi — update chạy lại mỗi
-                            // lần recompose, nạp lại vô cớ sẽ làm mất vị trí cuộn.
                             if (webView.tag != html) {
                                 webView.tag = html
                                 webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
@@ -241,8 +195,6 @@ fun HtmlViewerDialog(html: String, onDismiss: () -> Unit) {
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (mode == HtmlViewMode.Code) {
-                        // Mã nguồn đúng như khối HTML — cùng nội dung WebView render.
-                        // Nền đặc che kín WebView bên dưới, không gì xuyên qua được.
                         Box(
                             Modifier.fillMaxSize()
                                 .background(MaterialTheme.colorScheme.surface)

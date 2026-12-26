@@ -56,18 +56,6 @@ import com.example.byokchat.data.images
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * Màn quản lý Messages (Đợt 4): cùng một cuộc trò chuyện với màn chat, nhìn
- * theo từng lượt. Đường vào: Request panel → sửa thẻ History → Manage
- * messages of this chat. Nút Back quay về Request panel (như FPilot).
- *
- * - Thẻ Files ở trên cùng: file user đính kèm + file model đã đọc/ghi qua tool.
- * - Mỗi lượt: sửa từng tin (user, assistant, cả kết quả tool) và Delete turn.
- * - Sửa/xóa dùng lại ChatOps.editMessage/deleteTurn qua ChatViewModel, nên
- *   sửa tin assistant có tool call vẫn giữ nguyên toolCallsJson như trên màn
- *   chat (không đụng tới trường này).
- * - Sửa/xóa bị khóa khi model đang trả lời, như màn chat.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
@@ -76,12 +64,9 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
     val vm: ChatViewModel = viewModel(key = conversationId, factory = viewModelFactory {
         initializer { ChatViewModel(container, conversationId) }
     })
-    // Nghe events của ChatViewModel như màn chat (chủ yếu để báo lỗi
-    // bằng toast — sửa/xóa ở màn này không mở nhánh).
     LaunchedEffect(Unit) {
         vm.events.collect { ev ->
             when (ev) {
-                // Xóa lượt ở màn này vốn không có Hoàn tác (như trước đây).
                 is ChatEvent.Deleted -> Unit
                 is ChatEvent.OpenBranch -> Unit
                 is ChatEvent.Error -> Toast.makeText(context, ev.message, Toast.LENGTH_LONG).show()
@@ -94,9 +79,6 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
     val playgroundUris by container.settings.playgroundUris.collectAsState()
     val conv by vm.conversation.collectAsState()
     val historyEditingEnabled by container.settings.historyEditingEnabled.collectAsState()
-    // Đợt fix 11/11/2026 (E1): file history.md của session này — chỉ có sau
-    // lần gửi đầu (và chỉ khi đã chọn data storage). Chưa có file thì ẩn
-    // nút, không tự trỏ sang chỗ khác.
     val historyPath = conv?.let { HistoryExporter.historyPath(it) }
     var historyExists by remember { mutableStateOf(false) }
     LaunchedEffect(conv, messages.size) {
@@ -115,12 +97,8 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
         map.entries.toList()
     }
     val usedFiles = remember(messages) { ModelFiles.extractUsedFiles(messages) }
-    // File còn tồn tại hay không — kiểm chứng bằng WorkspaceFs; chưa chọn
-    // playground folder thì không kiểm chứng được (null = chưa kiểm chứng).
     var fileExists by remember { mutableStateOf<Map<String, Boolean?>>(emptyMap()) }
     LaunchedEffect(usedFiles, workspaceOk) {
-        // workspaceOk == null = chưa kiểm tra xong: chưa kiểm chứng được,
-        // giống như chưa chọn folder (null = chưa kiểm chứng).
         fileExists = if (workspaceOk != true) {
             usedFiles.associate { it.path to null }
         } else withContext(Dispatchers.IO) {
@@ -148,15 +126,9 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
             },
         ) { padding ->
             LazyColumn(
-                // P1 (Duy 07/12/2026): imePadding so the edit field in a
-                // TurnCard can be scrolled above the keyboard — without
-                // it the field slides under the keyboard on edge-to-edge
-                // (adjustResize no longer shrinks the window).
                 Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp).imePadding(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // Đợt fix 11/11/2026 (E1): nút mở history.md của session này, ở
-                // trên cùng màn. Chỉ hiện khi file đã có.
                 if (historyExists && historyPath != null) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -250,19 +222,12 @@ fun MessagesScreen(conversationId: String, onBack: () -> Unit) {
     }
 }
 
-/**
- * Thẻ Files ở trên cùng màn Messages: file đính kèm + file model đã dùng.
- * Đợt fix 11/11/2026 (E1): thẻ cỡ cố định — thu gọn chỉ hiện chú thích bao
- * nhiêu file (trống hoặc số lượng), ấn vào mới hiện rõ các file (AI có thể
- * đọc cả chục file, bày hết ra sẽ chiếm hết màn hình).
- */
 @Composable
 private fun FilesCard(
     messages: List<MessageEntity>,
     numbers: Map<String, Int>,
     usedFiles: List<UsedWorkspaceFile>,
     fileExists: Map<String, Boolean?>,
-    /** Hiện câu "chưa chọn folder nên không kiểm chứng được" — chỉ khi biết chắc (chưa chọn, hoặc kiểm tra xong mà mất quyền), không phải lúc chưa kiểm tra xong. */
     showWorkspaceNote: Boolean,
 ) {
     val attachments = remember(messages) {
@@ -270,7 +235,6 @@ private fun FilesCard(
             m.images().map { path -> Triple(path, m.id, m.turnId) }
         }
     }
-    // Chỉ hiện file còn tồn tại khi đã kiểm chứng được; file không còn thì bỏ.
     val shownUsed = usedFiles.filter { fileExists[it.path] != false }
     val total = attachments.size + shownUsed.size
     var expanded by remember { mutableStateOf(false) }

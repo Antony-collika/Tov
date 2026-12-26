@@ -62,7 +62,6 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
 import java.util.UUID
 
-/** Kết quả của nút "Check" ở bước 2. */
 sealed interface CheckState {
     data object Idle : CheckState
     data object Checking : CheckState
@@ -70,7 +69,6 @@ sealed interface CheckState {
     data class Failed(val message: String) : CheckState
 }
 
-/** Giữ toàn bộ trạng thái màn chào để không mất khi xoay màn hình. API key chỉ nằm ở đây, không lưu qua rememberSaveable. */
 class OnboardingViewModel(private val app: AppContainer) : ViewModel() {
     var step by mutableIntStateOf(1)
         private set
@@ -128,7 +126,6 @@ class OnboardingViewModel(private val app: AppContainer) : ViewModel() {
         if (model in picked) picked.remove(model) else picked.add(model)
     }
 
-    /** Key hợp lệ khi và chỉ khi lấy được danh sách mô hình từ máy chủ. */
     fun runCheck() {
         val t = type ?: return
         if (check is CheckState.Checking) return
@@ -146,7 +143,6 @@ class OnboardingViewModel(private val app: AppContainer) : ViewModel() {
         )
         check = CheckState.Checking
         viewModelScope.launch {
-            // supervisorScope + async: lỗi của lần gọi mạng không làm sập phạm vi cha, và hết 20 giây là báo ngay.
             supervisorScope {
                 val job = async { ProviderFactory.create(cfg).listModels() }
                 try {
@@ -175,7 +171,6 @@ class OnboardingViewModel(private val app: AppContainer) : ViewModel() {
         }
     }
 
-    /** Lưu nhà cung cấp, đánh dấu đã xong màn chào, tạo cuộc trò chuyện trống. Trả về id cuộc trò chuyện mới. */
     suspend fun finish(): String? {
         val t = type ?: return null
         if (picked.isEmpty() || finishing) return null
@@ -191,7 +186,6 @@ class OnboardingViewModel(private val app: AppContainer) : ViewModel() {
                 models = list,
             )
             app.settings.saveProvider(cfg, makeDefault = true)
-            // Chat đầu tiên sau onboarding đã có model: chọn model đầu tiên user đã tick.
             app.settings.setCurrentModel(cfg.id, list.first())
             app.settings.setOnboardingDone(true)
             return app.conversations.create()
@@ -205,7 +199,6 @@ class OnboardingViewModel(private val app: AppContainer) : ViewModel() {
     }
 }
 
-/** onExit(null) = bỏ qua; onExit(id) = xong, mở cuộc trò chuyện id. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(onExit: (String?) -> Unit) {
@@ -224,8 +217,6 @@ fun OnboardingScreen(onExit: (String?) -> Unit) {
                 actions = {
                     TextButton(onClick = { vm.skip(); onExit(null) }) { Text("Skip") }
                 },
-                // Giữ màu mặc định (surface) như TopAppBar cũ — màn này
-                // không có nền art nên không dùng Transparent.
                 colors = TopAppBarDefaults.topAppBarColors(),
             )
         },
@@ -282,8 +273,6 @@ private fun StepChooseProvider(vm: OnboardingViewModel) {
             ProviderType.CUSTOM,
             "Use another AI server (your own or another service) that connects the same way as OpenAI.",
         ) { vm.chooseType(ProviderType.CUSTOM) }
-        // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn, như
-        // màn Members — thẻ cuối nằm hẳn trên dải đáy.
         Spacer(Modifier.height(16.dp))
     }
 }
@@ -332,8 +321,6 @@ private fun StepEnterKey(vm: OnboardingViewModel) {
             CheckState.Ok -> Text("Connected successfully.", color = MaterialTheme.colorScheme.primary)
             is CheckState.Failed -> Text(c.message, color = MaterialTheme.colorScheme.error)
         }
-        // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn, như
-        // màn Members — mục cuối nằm hẳn trên dải đáy.
         Spacer(Modifier.height(16.dp))
     }
 }

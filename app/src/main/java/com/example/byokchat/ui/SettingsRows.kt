@@ -60,18 +60,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/**
- * Shared row + bottom-sheet helpers for the rebuilt settings screens
- * (05/12/2026): the same pattern as the Sub-agent config screen
- * (AgentSettingsScreen) — a short list of solid white cards, each row a
- * title + current value + chevron, editing in a bottom sheet. No long
- * explanations on the main screens; text is neutral only (dark title,
- * dark/grey value), except error red for genuine error states and
- * destructive actions.
- */
-
-/** One row in a settings card: title + current value + chevron, no description line.
- * onClick is last so call sites can use a trailing lambda for it. */
 @Composable
 fun SettingsRow(
     title: String,
@@ -118,7 +106,6 @@ fun SettingsRow(
     }
 }
 
-/** An action row: title only, no value, no chevron (e.g. "+ Add folder"). */
 @Composable
 fun SettingsActionRow(
     title: String,
@@ -149,12 +136,6 @@ fun SettingsRowDivider() {
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
 
-/**
- * A bare Settings-style card shell: the same surface, border and shape
- * as the Settings cards (SettingsScreen) — for content that is not a
- * plain title/value row, e.g. the RCP cards. Spacing between cards is
- * the caller's job.
- */
 @Composable
 fun SettingsCardShell(content: @Composable () -> Unit) {
     val cardAlpha by LocalContext.current.container.settings.cardTransparency.collectAsState()
@@ -166,7 +147,6 @@ fun SettingsCardShell(content: @Composable () -> Unit) {
     ) { content() }
 }
 
-/** Sheet header: centred title + X close button at the right. */
 @Composable
 fun SettingsSheetHeader(title: String, onDismiss: () -> Unit) {
     Row(
@@ -188,7 +168,6 @@ fun SettingsSheetHeader(title: String, onDismiss: () -> Unit) {
     }
 }
 
-/** A full-width, left-aligned text action inside a management sheet. */
 @Composable
 fun SettingsSheetAction(
     text: String,
@@ -203,7 +182,6 @@ fun SettingsSheetAction(
     }
 }
 
-/** One key-value line inside a read-only sheet. */
 @Composable
 fun SettingsSheetKeyValue(label: String, value: String) {
     Row(
@@ -225,17 +203,11 @@ fun SettingsSheetKeyValue(label: String, value: String) {
     }
 }
 
-/** One-line preview of a long text: its first line, or "(empty)" when blank. */
 fun settingsFirstLinePreview(text: String): String {
     val line = text.lineSequence().firstOrNull()?.trim().orEmpty()
     return line.ifEmpty { "(empty)" }
 }
 
-/**
- * Choice sheet: a vertical list of options, the current one marked with
- * a ✓. Tapping one applies it at once (the caller closes the sheet).
- * Pass selected = null when there is no current value (an action list).
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsChoiceSheet(
@@ -282,12 +254,6 @@ fun SettingsChoiceSheet(
     }
 }
 
-/**
- * Text field sheet: one text field + Clear and Save buttons. For API
- * keys (password = true) the field is masked with a Show/Hide toggle.
- * Clear only empties the field; Save persists whatever is in it
- * (empty = not set).
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsTextFieldSheet(
@@ -345,11 +311,6 @@ fun SettingsTextFieldSheet(
     }
 }
 
-/**
- * Stepper sheet: − / + buttons, a large number, a "Range …" line and
- * Done. The value is clamped to [min, max] by the buttons; Done saves
- * whatever is shown.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsStepperSheet(
@@ -405,25 +366,16 @@ fun SettingsStepperSheet(
     }
 }
 
-/** Unit of the size sheet: KB or MB (08/12/2026, Duy — the "Max text file size" setting). */
 enum class SizeUnit(val label: String, val bytes: Long) {
     KB("KB", 1024L),
     MB("MB", 1024L * 1024L),
 }
 
-/** Which unit a stored byte value is shown in: MB when it is an exact number of MB, else KB. */
 fun sizeSheetUnit(bytes: Int): SizeUnit =
     if (bytes > 0 && bytes % (1024 * 1024) == 0) SizeUnit.MB else SizeUnit.KB
 
-/** The number shown for a stored byte value in a unit (whole units only — the sheet only saves whole KB/MB). */
 fun sizeSheetNumber(bytes: Int, unit: SizeUnit): Long = bytes / unit.bytes
 
-/**
- * Size sheet: a number field + a KB/MB unit dropdown, a hint line about
- * the units, and Save (08/12/2026, Duy — mirrors the "root folder total
- * size" dialog). Save is disabled until the number is a positive
- * integer; a number above [maxBytes] is clamped to it on save.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSizeSheet(
@@ -435,11 +387,8 @@ fun SettingsSizeSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var unit by remember(valueBytes) { mutableStateOf(sizeSheetUnit(valueBytes)) }
-    // Keyed on valueBytes only: switching units converts the typed number by hand (see below),
-    // it must not reset the field to the stored value.
     var text by remember(valueBytes) { mutableStateOf(sizeSheetNumber(valueBytes, sizeSheetUnit(valueBytes)).toString()) }
     var unitMenuOpen by remember { mutableStateOf(false) }
-    // Long so typing a huge number never overflows; Save clamps to maxBytes.
     val number = text.toLongOrNull()
     val valid = number != null && number >= 1
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -473,7 +422,6 @@ fun SettingsSizeSheet(
                             DropdownMenuItem(
                                 text = { Text(option.label) },
                                 onClick = {
-                                    // Keep the same byte value when switching units if it converts cleanly.
                                     val bytes = (text.toLongOrNull() ?: 0L) * unit.bytes
                                     unit = option
                                     text = (bytes / option.bytes).toString()
@@ -501,11 +449,9 @@ fun SettingsSizeSheet(
     }
 }
 
-/** "2 MB" for the size sheet hint — the max is always a whole number of MB in practice. */
 private fun formatSizeUnitMax(maxBytes: Int): String =
     if (maxBytes % (1024 * 1024) == 0) "${maxBytes / (1024 * 1024)} MB" else "${maxBytes / 1024} KB"
 
-/** Confirm sheet: a short message with Cancel and a danger action. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsConfirmSheet(

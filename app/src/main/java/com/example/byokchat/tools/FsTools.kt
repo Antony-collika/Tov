@@ -23,18 +23,11 @@ fun fsTool(
     run: suspend (ToolEnv, JsonObject) -> String,
 ) = Tool(uid, ToolGroup.FILES, risk, name, description, schema, needsWorkspace = true, previewFn = preview, run = run)
 
-
-/**
- * Marker continuation for fs tools, whose own `offset` parameter
- * pages items: the character offset travels as `marker_offset`.
- * (A marker-only call is also served by ToolRegistry directly.)
- */
 private suspend fun markerPageFs(a: JsonObject): String? {
     val marker = a.str("marker")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     return LongContent.continuePage(marker, a.int("marker_offset") ?: a.int("offset") ?: 0)
 }
 
-/** Nhóm 1: công cụ tệp và thư mục. */
 object FsTools {
     fun build(): List<Tool> {
         val members = memberTools()
@@ -200,8 +193,6 @@ object FsTools {
             schema { str("path", "File or folder path.$PATH_NOTE", required = true) },
         ) { env, a ->
             val path = a.reqStr("path")
-            // Chroot (12/2026): đường dẫn rỗng của sub là gốc workspace của
-            // nó, không phải gốc ảo chứa các folder — phải xét đoạn hiệu dụng.
             if (env.fs.effectiveSegments(path).isEmpty()) {
                 val count = env.fs.roots().size
                 "Path: .\nType: folder\nContains: $count playground folder(s)"
@@ -233,8 +224,6 @@ object FsTools {
             preview = { env, a -> "Create folder: ${env.fs.display(a.reqStr("path"))}" },
         ) { env, a ->
             val path = a.reqStr("path")
-            // Chroot (12/2026): đoạn hiệu dụng — đoạn đầu của sub là tên
-            // folder workspace của nó, không phải đoạn đầu của đường dẫn thô.
             val segs = env.fs.effectiveSegments(path)
             if (segs.isEmpty()) throw ToolException("Missing folder name.")
             if (segs.size < 2) throw ToolException(
@@ -514,9 +503,6 @@ object FsTools {
             if (sources.isEmpty()) throw ToolException("No sources to compress.")
             val dest = a.reqStr("dest")
             if (!dest.lowercase().endsWith(".zip")) throw ToolException("The destination file name must end with .zip")
-            // Chroot (12/2026): đoạn hiệu dụng — nguồn là chính folder
-            // workspace của sub (đoạn hiệu dụng < 2) thì bị chặn, còn thư
-            // mục con bên trong workspace thì nén được.
             val docs = sources.map { env.fs.require(it) to env.fs.effectiveSegments(it) }
             val folderSource = docs.firstOrNull { it.second.size < 2 }
             if (folderSource != null) throw ToolException(
@@ -563,9 +549,6 @@ object FsTools {
                 "Extract '${env.fs.display(a.reqStr("source"))}' into '${env.fs.display(a.str("dest_dir").orEmpty())}' (files with the same name will be overwritten)"
             },
         ) { env, a ->
-            // Chroot (12/2026): đoạn hiệu dụng — file zip của sub nằm trong
-            // workspace của nó nên đoạn hiệu dụng luôn ≥ 2; đích rỗng là gốc
-            // workspace (được giải nén vào đó), không phải gốc ảo.
             val srcSegs = env.fs.effectiveSegments(a.reqStr("source"))
             if (srcSegs.size < 2) throw ToolException(
                 if (env.fs.isJailed()) ModelFacingText.workspaceFolderProtected()
@@ -575,7 +558,6 @@ object FsTools {
             val destSegs = env.fs.effectiveSegments(a.str("dest_dir").orEmpty())
             if (destSegs.isEmpty()) throw ToolException(ModelFacingText.topLevelChangeDenied(env.fs.rootNames()))
             val destRootDoc = env.fs.rootForPath(a.str("dest_dir").orEmpty()).requireDoc()
-            // Nhớ các thư mục đã tạo trong lần giải nén này (một tệp zip có thể có hàng trăm tệp cùng thư mục).
             val dirCache = HashMap<List<String>, DocumentFile>()
             env.fs.ensureDir(destSegs.drop(1), dirCache, root = destRootDoc)
             var files = 0

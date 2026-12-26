@@ -36,7 +36,6 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.byokchat.ui.theme.TovColors
 
-/** Xem ảnh toàn màn hình: vuốt để chuyển ảnh (khi chưa phóng), 2 ngón để phóng 1x–4x, kéo khi đang phóng. */
 @Composable
 fun ImageViewerDialog(models: List<Any>, startIndex: Int, onDismiss: () -> Unit) {
     if (models.isEmpty()) return
@@ -74,7 +73,6 @@ private fun ZoomableImage(model: Any, onZoomChange: (Boolean) -> Unit) {
                     awaitFirstDown(requireUnconsumed = false)
                     do {
                         val event = awaitPointerEvent()
-                        // Chỉ "chiếm" thao tác khi dùng 2 ngón hoặc đang phóng; còn lại để khung vuốt chuyển ảnh xử lý.
                         if (event.changes.size > 1 || scale > 1f) {
                             val newScale = (scale * event.calculateZoom()).coerceIn(1f, 4f)
                             if (newScale <= 1f) {

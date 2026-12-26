@@ -25,13 +25,6 @@ fun mediaTool(
     run: suspend (ToolEnv, JsonObject) -> String,
 ) = Tool(uid, ToolGroup.MEDIA, risk, name, description, schema, needsWorkspace, previewFn = preview, run = run)
 
-/**
- * Nhóm 5: mở nhạc. Hai tool, một player:
- * - local.media.play (tên cũ: media.play / play_music): file nhạc local trong playground.
- * - youtube.media.play: audio của video YouTube, không lưu file.
- * Không có tool dừng/tạm dừng cho AI — muốn dừng thì user bấm nút X trên
- * thanh mini-player (hoặc nút dừng trong thông báo nhạc).
- */
 object MediaTools {
     fun build(): List<Tool> = listOf(
         mediaTool(
@@ -46,8 +39,6 @@ object MediaTools {
         ) { env, a ->
             val paths = a.strList("paths").orEmpty()
             if (paths.isEmpty()) throw ToolException(ModelFacingText.MEDIA_NEED_PATHS)
-            // Kiểm tra hết cả batch trước khi phát bài nào: file nào lỗi thì
-            // chưa phát gì cả, AI báo lại đúng file đó.
             val tracks = paths.map { path -> resolveLocalTrack(env.fs, path) }
             playTracks(env, tracks)
         },
@@ -65,8 +56,6 @@ object MediaTools {
         ) { env, a ->
             val videos = a.strList("videos").orEmpty()
             if (videos.isEmpty()) throw ToolException("Give at least one video ID or YouTube link to play.")
-            // Resolve every video's audio stream before playing any of them,
-            // so one bad video does not leave the player half-started.
             val tracks = videos.map { input ->
                 val videoId = parseVideoId(input)
                     ?: throw ToolException("'$input' is not a YouTube video ID or link.")
@@ -81,13 +70,8 @@ object MediaTools {
         val durationMs = try {
             media.play(tracks)
         } catch (e: MediaPlayException) {
-            // play() luôn ném kèm lý do cụ thể nên nhánh dự phòng này
-            // thực tế không tới được; giữ lại chỉ để tránh null.
             return e.message ?: ModelFacingText.mediaPlayFailed(tracks[0].name, StartFailure.Unknown)
         }
-        // Ghi vào "Recently played" của đúng cuộc trò chuyện này (chỉ ghi
-        // khi đã phát được — lỗi mở bài thì không ghi). Lịch sử sống riêng
-        // khỏi hàng đợi nên bấm X không xóa nó.
         currentConversationId()?.let { conversationId ->
             val store = env.app.container.recentlyPlayed
             store.recordAll(
@@ -103,13 +87,6 @@ object MediaTools {
         return ModelFacingText.mediaPlaying(first.name, formatMediaTime(durationMs), tracks.drop(1).map { it.name })
     }
 
-    /**
-     * Resolve một bài thành QueueTrack, dùng chung cho tool phát nhạc và
-     * cho phát lại từ "Recently played". Mỗi lần gọi đều resolve lại link
-     * stream mới — không bao giờ dùng lại link cũ đã lưu (link YouTube
-     * có hạn dùng). Lỗi nào cũng ném ToolException với câu
-     * báo rõ, không bao giờ tự đổi sang bài khác.
-     */
     private suspend fun resolveLocalTrack(fs: WorkspaceFs, path: String): QueueTrack {
         val display = fs.display(path)
         val doc = fs.find(path) ?: throw ToolException(ModelFacingText.mediaNotFound(display))
@@ -125,13 +102,6 @@ object MediaTools {
         return QueueTrack(name, stream.content, name, PlayedSource.YOUTUBE, videoId)
     }
 
-    /**
-     * Phát lại một bài từ "Recently played": resolve lại stream mới từ khóa
-     * rồi phát như tool phát nhạc. Trả về câu "đang phát" cho UI; lỗi (file
-     * đã xóa, video không còn) thì ném Exception với câu báo rõ
-     * để UI hiện lên, không phát bài khác thay thế. Phát lại thành công
-     * cũng ghi vào lịch sử (bài đó lại thành mới nhất).
-     */
     suspend fun replayPlayedTrack(container: AppContainer, conversationId: String, track: PlayedTrack): String {
         val queueTrack = when (track.source) {
             PlayedSource.LOCAL -> resolveLocalTrack(container.fs, track.key)

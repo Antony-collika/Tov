@@ -42,20 +42,6 @@ import com.example.byokchat.data.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * Main's inbox for a session, opened by tapping Main's avatar on the
- * chat screen (20/11/2026). The full exchange between Main and every
- * sub, in time order across the whole session: Main's briefs (full
- * text, with the recipient — "Main tới Bob" — so in one inbox it is
- * clear who Main is talking to) and each sub's messages to Main plus
- * final reports, as plain bubbles. A peer's brief (Bob→Danny,
- * Danny→Bob) is NOT here: it is neither Main's words nor addressed
- * to Main — it lives in the per-sub screens. The messages the subs
- * sent to the user are NOT here either — they already live on the
- * main chat screen. There is no per-turn split, no turn marker. The
- * title is just "Main". Main's own bubbles sit on the right, every
- * sub's on the left, under that sub's name.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainConversationScreen(
@@ -74,9 +60,6 @@ fun MainConversationScreen(
         items = built
         loaded = true
     }
-    // Ocean (Duy 02/12/2026): the chat waves behind the whole screen, like
-    // the main chat screen — the Box carries the scheme background so the
-    // transparent parts of the art show pale blue, not the white window.
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         ChatBackground(theme, isEmpty = loaded && items.isEmpty())
         Scaffold(
@@ -94,8 +77,6 @@ fun MainConversationScreen(
             LazyColumn(
                 Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn,
-                // như màn Members — tin cuối nằm hẳn trên dải đáy.
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
                 items(items, key = { it.key }) { item ->
@@ -113,8 +94,6 @@ fun MainConversationScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            // Own bubbles: diagonal gradient from the theme
-                            // tokens (spec §1.8, D5), never a flat fill.
                             if (isMine) {
                                 Box(
                                     Modifier.clip(TovShapes.bubbleMine)

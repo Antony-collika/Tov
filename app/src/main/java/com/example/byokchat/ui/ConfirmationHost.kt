@@ -26,22 +26,12 @@ import com.example.byokchat.container
 import com.example.byokchat.tools.Risk
 import com.example.byokchat.tools.ToolMode
 
-/**
- * Shown on every screen when the AI wants to run a tool that is set to "Ask first".
- * The title names the agent asking (25/11/2026) — Main or the sub-agent's name — so the user
- * knows who wants the permission. Besides Allow / Deny there are two shortcuts so that a long job
- * is not 10 separate questions: "Allow all in this round" and "Always allow this tool". Deleting is
- * never covered by them: it is asked every time. "Allow all in this round" covers only this agent's
- * current run: a new run of the same agent is asked again.
- */
 @Composable
 fun ConfirmationHost() {
     val container = LocalContext.current.container
     val broker = container.confirmations
     val pending by broker.pending.collectAsState()
     val req = pending.firstOrNull() ?: return
-    // Deny opens the optional reason box first (audit item 2);
-    // Cancel there returns to this approval, Send confirms denial.
     var denying by remember(req.id) { mutableStateOf(false) }
     if (denying) {
         DenialReasonDialog(
@@ -52,7 +42,7 @@ fun ConfirmationHost() {
     }
     val danger = req.risk == Risk.DELETE
     AlertDialog(
-        onDismissRequest = { /* must choose a button */ },
+        onDismissRequest = { },
         properties = AgentPromptDialogProperties,
         title = { Text(if (danger) "${req.agentName} wants to DELETE data" else "${req.agentName} wants to do something") },
         text = {

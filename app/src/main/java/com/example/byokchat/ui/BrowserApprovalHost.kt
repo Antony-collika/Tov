@@ -53,16 +53,6 @@ import com.example.byokchat.browser.UserScripts
 import com.example.byokchat.container
 import kotlinx.coroutines.launch
 
-/**
- * Every prompt an agent can be waiting on lives at the app root
- * (Duy, 21/12/2026): it shows on whatever screen is open, and an
- * outside tap, Back or swipe never answers it — the user must tap
- * one of its buttons, so an accidental touch is never read as a
- * refusal. Rendered exactly once here; BrowserScreen keeps no
- * copies, so a prompt never duplicates. Checkpoints are unchanged:
- * nothing auto-approves, script code stays behind technical
- * details, and no secret value is shown.
- */
 internal val AgentPromptDialogProperties = DialogProperties(
     dismissOnBackPress = false,
     dismissOnClickOutside = false,
@@ -89,9 +79,6 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
     val safeBrowsingAsk by session.safeBrowsingAsk.collectAsState()
     val downloadWarningAsk by session.downloadWarningAsk.collectAsState()
 
-    // System pickers/permissions for the prompts below. Cancelling a
-    // system picker is an explicit system choice; the folder ask
-    // itself stays open afterwards so a button still decides it.
     var pendingPermissionRemember by remember { mutableStateOf<Boolean?>(null) }
     var pendingGeolocationRemember by remember { mutableStateOf<Boolean?>(null) }
     var pendingPermissionAsk by remember { mutableStateOf<PermissionAsk?>(null) }
@@ -162,15 +149,10 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                 ),
             )
         }
-        // Cancelled picker: the ask stays open for a button choice.
     }
 
     pendingScript?.let { req ->
         var showDetails by remember(req) { mutableStateOf(false) }
-        // Skip opens the optional reason box (audit item 2); Cancel
-        // there returns to this approval. A risky verdict has no
-        // Run path — its button only closes the system block, so it
-        // never asks for a denial reason.
         var denying by remember(req) { mutableStateOf(false) }
         if (denying) {
             DenialReasonDialog(
@@ -178,7 +160,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                 onCancel = { denying = false },
             )
         } else AlertDialog(
-            onDismissRequest = { /* must choose a button */ },
+            onDismissRequest = { },
             properties = AgentPromptDialogProperties,
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -242,7 +224,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
     pendingSite?.let { req ->
         var includeSubdomains by remember(req) { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { /* must choose a button */ },
+            onDismissRequest = { },
             properties = AgentPromptDialogProperties,
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -306,7 +288,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
     pendingDownload?.let { req ->
         var includeSubdomains by remember(req) { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { /* must choose a button */ },
+            onDismissRequest = { },
             properties = AgentPromptDialogProperties,
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -550,8 +532,6 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         val invalidSites = if (allSites) emptyList() else UserScripts.invalidSites(rawSites)
         val scopeValid = allSites ||
             (invalidSites.isEmpty() && UserScripts.normalizeSites(rawSites).isNotEmpty())
-        // Don't save opens the optional reason box (audit item 2);
-        // Cancel there returns to this approval, scope edits kept.
         var denying by remember(req) { mutableStateOf(false) }
         if (denying) {
             DenialReasonDialog(
@@ -559,7 +539,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                 onCancel = { denying = false },
             )
         } else AlertDialog(
-            onDismissRequest = { /* must choose a button */ },
+            onDismissRequest = { },
             properties = AgentPromptDialogProperties,
             title = { Text("Save this script?") },
             text = {
@@ -679,10 +659,9 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
             )
         }
 
-    // ---------- First-download folder ask ----------
     downloadFolderAsk?.let { ask ->
         AlertDialog(
-            onDismissRequest = { /* must choose a button */ },
+            onDismissRequest = { },
             properties = AgentPromptDialogProperties,
             title = {
                 Text(
@@ -735,7 +714,6 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         )
     }
 
-    // ---------- Site permission ask (camera / microphone / DRM / MIDI) ----------
     permissionAsk?.let { ask ->
         val host = AddressInput.hostOf(ask.origin).ifBlank { ask.origin }
         val plainNames = ask.resources.map { resource ->
@@ -770,7 +748,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
             }
         }
         AlertDialog(
-            onDismissRequest = { /* must choose a button */ },
+            onDismissRequest = { },
             properties = AgentPromptDialogProperties,
             title = { Text("Allow $host to use your ${plainNames.joinToString(" and ")}?") },
             text = {
@@ -804,7 +782,6 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         )
     }
 
-    // ---------- Geolocation ask ----------
     geolocationAsk?.let { ask ->
         val host = AddressInput.hostOf(ask.origin).ifBlank { ask.origin }
         fun allow(remember: Boolean) {
@@ -823,7 +800,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
             }
         }
         AlertDialog(
-            onDismissRequest = { /* must choose a button */ },
+            onDismissRequest = { },
             properties = AgentPromptDialogProperties,
             title = { Text("Allow $host to see your location?") },
             text = {
@@ -857,11 +834,10 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         )
     }
 
-    // ---------- Page dialog (alert / confirm / prompt / leave page) ----------
     jsDialogAsk?.let { ask ->
         var promptValue by remember(ask) { mutableStateOf(ask.defaultValue ?: "") }
         AlertDialog(
-            onDismissRequest = { /* must choose a button */ },
+            onDismissRequest = { },
             properties = AgentPromptDialogProperties,
             title = {
                 Text(
@@ -922,10 +898,9 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         )
     }
 
-    // ---------- Safe Browsing warning ----------
     safeBrowsingAsk?.let { ask ->
         AlertDialog(
-            onDismissRequest = { /* must choose a button */ },
+            onDismissRequest = { },
             properties = AgentPromptDialogProperties,
             title = { Text("This page was reported as unsafe") },
             text = {
@@ -944,10 +919,9 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         )
     }
 
-    // ---------- Download risk warning (retry) ----------
     downloadWarningAsk?.let { ask ->
         AlertDialog(
-            onDismissRequest = { /* must choose a button */ },
+            onDismissRequest = { },
             properties = AgentPromptDialogProperties,
             title = { Text("Download ${ask.fileName}?") },
             text = { Text(ask.warning) },
@@ -964,10 +938,9 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         )
     }
 
-    // ---------- Link that opens in another app ----------
     externalLink?.let { link ->
         AlertDialog(
-            onDismissRequest = { /* must choose a button */ },
+            onDismissRequest = { },
             properties = AgentPromptDialogProperties,
             title = { Text("Open in another app?") },
             text = { Text(link, maxLines = 3) },

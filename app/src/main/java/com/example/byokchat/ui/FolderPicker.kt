@@ -11,11 +11,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * Trả về hàm mở hộp chọn thư mục của hệ thống để THÊM một folder vào AI
- * playground. Kết quả trả về UI trên luồng chính: thêm được ([onPicked]),
- * trùng tên ([onConflict] kèm tên folder), hoặc lỗi ([onPickError]).
- */
 @Composable
 fun rememberFolderPicker(
     onPicked: () -> Unit = {},
@@ -38,7 +33,6 @@ fun rememberFolderPicker(
     return { launcher.launch(null) }
 }
 
-/** Như rememberFolderPicker nhưng cho thư mục Session storage riêng (Đợt 7). */
 @Composable
 fun rememberSessionFolderPicker(onPicked: () -> Unit = {}): () -> Unit {
     val fs = LocalContext.current.container.fs
@@ -54,13 +48,6 @@ fun rememberSessionFolderPicker(onPicked: () -> Unit = {}): () -> Unit {
     return { launcher.launch(null) }
 }
 
-/**
- * Folder picker for an agent's workspace folder (GĐ4 batch): picks a
- * system folder, adds it to the AI playground, and returns its display
- * name — the name is what the agent settings store. A folder that is
- * already in the playground (same name) is fine: the agent just uses
- * that folder. The result comes back on the main thread.
- */
 @Composable
 fun rememberAgentFolderPicker(
     onPicked: (String) -> Unit,

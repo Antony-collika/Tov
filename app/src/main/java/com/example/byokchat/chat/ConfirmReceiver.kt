@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import com.example.byokchat.container
 
-/** Handles the Allow / Deny buttons on the "AI is waiting for your permission" notification. */
 class ConfirmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return

@@ -32,7 +32,6 @@ import com.example.byokchat.tools.ToolMode
 import com.example.byokchat.tools.ToolRegistry
 import com.example.byokchat.ui.theme.TovShapes
 
-/** First sentence of a tool description, cut to [max] characters: the short line shown in the tool list. */
 fun shortDescription(description: String, max: Int = 110): String {
     val flat = description.trim().replace(Regex("\\s+"), " ")
     val end = Regex("[.!?](\\s|$)").find(flat)?.range?.first
@@ -40,7 +39,6 @@ fun shortDescription(description: String, max: Int = 110): String {
     return if (sentence.length > max) sentence.take(max - 1).trimEnd() + "…" else sentence
 }
 
-/** What "Set all" does to every tool of a group. */
 private enum class GroupChoice(val label: String) {
     DEFAULTS("Reset to defaults"),
     AUTO("All Auto (delete tools still ask)"),
@@ -51,8 +49,6 @@ private enum class GroupChoice(val label: String) {
 private fun applyToGroup(registry: ToolRegistry, tools: List<Tool>, choice: GroupChoice) {
     tools.forEach { t ->
         when (choice) {
-            // Defaults are per action inside a grouped set, so reset
-            // clears the stored mode instead of storing one mode.
             GroupChoice.DEFAULTS -> registry.resetMode(t)
             GroupChoice.AUTO -> registry.setMode(
                 t, if (t.risk == Risk.DELETE) ToolMode.ASK else ToolMode.AUTO,
@@ -78,8 +74,6 @@ fun ToolsScreen(onBack: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var openSheet by remember { mutableStateOf<ToolsSheet?>(null) }
 
-    // The registry reads its data from plain flows, so touch the values that can change to refresh the list.
-    // workspaceOk == null = chưa kiểm tra xong: không tính là bị chặn (xem ToolRegistry.isAvailable).
     @Suppress("UNUSED_VARIABLE") val touch = prefs.size + (if (workspaceOk == true) 1 else 0) + searchKey.length
     val q = query.trim()
     val groups = ToolGroup.entries.map { group ->
@@ -106,8 +100,6 @@ fun ToolsScreen(onBack: () -> Unit) {
         ) { padding ->
             LazyColumn(Modifier.fillMaxSize().padding(padding)) {
                 item {
-                    // Search is a live filter, not a setting: a solid
-                    // card with a borderless field, like the mockup.
                     Surface(
                         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
                         shape = TovShapes.large,
@@ -202,7 +194,6 @@ fun ToolsScreen(onBack: () -> Unit) {
             }
         }
 
-        // One overlay at a time.
         when (val sheet = openSheet) {
             ToolsSheet.ROUNDS -> SettingsStepperSheet(
                 title = "Max tool rounds",
@@ -226,10 +217,6 @@ fun ToolsScreen(onBack: () -> Unit) {
                 title = "Max tool-round timeout",
                 value = maxToolRoundTimeoutMinutes,
                 min = MIN_TOOL_ROUND_TIMEOUT_MINUTES,
-                // The setting has no upper limit (25/11/2026); the
-                // stepper stops at 60 minutes, or at the stored value
-                // when that is higher, so an existing value is never
-                // clamped away by opening the sheet.
                 max = if (maxToolRoundTimeoutMinutes > 60) maxToolRoundTimeoutMinutes else 60,
                 unit = "minutes",
                 onDone = { container.settings.setMaxToolRoundTimeoutMinutes(it); openSheet = null },
@@ -281,7 +268,6 @@ fun ToolsScreen(onBack: () -> Unit) {
     }
 }
 
-/** Which overlay is open on the Manage tools screen. */
 private sealed class ToolsSheet {
     data object ROUNDS : ToolsSheet()
     data object ERRORS : ToolsSheet()
@@ -291,11 +277,6 @@ private sealed class ToolsSheet {
     data class EditDescription(val uid: String) : ToolsSheet()
 }
 
-/**
- * One tool: its permission (Auto / Ask / Off — delete tools can only
- * Ask or stay Off, as before), its blocked state, and its description,
- * which can be edited or reset to the original.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ToolSheet(

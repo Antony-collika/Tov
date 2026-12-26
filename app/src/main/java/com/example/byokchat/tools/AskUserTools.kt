@@ -1,15 +1,5 @@
 package com.example.byokchat.tools
 
-/**
- * The ask_user tool (human-in-the-loop, 08/12/2026, Duy): Main asks
- * the user 1-3 multiple-choice questions when a decision materially
- * affects the outcome and only the user can decide — modelled on
- * Claude Code's AskUserQuestion. The handler suspends on the broker
- * until the user answers or skips; the run then resumes with the
- * answers as this tool's result. Main only: subs are never offered
- * the tool (see [ToolRegistry.definitionsForAgent]) and the handler
- * refuses them outright as defence in depth.
- */
 object AskUserTools {
     const val ASK_USER_TOOL_UID = "ask.user"
 

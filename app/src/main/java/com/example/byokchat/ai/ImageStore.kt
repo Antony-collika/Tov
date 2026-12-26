@@ -11,7 +11,6 @@ import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import java.util.UUID
 
-/** Xử lý ảnh đính kèm: thu nhỏ, xoay đúng chiều, lưu JPEG vào bộ nhớ riêng của app. */
 object ImageStore {
     private const val MAX_SIDE = 1568
 
@@ -43,7 +42,6 @@ object ImageStore {
             }
             val bmp = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
             saveJpeg(ctx, bmp).also {
-                // Giải phóng bitmap ngay, không đợi bộ thu gom rác (chúng có thể chiếm nhiều bộ nhớ).
                 bmp.recycle()
                 if (decoded !== bmp) decoded.recycle()
             }
@@ -52,15 +50,6 @@ object ImageStore {
         }
     }
 
-    /**
-     * Same shrinking path for an image already in memory (C2: a page
-     * screenshot): longest side at most 1568, JPEG quality 92 (Duy,
-     * 22/12/2026 — visual tokens price by size, not file bytes, so
-     * the higher quality is nearly free and grid lines/small text
-     * stay sharp), saved next to user-attached images so every
-     * provider sends it the same way. Null when the bytes cannot be
-     * decoded or saved.
-     */
     fun importBytes(ctx: Context, bytes: ByteArray): String? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -92,14 +81,12 @@ object ImageStore {
     }
 }
 
-/** Ảnh đã mã hóa base64, nhớ lại để lượt gửi sau không phải đọc và mã hóa lại. Tối đa khoảng 16 triệu ký tự. */
 private val base64Cache = object : LruCache<String, String>(16_000_000) {
     override fun sizeOf(key: String, value: String): Int = value.length.coerceAtLeast(1)
 }
 
 fun imageBase64(path: String): String? {
     val file = File(path)
-    // Khóa gồm đường dẫn + kích thước + ngày sửa: nếu tệp đổi thì không dùng nhầm bản cũ.
     val key = "$path|${file.length()}|${file.lastModified()}"
     base64Cache.get(key)?.let { return it }
     val encoded = runCatching { Base64.encodeToString(file.readBytes(), Base64.NO_WRAP) }.getOrNull() ?: return null

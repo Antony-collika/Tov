@@ -33,21 +33,11 @@ import androidx.compose.ui.unit.dp
 import com.example.byokchat.container
 import com.example.byokchat.ui.theme.TovShapes
 
-/**
- * Màn chi tiết "Web search" (rebuilt 05/12/2026, Sub-agent pattern): a
- * short list of cards — rows only, no inline fields, no explanation
- * paragraphs. Tapping a row opens a bottom sheet to edit. Data flow
- * unchanged: the engine switch and the keys still come from
- * SettingsRepository, and the key shown always belongs to the engine
- * currently selected (DuckDuckGo needs no key).
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsWebSearchScreen(onBack: () -> Unit) {
     val settings = LocalContext.current.container.settings
     val searchProvider by settings.searchProvider.collectAsState()
-    // The key flow always holds the key of the engine currently
-    // selected — switching engine swaps the key shown, as before.
     val searchKey by settings.searchApiKey.collectAsState()
     val youtubeKey by settings.youtubeApiKey.collectAsState()
     var openSheet by remember { mutableStateOf<WebSearchSheet?>(null) }
@@ -95,8 +85,6 @@ fun SettingsWebSearchScreen(onBack: () -> Unit) {
                         }
                         SettingsRowDivider()
                         if (searchProvider == "DUCKDUCKGO") {
-                            // DuckDuckGo needs no API key, so there is
-                            // nothing to edit — the row is not tappable.
                             SettingsRow(title = "Search API key", value = keyValue, onClick = null)
                         } else {
                             SettingsRow(title = "Search API key", value = keyValue) {
@@ -118,13 +106,10 @@ fun SettingsWebSearchScreen(onBack: () -> Unit) {
                         }
                     }
                 }
-                // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn,
-                // như màn Members — mục cuối nằm hẳn trên dải đáy.
                 Spacer(Modifier.height(16.dp))
             }
         }
 
-        // One overlay at a time.
         when (openSheet) {
             WebSearchSheet.ENGINE -> SettingsChoiceSheet(
                 title = "Search engine",

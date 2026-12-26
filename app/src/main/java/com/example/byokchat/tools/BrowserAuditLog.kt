@@ -9,14 +9,6 @@ import java.util.UUID
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-/**
- * Agent log (chunk 2): what the agent did, kept 30 days with a
- * size cap, readable and clearable in Browser settings > Agent >
- * Agent log. Secrets are masked before anything is written and
- * sensitive content itself is never recorded — only the action,
- * the site and counts.
- */
-
 private val SECRET_KEY_PARTS = listOf(
     "password", "passwd", "token", "secret", "otp", "authorization",
     "cookie", "api_key", "apikey", "cvv", "cvc", "card", "passport",
@@ -29,12 +21,6 @@ private val QUERY_SECRET = Regex(
     """(?i)([?&](?:token|key|secret|password|otp|auth|session)=)[^&\s]+""",
 )
 
-/**
- * Mask secret values in a detail map: secret-named keys become
- * "***", and bearer tokens, card numbers and secret query
- * parameters inside other values are masked too. Values are
- * capped in length so page text cannot flood the log.
- */
 fun redactDetail(detail: Map<String, String>): Map<String, String> =
     detail.mapValues { (key, value) ->
         val lower = key.lowercase()
@@ -52,7 +38,6 @@ fun redactDetail(detail: Map<String, String>): Map<String, String> =
         }
     }
 
-/** One line in the log file: one JSON event per line. */
 @Serializable
 private data class AuditEvent(
     val ts: Long,
@@ -61,13 +46,11 @@ private data class AuditEvent(
     val detail: Map<String, String> = emptyMap(),
 )
 
-/** One log entry as the settings screen shows it. */
 data class AgentLogEntry(
     val ts: Long,
     val event: String,
     val detail: Map<String, String>,
 ) {
-    /** One readable line: time, event, then detail pairs. */
     fun displayLine(): String {
         val time = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
             .format(Date(ts))
@@ -77,15 +60,6 @@ data class AgentLogEntry(
     }
 }
 
-/**
- * Append-only agent log, one file per session in the app's private
- * folder (filesDir/browser_audit). Retention: entries older than
- * [retentionMs] (30 days) are deleted and the whole log is capped
- * at [maxTotalBytes] — oldest files first, then oldest lines of
- * the remaining file. Pruning runs when a session starts and on
- * writes, so the log bounds itself without a background job.
- * Logging never crashes the app: I/O errors are swallowed.
- */
 class BrowserAuditLog(
     private val dir: File,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
@@ -95,7 +69,6 @@ class BrowserAuditLog(
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
     private var lastPruneMs = 0L
 
-    /** Start a new session; returns its id for later log calls. */
     fun startSession(): String {
         val sessionId = UUID.randomUUID().toString().take(8)
         runCatching { sessionFile(sessionId).createNewFile() }
@@ -103,7 +76,6 @@ class BrowserAuditLog(
         return sessionId
     }
 
-    /** Record one event; [detail] is masked by [redactDetail] first. */
     @Synchronized
     fun log(sessionId: String, event: String, detail: Map<String, String> = emptyMap()) {
         runCatching {
@@ -122,7 +94,6 @@ class BrowserAuditLog(
         }
     }
 
-    /** The file of one session: browser_<date>_<sessionId>.jsonl. */
     fun sessionFile(sessionId: String): File {
         if (!dir.exists()) dir.mkdirs()
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -134,17 +105,8 @@ class BrowserAuditLog(
         dir.listFiles { f -> f.isFile && f.name.endsWith(".jsonl") }
             ?.toList().orEmpty()
 
-    /**
-     * Delete entries past retention and enforce the size cap.
-     * A file whose newest entry is too old goes whole; a mixed
-     * file keeps only its in-retention lines. Then, while the
-     * total exceeds the cap, oldest files go first and finally
-     * the oldest lines of the last remaining file.
-     */
     @Synchronized
     fun prune(keepFile: File? = null, force: Boolean = false) {
-        // Writes prune at most once a minute unless over the cap:
-        // retention is in days, the check need not run per action.
         val now = nowMs()
         if (!force && now - lastPruneMs < 60_000 &&
             totalBytes() <= maxTotalBytes
@@ -166,8 +128,6 @@ class BrowserAuditLog(
                 }
                 val kept = lines.filter { line ->
                     val ts = parseTs(line)
-                    // Unparseable lines carry no date: drop them
-                    // rather than keep undated content forever.
                     ts != null && ts >= cutoff
                 }
                 when {
@@ -176,8 +136,6 @@ class BrowserAuditLog(
                         file.writeText(kept.joinToString("\n") + "\n")
                 }
             }
-            // Size cap: oldest files first (the file being written
-            // is last), then oldest lines of what remains.
             var files = logFiles().sortedBy { it.lastModified() }
             var total = files.sumOf { it.length() }
             for (file in files) {
@@ -218,7 +176,6 @@ class BrowserAuditLog(
         json.decodeFromString(AuditEvent.serializer(), line).ts
     }.getOrNull()
 
-    /** Newest entries first, at most [limit], across all sessions. */
     @Synchronized
     fun readRecent(limit: Int = 200): List<AgentLogEntry> {
         prune(force = true)
@@ -240,7 +197,6 @@ class BrowserAuditLog(
             .take(limit)
     }
 
-    /** Delete the whole log. The current session file is recreated empty. */
     @Synchronized
     fun clearAll() {
         runCatching {
@@ -248,17 +204,13 @@ class BrowserAuditLog(
         }
     }
 
-    /** Total bytes on disk, for the settings screen. */
     fun totalBytes(): Long = logFiles().sumOf { it.length() }
 
     companion object {
-        /** Kept 30 days. */
         const val RETENTION_MS: Long = 30L * 24 * 60 * 60 * 1000
 
-        /** Whole-log size cap: 5 MB, oldest entries rotated out. */
         const val MAX_TOTAL_BYTES: Long = 5L * 1024 * 1024
 
-        /** The in-app instance: filesDir/browser_audit. */
         fun create(context: Context): BrowserAuditLog =
             BrowserAuditLog(File(context.filesDir, "browser_audit"))
     }

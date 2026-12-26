@@ -7,44 +7,27 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-/** Lỗi parse history.md / history.meta.json, kèm số dòng khi có. */
 class HistoryParseException(message: String) : Exception(message)
 
-/** Một tin nhắn đã parse từ history.md (sidecar). */
 data class ParsedHistoryMessage(
-    /** UUID của tin (dòng {"id":...} ngay sau heading). */
     val id: String,
     val turnNo: Int,
-    /** "user" hoặc "assistant". */
     val role: String,
     val text: String,
-    /** Nội dung lỗi của lượt lỗi (dòng "(error: ...)" cuối tin assistant). */
     val error: String? = null,
-    /** Tên người gửi trong heading ("## Tn assistant (Research)") — null = Main. */
     val sender: String? = null,
-    /** Tiêu đề việc của một tin muộn của sub-agent (dòng "↩ <title>" ngay sau dòng id) — null = không có. */
     val taskTitle: String? = null,
-    /** Ghost turn (08/12/2026): lượt user tự chèn bằng tay, ghi trong dòng id ("ghost":true). */
     val ghost: Boolean = false,
 )
 
-/** Toàn bộ history.md đã parse (chỉ định dạng sidecar; không dùng format legacy). */
 data class ParsedHistory(
     val session: String,
     val title: String,
     val created: String?,
-    /** Số lượt tiếp theo, đã kẹp lên tối thiểu (số lượt lớn nhất + 1). */
     val nextTurn: Int,
     val messages: List<ParsedHistoryMessage>,
 )
 
-/**
- * Parser cho history.md + history.meta.json (Đợt E, format sidecar mượn FPilot).
- * Chỉ parse, không chạm Room — việc áp vào DB nằm ở HistorySync.
- * LƯU Ý: dòng "## " trong nội dung tin nhắn sẽ bị hiểu là heading mới (giới
- * hạn chung của format, FPilot cũng vậy); vòng tool trong .md ("## Tn round k")
- * thì parse lỗi — vòng tool phải nằm trong history.meta.json.
- */
 object HistoryMdParser {
     private val json = Json { ignoreUnknownKeys = true }
     private val headingRx = Regex("^## T(\\d+) (user|assistant)(?: \\(([^)]+)\\))?\\s*$")
@@ -52,7 +35,6 @@ object HistoryMdParser {
     private val errorLineRx = Regex("^\\(error: (.*)\\)$")
     private val anchorLineRx = Regex("^↩ (.+)$")
 
-    /** Parse history.md sidecar. */
     fun parseMd(text: String): ParsedHistory {
         val lines = text.lines()
         var i = 0
@@ -108,9 +90,6 @@ object HistoryMdParser {
                 body = bodyLines.dropLast(1).joinToString("\n").trimEnd('\n')
             }
             if (role == "assistant") {
-                // Dòng neo (Phase 4): "↩ <title>" là dòng đầu tiên, ngay
-                // sau dòng {"id":...} — lấy ra khỏi nội dung, giữ làm
-                // taskTitle (tin muộn của sub-agent thuộc về việc nào).
                 val first = body.lines().firstOrNull()
                 val anchor = first?.let { anchorLineRx.matchEntire(it) }
                 if (anchor != null) {
@@ -145,13 +124,10 @@ object HistoryMdParser {
                     flush()
                     currentTurn = m.groupValues[1].toInt()
                     currentRole = m.groupValues[2]
-                    // Tên người gửi trong heading ("## Tn assistant
-                    // (Research)") — chỉ tin assistant mới có.
                     currentSender = if (currentRole == "assistant") m.groupValues[3].takeIf { it.isNotBlank() } else null
                     currentLine = lineNo
                 }
                 currentRole != null && currentId == null -> {
-                    // Dòng đầu tiên (không trống) sau heading phải là {"id":...}.
                     if (line.isBlank()) Unit
                     else {
                         val obj = runCatching { json.parseToJsonElement(line.trim()).jsonObject }.getOrNull()
@@ -181,12 +157,6 @@ object HistoryMdParser {
         return ParsedHistory(sessionId, title.orEmpty(), created, effectiveNext, messages)
     }
 
-    /**
-     * Parse history.meta.json (v2 JSONL, từ 12/11/2026): dòng đầu là
-     * header {version: 2, session}, mỗi dòng sau là một
-     * [HistoryMetaEntry]; cùng id thì dòng sau thắng (để append cập
-     * nhật được một tin cũ).
-     */
     fun parseMeta(text: String): HistoryMeta {
         val lines = text.lines().filter { it.isNotBlank() }
         if (lines.isEmpty()) throw HistoryParseException("history.meta.json is empty.")
@@ -223,7 +193,6 @@ object HistoryMdParser {
         )
     }
 
-    /** Title trong frontmatter ghi dạng chuỗi JSON có ngoặc kép; file cũ không có ngoặc thì lấy thô. */
     private fun decodeTitle(value: String): String {
         if (!value.startsWith("\"")) return value
         return runCatching { json.decodeFromString(String.serializer(), value) }.getOrDefault(value)

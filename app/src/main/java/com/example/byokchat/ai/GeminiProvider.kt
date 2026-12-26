@@ -38,7 +38,6 @@ class GeminiProvider(private val cfg: ProviderConfig, private val log: RequestLo
                 raw.append(ev.data).append('\n')
                 if (raw.length > 1_000_000) raw.setLength(1_000_000)
                 val obj = runCatching { Json.parseToJsonElement(ev.data).jsonObject }.getOrNull() ?: return@collect
-                // Số token thật nằm ở usageMetadata trong mỗi chunk (số cộng dồn, lần cuối là số đúng).
                 obj["usageMetadata"]?.jsonObject?.let { usage = Usage.merge(usage, Usage.fromGemini(it)) }
                 obj["error"]?.let { throw AiException(errorText(it)) }
                 obj["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.contentOrNull
@@ -47,11 +46,6 @@ class GeminiProvider(private val cfg: ProviderConfig, private val log: RequestLo
                 cand["content"]?.jsonObject?.get("parts")?.jsonArray?.forEach { p ->
                     val po = p.jsonObject
                     if (po["thought"]?.jsonPrimitive?.booleanOrNull == true) return@forEach
-                    // Chữ ký suy luận kèm phần chữ (Đợt fix 12/11/2026):
-                    // Gemini trả về để gửi lại ở request sau; trước đây app
-                    // chỉ đọc chữ ký của lệnh gọi tool nên chữ ký của phần
-                    // chữ bị mất. Phần chỉ có chữ ký mà không có chữ (hiếm)
-                    // thì vẫn giữ chữ ký (delta rỗng).
                     val textSig = po["thoughtSignature"]?.jsonPrimitive?.contentOrNull
                     val text = po["text"]?.jsonPrimitive?.contentOrNull
                     if (!text.isNullOrEmpty()) emit(AiEvent.Text(text, textSig))
@@ -78,19 +72,6 @@ class GeminiProvider(private val cfg: ProviderConfig, private val log: RequestLo
         if (valid.isNotEmpty()) emit(AiEvent.ToolCalls(valid))
     }.flowOn(Dispatchers.IO)
 
-    /**
-     * Body gửi đi, tách riêng khỏi stream() để test được (Đợt 6). Thẻ Metadata:
-     * - generationConfig.maxOutputTokens như cũ.
-     * - thinkingConfig.thinkingLevel khi effort != NONE (bắt buộc với
-     *   Gemini 4; NONE = không gửi, server dùng mặc định của nó — thinking
-     *   trên Gemini 4 không tắt được). KHÔNG gửi thinkingBudget (chỉ Gemini
-     *   2.5, không được gộp với thinkingLevel).
-     * - stopSequences khi có. Structured output và service tier: KHÔNG gửi
-     *   nữa (đã bỏ khỏi Metadata — D4/D6).
-     * - KHÔNG gửi temperature/topK/topP/penalty/candidateCount (model mới
-     *   nhất không còn hỗ trợ — bỏ qua hoặc 400) và KHÔNG gửi service tier
-     *   (serviceTier của Gemini chỉ là output, không phải trường gửi đi).
-     */
     internal fun buildBody(request: AiRequest): JsonObject = buildJsonObject {
         if (request.system.isNotBlank()) {
             put("systemInstruction", buildJsonObject {
@@ -107,7 +88,6 @@ class GeminiProvider(private val cfg: ProviderConfig, private val log: RequestLo
                                 put("name", t.name)
                                 put("description", t.description)
                                 val s = sanitize(t.schema) as JsonObject
-                                // Gemini từ chối "properties" rỗng: công cụ không có tham số thì bỏ hẳn
                                 if ((s["properties"] as? JsonObject)?.isNotEmpty() == true) put("parameters", s)
                             })
                         }
@@ -127,11 +107,6 @@ class GeminiProvider(private val cfg: ProviderConfig, private val log: RequestLo
 
     private fun sanitize(el: JsonElement): JsonElement = when (el) {
         is JsonObject -> {
-            // Gemini's Schema.enum is a list of strings and is only
-            // valid for string properties. A numeric enum (for example
-            // position 0..4 before it became a string enum) makes the whole
-            // request fail with 400, so drop it here and keep the range
-            // as minimum/maximum instead.
             val type = (el["type"] as? JsonPrimitive)?.contentOrNull
             val enumValues = (el["enum"] as? JsonArray)?.mapNotNull {
                 (it as? JsonPrimitive)?.doubleOrNull
@@ -168,9 +143,6 @@ class GeminiProvider(private val cfg: ProviderConfig, private val log: RequestLo
         fun add(role: String, part: JsonElement) {
             if (out.lastOrNull()?.role == role) out.last().parts.add(part) else out.add(Content(role, mutableListOf(part)))
         }
-        // Defense in depth: retained-but-cut rows never reach Gemini,
-        // and cut signatures/tool calls are stripped even if a caller
-        // bypassed request assembly.
         for (m in msgs.mapNotNull { it.forRequest() }) {
             when (m.role) {
                 Role.USER -> {
@@ -187,9 +159,6 @@ class GeminiProvider(private val cfg: ProviderConfig, private val log: RequestLo
                 Role.ASSISTANT -> {
                     if (m.text.isNotBlank()) add("model", buildJsonObject {
                         put("text", m.text)
-                        // Automatic integrity policy: intact/future
-                        // signatures resend; pre-edit signatures were
-                        // stripped by forRequest() above.
                         m.thoughtSignature?.let { put("thoughtSignature", it) }
                     })
                     m.toolCalls.forEach { tc ->

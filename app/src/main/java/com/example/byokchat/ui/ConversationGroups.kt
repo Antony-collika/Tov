@@ -5,7 +5,6 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
-/** Section of the conversation list in the drawer. */
 enum class DateBucket(val label: String) {
     PINNED("Pinned"),
     TODAY("Today"),
@@ -14,7 +13,6 @@ enum class DateBucket(val label: String) {
     OLDER("Older"),
 }
 
-/** Which date section a conversation last updated at [updatedAt] belongs to (calendar days, not 24-hour blocks). */
 fun dateBucket(updatedAt: Long, now: Long, zone: ZoneId = ZoneId.systemDefault()): DateBucket {
     val day = Instant.ofEpochMilli(updatedAt).atZone(zone).toLocalDate()
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
@@ -26,12 +24,6 @@ fun dateBucket(updatedAt: Long, now: Long, zone: ZoneId = ZoneId.systemDefault()
     }
 }
 
-/**
- * Splits the list into sections by date. The order inside a section is kept as given
- * (the list is already sorted newest first), and empty sections are left out.
- * With [pinnedSection] (the Pinned filter) the whole list goes into one "Pinned"
- * section, still in the given order (newest first = LIFO).
- */
 fun groupConversations(
     list: List<ConversationEntity>,
     now: Long,
@@ -45,5 +37,4 @@ fun groupConversations(
     return DateBucket.entries.mapNotNull { b -> byBucket[b]?.takeIf { it.isNotEmpty() }?.let { b to it } }
 }
 
-/** One-line preview of a message for the drawer: line breaks and repeated spaces become single spaces. */
 fun previewOf(text: String): String = text.replace(Regex("\\s+"), " ").trim()

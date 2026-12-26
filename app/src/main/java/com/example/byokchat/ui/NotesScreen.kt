@@ -50,14 +50,6 @@ import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-/**
- * Màn "Notes & to-dos" (rebuilt 05/12/2026, Sub-agent pattern): to-dos
- * and long-term notes live in two cards. A to-do row is a checkbox +
- * text + delete; a note row is title + first-line preview + chevron,
- * opening a bottom sheet to read, edit or delete it. No explanation
- * paragraphs. Data flow unchanged: notes and to-dos still come from
- * the DB, and the AI's todo/note tools write to the same tables.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotesScreen(onBack: () -> Unit) {
@@ -165,7 +157,6 @@ fun NotesScreen(onBack: () -> Unit) {
             }
         }
 
-        // One overlay at a time.
         when (val sheet = openSheet) {
             NotesSheet.AddTodo -> SettingsTextFieldSheet(
                 title = "Add to-do",
@@ -240,7 +231,6 @@ fun NotesScreen(onBack: () -> Unit) {
     }
 }
 
-/** Which overlay is open on the Notes & to-dos screen. */
 private sealed class NotesSheet {
     data object AddTodo : NotesSheet()
     data class ViewNote(val note: NoteEntity) : NotesSheet()
@@ -249,7 +239,6 @@ private sealed class NotesSheet {
     data class DeleteTodo(val todo: TodoEntity) : NotesSheet()
 }
 
-/** A note opened from the list: the full text, with Edit and Delete. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NoteViewSheet(

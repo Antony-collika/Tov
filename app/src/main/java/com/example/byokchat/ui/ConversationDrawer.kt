@@ -111,19 +111,15 @@ import com.example.byokchat.ui.theme.TovColors
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class ConversationListViewModel(private val app: AppContainer) : ViewModel() {
-    /** Conversations waiting for their "Undo" time to run out: hidden from the list, deleted for good afterwards. */
     private val hidden = MutableStateFlow<Set<String>>(emptySet())
 
-    /** Deleting must finish even if this screen goes away, so it does not use viewModelScope. */
     private val commitScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val drawerOpen = MutableStateFlow(false)
 
-    /** Only conversations that have at least one message; empty drafts, pending deletions and archived chats are hidden. */
     val conversations: StateFlow<List<ConversationEntity>> =
         combine(app.db.conversations().observeNonEmpty(), hidden) { list, h -> list.filter { it.id !in h && !it.archived } }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    /** Preview line (start of the last message) per conversation. Only observed while the drawer is open. */
     val previews: StateFlow<Map<String, String>> = drawerOpen
         .flatMapLatest { isOpen ->
             if (isOpen) app.db.messages().observeLastMessages().map { rows -> rows.associate { it.conversationId to previewOf(it.text) } }
@@ -134,7 +130,6 @@ class ConversationListViewModel(private val app: AppContainer) : ViewModel() {
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
 
-    /** Search results (grouped by conversation), computed shortly after the user stops typing. */
     val search: StateFlow<SearchState> = _query
         .debounce(250)
         .mapLatest { q ->
@@ -155,7 +150,6 @@ class ConversationListViewModel(private val app: AppContainer) : ViewModel() {
     fun hide(ids: Collection<String>) { hidden.value = hidden.value + ids }
     fun unhide(ids: Collection<String>) { hidden.value = hidden.value - ids.toSet() }
 
-    /** Deletes for good (messages and their pictures included) and stops hiding them. */
     fun commitDelete(ids: Collection<String>) {
         val list = ids.toList()
         commitScope.launch {
@@ -165,7 +159,6 @@ class ConversationListViewModel(private val app: AppContainer) : ViewModel() {
     }
 }
 
-/** Content of the navigation drawer: search, the list of conversations (the chat itself is the home screen). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConversationDrawerContent(
@@ -193,10 +186,8 @@ fun ConversationDrawerContent(
     var renameTarget by remember { mutableStateOf<ConversationEntity?>(null) }
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
-    /** Which filter chip is active; only filters the list in memory, never the data. */
     var filter by remember { mutableStateOf(ConversationFilter.ALL) }
 
-    /** The list as the active filter chip shows it. */
     val filtered = when (filter) {
         ConversationFilter.ALL -> conversations
         ConversationFilter.PINNED -> conversations.filter { it.pinned }
@@ -215,14 +206,12 @@ fun ConversationDrawerContent(
         vm.setDrawerOpen(isOpen)
         if (!isOpen) {
             exitSelection()
-            // The drawer is a transient panel: reopening starts fresh (search cleared, filter reset).
             filter = ConversationFilter.ALL
             vm.setQuery("")
         }
     }
     BackHandler(enabled = selecting) { exitSelection() }
 
-    /** Hides the conversations at once and deletes them for good when the "Undo" bar goes away. */
     fun deleteWithUndo(ids: List<String>) {
         if (ids.isEmpty()) return
         ids.forEach { container.engine.stop(it) }
@@ -239,7 +228,6 @@ fun ConversationDrawerContent(
                 )
                 undone = result == SnackbarResult.ActionPerformed
             } finally {
-                // Also runs if this screen disappears first, so nothing stays hidden forever.
                 if (undone) vm.unhide(ids) else vm.commitDelete(ids)
             }
         }
@@ -267,15 +255,6 @@ fun ConversationDrawerContent(
                     ) { Icon(Icons.Default.Delete, contentDescription = "Delete selected") }
                 }
             } else {
-                // Header, option B: a persistent search field + a small
-                // gear button opening Settings. No "Conversations" title, no
-                // New chat button up here — New chat lives in the split
-                // bottom row. The field matches the 9:30 sample Duy picked:
-                // 36dp high, light-gray fill (#F2F2F5, same gray as the row
-                // tiles), no outline border. A plain Box + clickable
-                // carries the × instead of an IconButton, because
-                // IconButton forces a 48dp touch target and would stretch
-                // the field.
                 Row(
                     Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -333,9 +312,6 @@ fun ConversationDrawerContent(
                         Icon(Icons.Default.Settings, contentDescription = "Settings")
                     }
                 }
-                // Filter chips, horizontally scrollable. Only two chips now: Archived
-                // lives on the Backup screen instead. Hidden while searching: the
-                // list below is replaced by the search results then.
                 if (query.isBlank()) {
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp),
@@ -373,7 +349,6 @@ fun ConversationDrawerContent(
                             items(results, key = { it.conversationId }) { g ->
                                 SearchGroupItem(g) { messageId ->
                                     keyboard?.hide()
-                                    // A title-only match opens the chat plainly; a message match also opens the in-chat search.
                                     onOpenResult(g.conversationId, messageId, if (messageId == null) null else query)
                                     vm.setQuery("")
                                 }
@@ -391,11 +366,6 @@ fun ConversationDrawerContent(
                         Text("No pinned conversations.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                // Drawer 29/11/2026: bỏ lề trái/phải của LazyColumn để nền
-                // hàng đang mở (#FFF1E6) tràn hết chiều ngang ngăn Drawer,
-                // không hở trắng hai bên; 20dp chuyển vào trong từng hàng /
-                // tiêu đề nhóm / divider bên dưới để nội dung vẫn thẳng
-                // hàng với ô tìm kiếm ở trên.
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {
                     groups.forEach { (bucket, list) ->
                         item(key = "h_" + bucket.name) {
@@ -434,8 +404,6 @@ fun ConversationDrawerContent(
                                     modifier = Modifier.animateItem(),
                                 )
                             }
-                            // A thin divider after every row except the last row of its group.
-                            // Giữ thụt 20dp hai bên như trước để thẳng hàng với nội dung hàng.
                             if (index != list.lastIndex) {
                                 item(key = "d_" + c.id) {
                                     HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -445,10 +413,6 @@ fun ConversationDrawerContent(
                     }
                 }
             }
-            // Fixed footer: always visible at the bottom of the drawer, never
-            // scrolls with the conversation list. Split in two halves —
-            // Settings on the left, New Chat on the right — with a thin
-            // vertical divider between them, on a white background.
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(
                 Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface),
@@ -496,16 +460,8 @@ fun ConversationDrawerContent(
     }
 }
 
-/** Which list filter chip is active. */
 private enum class ConversationFilter { ALL, PINNED }
 
-/**
- * Chat bubble: a thin-outlined oval with a small tail at the bottom-right,
- * drawn with Canvas (the app has no avatar for a chat session, so this
- * stands in for one). The outline colour follows its context: dark grey
- * in a row, the chip's text colour in a filter chip. No fill, no dots.
- * Shared with the Backup screen's archived list, so it is not private.
- */
 @Composable
 internal fun ChatBubbleIcon(
     modifier: Modifier = Modifier,
@@ -515,7 +471,6 @@ internal fun ChatBubbleIcon(
         val w = size.width
         val h = size.height
         val stroke = size.minDimension * 0.075f
-        // Bubble body: a wide oval taking up the top of the box.
         val bodyHeight = h * 0.80f
         drawOval(
             color = bubbleColor,
@@ -523,8 +478,6 @@ internal fun ChatBubbleIcon(
             size = Size(w - stroke, bodyHeight - stroke),
             style = Stroke(width = stroke),
         )
-        // Small tail at the bottom-right: two strokes from the oval's lower
-        // edge out to a point and back.
         val tail = Path().apply {
             moveTo(w * 0.60f, bodyHeight - stroke * 0.6f)
             lineTo(w * 0.88f, h - stroke / 2f)
@@ -534,11 +487,6 @@ internal fun ChatBubbleIcon(
     }
 }
 
-/**
- * Pushpin, tilted, drawn with the same thin outline as the chat bubble:
- * a small round head at the top, a tapered shaft, and a point at the
- * bottom-left. No fill, no disc behind it.
- */
 @Composable
 private fun PinIcon(
     modifier: Modifier = Modifier,
@@ -548,14 +496,12 @@ private fun PinIcon(
         val w = size.width
         val h = size.height
         val stroke = size.minDimension * 0.075f
-        // Round head at the top.
         drawCircle(
             color = pinColor,
             radius = w * 0.17f,
             center = Offset(w * 0.62f, h * 0.22f),
             style = Stroke(width = stroke),
         )
-        // Tapered shaft: two strokes from the head down to one point.
         val shaft = Path().apply {
             moveTo(w * 0.50f, h * 0.34f)
             lineTo(w * 0.28f, h * 0.86f)
@@ -566,7 +512,6 @@ private fun PinIcon(
     }
 }
 
-/** One filter chip above the conversation list ("All chats 12", "Pinned 3"): text only, no border, no background. The touch area (padding + clickable) is kept exactly as the old chip — only the visible frame is gone. The selected chip gets an underline under its text (drawBehind, same as the Members tabs) so it reads as a tab, not a link. */
 @Composable
 private fun FilterChip(
     label: String,
@@ -574,8 +519,6 @@ private fun FilterChip(
     onClick: () -> Unit,
     icon: @Composable (tint: Color) -> Unit,
 ) {
-    // Hoisted out of drawBehind: MaterialTheme is @Composable, the draw
-    // scope is not, so the colour must be read here first.
     val primary = MaterialTheme.colorScheme.primary
     val contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
@@ -612,7 +555,6 @@ private fun ConversationRow(
     title: String,
     preview: String?,
     pinned: Boolean,
-    /** Icon emoji tự động (28/11/2026): hiện thay bong bóng khi có; ghim vẫn ưu tiên icon ghim. */
     iconEmoji: String? = null,
     isCurrent: Boolean,
     working: Boolean,
@@ -628,9 +570,6 @@ private fun ConversationRow(
     modifier: Modifier = Modifier,
 ) {
     var menu by remember { mutableStateOf(false) }
-    // A flat row: no rounded corners, no swipe-to-delete (deleting is only
-    // through the menu, with Undo). The open / selected row keeps the pale
-    // orange background, as a plain rectangle.
     Box(
         modifier
             .background(if (isCurrent || checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
@@ -645,21 +584,14 @@ private fun ConversationRow(
             ),
     ) {
         Row(
-            // 20dp ngang chuyển từ contentPadding của LazyColumn vào đây:
-            // nền hàng (Box ngoài) tràn hết chiều ngang, nội dung vẫn
-            // thẳng hàng với ô tìm kiếm / tiêu đề nhóm (20dp).
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (selecting) {
                 Checkbox(checked = checked, onCheckedChange = null)
             } else if (pinned) {
-                // Hội thoại ghim vẫn hiện icon ghim (quy tắc Drawer 28/11),
-                // không dùng icon tự động.
                 PinIcon(Modifier.size(24.dp))
             } else if (iconEmoji != null) {
-                // Icon tự động: một emoji đơn, hiện thay cho bong bóng vẽ
-                // bằng code. Cỡ chữ 20sp cho vừa với vùng icon 24dp.
                 Text(iconEmoji, fontSize = 20.sp, textAlign = TextAlign.Center, modifier = Modifier.size(24.dp))
             } else {
                 ChatBubbleIcon(Modifier.size(24.dp))
@@ -686,9 +618,6 @@ private fun ConversationRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (working) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 if (!selecting) {
-                    // The menu must live inside a Box around its button: DropdownMenu
-                    // anchors to its parent layout, and the row is full-width, so a menu
-                    // placed at row level opens at the left edge instead of the button.
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "Options") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
@@ -705,7 +634,6 @@ private fun ConversationRow(
     }
 }
 
-/** One conversation in the search results: its title, then up to a few matching messages. */
 @Composable
 private fun SearchGroupItem(group: SearchGroup, onOpen: (messageId: String?) -> Unit) {
     val first = group.hits.firstOrNull()?.messageId

@@ -42,20 +42,6 @@ import com.example.byokchat.data.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * The whole Main↔sub conversation of a session, opened by tapping the
- * sub's avatar on the chat screen — in ANY turn (17/11/2026, mockup
- * v2). This screen is that sub's inbox: everything the sub said and
- * received, in time order across the whole session — every brief it
- * was given (under whoever gave it: Main, or the peer that delegated
- * or woke it, 20/11/2026) and every report it sent back, as plain
- * bubbles. The messages the sub sent to the user are NOT here — they
- * already live on the main chat screen (18/11/2026). There is no
- * per-turn split, no turn marker. The title is just the sub's name.
- * Runs from before the sub_runs table existed have no record and
- * simply show nothing. The sub's own bubbles sit on the right, everyone
- * else's on the left.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubConversationScreen(
@@ -76,9 +62,6 @@ fun SubConversationScreen(
         items = built
         loaded = true
     }
-    // Ocean (Duy 02/12/2026): the chat waves behind the whole screen, like
-    // the main chat screen — the Box carries the scheme background so the
-    // transparent parts of the art show pale blue, not the white window.
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         ChatBackground(theme, isEmpty = loaded && items.isEmpty())
         Scaffold(
@@ -96,14 +79,9 @@ fun SubConversationScreen(
             LazyColumn(
                 Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn,
-                // như màn Members — tin cuối nằm hẳn trên dải đáy.
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
                 items(items, key = { it.key }) { item ->
-                    // The screen owner's own bubbles sit on the right;
-                    // everyone else's (Main, or a peer that started a run)
-                    // sit on the left, under their own name.
                     val isMine = item.senderId == agentId
                     Row(
                         Modifier.fillMaxWidth(),
@@ -118,8 +96,6 @@ fun SubConversationScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            // Own bubbles: diagonal gradient from the theme
-                            // tokens (spec §1.8, D5), never a flat fill.
                             if (isMine) {
                                 Box(
                                     Modifier.clip(TovShapes.bubbleMine)

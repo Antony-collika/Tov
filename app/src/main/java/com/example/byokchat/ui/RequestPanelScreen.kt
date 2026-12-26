@@ -75,12 +75,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * Màn "Request Control Panel" (Đợt C): danh sách thẻ từ trên xuống — thứ tự
- * thẻ là thứ tự gửi. Bố cục giống mẫu FPilot: nền trắng, thẻ ngăn cách bằng
- * đường kẻ mỏng, mỗi thẻ có icon riêng. Preview / Request log / Reset nằm
- * trong mục Advanced ở dưới cùng (Preview mở thẳng Inspector của Đợt B).
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RequestPanelScreen(
@@ -89,7 +83,6 @@ fun RequestPanelScreen(
     onEditCard: (String) -> Unit,
     onOpenTools: () -> Unit,
     onOpenInspector: (() -> Unit)?,
-    /** Đợt 7: nút Request log dời từ Settings sang đây, vào mục Advanced. */
     onOpenRequestLog: (() -> Unit)?,
 ) {
     val context = LocalContext.current
@@ -98,32 +91,18 @@ fun RequestPanelScreen(
     val layout by store.storedLayout.collectAsState()
     val layoutError by store.layoutError.collectAsState()
     val fileErrors by store.fileErrors.collectAsState()
-    // Đợt 6: tóm tắt thẻ Metadata cần giá trị metadata + model + max tokens
-    // của provider đang dùng.
     val metadata by container.settings.metadata.collectAsState()
     val autoNameEnabled by container.settings.autoNameConversations.collectAsState()
     val model by container.settings.currentModel.collectAsState()
     val currentProvider = container.settings.currentModelProvider()
     var confirmReset by remember { mutableStateOf(false) }
-    // Mục Advanced ở dưới cùng (mặc định thu gọn): chứa Preview, Request
-    // log, Reset — dời từ top bar xuống đây cho đầu màn hình thoáng như mẫu.
     var advancedExpanded by remember { mutableStateOf(false) }
-    // Menu "Add card" (theo FPilot): mở ra để chọn loại thẻ muốn thêm.
     var showAddMenu by remember { mutableStateOf(false) }
-    // System/Time/Tools mỗi loại tối đa 1 thẻ — đã có thì không cho thêm
-    // nữa (menu ẩn mục đó đi); Free thì thêm bao nhiêu cũng được.
     val hasSystem = layout.cards.any { it.kind == CardKind.SYSTEM }
     val hasTime = layout.cards.any { it.kind == CardKind.TIME }
     val hasTools = layout.cards.any { it.kind == CardKind.TOOLS }
-    // Xóa thẻ chỉ còn một đường duy nhất: vuốt sang trái để xóa, xóa ngay
-    // + snackbar Undo. Không còn nút thùng rác, nên không còn hộp xác nhận
-    // xóa riêng nữa.
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    // Đợt fix 11/11/2026 (I1): tên hiển thị của file ngoài (URI) phải tra
-    // qua nhà cung cấp nên đọc nền; chưa tra xong thì tóm tắt dùng đoạn
-    // cuối của giá trị đã lưu (fileName). RCP (17/11/2026): chỉ còn file
-    // của thẻ System/Free — thẻ Tools không trỏ file nữa.
     var cardFileNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     LaunchedEffect(layout) {
         val sources = layout.cards.mapNotNull { it.file }
@@ -153,11 +132,6 @@ fun RequestPanelScreen(
             containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
-                // Top bar chỉ còn nút back + tiêu đề, như mẫu FPilot (chỉ có ⋮).
-                // Preview / Request log / Reset dời hết xuống mục Advanced ở
-                // dưới cùng. Lưu ý: Preview chỉ có khi mở panel từ một cuộc
-                // chat (onOpenInspector != null) — mở từ Settings thì không có
-                // cuộc nào để xem trước, nên nút Preview không hiện.
                 TovTopBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { Text("Request Control Panel") },
@@ -167,12 +141,6 @@ fun RequestPanelScreen(
                 )
             },
         ) { padding ->
-            // Giống mẫu FPilot: không còn đoạn giới thiệu dài ở đầu màn hình.
-            // Nội dung đó đã có sẵn ở màn sửa thẻ (VARS_HELP trong
-            // CardEditScreen) và ở phần giúp đỡ của thẻ Time, nên bỏ ở đây
-            // cho màn hình thoáng, thẻ là nội dung chính ngay từ đầu.
-            // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn, như
-            // màn Members — mục cuối nằm hẳn trên dải đáy, không bị nuốt.
             LazyColumn(
                 Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp),
                 contentPadding = PaddingValues(bottom = 16.dp),
@@ -225,15 +193,9 @@ fun RequestPanelScreen(
                             onEdit = { onEditCard(card.id) },
                         )
                     }
-                    // Card hóa (06/12/2026, Duy): mỗi thẻ nằm trong một thẻ
-                    // như màn Settings — chữ nằm trên nền thẻ, không viết
-                    // thẳng lên background nữa. Nội dung và bố cục của thẻ
-                    // giữ nguyên, chỉ bọc thêm thẻ (xem CardRow).
                     if (card.isFixed()) {
-                        // Thẻ cố định không xóa được nên không vuốt xóa.
                         Box(Modifier.animateItem()) { SettingsCardShell { row() } }
                     } else {
-                        // Đợt 8: vuốt sang trái để xóa (vuốt sang phải không làm gì).
                         val dismissState = rememberSwipeToDismissBoxState(
                             confirmValueChange = { value ->
                                 if (value == SwipeToDismissBoxValue.EndToStart) {
@@ -271,17 +233,10 @@ fun RequestPanelScreen(
                             },
                         ) { SettingsCardShell { row() } }
                     }
-                    // Khoảng cách giữa các thẻ như màn Settings (10dp), thay
-                    // cho đường kẻ mỏng ngăn cách trước đây.
                     Spacer(Modifier.height(10.dp))
                 }
                 item {
                     Spacer(Modifier.height(8.dp))
-                    // "Add card" như FPilot: không phải chỉ thêm Free card.
-                    // Bấm vào mở menu chọn loại thẻ — System / Time / Tools
-                    // (chỉ khi chưa có) và Free card (chọn vai System/User ở màn
-                    // sửa). Nhờ vậy thẻ đã xóa thêm lại được từ đây, không cần
-                    // Reset toàn bộ panel.
                     Box {
                         TextButton(onClick = { showAddMenu = true }) {
                             Icon(Icons.Default.Add, contentDescription = null)
@@ -314,7 +269,6 @@ fun RequestPanelScreen(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    // Mục Advanced ở dưới cùng, mặc định thu gọn.
                     HorizontalDivider()
                     Row(
                         Modifier.fillMaxWidth().clickable { advancedExpanded = !advancedExpanded }
@@ -332,8 +286,6 @@ fun RequestPanelScreen(
                         )
                     }
                     if (advancedExpanded) {
-                        // Card hóa (06/12/2026, Duy): các hàng Advanced cũng
-                        // nằm trong một thẻ như màn Settings.
                         SettingsCardShell {
                             Column {
                                 if (onOpenInspector != null) {
@@ -364,7 +316,6 @@ fun RequestPanelScreen(
     }
 }
 
-/** Một dòng trong mục Advanced: chữ thường, chạm vào chạy hành động. */
 @Composable
 private fun AdvancedRow(label: String, onClick: () -> Unit) {
     Row(
@@ -375,21 +326,16 @@ private fun AdvancedRow(label: String, onClick: () -> Unit) {
     }
 }
 
-/** Một dòng tóm tắt cho từng thẻ. */
 private fun cardSummary(
     card: RequestCard,
     metadata: com.example.byokchat.ai.MetadataParams,
     model: String?,
     provider: com.example.byokchat.data.ProviderConfig?,
-    /** Tên hiển thị của tool theo uid — để tóm tắt thẻ Tools (RCP, 17/11/2026). */
     toolNames: Map<String, String> = emptyMap(),
-    /** Đặt tên + icon tự động có đang bật không (28/11/2026) — chỉ hiện trong tóm tắt thẻ Metadata. */
     autoNameEnabled: Boolean = false,
-    /** Tên hiển thị của file thẻ trỏ tới — mặc định lấy đoạn cuối của giá trị đã lưu; màn hình truyền bản đã tra tên thật của file ngoài (I1). */
     fileDisplayName: (String) -> String = ::fileName,
 ): String = when (card.kind) {
     CardKind.METADATA -> {
-        // vd "gpt-4o · effort medium · max 8192".
         metadata.summary(model.orEmpty(), provider?.maxOutputTokens ?: 8192, provider?.type) +
             if (autoNameEnabled) " · auto-name on" else ""
     }
@@ -419,13 +365,6 @@ private fun cardSummary(
         if (extras.isEmpty()) base else base + " · " + extras.joinToString(" · ")
     }
     CardKind.LAST_TURN -> "Your latest message and the tool round in progress. Always sent."
-    // RCP (17/11/2026): thẻ Tools chỉ chọn trong app (selectedToolUids).
-    // Chưa có lựa chọn đã lưu (null) thì mặc định chọn hết — panel hiện
-    // "All"; đã lưu rỗng thì 0 tools — panel hiện "No tools" (sửa
-    // 17/11/2026: rỗng đã lưu khác với chưa lưu). Tóm tắt luôn đọc qua
-    // lựa chọn hiệu dụng (06/12/2026, đợt wake/tools): 2 tool sub-only
-    // không hiện tên và không tính vào "All" — panel hiện đúng những gì
-    // sẽ gửi, như Preview.
     CardKind.TOOLS -> {
         val effective = card.effectiveSelectedToolUids(toolNames.keys.toList())
         when {
@@ -442,28 +381,8 @@ private fun cardSummary(
     }
 }
 
-/** Lấy tên hiển thị đồng bộ từ giá trị đã lưu: đoạn cuối sau '/' — dùng khi chưa tra được tên thật của file ngoài (xem WorkspaceFs.cardFileDisplayName). */
 private fun fileName(path: String): String = path.substringAfterLast('/').ifEmpty { path }
 
-/**
- * Một thẻ trong Panel, bố cục giống mẫu FPilot (ảnh IMG_20261110_235313):
- * mỗi thẻ nằm trong một thẻ như màn Settings (06/12/2026, Duy — bọc ở
- * chỗ gọi CardRow bằng SettingsCardShell). Hàng trên: icon riêng của từng
- * loại thẻ · tên + tóm tắt
- * (tối đa 2 dòng, cắt bằng "…"), chạm vào mở màn sửa; vùng chữ chỉ chiếm
- * phần trái, không lấn sang nút sửa bên phải. Hàng nút (trừ Metadata và
- * Last turn): lên/xuống · switch nhỏ · … · sửa (bút chì). Không còn nút
- * thùng rác — xóa bằng cách vuốt sang trái (SwipeToDismissBox ở chỗ gọi).
- * Không còn tay cầm kéo — đã có nút lên/xuống để di chuyển. Không còn chữ
- * "Always on" — như mẫu, History chỉ có lên/xuống + sửa, Last turn không
- * có hàng nút nào.
- *
- * Theo từng loại thẻ (như mẫu):
- * - Metadata: không có hàng nút; nút sửa nằm ở hàng trên, bên phải.
- * - History: hàng nút chỉ có lên/xuống + sửa, không có switch.
- * - Last turn: không có hàng nút (luôn gửi, luôn ở cuối).
- * - Còn lại (System/Time/Tools/Free): lên/xuống + switch nhỏ + sửa.
- */
 @Composable
 private fun CardRow(
     card: RequestCard,
@@ -475,10 +394,7 @@ private fun CardRow(
     onMoveDown: () -> Unit,
     onEdit: () -> Unit,
 ) {
-    // Lề trong thẻ như màn Settings (16dp ngang, 14dp dọc) — icon nằm
-    // sát mép thẻ, nút lên/xuống thẳng hàng với tên thẻ như trước.
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
-        // Hàng trên: icon + tên/tóm tắt. Metadata có nút sửa ở đây.
         Row(verticalAlignment = Alignment.Top) {
             Icon(
                 cardIcon(card.kind),
@@ -486,8 +402,6 @@ private fun CardRow(
                 modifier = Modifier.padding(top = 2.dp).size(28.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // Cột chữ: chạm vào mở màn sửa. Vùng chạm chỉ là cột chữ (phần
-            // trái), không lấn sang nút sửa bên phải.
             Column(
                 Modifier.weight(1f).padding(start = 16.dp).clickable(onClick = onEdit),
             ) {
@@ -511,9 +425,6 @@ private fun CardRow(
                 }
             }
         }
-        // Hàng nút — Metadata và Last turn không có hàng này (như mẫu).
-        // Thụt vào 44dp (rộng bằng icon + khoảng cách) để lên/xuống thẳng
-        // hàng với tên thẻ, như mẫu.
         if (card.kind != CardKind.METADATA && card.kind != CardKind.LAST_TURN) {
             Row(
                 Modifier.padding(start = 44.dp),
@@ -525,12 +436,7 @@ private fun CardRow(
                 IconButton(enabled = !isLast, onClick = onMoveDown) {
                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move down")
                 }
-                // History không có switch (như mẫu); các thẻ còn lại dùng
-                // switch nhỏ (SmallSwitch) cho cân với các icon.
                 if (card.kind != CardKind.HISTORY) {
-                    // Switch thu NHỎ PHẦN HÌNH (scale 0.8) cho cân với các icon,
-                    // nhưng đặt trong hộp 48dp và hộp cũng chạm được để bật/tắt,
-                    // nên vùng chạm vẫn đủ 48dp (xem SmallSwitch).
                     SmallSwitch(checked = card.enabled, onToggle = onToggle)
                 }
                 Spacer(Modifier.weight(1f))
@@ -542,7 +448,6 @@ private fun CardRow(
     }
 }
 
-/** Icon riêng của từng loại thẻ, như mẫu FPilot. */
 private fun cardIcon(kind: CardKind): ImageVector = when (kind) {
     CardKind.METADATA -> Icons.Default.Layers
     CardKind.SYSTEM -> Icons.Default.Settings
@@ -553,12 +458,6 @@ private fun cardIcon(kind: CardKind): ImageVector = when (kind) {
     CardKind.FREE -> Icons.Default.Description
 }
 
-/**
- * Switch với hình thu nhỏ (scale 0.8) nhưng vùng chạm giữ 48dp: switch nằm
- * giữa một hộp 48x48dp, chạm vào hộp (phần đệm quanh switch) cũng bật/tắt.
- * Chạm đúng vào switch thì chỉ switch nhận (clickable trong cùng thắng),
- * chạm vào đệm thì hộp nhận — mỗi lần chạm chỉ bật/tắt một lần.
- */
 @Composable
 private fun SmallSwitch(checked: Boolean, onToggle: () -> Unit) {
     Box(

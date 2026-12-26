@@ -16,13 +16,11 @@ import com.example.byokchat.R
 import com.example.byokchat.tools.ConfirmRequest
 import com.example.byokchat.tools.Risk
 
-/** Cho biết app đang hiện trên màn hình hay không (MainActivity cập nhật ở onStart / onStop). */
 object AppVisibility {
     @Volatile
     var inForeground: Boolean = false
 }
 
-/** Gửi thông báo "AI đã trả lời xong" khi người dùng đang ở app khác. */
 class ChatNotifier(private val context: Context) {
 
     init {
@@ -57,7 +55,6 @@ class ChatNotifier(private val context: Context) {
         try {
             manager.notify(conversationId.hashCode(), notification)
         } catch (e: SecurityException) {
-            // Quyền thông báo vừa bị thu hồi: bỏ qua thông báo này, không ảnh hưởng việc trả lời.
             return
         }
     }
@@ -70,7 +67,6 @@ class ChatNotifier(private val context: Context) {
         return true
     }
 
-    /** "<Agent> is waiting for your permission": shown when a tool needs confirmation while the app is in the background. */
     fun notifyConfirmation(req: ConfirmRequest) {
         val manager = NotificationManagerCompat.from(context)
         if (!canNotify(manager)) return
@@ -107,7 +103,6 @@ class ChatNotifier(private val context: Context) {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setContentIntent(open)
             .addAction(0, "Deny", button(false))
-        // Deleting is never approved from a notification: open the app and read the details first.
         if (!danger) builder.addAction(0, "Allow", button(true))
         try {
             manager.notify(CONFIRM_NOTIFICATION_BASE + req.id, builder.build())
@@ -132,7 +127,6 @@ class ChatNotifier(private val context: Context) {
         const val CHANNEL_MEDIA = "media"
         const val EXTRA_CONVERSATION_ID = "conversationId"
 
-        /** Tạo hai kênh thông báo (an toàn khi gọi nhiều lần). minSdk = 26 nên luôn có kênh. */
         fun createChannels(context: Context) {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
             nm.createNotificationChannel(

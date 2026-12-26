@@ -56,15 +56,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.example.byokchat.ui.theme.tovExtraColors
 
-/**
- * Settings (UI round 27/11/2026, per dac-ta-settings.md): grouped cards —
- * Connections, Intelligence, Capabilities, Data & Storage, Appearance —
- * each card opens its detail screen; no controls inline on this screen.
- * Badge counts and summaries are real data from the device, never the
- * mockup's sample values. Diagnostics was removed 27/11/2026 (spec §3).
- * Notes & to-dos sits in Intelligence, below the System prompt card
- * (Duy's decision 27/11/2026).
- */
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
@@ -81,8 +72,6 @@ fun SettingsScreen(
     val container = context.container
     val settings = container.settings
     val theme by settings.themeMode.collectAsState()
-    // Theme -> asset mapping (renamed 03/12/2026, was `isOcean`): all
-    // five themes draw art behind Settings, same as SettingsBackground.
     val backgroundRes = when (theme) {
         ThemeMode.LIGHT -> R.drawable.band_light
         ThemeMode.OCEAN -> R.drawable.band_ocean
@@ -99,37 +88,18 @@ fun SettingsScreen(
     val youtubeKey by settings.youtubeApiKey.collectAsState()
     val playgroundUris by settings.playgroundUris.collectAsState()
     val sessionStorageUri by settings.sessionStorageUri.collectAsState()
-    // Reading the folder name touches the document provider, so it is done off the main thread.
     val playgroundPaths by produceState<List<String>>(emptyList(), playgroundUris) {
         value = withContext(Dispatchers.IO) { container.fs.playgroundDisplayPaths() }
     }
     val sessionPath by produceState<String?>(null, sessionStorageUri) {
         value = withContext(Dispatchers.IO) { container.fs.displaySessionPath() }
     }
-    // Enabled tools = every registered tool whose mode is not Off. The
-    // registry reads the live prefs, so touch the collected map to
-    // recompose when a tool is toggled in Manage tools.
     val toolPrefs by container.toolPrefs.prefs.collectAsState()
     @Suppress("UNUSED_VARIABLE") val touchToolPrefs = toolPrefs.size
     val enabledToolCount = container.registry.all.count { container.registry.mode(it) != ToolMode.OFF }
 
-    // Ocean (spec §4, D16): the waves ARE the screen's background — the
-    // full-height image fills the whole screen behind the Scaffold, so
-    // it shows behind the top bar and the scrolling cards too. There is
-    // NO top band and NO scrim fading to white: the content scrolls ON
-    // the waves, so no text is ever covered by a band. The page
-    // background behind the waves is the theme background token (pale
-    // blue for Ocean), NOT plain white. Forest is the same with its
-    // hills and two pines (band_forest, Duy 03/12/2026). Light/Dark are
-    // identical to before (no waves, opaque surface everywhere).
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (backgroundRes != null) {
-            // CachedVectorImage (ChatBackground.kt, Duy 05/12/2026):
-            // every screen that draws a band background goes through the
-            // RAM + disk bitmap cache, so the heavy Ember art (band_ember,
-            // 41 gradients) is rendered once and reused — never
-            // re-rasterised on every entry. Same helper the Settings
-            // sub-screens use (SettingsBackground).
             CachedVectorImage(
                 drawableRes = backgroundRes,
                 contentDescription = null,
@@ -139,8 +109,6 @@ fun SettingsScreen(
         Scaffold(
             containerColor = if (hasArtBackground) Color.Transparent else surface,
             topBar = {
-            // Status-bar inset: the title row must not sit tight against
-            // the phone status bar (on-device check 27/11/2026).
             Column(Modifier.statusBarsPadding()) {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 8.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
@@ -162,20 +130,14 @@ fun SettingsScreen(
                         modifier = Modifier.padding(start = 8.dp),
                     )
                 }
-                // Không có vạch ngăn dưới tiêu đề (Duy 03/12/2026): vạch mỏng
-                // làm thẻ cuộn lên trông như bị nuốt xuống dưới nó.
             }
         },
     ) { padding ->
         Column(
             Modifier.fillMaxSize().background(Color.Transparent).padding(padding)
-                // Không chừa hở trên (Duy 03/12/2026): thẻ cuộn lên bị cắt
-                // trực tiếp ở mép trên như ở mép dưới, không vạch ngăn, không khoảng hở.
                 .padding(start = 16.dp, end = 16.dp)
                 .verticalScroll(rememberScrollState()),
         ) {
-            // Round 2 (D28, Duy 02/12/2026): the first section sits
-            // closer to the title — 8dp above its label instead of 18dp.
             SettingsSectionTitle("Connections", hasArtBackground, topPadding = 8.dp)
             SettingsCard(
                 title = "AI providers",
@@ -247,23 +209,12 @@ fun SettingsScreen(
                 summary = "Theme: ${theme.label}",
                 onClick = onAppearance,
             )
-            // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn, như
-            // màn Members — thẻ cuối nằm hẳn trên dải đáy, không bị nuốt.
             Spacer(Modifier.height(16.dp))
         }
     }
     }
 }
 
-/**
- * A Settings group title: 13sp bold, 16dp above (8dp for the first
- * group, so the first card sits closer to the title), 6dp below.
- * Ocean (D16): dark navy (onSurface), as in the sample — NOT the bright
- * primary blue the old code used. Other themes keep primary.
- * Round 2 (D28, Duy 02/12/2026): the old 18dp above every group made
- * the gap from the "Settings" title to the first card far larger than
- * the 8dp the other screens use — tightened for consistency.
- */
 @Composable
 private fun SettingsSectionTitle(text: String, hasArtBackground: Boolean = false, topPadding: Dp = 16.dp) {
     Text(
@@ -276,31 +227,9 @@ private fun SettingsSectionTitle(text: String, hasArtBackground: Boolean = false
     )
 }
 
-/**
- * One Settings card, per the mockup: 1dp #E6E4EA border, 16dp corners,
- * 14dp vertical / 16dp left inner padding, 10dp below; title 16sp bold
- * on one line, summary 13sp #6B7280 / 1.3 line height, 2dp below the
- * title, optional badge right after the title (green in Light/Dark,
- * blue in Ocean — from the theme's extra tokens, never hardcoded).
- *
- * The chevron lives in its own fixed 32dp zone at the card's right edge,
- * vertically centred across the full card height. The text column
- * (weight 1f) ends before that zone, so text never runs under the
- * chevron or gets cut mid-word (on-device bug 27/11/2026: "how mu[ch]",
- * "sub-agen[ts]", "encrypted f[ile]").
- */
-/**
- * Round 2 (02/12/2026): the sample cards have a small leading icon —
- * the old cards had none, which made them look plain next to the sample.
- * The icon sits in its own fixed 36dp zone at the card's left edge,
- * vertically centred, tinted onSurfaceVariant like the sample.
- */
 @Composable
 private fun SettingsCard(title: String, summary: String, badge: String? = null, icon: ImageVector, onClick: () -> Unit) {
     val extras = tovExtraColors()
-    // Card transparency (Duy 02/12/2026, D21): the card is slightly
-    // translucent, so the theme background shows through a little as in
-    // the sample. The user can adjust it in Appearance.
     val cardAlpha by LocalContext.current.container.settings.cardTransparency.collectAsState()
     Surface(
         onClick = onClick,

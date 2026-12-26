@@ -33,7 +33,6 @@ object Http {
             .build()
     }
 
-    /** Client chỉ dành cho công cụ đọc trang web (fetch_url): chờ ngắn hơn client của chat. */
     val fetchClient: OkHttpClient by lazy {
         client.newBuilder()
             .readTimeout(30, TimeUnit.SECONDS)
@@ -45,10 +44,8 @@ object Http {
 
 data class SseEvent(val event: String?, val data: String)
 
-/** Đọc luồng Server-Sent Events. Hủy coroutine thì kết nối cũng bị hủy ngay. */
 fun OkHttpClient.sseFlow(
     request: Request,
-    /** Gọi với mã HTTP thật ngay khi nhận phản hồi (cả khi lỗi HTTP), để request log ghi đúng mã. */
     onStatus: (Int) -> Unit = {},
 ): Flow<SseEvent> = flow {
     val call = newCall(request)
@@ -85,12 +82,6 @@ fun OkHttpClient.sseFlow(
         if (currentCoroutineContext().isActive) {
             throw AiException(networkErrorMessage(e.message ?: e.javaClass.simpleName))
         } else {
-            // The read failed because the coroutine was cancelled (Stop
-            // press: OkHttp cancels the call, the read throws a raw
-            // IOException). Surface it as a cancellation, never as a
-            // network error, so a Stop is seen as a stop, not a failure —
-            // the sub run is recorded INTERRUPTED and Main is told
-            // "Interrupted by the user." (17/11/2026).
             throw CancellationException("Cancelled")
         }
     } finally {
@@ -98,13 +89,6 @@ fun OkHttpClient.sseFlow(
     }
 }.flowOn(Dispatchers.IO)
 
-/**
- * Execute an OkHttp call so that cancelling the coroutine also cancels the
- * call — the same pattern sseFlow uses for the chat stream. The response is
- * consumed inside [block], so a cancelled read is cut short too. An
- * IOException caused by cancellation surfaces as CancellationException,
- * never as a network error, so a Stop press is seen as a stop, not a failure.
- */
 suspend fun <T> OkHttpClient.executeCancellable(request: Request, block: suspend (Response) -> T): T =
     withContext(Dispatchers.IO) {
         val call = newCall(request)
@@ -124,11 +108,6 @@ suspend fun <T> OkHttpClient.executeCancellable(request: Request, block: suspend
         }
     }
 
-/** Gắn các header HTTP tùy chỉnh của provider lên request. Gọi TRƯỚC
- * withAuth() để header xác thực không bao giờ bị custom header đè.
- * Hàng trùng tên: hàng sau thắng (OkHttp header() thay thế header cũ
- * cùng tên). Hàng có tên không phải token HTTP hợp lệ (vd có khoảng
- * trắng) thì bỏ qua để một hàng lỗi không làm hỏng cả request. */
 fun Request.Builder.withCustomHeaders(cfg: ProviderConfig): Request.Builder {
     cfg.customHeaders.forEach { h ->
         val name = h.name.trim()
@@ -137,10 +116,8 @@ fun Request.Builder.withCustomHeaders(cfg: ProviderConfig): Request.Builder {
     return this
 }
 
-/** Token HTTP (RFC 7230): tên header chỉ gồm các ký tự này. */
 private val TOKEN_REGEX = Regex("[!#\$%&'*+\\-.^_`|~0-9A-Za-z]+")
 
-/** Gửi một yêu cầu thường (không streaming) và trả về JSON. */
 suspend fun OkHttpClient.getJson(request: Request): JsonElement {
     try {
         return executeCancellable(request) { resp ->
@@ -167,7 +144,6 @@ fun errorMessage(code: Int, body: String): String {
     return friendlyHttpMessage(code) + "\nDetails: " + raw
 }
 
-/** Câu giải thích dễ hiểu cho từng mã lỗi HTTP. */
 internal fun friendlyHttpMessage(code: Int): String = when (code) {
     400 -> "The request was rejected because its content or settings are not valid."
     401 -> "The API key is wrong or has been revoked. Check the key in Settings → AI providers."
@@ -180,7 +156,6 @@ internal fun friendlyHttpMessage(code: Int): String = when (code) {
     else -> "The provider returned an error."
 }
 
-/** Lỗi mạng (mất kết nối, hết thời gian chờ...). */
 internal fun networkErrorMessage(detail: String): String =
     "Could not connect to the network. Check your Wi-Fi/mobile data and try again.\nDetails: $detail"
 

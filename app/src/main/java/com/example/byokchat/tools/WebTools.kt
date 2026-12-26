@@ -52,57 +52,21 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import java.net.URI
 
-/**
- * Web browsing tools (11/12/2026, web-session MVP, brief §2/§4/§5).
- *
- * The tools are the model's only way to drive a page: the app scans the
- * page, assigns refs, the model acts on one ref at a time, and every
- * action returns a fresh pruned snapshot. Descriptions are written from
- * the model's perspective only — no harness internals, no tool names in
- * user-facing text.
- *
- * The real WebView session lives in the harness wave (package
- * com.example.byokchat.browser, BrowserSession — not written yet at the
- * time this file was made). These tools therefore talk to the session
- * through [BrowserSessionGateway], the minimal contract below; the
- * harness wave must implement it (adapting its BrowserSession) — see
- * the report for the exact wiring AppContainer must do.
- *
- * Safety (brief §5): password/OTP/payment field values NEVER reach the
- * model — locked fields appear in snapshots only as `[locked]` entries
- * (WebEngine), web.fill refuses them, and the script gate (§4) runs
- * before any model-written code executes.
- */
-
-/** One page state, as the harness produces it after each action. */
 data class Snapshot(
-    /** The action behind this snapshot succeeded. */
     val ok: Boolean,
     val url: String,
     val title: String,
-    /** Short readable error when [ok] is false; null otherwise. */
     val error: String? = null,
-    /** The page changed because of the action (navigation, DOM change). */
     val changed: Boolean = false,
-    /** Snapshot text from SnapshotBuilder (pruned elements + page text). */
     val text: String = "",
-    /** Full tabs inventory when tabs changed; null otherwise. */
     val tabs: List<TabInfo>? = null,
-    /** Real state line (loaded/still loading, tab visible, counts, empty reason). */
     val stateLine: String = "",
-    /** What the action actually did (e.g. click navigation), when worth saying. */
     val note: String? = null,
     val effect: String = "read",
     val presentation: String = "detached",
-    /** Long blocks behind snapshot excerpts (audit item 4). */
     val longBlocks: List<SnapshotLongBlock> = emptyList(),
 )
 
-/**
- * One viewport screenshot for the model (C2): PNG bytes with
- * sensitive fields already masked by the harness, the viewport size
- * in CSS pixels, and how many fields were masked.
- */
 data class ScreenshotCapture(
     val bytes: ByteArray,
     val viewportCssWidth: Int,
@@ -114,79 +78,32 @@ data class ScreenshotCapture(
     val stateLine: String = "",
     val captureMethod: String = "redraw",
     val snapshotText: String = "",
-    /** Visible cross-origin frames whose fields could not be checked. */
     val uninspectableFrameCount: Int = 0,
 )
 
-/**
- * Full-page overview capture: composited images in order, each at
- * most 1568x1568 px with numbered tiles, plus the tile y ranges.
- */
 data class FullPageScreenshotCapture(
     val images: List<ByteArray>,
     val pageHeightCss: Int,
-    /** Tile number to page y range, CSS px, in reading order. */
     val tiles: List<Triple<Int, Int, Int>>,
     val capturedToYCss: Int,
     val limitReached: Boolean,
     val originalYCss: Int,
     val finalYCss: Int,
     val maskedFieldCount: Int,
-    /** Visible cross-origin frames whose fields could not be checked. */
     val uninspectableFrameCount: Int = 0,
 )
 
-/** Fresh quick-batch check of one ref; see [BrowserSessionGateway.freshRef]. */
 data class FreshRef(val exists: Boolean, val entry: RefEntry?)
 
-/** One open tab, as the harness reports it. */
 data class TabInfo(val id: String, val url: String, val title: String, val isActive: Boolean = false)
 
-/**
- * Minimal contract the web tools need from the browser harness session.
- * Implemented by the harness wave's BrowserSessionGatewayAdapter
- * (browser package): every action returns a fresh [Snapshot]; refs are
- * the integers the session assigned in the latest snapshot (see
- * RefMap). The state reads ([currentUrl], [currentTitle],
- * [currentRefs]) are plain funs on purpose — the adapter serves them
- * from the session's cached values, so they may be stale until the
- * next scan (e.g. the user tapped a link while driving).
- *
- * Adapter mapping (harness wave, 11/12/2026):
- * - BrowserSnapshot(url, title, snapshotText, changed, error, tabs)
- *   → [Snapshot](ok = error == null, text = snapshotText); its TabInfo
- *   has an extra isActive flag the tools drop.
- * - getText(ref) → snapshotText on success, the error string when !ok
- *   (its error snapshots carry an empty snapshotText).
- * - newTab(url) → the active tab of the returned snapshot's tabs;
- *   listTabs() → the returned snapshot's tabs.
- * - scroll(direction, amount) → amount ?: one screen.
- * - requestScriptApproval(...) matches the session's signature exactly.
- *
- * Extra operation beyond the brief's list: [currentRefs] — web.fill's
- * hard block (§2) and web.script's ref resolution (§4 step 3) both need
- * to resolve a ref to its element before acting, and only the session
- * holds the RefMap.
- */
 interface BrowserSessionGateway {
-    /**
-     * First web tool call of an agent run (12/12/2026): [runKey]
-     * identifies the run (sub delegation, or Main turn). A session
-     * stopped during an earlier run restarts for a new run; the
-     * same run retrying after Stop stays blocked. Default no-op
-     * for test fakes.
-     */
     suspend fun beginAgentRun(runKey: String?, conversationId: String? = null): String? = null
 
-    /** Serializes web operations so two agents cannot drive at once. */
     suspend fun <T> withBrowserOperation(block: suspend () -> T): T = block()
 
     suspend fun navigate(url: String): Snapshot
 
-    // History / loading controls. Default implementations return an
-    // error snapshot (and approval defaults to false, fail-closed) so
-    // existing test fakes keep compiling without overriding them; the
-    // real adapter delegates to the session.
     suspend fun back(): Snapshot = Snapshot(
         ok = false, url = currentUrl(), title = currentTitle(),
         error = "Going back is not available in this browser session.",
@@ -207,11 +124,6 @@ interface BrowserSessionGateway {
         error = "Stopping the page load is not available in this browser session.",
     )
 
-    /**
-     * User approval for a sensitive action (payment, delete, send, …)
-     * detected by the checkpoint in web.click / web.select / web.key.
-     * Approved only when the user approved [actionLabel]; denial carries the optional reason, timeout/cancellation are their own outcomes.
-     */
     suspend fun requestSensitiveApproval(
         actionLabel: String,
         detail: String = "",
@@ -239,11 +151,6 @@ interface BrowserSessionGateway {
 
     suspend fun focusedField(): FieldIdentity? = null
 
-    /**
-     * Send/submit permission for [host]: first time per site asks
-     * Allow once / Always allow / Don't allow. Truly sensitive
-     * actions use [requestSensitiveApproval] and ask every time.
-     */
     suspend fun requestSendApproval(
         host: String,
         actionLabel: String,
@@ -251,45 +158,25 @@ interface BrowserSessionGateway {
     ): ApprovalOutcome =
         ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
 
-    /**
-     * True when [host] already has a send/submit grant. The gray
-     * action checker never grants rights: its "ordinary" verdict
-     * on a site without this grant still asks the user. Default
-     * false (no grant) so test fakes ask, as before.
-     */
     fun hasSendGrant(host: String): Boolean = false
 
-    /**
-     * AI action checker switch (Browser settings > Agent >
-     * Action checker, default on). Off: gray actions ask the
-     * user directly. Default on for test fakes; with no checker
-     * model wired they still ask (fail-closed).
-     */
     fun actionCheckerEnabled(): Boolean = true
 
     suspend fun readPage(): Snapshot
     suspend fun find(query: String): Snapshot
     suspend fun getText(ref: Int?): String
 
-    /** Read a finished download by the id its completion line reported. */
     suspend fun readDownload(id: String): String =
         "Reading downloads is not available in this browser session."
     suspend fun click(ref: Int): Snapshot
 
-    /**
-     * C4: real tap at a relative viewport point (0..1000 across
-     * width/height, the screenshot scale). Default refuses with the
-     * cause so test fakes keep compiling.
-     */
     suspend fun clickPoint(x: Int, y: Int, target: String? = null): Snapshot = Snapshot(
         ok = false, url = currentUrl(), title = currentTitle(),
         error = "A real tap is not available in this browser session.",
     )
 
-    /** C4: what a relative-point tap would hit (label + locked), for the sensitive checkpoint. */
     suspend fun tapTargetAt(x: Int, y: Int): TapTarget = TapTarget("", false)
     suspend fun fill(ref: Int, text: String): Snapshot
-    /** Upload a playground file to the page's file input. */
     suspend fun upload(path: String): Snapshot = Snapshot(
         ok = false, url = currentUrl(), title = currentTitle(),
         error = "Uploads are not available in this browser session.",
@@ -297,7 +184,6 @@ interface BrowserSessionGateway {
     suspend fun select(ref: Int, values: List<String>): Snapshot
     suspend fun scroll(direction: String, amount: Int?): Snapshot
 
-    /** Scroll to an absolute page y; the app computes direction and distance. */
     suspend fun scrollToY(targetY: Int): Snapshot = Snapshot(
         ok = false, url = currentUrl(), title = currentTitle(),
         error = "Scrolling to a target y is not available in this browser session.",
@@ -305,70 +191,26 @@ interface BrowserSessionGateway {
     suspend fun key(keys: String): Snapshot
     suspend fun wait(seconds: Int): Snapshot
 
-    /**
-     * Verification-screenshot settings. Default off for test fakes;
-     * the real adapter reads Browser settings.
-     */
     fun autoScreenshotAfterMotionConfig(): AutoScreenshotAfterMotionConfig =
         AutoScreenshotAfterMotionConfig(enabled = false, checkIntervalSeconds = 2.0, rechecks = 1)
 
-    /** True when the page is loaded and its DOM has gone quiet. */
     suspend fun verificationPageQuiet(): Boolean = true
 
-    /**
-     * Quick batch action (Browser settings → Agent → Agent
-     * efficiency, audit item 5). Default off for test fakes; the
-     * real adapter reads Browser settings.
-     */
     fun quickBatchActionEnabled(): Boolean = false
 
-    /**
-     * Start a quick batch: following batch steps run their action
-     * (with approvals and cheap checks) but defer the after-action
-     * settle, page check and snapshot until
-     * [settleAfterQuickBatch]. Default no-op for test fakes that
-     * do not model deferral.
-     */
     suspend fun beginQuickBatch() {}
 
-    /**
-     * The one after-action for a whole quick batch: settle, check
-     * the final page (including a delayed move to an unapproved
-     * site) and return its full snapshot, with popup / download /
-     * overlay lines that accumulated during the batch.
-     */
     suspend fun settleAfterQuickBatch(): Snapshot = readPage()
 
-    /** Drop quick-batch state without a snapshot (cancellation). */
     fun cancelQuickBatch() {}
 
-    /**
-     * Run [block] (the last step of a normal batch) so its page
-     * snapshot is delivered in full, not as a delta against the
-     * previous snapshot the model only saw compacted. Default
-     * just runs the block for test fakes.
-     */
     suspend fun <T> withFullFinalBatchSnapshot(block: suspend () -> T): T =
         block()
 
-    /**
-     * Fresh targeted check of one ref during a quick batch,
-     * where the snapshot entry may be stale because after-action
-     * snapshots are deferred. Null = no fresh information (not a
-     * quick batch, or the driver cannot probe); the snapshot
-     * entry then decides, as before. A non-null result with
-     * exists=false means the element has left the page.
-     */
     suspend fun freshRef(ref: Int): FreshRef? = null
 
-    /**
-     * C2: capture the visible viewport for the model. Throws with a
-     * plain-language cause when no image could be taken — never a
-     * silent null the model cannot act on.
-     */
     suspend fun screenshot(): ScreenshotCapture
 
-    /** Full-page overview; default refuses for test fakes. */
     suspend fun screenshotFullPage(): FullPageScreenshotCapture =
         throw IllegalStateException(
             "A full-page screenshot is not available in this browser session.",
@@ -388,11 +230,6 @@ interface BrowserSessionGateway {
     suspend fun listTabs(): Snapshot
     suspend fun switchTab(id: String): Snapshot
     suspend fun closeTab(id: String): Snapshot
-    /**
-     * Run approved code. [continuationSites]/[continuationAllSites]
-     * carry a saved script's approved scope so a recorded script may
-     * continue after a full page load only inside that scope.
-     */
     suspend fun runScriptApproved(
         code: String,
         continuationSites: List<String> = emptyList(),
@@ -400,30 +237,16 @@ interface BrowserSessionGateway {
         continuationIncludeSubdomains: Boolean = false,
         savedScriptId: String? = null,
     ): String
-    /** Replay a recorded motion entry. Default refuses for test fakes. */
     suspend fun runMotion(
         script: com.example.byokchat.browser.UserScript,
         values: kotlinx.serialization.json.JsonObject,
     ): String = "Motion replay is not available in this browser session."
     fun currentUrl(): String
     fun currentTitle(): String
-    /** Ref entries of the latest snapshot (ref + element), for ref resolution. Empty before the first snapshot. */
     fun currentRefs(): List<RefEntry>
 
-    /**
-     * The audit log's current session id (one file per browser task).
-     * Script events are logged under this id so they land in the same
-     * file as the session's own events.
-     */
     fun auditSessionId(): String
 
-    /**
-     * User approval for a script (brief §4 step 5): the UI wave shows
-     * the dialog — plain-language [explanation] + interpreter verdict
-     * ([verdictClean], [reason]) with Run / Skip; raw [code] stays
-     * behind "See technical details". Approved only when the user
-     * pressed Run; Skip is a denial with an optional reason.
-     */
     suspend fun requestScriptApproval(
         explanation: String,
         verdictClean: Boolean,
@@ -431,13 +254,6 @@ interface BrowserSessionGateway {
         code: String,
     ): ApprovalOutcome
 
-    /**
-     * User approval for saving a user script (16/12/2026): the dialog
-     * shows the draft's name, description, declared parameters and
-     * proposed scope (editable); code stays behind technical details.
-     * Returns the approved scope, or the denial/timeout outcome.
-     * Default denies (fail-closed) so test fakes keep compiling.
-     */
     suspend fun requestUserScriptApproval(
         draft: UserScriptDraft,
         explanation: String = "",
@@ -446,46 +262,28 @@ interface BrowserSessionGateway {
         UserScriptApprovalOutcome.Denied("Approval is not available in this browser session.")
 }
 
-/**
- * The one-shot model call the script interpreter needs (wave-1
- * [interpret] takes it as a lambda). Build one with
- * [WebTools.interpreterDeps] — it follows the naming-request seam
- * (ChatEngine.launchNamingRequest): current model/provider (BYOK),
- * no tools, maxOutputTokens 1024, 30s timeout.
- */
 fun interface ScriptInterpreterDeps {
     suspend fun callModel(systemPrompt: String, userContent: String): String
 }
 
-/**
- * The gray-action checker wiring (chunk 3): the same configured
- * model call as the script interpreter (naming-model seam: a
- * cheap/fast model when configured, else the current model),
- * plus the agent log. Null in unit tests that do not model it;
- * a gray action then asks the user, never runs unchecked.
- */
 class ActionCheckerDeps(
     val interpreter: ScriptInterpreterDeps,
     val audit: BrowserAuditLog,
     val auditSessionId: () -> String,
 )
 
-/** Everything ToolRegistry needs to offer the web.* tools; null = no web tools. */
 class BrowserDeps(
     val session: BrowserSessionGateway,
     val interpreter: ScriptInterpreterDeps,
     val vault: BrowserVault,
     val audit: BrowserAuditLog,
-    /** Saved user scripts; null = an empty in-memory store (tests). */
     val userScripts: UserScriptStore? = null,
 )
 
 object WebTools {
 
-    /** Id of the default web agent seeded by SubAgentStore (brief §8). */
     const val WEB_AGENT_ID = "web-agent"
 
-    /** All web.* UIDs, in the order they are offered (also the web agent's tool list). */
     val WEB_TOOL_UIDS: List<String> = listOf(
         "web.url", "web.navigation",
         "web.read_page", "web.find", "web.get_text", "web.read_download",
@@ -494,11 +292,6 @@ object WebTools {
         "web.create_script", "web.run_script", "web.batch",
     )
 
-    /**
-     * Code-level snapshot facts every model needs, instructions or
-     * not (12/12/2026): two tiers, state line, overlay line. Use-case
-     * guidance stays in user-configured instructions.
-     */
     const val SNAPSHOT_GUIDE: String =
         "The result is a snapshot in two tiers: elements in view in detail, then compact " +
             "one-line items below the viewport under a \"Below\" heading \u2014 those are " +
@@ -521,10 +314,6 @@ object WebTools {
             "snapshot budget are counted in an omitted line, never silently dropped. " +
             UntrustedContent.PAGE_AS_DATA_RULE
 
-    /**
-     * Cell pointing on the 15x27 grid (Duy, 21/12/2026): only the
-     * cell containing the target object's centre, then a self-check.
-     */
     const val CELL_GUIDE: String =
         "Step 1: locate the target object's centre point. " +
             "Step 2: select the grid cell containing that point. " +
@@ -562,20 +351,10 @@ object WebTools {
         "If the page opens a popup, the result includes a \"popup:\" line with the new " +
             "tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it."
 
-    /** Timeout for one web.script run in the page (brief §2: 30s starting default). */
     const val SCRIPT_TIMEOUT_MS = 30_000L
 
-    /** Task text sent to the interpreter when the real brief is not wired in yet (see taskProvider in [build]). */
     const val DEFAULT_SCRIPT_TASK = "Complete the browsing task."
 
-    /**
-     * Builds the interpreter's model call from the naming-request seam:
-     * effective naming model (falls back to the current model), AiRequest
-     * with tools=emptyList(), maxOutputTokens=1024, 30s timeout. A
-     * missing model/provider, a blank key, a bad base URL, or a timeout
-     * throws a plain exception — [interpret] turns it into an
-     * unverified verdict (fail-closed), never a silent pass.
-     */
     fun interpreterDeps(
         settings: SettingsRepository,
         requestLog: RequestLog?,
@@ -614,24 +393,6 @@ object WebTools {
         text.toString()
     }
 
-    /**
-     * All web.* tools. [vault] is not used by any tool today — vault
-     * fill happens in the harness only (brief §5: never via model
-     * code), and the login pause/auto-fill flow belongs to the harness
-     * + UI waves; the vault is passed here so the wiring stays in one
-     * place when a tool needs it. [taskProvider] supplies the task/brief
-     * text for the script interpreter; the default is generic until
-     * AppContainer wires the real brief through it (the session keeps
-     * it in its taskBrief flow).
-     *
-     * Site approval lives in the session, not here: [BrowserSession]
-     * suspends on the approval dialog when the agent navigates to an
-     * unapproved host, so there is no tool-level allowlist gate — the
-     * message-only gate could never complete the approval. Script
-     * events are logged under the session's live audit id
-     * ([BrowserSessionGateway.auditSessionId]) so they land in the same
-     * file as the session's own events.
-     */
     fun build(
         session: BrowserSessionGateway,
         interpreter: ScriptInterpreterDeps,
@@ -640,18 +401,8 @@ object WebTools {
         taskProvider: () -> String = { DEFAULT_SCRIPT_TASK },
         userScripts: UserScriptStore = InMemoryUserScriptStore(),
     ): List<Tool> {
-        // Live provider, not a captured id: the session starts a new
-        // audit file per task, so the id must be read at event time.
         val auditSessionId: () -> String = { session.auditSessionId() }
-        // Gray-action checker (chunk 3): same configured model
-        // call as the script interpreter, verdicts to the log.
         val actionChecker = ActionCheckerDeps(interpreter, audit, auditSessionId)
-        // Verification screenshot (Duy, 22/12/2026): a motion tool
-        // gets one when the previous result in the same run sent an
-        // image. Screenshot/zoom are only the first link; a motion
-        // result carrying its verification image keeps the chain
-        // alive for the next motion, so the model need not spend a
-        // round asking for confirmation it was going to ask for.
         val verificationChain = VerificationScreenshotChain()
         fun webTool(
             uid: String,
@@ -659,20 +410,10 @@ object WebTools {
             description: String,
             schema: JsonObject,
             run: suspend (ToolEnv, JsonObject) -> String,
-            // API name: uid with dots -> underscores. Providers reject
-            // dotted function names (OpenAI 400: name must match
-            // ^[a-zA-Z0-9_-]+$, found 11/12/2026 when the web agent's
-            // first turn failed). The uid stays dotted — it is the
-            // internal identity; only the name the model sees changes.
-            // Dispatch maps name -> uid through the registry, so send
-            // and dispatch stay in sync.
         ) = Tool(
             uid, ToolGroup.WEB, risk, uid.replace('.', '_'), description, schema,
             needsWorkspace = false,
             run = { env, args ->
-                // New run, fresh session (12/12/2026): a Stopped
-                // session from an earlier run restarts here, on the
-                // first web tool call of this run.
                 val runKey = currentRunKey()
                     ?: currentTurnId()?.let { "main:$it" }
                     ?: currentConversationId()
@@ -691,10 +432,6 @@ object WebTools {
                         } else {
                             run(env, args)
                         }
-                        // Inside the operation lock: the wait and the
-                        // capture belong to this motion, so no other
-                        // agent action can slip in between and make
-                        // the verification image show something else.
                         val finalResult = if (verificationEligible) {
                             appendVerificationScreenshot(
                                 session = session,
@@ -707,9 +444,6 @@ object WebTools {
                         } else {
                             result
                         }
-                        // Record what this result actually sent, after
-                        // any verification image was attached: that is
-                        // the whole condition for the next motion.
                         verificationChain.recordResult(
                             runKey,
                             sentImage = currentToolAttachedImageCount() >
@@ -721,8 +455,6 @@ object WebTools {
                     verificationChain.recordResult(runKey, sentImage = false)
                     webError(e.message ?: "The browser is busy with another agent task.")
                 } catch (e: Exception) {
-                    // The registry turns this into an error result
-                    // with no image, so the chain ends here.
                     verificationChain.recordResult(runKey, sentImage = false)
                     throw e
                 }
@@ -817,12 +549,6 @@ object WebTools {
                 },
             ) { _, a -> executeClick(session, a.int("ref"), cell = a.str("cell"), checker = actionChecker) },
             webTool(
-                // READ/AUTO on purpose (12/12/2026): typing into an
-                // ordinary field (search included) is not submitting.
-                // Locked fields hard-block in executeFill; ordinary
-                // fields ask once per site with Always allow
-                // (20/12/2026); the submit action keeps its own
-                // sensitive checkpoint.
                 "web.fill", Risk.READ,
                 "Type text into a field by its reference number. Never use it on a password, one-time-code or payment field — those are locked. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema {
@@ -945,9 +671,6 @@ object WebTools {
                 "Open a new AI tab, optionally with a URL. Returns the new tab's page snapshot.",
                 schema { str("url", "Page to open in the new tab. Leave empty for a blank tab.") },
             ) { _, a ->
-                // The action's own snapshot is the result (12/12/2026):
-                // its error must reach the model, never be replaced by
-                // a later readPage error.
                 executeNewTab(session, a.str("url"))
             },
             webTool(
@@ -967,12 +690,6 @@ object WebTools {
                 "Close an AI tab by its id. Returns the snapshot of the tab that becomes active.",
                 schema { str("tab_id", "Id of the AI tab to close", required = true) },
             ) { _, a -> executeCloseTab(session, a.reqStr("tab_id")) },
-            // Risk.READ on purpose: the specialized script approval
-            // (interpreter verdict + plain-language dialog, §4) is the
-            // one approval for a script. Risk.WRITE would also trigger
-            // the generic tool ASK box first — two approvals for the
-            // same action. The gate in executeScript still runs before
-            // any code executes; nothing runs without the user.
             webTool(
                 "web.script", Risk.READ,
                 "Run a short JavaScript snippet on the current page. The script is checked first and the user is asked before it runs. Use it to investigate page structure and event paths when refs and coordinate clicks cannot explain or reach the target. Do not add scope or lifetime limits to the code: the app enforces the user's script scope setting (current page or current tab) and stops the script, loops included, when it leaves that scope. " + UntrustedContent.TOOL_RULE,
@@ -997,9 +714,6 @@ object WebTools {
                     executeScript(session, interpreter, audit, auditSessionId, taskProvider(), code)
                 }
             }.let { tool ->
-                // The ASK dialog must not dump raw code at the user: the
-                // code stays behind "See technical details" in the script
-                // approval dialog (brief §4).
                 Tool(
                     tool.uid, tool.group, tool.risk, tool.defaultName, tool.defaultDescription,
                     tool.schema, needsWorkspace = false,
@@ -1007,10 +721,6 @@ object WebTools {
                     run = tool.run,
                 )
             },
-            // Risk.READ on purpose, like web.script: the specialized
-            // approval dialog (name, description, parameters, editable
-            // scope) is the one approval for saving; a generic ASK box
-            // first would ask twice and dump raw code.
             webTool(
                 "web.create_script", Risk.READ,
                 "Save a repeatable site-specific multi-step action as a script. It is " +
@@ -1032,9 +742,6 @@ object WebTools {
                     run = tool.run,
                 )
             },
-            // Risk.READ/AUTO on purpose: an enabled saved script inside
-            // its approved scope runs with no re-approval — that is the
-            // point of approving it once at creation.
             webTool(
                 "web.run_script", Risk.READ,
                 "Run a saved entry the user already approved. The catalog is split by tag: " +
@@ -1057,18 +764,11 @@ object WebTools {
                     previewFn = { _, a ->
                         "Run the saved script \"${a.str("script") ?: ""}\"."
                     },
-                    // The catalog of saved scripts is rebuilt on every
-                    // send, so a script saved or edited a moment ago is
-                    // offered with its current parameters and scope.
                     schemaProvider = { runScriptSchema(userScripts) },
                     run = tool.run,
                 )
             },
             webTool(
-                // READ/AUTO like the steps it sequences: every step
-                // keeps its own checkpoint (fill permission,
-                // sensitive click/Enter), so batching never widens
-                // what one call may do — it only saves tool rounds.
                 "web.batch", Risk.READ,
                 "Run several page actions in order in one call, for example " +
                     "click three buttons, or fill a field then press Enter. " +
@@ -1185,13 +885,9 @@ object WebTools {
             ),
             errorResult = ::webError,
         )
-        // Offer order: web_url, web_navigation, the page tools, web_tab
-        // where the tab tools sat, then scripts and batch.
         val scriptAt = middle.indexOfFirst { it.uid == "web.script" }
         return grouped + middle.take(scriptAt) + webTab + middle.drop(scriptAt)
     }
-
-    // ---------- Tab actions: own snapshot, own error (12/12/2026) ----------
 
     internal suspend fun executeNewTab(session: BrowserSessionGateway, url: String?): String =
         renderSnapshotForModel(session.newTab(url?.trim()?.takeIf { it.isNotEmpty() }))
@@ -1220,15 +916,6 @@ object WebTools {
     internal suspend fun executeCloseTab(session: BrowserSessionGateway, id: String): String =
         renderSnapshotForModel(session.closeTab(id))
 
-    // ---------- Result shapes ----------
-
-    /**
-     * Brief §3 header + the real state line + snapshot text.
-     * ok/changed alone are just an acknowledgement; the note (what
-     * the action did) and state line (loaded/still loading, tab on
-     * screen, element counts, empty-snapshot reason) say what the
-     * situation actually is (Duy, 12/12/2026).
-     */
     internal fun renderSnapshot(snapshot: Snapshot, tabs: List<TabInfo>? = null): String {
         val effectiveTabs = tabs ?: snapshot.tabs
         return buildString {
@@ -1240,8 +927,6 @@ object WebTools {
             if (snapshot.url.length > 300) {
                 append(" [address cut for length: ${snapshot.url.length} characters in full]")
             }
-            // Title and address are page-controlled: keep them on
-            // the header line, quotes and tag-like text escaped.
             append(
                 " title=\"" + UntrustedContent.escape(
                     snapshot.title.take(200)
@@ -1257,9 +942,6 @@ object WebTools {
             if (!snapshot.note.isNullOrBlank()) append("\n").append(snapshot.note)
             if (snapshot.stateLine.isNotBlank()) append("\n").append(snapshot.stateLine)
             append("\n")
-            // The snapshot body (elements, page text, tab titles)
-            // is page content: wrapped as untrusted data. The
-            // header, note and state lines above are app text.
             val body = buildString {
                 append(
                     LONG_BLOCK_PLACEHOLDER.replace(snapshot.text) {
@@ -1279,13 +961,6 @@ object WebTools {
         }
     }
 
-    /**
-     * Model-facing snapshot: long-block placeholders become real
-     * markers (audit item 4). The held copy is scoped to this
-     * conversation and agent; a placeholder whose block is missing
-     * (a removed delta line) or cannot be held says so plainly
-     * instead of leaking the placeholder token.
-     */
     internal suspend fun renderSnapshotForModel(
         snapshot: Snapshot,
         tabs: List<TabInfo>? = null,
@@ -1324,17 +999,10 @@ object WebTools {
             tabs.firstOrNull { it.isActive }?.id,
         )
 
-    /**
-     * Structured web error (Duy, 20/12/2026): every web-tool
-     * failure starts ok=false so the repeated-error blocker and
-     * the work display see it as an error. Plain-prose errors
-     * used to read as successes and the agent looped.
-     */
     internal fun webError(message: String): String =
         "ok=false effect=refused error=\"" +
             message.replace("\\", "\\\\").replace("\"", "'").replace("\n", " ") + "\""
 
-    /** Brief §2: stale ref → readable error, never a crash. */
     internal fun staleRefMessage(ref: Int): String = webError(
         "ref $ref is stale or not found on the current page. Re-read the page to get fresh references.",
     )
@@ -1346,7 +1014,6 @@ object WebTools {
         else -> "Password"
     }
 
-    /** Masking note for a capture caption, limit stated plainly. */
     internal fun maskingNote(masked: Int, uninspectableFrames: Int): String =
         buildString {
             if (masked > 0) {
@@ -1371,15 +1038,6 @@ object WebTools {
     internal fun describeElement(el: DistilledElement): String =
         el.label.takeIf { it.isNotEmpty() } ?: el.role
 
-    // ---------- web.navigate ----------
-
-    /**
-     * https only (scheme-less → https://); other schemes refused with a
-     * readable error. Site approval is NOT checked here — the session
-     * suspends on the approval dialog for an unapproved host (brief
-     * §5.5: approve once / approve for this task / never), which a
-     * tool-level message gate could never complete.
-     */
     internal suspend fun executeNavigate(
         session: BrowserSessionGateway,
         rawUrl: String?,
@@ -1394,14 +1052,6 @@ object WebTools {
         return renderSnapshotForModel(session.navigate(url))
     }
 
-    /**
-     * Scheme-less → https://; http:// and every other scheme refused
-     * (null). A bare "scheme:" with no "//" (javascript:, mailto:,
-     * data:) is refused too; host:port ("example.com:8080") is NOT a
-     * scheme — the part before ":" contains a dot. "localhost:8080"
-     * looks like a scheme and is refused; the model can retry with an
-     * explicit https:// URL.
-     */
     internal fun normalizeNavigateUrl(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
@@ -1417,15 +1067,6 @@ object WebTools {
         return "https://$trimmed"
     }
 
-    // ---------- web.get_text / web.fill ----------
-
-    /**
-     * Content tool (audit item 4): the full text is held and sent
-     * about 20,000 characters at a time. A marker reads the held
-     * copy (from a partial result or a snapshot long block) and
-     * says it is the stored copy; a ref or no ref reads the live
-     * page. Errors keep their ok=false shape and are never paged.
-     */
     internal suspend fun executeGetText(
         session: BrowserSessionGateway,
         ref: Int?,
@@ -1458,7 +1099,6 @@ object WebTools {
         )
     }
 
-    /** Downloaded text, paged like any long content (audit item 4). */
     internal suspend fun executeReadDownload(
         session: BrowserSessionGateway,
         downloadId: String?,
@@ -1481,7 +1121,6 @@ object WebTools {
         if (text.startsWith("ok=false") || ApprovalText.classificationOf(text) != null) {
             return text
         }
-        // Status reports are short and complete as they are.
         if (text.startsWith("Download ") || text.startsWith("Downloaded file ") ||
             text.startsWith("Downloads are not available") ||
             text.startsWith("The downloaded file ") || text.startsWith("Could not read ")
@@ -1605,19 +1244,11 @@ object WebTools {
         return renderSnapshotForModel(session.upload(path))
     }
 
-    // ---------- Sensitive-action checkpoint (click / select / Enter) ----------
-
-    /** Host + path of the current page, no query (may carry tokens). */
     private fun pageHostAndPath(session: BrowserSessionGateway): Pair<String, String> {
         val uri = runCatching { URI(session.currentUrl()) }.getOrNull()
         return (uri?.host?.lowercase().orEmpty()) to (uri?.path.orEmpty())
     }
 
-    /**
-     * Secret-free action context from one snapshot element: label,
-     * role/type, autocomplete, form destination, money nearby, and
-     * the field kinds sharing its form. Field values never enter.
-     */
     private fun actionContext(
         session: BrowserSessionGateway,
         action: String,
@@ -1676,15 +1307,6 @@ object WebTools {
         )
     }
 
-    /**
-     * Checkpoint shared by web.click and web.select: resolve the
-     * ref against the latest snapshot, classify the action with
-     * the convention table, and apply the group rule (ordinary
-     * runs inside granted rights, sensitive asks, gray goes to
-     * the AI checker). Returns the refusal text when the action
-     * must not run, null when it may proceed. An unknown ref is
-     * left for the session, which reports it as before.
-     */
     private suspend fun sensitiveCheckpoint(
         session: BrowserSessionGateway,
         ref: Int,
@@ -1697,8 +1319,6 @@ object WebTools {
         val entry = fresh?.entry
             ?: session.currentRefs().firstOrNull { it.ref == ref } ?: return null
         val label = entry.element.label
-        // A blank label can still be sensitive on a payment page
-        // ("Continue"-style submit); show the role rather than "".
         val actionLabel = label.ifBlank { describeElement(entry.element) }
         return approvalCheckpoint(
             session,
@@ -1709,28 +1329,12 @@ object WebTools {
         )
     }
 
-    /**
-     * The group rule (chunk 3):
-     * - ORDINARY runs; SEND_SUBMIT runs inside the per-site send
-     *   grant and asks when there is none (a new site always
-     *   asks the user, never the checker instead).
-     * - SENSITIVE asks every time; a send grant never covers it.
-     * - GRAY goes to the AI checker when its switch is on. The
-     *   checker never grants rights: "ordinary" still needs the
-     *   send grant for a send-like control, "ask" and any
-     *   error/timeout/unclear answer ask the user, "block" is a
-     *   system denial. Switch off: gray asks the user directly.
-     * Every checker verdict is written to the agent log.
-     */
     private suspend fun approvalCheckpoint(
         session: BrowserSessionGateway,
         ctx: ActionContext,
         actionLabel: String,
         extraLine: String? = null,
         checker: ActionCheckerDeps? = null,
-        // Drag/swipe only start on a control; they do not click
-        // it, so a gray start point runs without the checker.
-        // A sensitive or send label at the start still asks.
         grayAsks: Boolean = true,
     ): String? {
         val classification = GrayActionClassifier.classify(ctx)
@@ -1749,8 +1353,6 @@ object WebTools {
             ActionClass.GRAY -> {
                 if (!grayAsks) return null
                 if (!session.actionCheckerEnabled() || checker == null) {
-                    // Switch off (or no checker wired): gray asks
-                    // the user directly, with the reason shown.
                     val why = if (checker == null) {
                         "This control could not be classified " +
                             "(${classification.reason}), so it needs " +
@@ -1788,9 +1390,6 @@ object WebTools {
                             verdict.reason,
                     ).resultText()
                     CheckerDecision.ORDINARY -> {
-                        // Ordinary, but rights are not the
-                        // checker's to grant: a send-like control
-                        // on a site with no send grant still asks.
                         val sendLike = ctx.type.lowercase() == "submit" ||
                             ctx.action == "enter" ||
                             (ctx.inForm && ctx.role.lowercase() == "button")
@@ -1807,16 +1406,6 @@ object WebTools {
         }
     }
 
-    /**
-     * C4: one click tool, two ways to point. [ref] is the default
-     * (structured click on a snapshot element); [x]/[y] is the
-     * visual fallback — a real tap at a relative viewport point
-     * (0..1000, the screenshot scale). Exactly one way per call.
-     * Both go through the sensitive-action checkpoint: by ref label,
-     * or by the label of what the point would hit, read fresh from
-     * the page. A point on a locked field is refused like a locked
-     * ref.
-     */
     internal suspend fun executeClick(
         session: BrowserSessionGateway,
         ref: Int?,
@@ -1831,7 +1420,6 @@ object WebTools {
             return when (val parsed = CellGrid.parse(cell)) {
                 is CellGrid.Parsed.Error -> webError(parsed.cause)
                 is CellGrid.Parsed.Ok -> {
-                    // Bounded random deviation around the centre, human-like.
                     val dx = kotlin.random.Random.nextInt(-10, 11)
                     val dy = kotlin.random.Random.nextInt(-6, 7)
                     executeClick(session, null,
@@ -1964,11 +1552,6 @@ object WebTools {
         return renderSnapshotForModel(session.select(ref, values))
     }
 
-    /**
-     * Enter submits: on a payment-looking page it is sensitive and
-     * asks every time; elsewhere it is a send/submit, asked once per
-     * site with Always allow. Other keys (Tab, Escape, …) never ask.
-     */
     internal suspend fun executeKey(
         session: BrowserSessionGateway,
         keys: String,
@@ -2009,9 +1592,6 @@ object WebTools {
         if (keys.trim().equals("Enter", ignoreCase = true)) {
             val (host, path) = pageHostAndPath(session)
             val actionLabel = "Press Enter to submit on ${host.ifBlank { "this site" }}"
-            // Enter is not aimed at a known control; the context
-            // is the page's field kinds and any amount shown.
-            // No field value enters the context or the checker.
             val refs = session.currentRefs()
             val ctx = ActionContext(
                 host = host,
@@ -2040,13 +1620,6 @@ object WebTools {
         return renderSnapshotForModel(session.key(keys))
     }
 
-    // ---------- web.scroll ----------
-
-    /**
-     * Scroll argument shape (Duy, 23/12/2026): exactly one of
-     * direction up/down (amount optional) or target_y absolute.
-     * Returns the specific cause, or null when runnable.
-     */
     internal fun validateScrollArgs(
         direction: String?,
         amount: Int?,
@@ -2090,15 +1663,6 @@ object WebTools {
         }
     }
 
-    // ---------- web.screenshot ----------
-
-    /**
-     * C2: capture the viewport, save it through the attached-image
-     * path (already standardised to width 784 by the driver; JPEG 92 — [saveImage]), and attach it
-     * to this tool call so the runner sends it to the model in a
-     * message right after the result. Every failure names its real
-     * cause; there is no bare "could not" for the model to guess at.
-     */
     internal suspend fun executeScreenshot(
         session: BrowserSessionGateway,
         saveImage: suspend (ByteArray) -> String?,
@@ -2137,13 +1701,6 @@ object WebTools {
         }
     }
 
-    /**
-     * Full-page overview: attach every composited image in order
-     * and report tile y ranges, the capture limit when reached,
-     * and where the page sits afterwards. Any save/attach failure
-     * names the image it stopped at; images already attached stay
-     * attached and the result says how many were sent.
-     */
     internal suspend fun executeScreenshotFullPage(
         session: BrowserSessionGateway,
         saveImage: suspend (ByteArray) -> String?,
@@ -2324,9 +1881,6 @@ object WebTools {
         return renderSnapshotForModel(session.swipePoint(start.centreX, start.centreY, dir, from.uppercase().replace(" ", "")))
     }
 
-    // ---------- Verification screenshot after motion ----------
-
-    /** Motion tools in the narrow trial: cell click, drag, swipe, scroll. */
     internal fun isVerificationMotion(uid: String, args: JsonObject): Boolean =
         when (uid) {
             "web.click" -> !args.str("cell").isNullOrBlank()
@@ -2334,14 +1888,6 @@ object WebTools {
             else -> false
         }
 
-    /**
-     * The chain condition, per run: the previous result sent an
-     * image, and the current tool is a motion. Screenshot/zoom are
-     * just one way the previous result sent an image; a motion
-     * result carrying its verification screenshot is another, so a
-     * screenshot -> click -> click chain keeps receiving images
-     * instead of breaking after the first motion.
-     */
     internal class VerificationScreenshotChain {
         private val previousResultSentImageByRun = mutableMapOf<String, Boolean>()
 
@@ -2363,13 +1909,6 @@ object WebTools {
         val checks: Int,
     )
 
-    /**
-     * Wait/check rhythm (Duy, 22/12/2026): wait the chosen interval,
-     * check whether the page is quiet, repeat for the chosen number
-     * of rechecks; if it never goes quiet, wait a final 3 seconds
-     * and capture anyway, saying the page may still be changing.
-     * Longest wait = interval x rechecks + 3 seconds.
-     */
     internal suspend fun awaitVerificationPageQuiet(
         config: AutoScreenshotAfterMotionConfig,
         isQuiet: suspend () -> Boolean,
@@ -2403,12 +1942,6 @@ object WebTools {
             seconds.toString()
         }
 
-    /**
-     * Attach the verification screenshot to a delivered motion
-     * result. A capture failure never turns the motion into an
-     * error: the result keeps its own outcome and gains the real
-     * cause, so the model can call web_screenshot itself.
-     */
     internal suspend fun appendVerificationScreenshot(
         session: BrowserSessionGateway,
         result: String,
@@ -2459,10 +1992,6 @@ object WebTools {
             maskingNote(capture.maskedFieldCount, capture.uninspectableFrameCount)
     }
 
-
-    // ---------- web.batch: sequential actions, one tool round ----------
-
-    /** Actions web.batch may sequence; everything else keeps its own call. */
     internal val VALUE_CLICK_TYPES = setOf(
         "checkbox", "radio", "range", "date", "select",
     )
@@ -2475,7 +2004,6 @@ object WebTools {
 
     internal const val BATCH_MAX_ACTIONS = 12
 
-    /** JSON Schema for web.batch (hand-built: array of action objects). */
     internal fun batchSchema(): JsonObject = buildJsonObject {
         put("type", "object")
         put("properties", buildJsonObject {
@@ -2537,29 +2065,6 @@ object WebTools {
         put("required", JsonArray(listOf(JsonPrimitive("actions"))))
     }
 
-    /**
-     * Sequential batch (Duy, 20/12/2026): many actions in one tool
-     * round, run strictly in order — three clicks, or fill then
-     * Enter, without a round each. Every step keeps its own
-     * checkpoint, results are reported per step, and the first
-     * failure stops the batch with its specific cause; later
-     * steps are not run. Shape errors are caught before anything
-     * runs, so a typo in step 5 never leaves steps 1-4 half-done
-     * by surprise.
-     *
-     * Compaction is disclosed in the tool description (audit
-     * item 5): intermediate steps are summaries with a marker to
-     * the full held step result; only the final page is full.
-     *
-     * Quick batch action (user toggle, default off): steps run
-     * back to back — action only, with approvals and cheap checks
-     * (element exists, filled value read back) — and the
-     * after-action settle / page check / snapshot runs once at
-     * the end, including after a denial or failure, so the final
-     * page shown is the settled one. Off: every step settles and
-     * snapshots as before, with the last snapshot forced full
-     * (the model only saw the earlier ones compacted).
-     */
     internal suspend fun executeBatch(
         session: BrowserSessionGateway,
         args: JsonObject,
@@ -2585,8 +2090,6 @@ object WebTools {
             }
             steps += step
         }
-        // One step has nothing to run back to back; it keeps the
-        // ordinary per-step settle either way.
         val quick = steps.size > 1 && session.quickBatchActionEnabled()
         if (quick) session.beginQuickBatch()
         var quickSettled = false
@@ -2643,13 +2146,6 @@ object WebTools {
                     result = result,
                     intermediate = !isLast,
                 )
-                // An approval denial/timeout inside a step (audit
-                // item 2) stops the batch like a failure, but the
-                // result stays denied/neutral — not an error for
-                // the lock. In quick mode the actions before it
-                // still get their one settle + final page, appended
-                // after the denial wording so its classification
-                // (a prefix check) is unchanged.
                 if (ApprovalText.classificationOf(result) != null) {
                     val finalPage = if (quick) finalPageAfterQuick() else null
                     return buildString {
@@ -2690,10 +2186,6 @@ object WebTools {
             }
             val finalPage = if (quick) finalPageAfterQuick() else lastResult
             if (quick && finalPage.startsWith("ok=false")) {
-                // Every step delivered, but the one final page
-                // check failed (for example the batch landed on an
-                // unapproved site and the user said no): that is
-                // the batch outcome, with its specific cause.
                 val cause = batchErrorCause(finalPage)
                 return buildString {
                     append(
@@ -2726,14 +2218,6 @@ object WebTools {
         }
     }
 
-    /**
-     * One step's line in the batch result. Intermediate results
-     * are compacted, never silently: a get_text excerpt and a
-     * summarized snapshot / plain-text result carry a marker to
-     * the full held step result, or say plainly it could not be
-     * held. The last step needs no marker — its result (or the
-     * quick final page) follows in full.
-     */
     private suspend fun batchStepLine(
         index: Int,
         action: String,
@@ -2744,9 +2228,6 @@ object WebTools {
         if (action == "get_text" && !result.startsWith("ok=false") &&
             ApprovalText.classificationOf(result) == null
         ) {
-            // Shared long-content plumbing (audit item 4): the
-            // step line is a labelled excerpt and the full text
-            // is held behind a marker.
             val entry = LongContent.hold(
                 label = "batch get_text step ${index + 1} text",
                 text = result,
@@ -2768,9 +2249,6 @@ object WebTools {
         ) {
             return head + compact
         }
-        // Was anything actually omitted by the summary? A quick
-        // step's short delivered line omits nothing; a snapshot
-        // (Page:/delta section) or a long plain result does.
         val omittedSnapshot = result.lines().any { line ->
             line.startsWith("Page: ") ||
                 line.startsWith("Page delta since") ||
@@ -2799,7 +2277,6 @@ object WebTools {
         }
     }
 
-    /** Shape check for one step; returns the specific cause, or null when runnable. */
     internal fun validateBatchStep(step: JsonObject): String? {
         val action = step.str("action")?.trim()?.lowercase()
             ?: return "give an 'action' for this step."
@@ -2985,23 +2462,11 @@ object WebTools {
         else -> webError("That action cannot run in a batch.")
     }
 
-    /**
-     * One step's result in short: the header plus every note and
-     * state line before the snapshot section — popup, download,
-     * overlay, media, fullscreen and permission lines included,
-     * never silently dropped (audit item 5). A long note line is
-     * cut only with its full length stated. The snapshot section
-     * itself is the summarized part; [batchStepLine] labels it
-     * and holds the full step result behind a marker.
-     */
     internal fun compactStepResult(result: String): String {
         val lines = result.lines()
         val head = lines.firstOrNull().orEmpty()
         if (head.startsWith("ok=false")) return head
         if (!head.startsWith("ok=true")) {
-            // Plain-text result: a labelled excerpt, never a
-            // silent cut. (get_text steps and intermediate plain
-            // results carry a marker instead; see batchStepLine.)
             val flat = result.replace("\n", " ")
             return if (flat.length <= 300) flat
             else "[excerpt of ${result.length} characters] " +
@@ -3034,33 +2499,11 @@ object WebTools {
             ?: result.lines().firstOrNull().orEmpty().take(300)
     }
 
-    // ---------- web.script: the §4 gate, in order ----------
-
-    /** Ref numbers a script mentions: [ref=12], ref="12", data-ref="12", ref 12, ref#12. */
     internal fun extractRefNumbers(code: String): List<Int> =
         Regex("""ref\s*(?:=\s*["']?|#?\s*)(\d+)""").findAll(code)
             .mapNotNull { it.groupValues[1].toIntOrNull() }
             .distinct().toList()
 
-    /**
-     * Gate pipeline (brief §4), in order:
-     * (a) ScriptCheckpoint static check → Blocked = readable error, no
-     *     dialog, audit-logged;
-     * (b) resolve touched refs from the SAME snapshot the code was
-     *     written against; a stale ref → readable error, no interpreter
-     *     call;
-     * (c) mid-level interpreter input via InterpreterContextBuilder;
-     * (d) interpret() with the current model/provider;
-     * (e) user approval through the session's channel — the dialog shows
-     *     the plain-language verdict; a verdict that is not clean AND a
-     *     checkpoint hard-rule violation has no Run path (unreachable
-     *     here: (a) already returned — kept as a defensive check);
-     * (f) on Run, execute with a 30s timeout and return the result +
-     *     a fresh snapshot; on Skip, "User denied." (+ optional reason); a blocked verdict is "System denied."
-     * Every attempt (blocked/approved/skipped) goes to the audit log.
-     * The raw code is never written to the log — it may contain data
-     * the model read off the page.
-     */
     internal suspend fun executeScript(
         session: BrowserSessionGateway,
         interpreter: ScriptInterpreterDeps,
@@ -3071,7 +2514,6 @@ object WebTools {
     ): String {
         val url = session.currentUrl()
         val origin = ScriptCheckpoint.normalizeOrigin(url)
-        // (a) Deterministic checkpoint on the full code.
         val checkpointBlocked = when (val check = ScriptCheckpoint.check(code, origin)) {
             is CheckpointResult.Blocked -> {
                 audit.log(auditSessionId(), "script.blocked", mapOf("url" to url, "reason" to check.reason))
@@ -3079,13 +2521,11 @@ object WebTools {
             }
             CheckpointResult.Allowed -> false
         }
-        // (b) Resolve touched refs; flag stale ones before spending a model call.
         val refs = session.currentRefs()
         val byRef = refs.associateBy { it.ref }
         val touchedNumbers = extractRefNumbers(code)
         val stale = touchedNumbers.firstOrNull { it !in byRef }
         if (stale != null) return staleRefMessage(stale)
-        // (c) Mid-level context: code + touched refs + locked refs on the page + task + URL/title.
         val context = InterpreterContextBuilder.build(
             code = code,
             touchedRefs = touchedNumbers.mapNotNull { byRef[it] }.map { (ref, el) ->
@@ -3108,11 +2548,7 @@ object WebTools {
             pageUrl = context.pageUrl,
             pageTitle = context.pageTitle,
         )
-        // (d) Interpreter (fail-closed: an unverifiable script is not clean).
         val verdict = interpret(input, interpreter::callModel)
-        // (e) Approval. No Run path when the verdict is not clean AND the
-        // checkpoint flagged a hard-rule violation — unreachable here
-        // ((a) already returned), kept so a future reorder cannot skip it.
         if (!verdict.clean && checkpointBlocked) {
             audit.log(auditSessionId(), "script.blocked", mapOf("url" to url, "reason" to (verdict.reason ?: "")))
             return ApprovalText.systemDenied(verdict.reason ?: "It was not verified as safe.")
@@ -3123,13 +2559,6 @@ object WebTools {
                 auditSessionId(), "script.skipped",
                 mapOf("url" to url, "clean" to verdict.clean.toString(), "reason" to (verdict.reason ?: "")),
             )
-            // A verdict that is not clean is the script-checking
-            // agent blocking the script (audit item 2): the dialog
-            // only lets the user close it, so the result is System
-            // denied with the checker's reason — never User denied,
-            // whatever button or timeout closed the dialog. A clean
-            // verdict the user skips is User denied (+ their reason);
-            // a timeout/cancellation says so specifically.
             return if (!verdict.clean) {
                 ApprovalText.systemDenied(verdict.reason ?: "It was not verified as safe.")
             } else {
@@ -3140,14 +2569,11 @@ object WebTools {
             auditSessionId(), "script.approved",
             mapOf("url" to url, "clean" to verdict.clean.toString(), "reason" to (verdict.reason ?: "")),
         )
-        // (f) Run only on approval, with a 30s timeout; return result + fresh snapshot.
         val result = try {
             withTimeout(SCRIPT_TIMEOUT_MS) { session.runScriptApproved(code) }
         } catch (e: TimeoutCancellationException) {
             return webError("The script timed out after ${SCRIPT_TIMEOUT_MS / 1000} seconds.")
         }
-        // Script output is long content with its own budget,
-        // separate from the snapshot's (audit item 4).
         return "Script result: ${result.length} characters.\n" + LongContent.page(
             label = "script output",
             text = result,
@@ -3156,8 +2582,6 @@ object WebTools {
             untrusted = UntrustedKind.SCRIPT_OUTPUT,
         ) + "\nSnapshot after the script:\n" + renderSnapshotForModel(session.readPage())
     }
-
-    // ---------- Saved user scripts: create once, run without re-approval ----------
 
     internal fun createScriptSchema(): JsonObject = buildJsonObject {
         put("type", "object")
@@ -3243,11 +2667,6 @@ object WebTools {
         )
     }
 
-    /**
-     * Catalog split by tag (Duy, 17/12/2026 evening): intent entries
-     * (sequenced programs) and motion entries (recorded hand
-     * movements), each with scope and parameters. No code/profile.
-     */
     internal fun userScriptCatalog(store: UserScriptStore): String {
         val scripts = store.list()
         if (scripts.isEmpty()) return "No saved scripts yet."
@@ -3331,7 +2750,6 @@ object WebTools {
         }
     }
 
-    /** Parses the create arguments into a draft; the error names the exact problem. */
     internal fun parseScriptDraft(args: JsonObject): Pair<UserScriptDraft?, String?> {
         val params = mutableListOf<UserScriptParam>()
         val rawParams = args["params"]
@@ -3372,14 +2790,6 @@ object WebTools {
         ) to null
     }
 
-    /**
-     * Static checkpoint for a draft, before any approval: the
-     * code must pass against at least one origin in its proposed
-     * scope (its own site address, or the strict reading for
-     * all-sites / subdomain scope). Blocked everywhere returns
-     * the specific cause; the per-page run check still decides
-     * on the real page later.
-     */
     internal fun draftStaticBlocker(draft: UserScriptDraft): String? {
         val origins = if (draft.allSites) {
             listOf("")
@@ -3400,16 +2810,6 @@ object WebTools {
         return firstReason
     }
 
-    /**
-     * Creates a saved script (chunk 3): structural check, then
-     * the static checkpoint, then the AI script check — the same
-     * checks an ad-hoc script gets — all BEFORE the user's
-     * approval dialog. A verdict that is not clean saves
-     * nothing and runs nothing; there is no approval path around
-     * it. Approved enters the store enabled with the scope and
-     * subdomain tick as the user left them. The code is never
-     * written to the audit log.
-     */
     internal suspend fun executeCreateScript(
         session: BrowserSessionGateway,
         store: UserScriptStore,
@@ -3430,9 +2830,6 @@ object WebTools {
             )
             return ApprovalText.systemDenied(reason)
         }
-        // AI check before the approval dialog, fail-closed: no
-        // checker model wired means the script is not verified,
-        // so it is not saved.
         val refs = session.currentRefs()
         val byRef = refs.associateBy { it.ref }
         val touchedNumbers = extractRefNumbers(draft.code)
@@ -3546,16 +2943,6 @@ object WebTools {
             } + ".")
     }
 
-    /**
-     * Runs a saved script. No interpreter and no re-approval: the user
-     * approved this exact code and scope at creation. Everything else
-     * from the web.script fence still applies — enabled + in-scope
-     * check, parameter validation, locked-field and stale-ref checks,
-     * the static checkpoint, the session's login gate and timeout, the
-     * audit log, and a fresh snapshot with the effect signals. Every
-     * refusal names its specific cause; there is no silent fallback to
-     * ad-hoc code. The model never sees the stored code here.
-     */
     internal suspend fun executeRunScript(
         session: BrowserSessionGateway,
         store: UserScriptStore,
@@ -3647,8 +3034,6 @@ object WebTools {
                 auditSessionId(), "motion.run",
                 mapOf("name" to script.name, "url" to url),
             )
-            // Fixed replay runs its recorded duration; timeout
-            // scales with it instead of cutting long recordings.
             val motionTimeoutMs = (
                 com.example.byokchat.browser.MotionScripts.decode(script.code)
                     .first?.durationMs ?: 0L

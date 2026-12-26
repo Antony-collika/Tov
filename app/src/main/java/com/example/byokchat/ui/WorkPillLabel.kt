@@ -17,7 +17,6 @@ private fun JsonObject.n(k: String): Int? = (this[k] as? JsonPrimitive)?.intOrNu
 private fun JsonObject.arr(k: String): List<String>? =
     (this[k] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() } }
 
-/** Shortens a concrete object (file name, keyword, place) for the one-line pill; never a file's content. */
 private fun short(s: String?, max: Int = 40): String {
     val t = (s ?: "").replace("\n", " ").trim()
     return if (t.length > max) t.take(max - 1) + "…" else t
@@ -27,23 +26,12 @@ private fun q(s: String?, max: Int = 40): String = "“" + short(s, max) + "”"
 
 private fun baseName(path: String?): String = short(path?.substringAfterLast('/'), 40)
 
-/**
- * The bare phrase for one work step, e.g. "Đọc file cách tìm kiếm.md" —
- * what the step is doing, with the concrete object from the call's own
- * arguments. Tools in the same group share one sentence pattern. This
- * lives in the UI layer only: tool descriptions sent to the model are
- * untouched. It NEVER uses file contents or tool results — only the
- * call's arguments — so the pill can stream it while the tool runs.
- * [agentNameFor] maps a sub-agent id to its display name (the id itself
- * when unknown); Main never goes through it.
- */
 internal fun stepPhrase(step: WorkStep, agentNameFor: (String) -> String = { it }): String {
     if (step is WorkStep.Reasoning) return "Suy nghĩ"
     step as WorkStep.Tool
     val a = parseArgs(step.call.argsJson)
     val path = a.s("path")
     return when (groupedMemberUid(step.call.uid, a.s("action"))) {
-        // Files & folders.
         "fs.list" -> if (path == null) "Xem danh sách file" else "Xem danh sách file trong thư mục ${short(path)}"
         "fs.tree" -> if (path == null) "Xem cây thư mục" else "Xem cây thư mục ${short(path)}"
         "fs.info" -> "Xem thông tin file ${short(path)}"
@@ -56,7 +44,6 @@ internal fun stepPhrase(step: WorkStep, agentNameFor: (String) -> String = { it 
         "fs.grep" -> "Tìm ${q(a.s("query"))} trong file"
         "fs.zip" -> "Nén ${a.arr("sources")?.size ?: 0} mục thành ${short(a.s("dest"))}"
         "fs.unzip" -> "Giải nén ${short(a.s("source"))}"
-        // Text files.
         "txt.read" -> "Đọc file ${short(path)}"
         "txt.read_many" -> "Đọc ${a.arr("paths")?.size ?: 0} file"
         "txt.create", "txt.write" -> "Ghi file ${short(path)}"
@@ -67,7 +54,6 @@ internal fun stepPhrase(step: WorkStep, agentNameFor: (String) -> String = { it 
         "txt.replace_many" -> "Tìm và thay ${q(a.s("find"))} trong file"
         "txt.diff" -> "So sánh ${short(a.s("path_a"))} và ${short(a.s("path_b"))}"
         "txt.count" -> "Đếm chữ trong ${short(path ?: a.s("directory"))}"
-        // Data files.
         "csv.read" -> "Đọc bảng ${short(path)}"
         "csv.filter" -> "Lọc bảng ${short(path)}"
         "csv.sort" -> "Sắp xếp bảng ${short(path)}"
@@ -81,7 +67,6 @@ internal fun stepPhrase(step: WorkStep, agentNameFor: (String) -> String = { it 
         "convert.csv_to_json" -> "Chuyển ${short(path)} sang JSON"
         "convert.json_to_csv" -> "Chuyển ${short(path)} sang CSV"
         "convert.md_to_html" -> "Chuyển ${short(path)} sang HTML"
-        // Daily tools.
         "calc.eval" -> "Tính ${short(a.s("expression"))}"
         "time.now" -> "Xem giờ hiện tại"
         "time.diff" -> "Tính số ngày giữa ${short(a.s("start"), 20)} và ${short(a.s("end"), 20)}"
@@ -103,9 +88,7 @@ internal fun stepPhrase(step: WorkStep, agentNameFor: (String) -> String = { it 
         }
         "calendar.create" -> "Tạo sự kiện ${q(a.s("title"))}"
         "clipboard.write" -> "Sao chép chữ vào bộ nhớ tạm"
-        // Weather.
         "weather_forecast" -> "Xem thời tiết ${short(a.s("place"))}"
-        // Media.
         "youtube_search" -> {
             val query = a.s("q")
             val channel = a.s("channel_id")
@@ -130,19 +113,12 @@ internal fun stepPhrase(step: WorkStep, agentNameFor: (String) -> String = { it 
             if (paths.size == 1) "Phát ${baseName(paths[0])}" else "Phát ${paths.size} bài nhạc"
         }
         "youtube.media.play" -> "Phát nhạc trên YouTube"
-        // Agents.
         "sub.delegate" -> "Giao việc cho ${agentNameFor(a.s("agent") ?: "")}"
         "sub.recall" -> "Xem lại kết quả của ${agentNameFor(a.s("agent") ?: "")}"
         else -> "Gọi ${step.call.uid ?: step.call.name}"
     }
 }
 
-/**
- * The one-line pill text for a step: present tense while it runs
- * ("Đang đọc file abc.md…"), past tense once it is done
- * ("Đã đọc file abc.md"). A step that has not started yet (it sits
- * after the running one) reads as a plain phrase with no tense.
- */
 internal fun pillLabel(step: WorkStep, running: Boolean, done: Boolean, agentNameFor: (String) -> String = { it }): String {
     if (step is WorkStep.Reasoning) {
         return when {
@@ -159,9 +135,6 @@ internal fun pillLabel(step: WorkStep, running: Boolean, done: Boolean, agentNam
     }
 }
 
-/** Elapsed time for the pill ("5 giây", "1 phút 20 giây", "1:05:30"):
- * only elapsed time, rounds vs cap and tokens vs budget are real — a
- * run's total time is unknowable, so there is no % progress bar. */
 internal fun formatPillElapsed(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     return when {
@@ -171,12 +144,6 @@ internal fun formatPillElapsed(ms: Long): String {
     }
 }
 
-/**
- * Elapsed time for the collapsed work line, in English ("8 seconds",
- * "1 second", "1 minute 5 seconds", "2 minutes"): parts that are zero
- * are dropped. [ms] is lastActivityAt - startedAt of the segment,
- * frozen once the work is done — no ticking.
- */
 internal fun formatElapsedEn(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     val hours = s / 3600
@@ -190,11 +157,6 @@ internal fun formatElapsedEn(ms: Long): String {
     return parts.joinToString(" ")
 }
 
-/**
- * The concrete object a step acts on (file, folder, keyword, place,
- * agent), for the step detail page's "Nhắm vào" row. Null when the
- * step has no single object (reasoning, "check the time").
- */
 internal fun stepTarget(step: WorkStep, agentNameFor: (String) -> String = { it }): String? {
     if (step is WorkStep.Reasoning) return null
     step as WorkStep.Tool

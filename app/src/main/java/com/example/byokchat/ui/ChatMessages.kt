@@ -95,21 +95,17 @@ import com.example.byokchat.ui.theme.userBubbleBrush
 internal data class EditState(val messageId: String, val turnId: String, val text: String, val regen: Boolean, val allowBlank: Boolean)
 
 internal class Actions(
-    /** Copies [text] to the clipboard (always allowed, even while the AI is answering). */
     val copy: (String) -> Unit,
     val edit: (MessageEntity) -> Unit,
     val editRegen: (MessageEntity) -> Unit,
     val regen: (MessageEntity) -> Unit,
     val delete: (MessageEntity) -> Unit,
     val branch: (MessageEntity) -> Unit,
-    /** Opens the Add-ghost-turn sheet for an AI message (08/12/2026, Duy). */
     val addGhostTurn: (MessageEntity) -> Unit = {},
 )
 
 private const val LOCKED_NOTE = "Locked while the AI is answering."
 private const val HISTORY_EDIT_LOCKED_NOTE = "Turn on Edit history to use the greyed actions."
-
-// ============ Small pieces ============
 
 @Composable
 private fun ActionIcon(icon: ImageVector, description: String, enabled: Boolean, onClick: () -> Unit) {
@@ -145,7 +141,6 @@ private fun GhostLabel() {
     Text("ghost turn", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** Labels under a message: "ghost turn" for a user-inserted turn, "edited" for an edited one (either, both, or none). */
 @Composable
 private fun MessageLabels(m: MessageEntity) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -154,15 +149,6 @@ private fun MessageLabels(m: MessageEntity) {
     }
 }
 
-// ============ Your message ============
-
-/**
- * Your message. Press and hold opens the menu: Copy | Select text |
- * Edit message | Edit & regenerate | Regenerate | Delete. Plain
- * Regenerate is always available; editing actions follow the
- * per-conversation history-editing switch.
- * [turnLabel] is the stable turn number ("T1") shown above the bubble (Đợt 4, like FPilot).
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun UserMessage(
@@ -177,21 +163,10 @@ internal fun UserMessage(
     var menuOpen by remember { mutableStateOf(false) }
     var selectOpen by remember { mutableStateOf(false) }
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
-    // Decoded once per change instead of on every redraw.
     val imgs = remember(m.imagePaths) { m.images() }
-    // File đính kèm (08/12/2026, Duy): nội dung file đi trong m.text
-    // bọc trong tag, nhưng bong bóng chỉ hiện phần chữ + chip tên file
-    // (bấm chip để copy nội dung file đó).
     val (displayText, fileBlocks) = remember(m.text) { extractFileBlocks(m.text) }
     val annotated = remember(displayText, hl) { highlighted(displayText, hl) }
     val haptic = LocalHapticFeedback.current
-    // Position of the last finger-down inside this message (px, relative to the
-    // outer Column). combinedClickable's onLongClick does not report where the
-    // finger is, so pointerInput records it; it only observes, never consumes.
-    // Note: combinedClickable consumes the down event before it reaches this
-    // parent pointerInput, so awaitFirstDown must not require it unconsumed —
-    // otherwise the position is never recorded and the menu falls back to
-    // offset zero (top-left corner).
     var pressOffset by remember { mutableStateOf<Offset?>(null) }
     val density = LocalDensity.current
     val menuOffset = with(density) { pressOffset?.let { DpOffset(it.x.toDp(), it.y.toDp()) } ?: DpOffset.Zero }
@@ -208,8 +183,6 @@ internal fun UserMessage(
         if (turnLabel != null) {
             Text(turnLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        // Zero-size anchor at the top-start of the message; the dropdown opens at
-        // the recorded press point (offset from the anchor).
         if (menuOpen) {
             Box(Modifier.align(Alignment.Start)) {
                 val items = buildList {
@@ -225,8 +198,6 @@ internal fun UserMessage(
                 MessageMenuDropdown(items, if (generating) LOCKED_NOTE else if (!historyEditingEnabled) HISTORY_EDIT_LOCKED_NOTE else null, offset = menuOffset) { menuOpen = false }
             }
         }
-        // User bubble: diagonal gradient from the theme tokens (spec
-        // §1.8, D5) — never a flat fill, never a hardcoded colour.
         Box(
             modifier = Modifier.widthIn(max = 300.dp).combinedClickable(
                 onClick = {},
@@ -269,9 +240,6 @@ internal fun UserMessage(
                 if (displayText.isNotEmpty()) {
                     Text(annotated, color = MaterialTheme.colorScheme.onPrimaryContainer)
                 }
-                // No timestamp on a user message (28/11/2026: it
-                // wastes space). The turn label above the bubble
-                // stays.
             }
         }
         if (m.ghost || m.edited) MessageLabels(m)
@@ -280,13 +248,6 @@ internal fun UserMessage(
     if (selectOpen) SelectTextSheet(displayText, onCopyAll = { actions.copy(m.text) }, onDismiss = { selectOpen = false })
 }
 
-// ============ AI message ============
-
-/**
- * The AI's message. Press and hold anywhere on it opens the menu:
- * Copy | Select text | Edit message | Branch in new chat | Regenerate | Delete.
- * The Copy / Regenerate / Branch row underneath is only shown for the last answer ([showActions]).
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun AssistantMessage(
@@ -296,89 +257,45 @@ internal fun AssistantMessage(
     isTailTurn: Boolean,
     hl: Highlight?,
     actions: Actions,
-    /** The work segments whose stream renders on this message (the
-     * bursts attached to it, in order; empty = no work here). A burst
-     * with no following text renders on its own anchor row instead. */
     workSegments: List<WorkSegment> = emptyList(),
     liveSegmentAnchors: Set<String> = emptySet(),
     workingSenderIds: Set<String?> = emptySet(),
-    /** Phase 4: the name of the agent this segment's sub is waiting for (null = not waiting) — the collapsed line says "đang chờ [tên] nói xong". */
     pillWaitingForName: String? = null,
-    /** Files this turn created (txt.create / txt.write paths): one card per file, under the turn's last text message. */
     fileCards: List<String> = emptyList(),
-    /** Who sent this message (Main when null sender, else the sub-agent). Null = unknown, no name/avatar. */
     senderMember: GroupMember? = null,
-    /** Tapping a sub-agent's avatar opens its Main↔sub conversation; null = avatar does nothing (Main). */
     onAvatarClick: (() -> Unit)? = null,
-    /** Whether this message's error card was dismissed (state lives in the
-     * ViewModel, not in this composable's remember — a LazyColumn item's
-     * composition is disposed when it scrolls off-screen, so a remember
-     * here is lost on scroll and the card reappears; the ViewModel set
-     * survives scrolling and dies with the chat = session only). */
     errorDismissed: Boolean = false,
-    /** Dismiss this message's error card (records its id in the ViewModel). */
     onDismissError: (() -> Unit)? = null,
     showActions: Boolean,
     errorFix: ErrorFix?,
     onErrorFix: (ErrorFix) -> Unit,
     liveText: String? = null,
-    /** Câu giải thích nguyên nhân lỗi bằng lời dễ hiểu (đợt bỏ provider 12/11/2026) — null = lỗi đã tự giải thích. */
     errorExplanation: String? = null,
-    /** Retry trong bong bóng lỗi: gửi lại request đầy đủ (null = Regenerate thường). */
     onRetryError: (() -> Unit)? = null,
-    /** Nút Retry đã BỚT, ghi rõ (dữ liệu đã mất, không khôi phục được) — null = không có nút này. */
     reducedRetryLabel: String? = null,
-    /** Hành động cho nút Retry đã BỚT. */
     onReducedRetry: (() -> Unit)? = null,
-    /** Lượt này đã Retry một lần mà vẫn lỗi: thêm nút mở cuộc mới. */
     showNewChat: Boolean = false,
     onNewChat: (() -> Unit)? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    // Dismissing the error card hides it for this session: the dismissed
-    // ids live in the ViewModel ([errorDismissed] / [onDismissError]),
-    // so scrolling does not bring the card back. Nothing is deleted or
-    // retried; reopening the chat shows it again.
     val context = LocalContext.current
-    // Opens a created file with the app's shared opener; a missing file
-    // only shows a toast, never a crash.
     val openFile: (String) -> Unit = { path ->
-        // onError must be named: the last parameter of openFileAt is the
-        // Boolean inSessionStorage, so a trailing lambda cannot bind to it.
         openFileAt(context, context.container.fs, path, onError = { msg ->
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         })
     }
-    // Snapshot of the text taken when "Select text" is chosen, so it does not change under your finger while the AI is still typing.
     var selectText by remember { mutableStateOf<String?>(null) }
     val haptic = LocalHapticFeedback.current
-    // Position of the last finger-down inside this message (px, relative to the
-    // outer Box below). Presses on Compose parts are recorded by pointerInput on
-    // the Box; presses on the markdown TextView are recorded by its
-    // OnTouchListener and converted into this same space (see MarkdownText).
-    // Same note as in UserMessage: the down is consumed by combinedClickable
-    // first, so awaitFirstDown must not require it unconsumed.
     var pressOffset by remember { mutableStateOf<Offset?>(null) }
-    // Coordinates of the outer Box, passed down so the TextView can convert a
-    // touch position into this Box's space.
     var boxCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val density = LocalDensity.current
     val menuOffset = with(density) { pressOffset?.let { DpOffset(it.x.toDp(), it.y.toDp()) } ?: DpOffset.Zero }
-    // While streaming, the in-memory text is newer than what is in the database.
     val shownText = if (liveText != null && liveText.length >= m.text.length) liveText else m.text
-    // Opens the menu at [offset] (px, relative to the outer Box). Also handed to
-    // the markdown body so a long-press on the AI text itself (a real Android
-    // TextView, which swallows the Compose gesture) opens it too. A null offset
-    // keeps the last recorded press position.
     val openMenu: (Offset?) -> Unit = { offset ->
         if (offset != null) pressOffset = offset
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         menuOpen = true
     }
-    // The menu anchor lives in this outer Box, not inside the spaced Column below:
-    // adding it as a child of the Column would insert an extra 8.dp gap and push
-    // the whole message down when the menu opens. A Box stacks its children, so
-    // toggling the menu never moves the message content.
     Box(
         Modifier.fillMaxWidth()
             .pointerInput(Unit) {
@@ -402,20 +319,7 @@ internal fun AssistantMessage(
                 ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Work stream order (28/11/2026 revision, Duy): one
-            // block per agent — Avatar + Name first, then that agent's
-            // work, then its text. The work is inline text lines under
-            // its own header, at the place it happened — never a bare
-            // "X Worked for …" floating above the header, and never
-            // merged across the turn. Reasoning only appears when the
-            // provider really returned readable text (never invented). A
-            // turn with no tools and no reasoning has no segment, so no
-            // line at all.
             if (workSegments.isNotEmpty() || shownText.isNotEmpty() || m.status == "streaming") {
-                // Header row (avatar + agent name + time) sits above
-                // both the work and the answer. A work-only row still
-                // gets its header, so the work is always under the
-                // agent it belongs to.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -424,10 +328,6 @@ internal fun AssistantMessage(
                         MemberAvatar(senderMember, size = 32.dp, onClick = onAvatarClick)
                     }
                     if (senderMember != null) {
-                        // The name is tappable with the same action as
-                        // the avatar (28/11/2026, Duy): a sub's name opens
-                        // its Main↔sub conversation, Main's name opens
-                        // Main's inbox — same as [onAvatarClick].
                         Text(
                             senderMember.name,
                             fontSize = 15.sp,
@@ -458,10 +358,6 @@ internal fun AssistantMessage(
                         senderMember = senderMember,
                     )
                 }
-                // Plain-text answer, no work segment: still signal the
-                // agent is working while it loads/writes (Duy,
-                // 22/12/2026). The line vanishes when the turn ends;
-                // no fake "Worked for …" is created.
                 if (workSegments.isEmpty() && m.status == "streaming") {
                     LiveAnswerStatusLine(
                         conversationId = m.conversationId,
@@ -471,9 +367,6 @@ internal fun AssistantMessage(
                 }
             }
             if (shownText.isNotEmpty()) {
-                // Late result of a sub-agent (Phase 4): the task title as
-                // an anchor, so a message that arrives after the
-                // conversation moved on still says which task it belongs to.
                 if (!m.taskTitle.isNullOrBlank()) {
                     Text(
                         "↩ ${m.taskTitle}",
@@ -489,9 +382,6 @@ internal fun AssistantMessage(
                     streaming = m.status == "streaming",
                 )
             }
-            // Files this turn created: one card per file, right under the
-            // answer (or under the work lines when there is no text), and
-            // above the actions row.
             if (fileCards.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     fileCards.forEach { path ->
@@ -504,7 +394,6 @@ internal fun AssistantMessage(
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.Top) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                // The error text has two parts: a friendly sentence, then (after the first line break) a details line.
                                 val err = m.error ?: "Something went wrong."
                                 val nl = err.indexOf('\n')
                                 if (nl < 0) {
@@ -518,10 +407,6 @@ internal fun AssistantMessage(
                                     )
                                 }
                             }
-                            // Dismiss (chat redesign 28/11/2026, fixed
-                            // 28/11/2026): hides this card for this session
-                            // — no retry, nothing deleted, the message
-                            // itself is untouched.
                             IconButton(onClick = { onDismissError?.invoke() }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Default.Close, contentDescription = "Dismiss error", modifier = Modifier.size(20.dp))
                             }
@@ -539,15 +424,11 @@ internal fun AssistantMessage(
                                 OutlinedButton(onClick = { onErrorFix(errorFix) }) { Text(errorFix.label()) }
                             }
                         }
-                        // Nút Retry đã BỚT (dữ liệu đã mất, không khôi phục
-                        // được): tách riêng, ghi rõ — không phải Retry mặc định.
                         if (reducedRetryLabel != null) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedButton(onClick = { onReducedRetry?.invoke() }, enabled = !generating) { Text(reducedRetryLabel) }
                             }
                         }
-                        // Retry một lần mà vẫn lỗi thì mở cuộc mới (lịch sử
-                        // cũ có thể đã hỏng tới mức không sửa được nữa).
                         if (showNewChat && onNewChat != null) {
                             OutlinedButton(onClick = onNewChat, enabled = !generating) { Text("Start a new chat") }
                         }
@@ -557,7 +438,6 @@ internal fun AssistantMessage(
             if (m.status != "streaming" && m.status != "error") {
                 if (showActions) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        // Copy stays available while the AI is answering; the others change data, so they are locked.
                         if (shownText.isNotBlank()) ActionIcon(Icons.Default.ContentCopy, "Copy", true) { actions.copy(shownText) }
                         ActionIcon(Icons.Default.Refresh, "Regenerate", !generating) { actions.regen(m) }
                         ActionIcon(Icons.Default.CallSplit, "Branch in new chat", !generating) { actions.branch(m) }
@@ -571,8 +451,6 @@ internal fun AssistantMessage(
                 MessageLabels(m)
             }
         }
-        // Zero-size anchor at the top-start of the message; the dropdown opens at
-        // the recorded press point (offset from the anchor).
         if (menuOpen) {
             Box(Modifier.align(Alignment.TopStart)) {
                 val items = buildList {
@@ -597,12 +475,6 @@ internal fun AssistantMessage(
     selectText?.let { snap -> SelectTextSheet(snap, onCopyAll = { actions.copy(snap) }, onDismiss = { selectText = null }) }
 }
 
-/**
- * One card for a file an agent created in this turn (chat redesign
- * 28/11/2026): a blue document tile, the file name and its type from the
- * extension, and a chevron. Tapping it opens the file with the app's
- * shared opener.
- */
 @Composable
 private fun FileCard(path: String, onOpen: () -> Unit) {
     val name = path.substringAfterLast('/')
@@ -657,17 +529,6 @@ private fun FileCard(path: String, onOpen: () -> Unit) {
     }
 }
 
-// ============ Editing ============
-
-/**
- * Edit a message in a bottom sheet (06/12/2026, Duy): the inline editor
- * sat right in the chat, blended into the background and was easy to
- * confuse with the main chat input. The sheet is ~75% of the screen
- * (like the tool picker); Expand opens it full screen, because message
- * content can be very long. The full-screen dialog is the same Expand
- * pattern the inline editor already had. Rendered once at the chat
- * screen level (not inside a list item), so scrolling never disposes it.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MessageEditSheet(
@@ -729,16 +590,8 @@ internal fun MessageEditSheet(
     }
 }
 
-/** State for the Add-ghost-turn sheet: the anchor turn + the two fields. */
 internal data class GhostTurnState(val turnId: String, val userText: String, val assistantText: String)
 
-/**
- * Add a ghost turn in a bottom sheet (08/12/2026, Duy): two fields —
- * the user message and the assistant message of the turn to insert
- * right after the long-pressed turn. Either field may be empty, but at
- * least one needs text (Save stays disabled otherwise). Same 75%
- * sheet as [MessageEditSheet], rendered once at the chat screen level.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GhostTurnSheet(
@@ -787,7 +640,6 @@ internal fun GhostTurnSheet(
     }
 }
 
-/** Temporary live status for a plain-text streaming answer. */
 @Composable
 private fun LiveAnswerStatusLine(
     conversationId: String,

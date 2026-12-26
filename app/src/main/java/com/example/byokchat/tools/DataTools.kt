@@ -7,7 +7,6 @@ import org.commonmark.parser.Parser
 import org.commonmark.renderer.html.HtmlRenderer
 import java.util.Locale
 
-/** Như [textTool] nhưng cho nhóm xử lý dữ liệu (tách khỏi TEXT, 09/12/2026). */
 fun dataTool(
     uid: String,
     risk: Risk,
@@ -18,7 +17,6 @@ fun dataTool(
     run: suspend (ToolEnv, JsonObject) -> String,
 ) = Tool(uid, ToolGroup.DATA, risk, name, description, schema, needsWorkspace = true, previewFn = preview, run = run)
 
-/** Bộ đọc/ghi CSV có xử lý dấu ngoặc kép. */
 object Csv {
     fun detectDelimiter(text: String): Char {
         val first = text.lineSequence().firstOrNull { it.isNotBlank() } ?: return ','
@@ -96,7 +94,6 @@ private fun fmtNum(d: Double): String =
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 private val jsonPretty = Json { prettyPrint = true; prettyPrintIndent = "  " }
 
-// ----- Đường dẫn JSON: a.b[0].c -----
 private fun jsonTokens(path: String): List<Any> {
     val out = mutableListOf<Any>()
     val p = path.trim().removePrefix("$").removePrefix(".")
@@ -149,7 +146,6 @@ private fun parseJson(text: String, label: String): JsonElement =
 
 private const val CSV_NOTE = "The first row is the column header. A column can be given by name or by position (1-based). Data row numbers start at 1 (the header row is not counted)."
 
-/** Nhóm 2 (phần dữ liệu): CSV, JSON, chuyển đổi định dạng. */
 object DataTools {
     fun build(): List<Tool> {
         val members = memberTools()

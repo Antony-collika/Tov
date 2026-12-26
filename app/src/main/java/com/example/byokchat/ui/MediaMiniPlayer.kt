@@ -42,28 +42,12 @@ import com.example.byokchat.media.MediaState
 import com.example.byokchat.media.formatMediaTime
 import com.example.byokchat.ui.theme.TovColors
 
-/**
- * Màu thanh trượt: gradient thép (sáng → vừa → đậm). Trước đây là hồng →
- * tím → xanh theo mẫu "Gradient" Duy duyệt 2026-11-13, nhưng đợt theme mới
- * 30/11 bỏ hết màu tím (tím chỉ là nhiễm từ app cũ) nên gradient đổi sang
- * thép, theo đúng 1 màu nhấn duy nhất của theme mới.
- */
 private val GradientStart = TovColors.PlayerGradientLight
 private val GradientMid = TovColors.PlayerGradientMid
 private val GradientEnd = TovColors.PlayerGradientDark
 private val SliderTrackUnplayed = TovColors.PlayerTrackUnplayed
 private val SliderThumb = TovColors.PlayerThumb
 
-/**
- * Thanh mini-player (kế hoạch media player, Đợt 3): chỉ đúng một hàng
- * điều khiển — previous | pause | next | time | thanh ngang | X — nằm ở
- * đầu vùng nội dung chat, ngay dưới top bar. KHÔNG có hàng tên bài phía
- * trên (Duy 2026-11-13: bỏ vì tốn diện tích, đây không phải app nhạc);
- * tên bài chỉ hiện trong thông báo nhạc và câu trả lời của AI.
- *
- * [MediaMiniPlayerHost] tự đọc trạng thái phát nhạc nên chỉ mình nó
- * recompose khi vị trí phát đổi (2 lần/giây), không kéo cả màn chat theo.
- */
 @Composable
 fun MediaMiniPlayerHost(container: AppContainer, modifier: Modifier = Modifier) {
     val mediaState by container.media.state.collectAsState()
@@ -79,7 +63,6 @@ fun MediaMiniPlayerHost(container: AppContainer, modifier: Modifier = Modifier) 
     )
 }
 
-// thumb/track tùy chỉnh của Slider là API thử nghiệm của Material3.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MediaMiniPlayerBar(
@@ -91,7 +74,6 @@ fun MediaMiniPlayerBar(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // Vị trí đang kéo (chưa thả): hiện vị trí kéo thay vì vị trí phát thật.
     var dragPosition by remember { mutableFloatStateOf(-1f) }
     val position = if (dragPosition >= 0f) dragPosition.toInt() else state.positionMs
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = modifier.fillMaxWidth()) {
@@ -103,9 +85,6 @@ fun MediaMiniPlayerBar(
                 Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous track")
             }
             IconButton(onClick = onToggle, enabled = !state.buffering) {
-                // Đang chờ mạng (mở stream, tua trong stream, mạng chậm):
-                // nút pause biến thành vòng xoay đang tải, bấm vào không làm gì.
-                // Hết buffering thì về lại pause/play như cũ.
                 if (state.buffering) {
                     CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                 } else if (state.playing) {
@@ -122,9 +101,6 @@ fun MediaMiniPlayerBar(
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.widthIn(min = 76.dp),
             )
-            // Thanh trượt kiểu mẫu "Gradient" Duy duyệt: rãnh mảnh, phần đã
-            // phát gradient hồng → tím → xanh, nút kéo tròn xanh viền trắng.
-            // Chỉ đổi hình thức; cách kéo/tua giữ nguyên như cũ.
             Slider(
                 value = position.toFloat(),
                 onValueChange = { dragPosition = it },
@@ -153,12 +129,10 @@ fun MediaMiniPlayerBar(
                         0f
                     }
                     Canvas(Modifier.fillMaxWidth().height(4.dp)) {
-                        // Rãnh chưa phát: lavender nhạt, toàn chiều rộng.
                         drawRoundRect(
                             color = SliderTrackUnplayed,
                             cornerRadius = CornerRadius(size.height / 2),
                         )
-                        // Rãnh đã phát: gradient, kết thúc đúng tâm nút kéo.
                         val thumbRadiusPx = 10.dp.toPx()
                         val centerX = thumbRadiusPx + fraction * (size.width - thumbRadiusPx * 2)
                         if (centerX > 0f) {

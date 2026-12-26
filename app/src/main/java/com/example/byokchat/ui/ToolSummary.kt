@@ -28,10 +28,6 @@ private fun short(s: String?, max: Int = 60): String {
     return if (t.length > max) t.take(max - 1) + "\u2026" else t
 }
 
-/**
- * One readable sentence for a tool call, e.g. "Read file notes/todo.md". Falls back to the tool's name.
- * [uid] is the tool's fixed UID (stays the same even if the user renamed the tool).
- */
 internal fun toolSummary(uid: String?, name: String, argsJson: String): String {
     val a = parseArgs(argsJson)
     val path = a.s("path")
@@ -107,18 +103,12 @@ internal fun toolSummary(uid: String?, name: String, argsJson: String): String {
     }
 }
 
-/** Arguments as indented JSON for the expanded card (falls back to the raw text if it is not valid JSON). */
 internal fun prettyArgs(argsJson: String): String {
     if (argsJson.isBlank()) return "(no arguments)"
     return runCatching { pretty.encodeToString(JsonElement.serializer(), lenient.parseToJsonElement(argsJson)) }
         .getOrDefault(argsJson)
 }
 
-/**
- * Member uid behind a grouped set + action (21/12/2026), for the
- * label tables. Non-grouped uids pass through, so calls recorded
- * before the grouping keep their labels.
- */
 internal fun groupedMemberUid(uid: String?, action: String?): String? = when (uid) {
     "fs.manage" -> when (action) {
         "make_dir" -> "fs.mkdir"; "copy" -> "fs.copy"; "move" -> "fs.move"

@@ -7,16 +7,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
 import java.util.UUID
 
-/**
- * Lưu bố cục Request panel (Đợt C) dưới dạng JSON trong SharedPreferences,
- * không đụng Room. Bố cục áp dụng toàn cục cho mọi cuộc trò chuyện.
- *
- * - [storedLayout]: đúng thứ user đã lưu (kể cả khi không hợp lệ, để Panel
- *   hiện lại và báo lỗi).
- * - [effectiveLayout]: bố cục thật sự dùng để gửi — stored nếu hợp lệ, bố cục
- *   mặc định nếu không, nên chat không bao giờ chết vì bố cục hỏng.
- * - [layoutError]: lỗi kiểm tra đầu tiên (null khi hợp lệ).
- */
 class RequestLayoutStore(context: Context, private val settings: SettingsRepository) {
     private val plain = context.applicationContext.getSharedPreferences("request_layout", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
@@ -30,7 +20,6 @@ class RequestLayoutStore(context: Context, private val settings: SettingsReposit
     private val _layoutError = MutableStateFlow<String?>(errorOf(_stored.value))
     val layoutError: StateFlow<String?> = _layoutError.asStateFlow()
 
-    /** Lỗi đọc file của thẻ System/Free ở lần gửi/xem trước gần nhất (Đợt D). */
     private val _fileErrors = MutableStateFlow<List<String>>(emptyList())
     val fileErrors: StateFlow<List<String>> = _fileErrors.asStateFlow()
 
@@ -48,7 +37,6 @@ class RequestLayoutStore(context: Context, private val settings: SettingsReposit
     private fun currentSystemText(layout: RequestLayout): String =
         layout.systemCard()?.text ?: settings.defaultSystemPrompt.value
 
-    /** Ghi đè toàn bộ bố cục (kể cả khi không hợp lệ — lỗi hiện ở Panel, chat dùng mặc định). */
     fun set(layout: RequestLayout) {
         _stored.value = layout
         _effective.value = effectiveOf(layout)
@@ -79,11 +67,6 @@ class RequestLayoutStore(context: Context, private val settings: SettingsReposit
         update { layout -> layout.copy(cards = layout.cards.filter { it.id != id }) }
     }
 
-    /**
-     * Đợt 8: chèn lại một thẻ đã xóa ở đúng vị trí cũ (cho Undo sau khi vuốt
-     * xóa). Không làm gì nếu thẻ đã có lại trong bố cục (tránh trùng khi
-     * Undo bấm hai lần).
-     */
     fun insertCard(card: RequestCard, index: Int) {
         update { layout ->
             if (layout.cards.any { it.id == card.id }) return@update layout
@@ -93,19 +76,7 @@ class RequestLayoutStore(context: Context, private val settings: SettingsReposit
         }
     }
 
-    /**
-     * Thêm một thẻ mới (menu "Add card", theo FPilot): System / Time / Tools
-     * chỉ thêm được khi chưa có thẻ đó (luật kiểm tra: mỗi loại tối đa 1 thẻ);
-     * Free thì thêm bao nhiêu cũng được, vai mặc định System (đổi được ở màn
-     * sửa, vai User/System). Thẻ mới chèn trước thẻ History — như FPilot
-     * (thẻ mới nằm trên History; History vẫn trên Last turn) — nếu không có
-     * History thì chèn trước Last turn, nếu cũng không có thì thêm vào cuối.
-     * Trả về id để mở thẳng màn sửa. Nhờ vậy thẻ đã xóa (System/Time/Tools)
-     * thêm lại được từ menu này, không cần Reset toàn bộ panel.
-     */
     fun addCard(kind: CardKind): String {
-        // System/Time/Tools mỗi loại tối đa 1 thẻ — đã có thì trả về id của
-        // thẻ đó (mở màn sửa của nó) thay vì tạo thẻ trùng rồi trả về id ảo.
         if (kind == CardKind.SYSTEM || kind == CardKind.TIME || kind == CardKind.TOOLS) {
             _stored.value.cards.firstOrNull { it.kind == kind }?.let { return it.id }
         }
@@ -113,8 +84,6 @@ class RequestLayoutStore(context: Context, private val settings: SettingsReposit
         update { layout ->
             val cards = layout.cards.toMutableList()
             val card = when (kind) {
-                // Thẻ System thêm lại lấy system prompt mặc định (như bố cục
-                // mặc định); nội dung cũ của thẻ đã xóa thì không lấy lại được.
                 CardKind.SYSTEM -> RequestCard(id = id, kind = kind, text = currentSystemText(layout))
                 CardKind.TIME -> RequestCard(id = id, kind = kind)
                 CardKind.TOOLS -> RequestCard(id = id, kind = kind)
@@ -133,7 +102,6 @@ class RequestLayoutStore(context: Context, private val settings: SettingsReposit
         return id
     }
 
-    /** Về bố cục mặc định, giữ lại văn bản System hiện tại. */
     fun reset() {
         set(RequestLayout.defaultLayout(currentSystemText(_stored.value)))
     }
@@ -144,11 +112,6 @@ class RequestLayoutStore(context: Context, private val settings: SettingsReposit
         var decoded = runCatching { json.decodeFromString(RequestLayout.serializer(), raw) }
             .getOrDefault(RequestLayout.layoutFromSettings(settings.defaultSystemPrompt.value))
         var changed = false
-        // Đợt 6: bố cục lưu từ trước chưa có thẻ Metadata — thêm vào đầu,
-        // giữ nguyên mọi thẻ còn lại (kể cả thứ tự user đã sắp), rồi lưu lại
-        // để lần sau không migrate nữa. Bố cục nào Metadata đã có nhưng
-        // không ở đầu thì KHÔNG tự sửa: validate() báo lỗi và chat dùng mặc
-        // định như các lỗi bố cục khác.
         if (decoded.cards.none { it.kind == CardKind.METADATA }) {
             decoded = decoded.copy(
                 cards = listOf(RequestCard(RequestLayout.METADATA_ID, CardKind.METADATA)) + decoded.cards

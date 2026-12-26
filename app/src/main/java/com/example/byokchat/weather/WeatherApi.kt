@@ -15,21 +15,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 
-/**
- * Weather via Open-Meteo (2026-11-14). Free, no registration, no API key.
- * Two plain HTTPS GET calls, both returning JSON:
- * 1. Geocoding: geocoding-api.open-meteo.com/v1/search — place name ->
- *    latitude/longitude (first result only).
- * 2. Forecast: api.open-meteo.com/v1/forecast — current weather + daily
- *    forecast for those coordinates.
- *
- * No fallback behind the user's back: a place name with no geocoding
- * result is reported as not found, never silently replaced by another
- * place. A "lat,lon" place skips geocoding entirely.
- */
-
-// ---------- Results ----------
-
 data class GeocodedPlace(
     val latitude: Double,
     val longitude: Double,
@@ -59,8 +44,6 @@ data class WeatherReport(
     val days: List<DailyForecast>,
 )
 
-// ---------- Pure parsing (testable without network) ----------
-
 private val json = Json { ignoreUnknownKeys = true }
 
 private fun JsonObject.str(key: String): String? =
@@ -74,10 +57,6 @@ private fun JsonObject.intNum(key: String): Int? =
 
 private val LAT_LON = Regex("""^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$""")
 
-/**
- * "21.02,105.85" -> (21.02, 105.85); anything else -> null.
- * Out-of-range coordinates are not valid lat/lon either.
- */
 fun parseLatLon(place: String): Pair<Double, Double>? {
     val m = LAT_LON.matchEntire(place.trim()) ?: return null
     val lat = m.groupValues[1].toDoubleOrNull() ?: return null
@@ -86,7 +65,6 @@ fun parseLatLon(place: String): Pair<Double, Double>? {
     return lat to lon
 }
 
-/** Geocoding response -> first result, or null when the place was not found. */
 fun parseGeocoding(root: JsonObject): GeocodedPlace? {
     val first = root["results"]?.jsonArray?.firstOrNull()?.jsonObject ?: return null
     val lat = first.num("latitude") ?: return null
@@ -99,7 +77,6 @@ fun parseGeocoding(root: JsonObject): GeocodedPlace? {
     )
 }
 
-/** Forecast response -> current weather + one entry per daily date. */
 fun parseForecast(place: GeocodedPlace, root: JsonObject): WeatherReport {
     val currentObj = root["current"] as? JsonObject
     val current = CurrentWeather(
@@ -134,7 +111,6 @@ fun parseForecast(place: GeocodedPlace, root: JsonObject): WeatherReport {
     return WeatherReport(place, current, days)
 }
 
-/** WMO weather code -> short plain description. */
 fun describeWeatherCode(code: Int?): String = when (code) {
     null -> "unknown conditions"
     0 -> "clear sky"
@@ -160,8 +136,6 @@ fun describeWeatherCode(code: Int?): String = when (code) {
     96, 99 -> "thunderstorm with hail"
     else -> "unknown conditions"
 }
-
-// ---------- Model-facing text ----------
 
 private fun fmtTemp(c: Double?): String =
     c?.let { if (it == kotlin.math.floor(it)) "${it.toInt()}°C" else "%.1f°C".format(it) } ?: "—"
@@ -192,8 +166,6 @@ fun formatWeather(report: WeatherReport): String {
     return lines.joinToString("\n")
 }
 
-// ---------- HTTP client ----------
-
 class OpenMeteoApi(
     private val http: OkHttpClient = Http.fetchClient,
 ) {
@@ -218,7 +190,6 @@ class OpenMeteoApi(
         else -> "Open-Meteo returned error $code for $what. Try again."
     }
 
-    /** Place name -> coordinates (first geocoding result). Null when not found. */
     suspend fun geocode(name: String): GeocodedPlace? {
         val url = "https://geocoding-api.open-meteo.com/v1/search".toHttpUrl().newBuilder()
             .addQueryParameter("name", name)
@@ -241,10 +212,6 @@ class OpenMeteoApi(
         return parseForecast(place, get(url, "forecast"))
     }
 
-    /**
-     * Full flow for one tool call: "lat,lon" skips geocoding; a place name
-     * is looked up first and a miss is reported clearly, never guessed.
-     */
     suspend fun forecast(place: String, days: Int): String {
         val trimmed = place.trim()
         if (trimmed.isEmpty()) throw ToolException("Give a place name, e.g. 'Ha Noi', or coordinates like '21.02,105.85'.")

@@ -44,27 +44,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * Màn chi tiết "Select Storage and Playground folder" (rebuilt
- * 05/12/2026, Sub-agent pattern): three short cards — rows only, no
- * inline fields, no explanation paragraphs. Tapping a row opens a
- * bottom sheet to view or edit it. Data flow unchanged:
- * - Select AI playground: each chosen folder is one row ("./name" +
- *   access status); "Add folder" always adds new, never changes a
- *   folder. A duplicate name (even re-picking the same folder) is
- *   reported, not saved. Removing a folder asks first.
- * - Session storage: its own folder holding sessions/<ngày>_<session-id>/
- *   history.md + history.meta.json, notes/, to-dos/, template/
- *   (setting session_storage_uri); with no folder chosen there is no
- *   session root — chat still runs, it just saves no files outside.
- * - Allowed write subfolder: a setting from before, applied INSIDE
- *   each playground folder.
- * - Writing is limited to .md: ALWAYS ON, no switch — txt.* WRITE may
- *   only write .md/.markdown files (ToolRegistry.aiWriteViolation);
- *   other writers keep their own extension (.zip/.json/.csv...) but
- *   must still stay under the allowed subfolder. This screen only
- *   shows information, it does not invent a switch.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsStorageScreen(onBack: () -> Unit) {
@@ -86,10 +65,6 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
         onPickError = { pickError = it },
     )
     val pickSession = rememberSessionFolderPicker()
-    // Reading folder names touches the document provider, so it is done off the main thread.
-    // Giá trị đầu lấy từ URI đã lưu (tên suy từ URI, chưa biết trạng thái
-    // quyền) để các dòng "./tên" hiện ngay từ khung hình đầu thay vì
-    // trống rồi mới nhảy ra; tên thật + trạng thái thật về sau qua IO.
     val accessDetails by produceState<List<WorkspaceFs.RootAccess>>(
         playgroundUris.map { raw ->
             WorkspaceFs.RootAccess(raw, container.fs.fallbackRootName(raw), true)
@@ -129,7 +104,6 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
                     .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // ---------- Playground folders ----------
                 SectionTitle("Playground folders")
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -171,7 +145,6 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
                     }
                 }
 
-                // ---------- Session storage ----------
                 SectionTitle("Session storage")
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -194,7 +167,6 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
                     }
                 }
 
-                // ---------- Allowed write subfolder ----------
                 SectionTitle("Allowed write subfolder")
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -210,10 +182,6 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
                     }
                 }
 
-                // ---------- Text file attachments ----------
-                // Max size of a text file attached in the chat (08/12/2026,
-                // Duy): 100 KB by default, user-selectable up to 2 MB —
-                // many models have context windows in the millions.
                 SectionTitle("Text file attachments")
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -233,7 +201,6 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
             }
         }
 
-        // One overlay at a time.
         when (val sheet = openSheet) {
             is StorageSheet.Folder -> PlaygroundFolderSheet(
                 entry = sheet.entry,
@@ -307,7 +274,6 @@ fun SettingsStorageScreen(onBack: () -> Unit) {
     }
 }
 
-/** Which overlay is open on the Storage & playground screen. */
 private sealed class StorageSheet {
     data class Folder(val entry: WorkspaceFs.RootAccess) : StorageSheet()
     data object Session : StorageSheet()
@@ -317,7 +283,6 @@ private sealed class StorageSheet {
     data object RemoveSession : StorageSheet()
 }
 
-/** One playground folder: its path and access status, with Remove. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlaygroundFolderSheet(
@@ -362,7 +327,6 @@ private fun PlaygroundFolderSheet(
     }
 }
 
-/** The session storage folder: what lives in it, with Change folder. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SessionStorageSheet(

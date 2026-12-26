@@ -58,50 +58,14 @@ import com.example.byokchat.ui.theme.TovColors
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** Số token viết đầy đủ, kiểu "1,000" / "100,000" (khác formatTokens: "1k" làm tròn quá thô cho hộp này). */
 private fun formatExactTokens(n: Int): String = String.format(Locale.US, "%,d", n)
 
-/** Số token ngắn cho nhãn thanh trượt, kiểu "32K" / "500K" / "1M". */
 private fun formatShortTokens(n: Int): String = when {
     n >= 1_000_000 -> "1M"
     n >= 1_000 -> "${n / 1_000}K"
     else -> "$n"
 }
 
-/**
- * The "Context window" dialog (22/11/2026, rebuilt to match Duy's sample):
- * a donut — red = used, light blue = still available — over the global
- * reference number the user picks with the slider below.
- *
- * Layout follows the sample, not the stock Material3 dialog: a custom
- * Dialog (usePlatformDefaultWidth = false, ~92% of screen width) with
- * tight 10dp gaps, a large donut (~108dp, centre number the biggest
- * bold text in the dialog), a legend whose label baseline aligns with
- * the value line, a custom continuous slider with a large round thumb
- * and an attached value bubble, and a filled "Close" button.
- *
- * - `used` is the REAL count the provider reported on the last Main turn
- *   (input + output; reasoning is already inside output), unless `isEstimate`
- *   is true — then it is the old RequestAssembler estimate and the dialog says so.
- * - `limit` is a reference number the user picks (one number for every chat
- *   and provider, default 100k), changed live by the slider. It is ONLY for
- *   comparison — the dialog never warns and never changes how the app sends
- *   requests. No nearly-full warning, no "New chat" offer: a BYOK user
- *   already knows their provider and model (20/11/2026).
- *
- * History of the sizing bug (do NOT repeat it): the donut was shrunk
- * 120dp -> 96dp -> 80dp just to make "Available" fit on one line, which
- * shrank the centre number to 13sp and made the donut look lost. This
- * build fixes the legend layout instead (value column measured first,
- * label takes the rest, wider custom dialog) and keeps the donut large.
- *
- * Follow-up (22/11/2026, matching the AI mockup Duy approved as the
- * mẫu): Bold alone still read light on device, so the title, the
- * section heading, the donut centre number and the legend values use
- * Black/ExtraBold + pure black; the slider bubble is smaller and its
- * pointer now touches the thumb; the heading/caption/slider gaps are
- * tightened; the info box has no maxLines so its text is never cut.
- */
 @Composable
 fun ChatMemoryDialog(
     used: Int,
@@ -110,11 +74,8 @@ fun ChatMemoryDialog(
     isEstimate: Boolean = true,
     open: Boolean,
     onDismiss: () -> Unit,
-    /** Opens the Messages screen ("Chat History") for this chat (null = no button). */
     onOpenMessages: (() -> Unit)? = null,
-    /** User moved the slider — the new limit is saved immediately so the donut updates live. */
     onLimitChange: ((Int) -> Unit)? = null,
-    /** User released the slider — the caller recomputes the stats for the new limit. */
     onLimitChangeFinished: (() -> Unit)? = null,
 ) {
     if (!open || limit <= 0) return
@@ -145,7 +106,6 @@ fun ChatMemoryDialog(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Tiêu đề + nút X trong vòng tròn xám, như mẫu.
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "Context window",
@@ -154,9 +114,6 @@ fun ChatMemoryDialog(
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                     )
-                    // 48dp touch target (trial mobile-app-design): the
-                    // visible grey circle stays 32dp, only the hit area
-                    // grows — the look does not change.
                     Box(
                         modifier = Modifier
                             .size(48.dp)
@@ -179,8 +136,6 @@ fun ChatMemoryDialog(
                     }
                 }
 
-                // Donut trái, chú thích phải — donut to (~108dp, ~37%
-                // bề rộng nội dung), số giữa là chữ to nhất trong hộp.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -244,13 +199,11 @@ fun ChatMemoryDialog(
                     }
                 }
 
-                // Đường kẻ mỏng ngăn donut với phần slider, như mẫu.
                 HorizontalDivider(
                     thickness = 1.dp,
                     color = MaterialTheme.colorScheme.outlineVariant,
                 )
 
-                // Thanh trượt chọn số tham chiếu.
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         "Context window length",
@@ -258,8 +211,6 @@ fun ChatMemoryDialog(
                         fontWeight = FontWeight.Black,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    // (22/11/2026, Duy): chỉ một dòng ngắn, không còn câu
-                    // dài 3 dòng "Pick a reference length..." nữa.
                     Text(
                         "Reference only",
                         fontSize = 12.sp,
@@ -287,7 +238,6 @@ fun ChatMemoryDialog(
                     }
                 }
 
-                // Ghi chú theo mẫu, chữ nhỏ, tối đa 2 dòng, có icon "i".
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -308,9 +258,6 @@ fun ChatMemoryDialog(
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
                         color = onSurfaceVariant,
-                        // Không giới hạn số dòng: câu này cần 3 dòng ở bề
-                        // rộng này, maxLines = 2 đã cắt mất "more memory."
-                        // trên máy thật (22/11/2026).
                     )
                 }
 
@@ -329,8 +276,6 @@ fun ChatMemoryDialog(
                     )
                 }
 
-                // Chân hộp: "Chat History" là chữ tím, "Close" là nút
-                // tím đầy — hành động chính, như mẫu.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -362,13 +307,6 @@ fun ChatMemoryDialog(
     }
 }
 
-/**
- * Một hàng chú thích: chấm màu + nhãn bên trái, số token đậm + %
- * bên phải. Nhãn căn theo đầu hàng (thẳng hàng với dòng số, không
- * nằm giữa số và % như bản cũ), cột số đo trước nên nhãn lấy phần
- * còn lại — "Available" vẫn vừa một dòng ngay cả ở nấc 1M
- * ("1,000,000 tokens").
- */
 @Composable
 private fun LegendRow(dotColor: Color, label: String, value: String, pct: String) {
     Row(
@@ -412,13 +350,6 @@ private fun LegendRow(dotColor: Color, label: String, value: String, pct: String
     }
 }
 
-/**
- * Thanh trượt tự vẽ, theo mẫu: track liền mạch (không chấm nấc),
- * dày 8dp, nửa trái tím, nửa phải xám nhạt; núm tròn tím 24dp có
- * viền trắng dày; nhãn giá trị nền tím đậm chữ trắng nổi phía trên
- * núm và tách khỏi núm, có mũi nhọn chỉ xuống núm. Kéo hoặc chạm
- * vào track đều nhảy tới nấc gần nhất.
- */
 @Composable
 private fun ReferenceSlider(
     stopIndex: Int,
@@ -435,8 +366,6 @@ private fun ReferenceSlider(
     ) {
         val trackWidthPx = constraints.maxWidth.toFloat()
         val thumbRadiusPx = with(density) { 12.dp.toPx() }
-        // Track ở 46dp: đỉnh núm ở 34dp, đáy mũi bong bóng ở ~28dp,
-        // nên bong bóng tách khỏi núm ~6dp như mẫu (không dính sát).
         val trackCenterYPx = with(density) { 46.dp.toPx() }
         val trackTopPx = trackCenterYPx - with(density) { 4.dp.toPx() }
         fun indexFromX(x: Float): Int {
@@ -472,7 +401,6 @@ private fun ReferenceSlider(
                     }
                 },
         ) {
-            // Nhãn giá trị nổi phía trên núm, tách khỏi núm như mẫu.
             Column(
                 modifier = Modifier
                     .offset { IntOffset(bubbleXPx.roundToInt(), 0) }
@@ -489,11 +417,6 @@ private fun ReferenceSlider(
                         .background(primary)
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 )
-                // Mũi nhọn chỉ xuống núm (hình vuông xoay 45°, nửa
-                // trên chìm sau nhãn, nửa dưới nhô ra thành mũi).
-                // Mũi 8dp, chìm 4dp: đáy mũi ở ~28dp, đỉnh núm ở
-                // 34dp (track ở 46dp), nên bong bóng tách khỏi núm
-                // ~6dp như mẫu — không dính sát vào núm.
                 Box(
                     modifier = Modifier
                         .size(8.dp)
@@ -502,7 +425,6 @@ private fun ReferenceSlider(
                         .background(primary),
                 )
             }
-            // Track: phần chưa chọn (xám nhạt, toàn bề rộng).
             Box(
                 modifier = Modifier
                     .offset { IntOffset(0, trackTopPx.roundToInt()) }
@@ -511,7 +433,6 @@ private fun ReferenceSlider(
                     .clip(TovShapes.extraSmall)
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             )
-            // Track: phần đã chọn (tím, từ đầu tới tâm núm).
             Box(
                 modifier = Modifier
                     .offset { IntOffset(0, trackTopPx.roundToInt()) }
@@ -520,8 +441,6 @@ private fun ReferenceSlider(
                     .clip(TovShapes.extraSmall)
                     .background(primary),
             )
-            // Núm tròn tím 24dp, viền trắng 3dp, có bóng: vòng ngoài
-            // trắng 24dp, lõi tím 18dp ở giữa.
             Box(
                 modifier = Modifier
                     .offset {

@@ -288,27 +288,14 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-/**
- * The browser screen (wave 3, web-session MVP, brief §7; route
- * "browser" in AppNav, opened from the chat top bar — never pushed
- * over the user's screen by itself).
- *
- * The WebView belongs to [com.example.byokchat.browser.BrowserSession];
- * this screen only shows it (AndroidView) and observes the session's
- * StateFlows. All user-visible strings are plain English, no technical
- * terms: no tool names, no ref numbers, no "snapshot". Colours come
- * from the theme tokens only.
- */
 private data class BriefTarget(
     val preview: String,
     val imagePath: String?,
     val url: String,
     val tabIdentity: String = "",
-    /** Send text: preview is the full content, sent untrimmed. */
     val fullContent: Boolean = false,
 )
 
-/** The selection overlay's own JS — the UI's code, never model code. Runs through [BrowserSession.evaluateForUi]. */
 private const val SELECT_INSTALL_JS = """(function(){
   if (window.__tovPickInstalled) { window.__tovSelect = true; return 'ok'; }
   window.__tovPickInstalled = true;
@@ -395,13 +382,6 @@ private const val SELECT_CLEAR_JS = """(function(){
   window.__tovPicked=[]; return 'ok';
 })()"""
 
-/**
- * Paste focus tracking: the UI's own JS reports only whether an
- * editable field is focused — never the field's value, never the
- * clipboard. Password fields count as editable (paste is allowed;
- * only the AI reading the value is blocked, and this channel never
- * reaches the model).
- */
 private const val FOCUS_READ_JS = """(function(){
   var el = document.activeElement;
   function editable(e){
@@ -419,10 +399,6 @@ private const val FOCUS_READ_JS = """(function(){
   return JSON.stringify({focused:true});
 })()"""
 
-/** Insert text at the cursor of the tracked field, firing input
- *  events so page frameworks notice. The text is the user's own
- *  clipboard, inserted by the app at the user's tap — it is never
- *  logged and never sent to the model. */
 private fun pasteInsertJs(text: String): String =
     "(function(){var el=window.__tovPasteEl||document.activeElement;" +
         "if(!el)return 'no';" +
@@ -465,13 +441,6 @@ private fun parseSelected(json: String): List<PickedElement> {
     }.getOrDefault(emptyList())
 }
 
-
-/**
- * Swipe-to-dismiss for heads-up notifications (Duy, 22/12/2026):
- * drag sideways past the threshold to dismiss at once; a short
- * drag springs back. Tap handling on the card keeps working —
- * the detector only claims the gesture after horizontal slop.
- */
 @Composable
 private fun Modifier.swipeToDismissHeadsUp(
     key: Any?,
@@ -498,8 +467,6 @@ private fun toast(context: Context, msg: String) {
     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 }
 
-/** Forward one synthesized touch event to the WebView (scroll viewing
- *  while the agent drives; taps never reach the page). */
 private fun dispatchTouch(view: WebView, action: Int, downTime: Long, eventTime: Long, pos: Offset) {
     val ev = MotionEvent.obtain(downTime, eventTime, action, pos.x, pos.y, 0)
     try {
@@ -509,7 +476,6 @@ private fun dispatchTouch(view: WebView, action: Int, downTime: Long, eventTime:
     }
 }
 
-/** Forward a multi-pointer event (pinch while the agent drives). */
 private fun dispatchTouchMulti(
     view: WebView,
     action: Int,
@@ -543,11 +509,6 @@ private fun dispatchTouchMulti(
     }
 }
 
-/**
- * Tab-mode icon (fix round 13/12/2026): conventional glyphs only —
- * Material person / sparkle, and the glasses+hat incognito drawable
- * (Material has no incognito glyph; the eye-slash read wrong).
- */
 @Composable
 private fun ModeIcon(
     mode: TabMode,
@@ -575,13 +536,6 @@ private fun modeLabel(mode: TabMode): String = when (mode) {
     TabMode.AI_COLLAB -> "With AI"
 }
 
-/**
- * Tab/shortcut icon: the site's favicon when one is known
- * (live from the tab, else the saved copy), otherwise a
- * letter in a circle. No page thumbnail this round — a
- * truthful thumbnail needs capture/masking/storage rules of
- * its own, so the card never fakes one.
- */
 @Composable
 private fun FaviconOrLetter(
     bitmap: Bitmap?,
@@ -610,7 +564,6 @@ private fun FaviconOrLetter(
     }
 }
 
-/** Saved favicon for [url] decoded, or null (letter icon). */
 private fun storedFavicon(
     store: com.example.byokchat.browser.BrowserStore?,
     url: String,
@@ -635,8 +588,6 @@ private fun shareLink(context: Context, url: String, title: String?) {
         .onFailure { toast(context, "No app found to share with.") }
 }
 
-/** Write the page log to a cache file and share it as a .txt attachment
- *  (long logs are impractical to copy/paste). Same content as Copy. */
 private fun exportPageLog(context: Context, log: String, name: String = "page-log", title: String = "Export page log") {
     val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
     val dir = File(context.cacheDir, "page-log").apply { mkdirs() }
@@ -666,15 +617,6 @@ private fun formatBytes(bytes: Long): String = when {
     else -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
 }
 
-/**
- * The send-to-Main seam — the SAME path ChatScreen uses, reused from a
- * non-chat screen ([ChatViewModel.send]): insert a user message into the
- * conversation and start the engine on it, so Main (never a helper)
- * receives the brief. When no conversation was passed in (opened
- * without one), a fresh conversation is created for the message.
- * Returns the conversation id the message went to, or null when
- * nothing was sent.
- */
 private suspend fun sendToMain(
     container: AppContainer,
     conversationId: String?,
@@ -684,8 +626,6 @@ private suspend fun sendToMain(
     if (text.isBlank() && imagePaths.isEmpty()) return null
     val cid = conversationId ?: container.conversations.create()
     if (container.engine.isActive(cid)) {
-        // Sending a brief supersedes the running turn; it is not a
-        // Stop press, so media keeps playing.
         container.engine.stop(cid, AgentRunEnd.SUPERSEDED)
         container.engine.awaitSettled()
     }
@@ -714,11 +654,6 @@ private suspend fun sendToMain(
     return cid
 }
 
-/**
- * Browser-settings card, same arrangement as the main settings
- * detail screens (Duy, 20/12/2026): opaque surface, 16dp shape,
- * outline border. No card transparency/background here.
- */
 private fun formatTypingSpeed(value: Double): String =
     if (value % 1.0 == 0.0) value.toInt().toString() else value.toString()
 
@@ -735,7 +670,6 @@ private fun BrowserSettingsCard(content: @Composable () -> Unit) {
     ) { Column { content() } }
 }
 
-/** Toggle row with the main-settings metrics; description kept. */
 @Composable
 private fun BrowserToggleRow(
     title: String,
@@ -778,7 +712,6 @@ private fun BrowserToggleRow(
     }
 }
 
-/** One owner's download-folder row in Browser settings. */
 @Composable
 private fun DownloadFolderSettingsRow(
     title: String,
@@ -821,16 +754,6 @@ private fun BrowserSettingsFootnote(text: String) {
     )
 }
 
-
-/**
- * Swipe detector for the top/bottom bars (Duy, 22/12/2026). It
- * watches in the Initial pass without consuming anything, so taps
- * on the buttons underneath still land exactly as before; only
- * once a drag crosses the threshold in a clear direction does it
- * fire once and consume the rest of that gesture. While the
- * address is being edited the caller disables it, so text cursor
- * drags are never stolen.
- */
 @Composable
 private fun Modifier.browserSwipe(
     enabled: Boolean,
@@ -872,7 +795,6 @@ private fun Modifier.browserSwipe(
     }
 }
 
-/** Group heading in the merged menu, exactly as the mockup. */
 @Composable
 private fun BrowserMenuGroupTitle(title: String) {
     Text(
@@ -885,12 +807,6 @@ private fun BrowserMenuGroupTitle(title: String) {
     )
 }
 
-/**
- * One cell of the merged bottom menu grid, kept light like Soul's
- * menu: just an icon and a small title below, with no heavy circle
- * surface per cell. Only the frequently-used row keeps its filled
- * circle from the mockup; Clear browsing data is destructive (red).
- */
 @Composable
 private fun androidx.compose.foundation.layout.RowScope.BrowserMenuCell(
     title: String,
@@ -963,12 +879,6 @@ private fun androidx.compose.foundation.layout.RowScope.BrowserMenuCell(
     }
 }
 
-/**
- * A per-site toggle card in the FOR THIS SITE group, arranged as the
- * mockup: icon left + switch right on the top row, bold title and a
- * small description below — never a loose icon and switch in a grid
- * cell.
- */
 @Composable
 private fun androidx.compose.foundation.layout.RowScope.BrowserMenuToggleCard(
     title: String,
@@ -1024,7 +934,6 @@ private fun androidx.compose.foundation.layout.RowScope.BrowserMenuToggleCard(
     }
 }
 
-/** One selectable option row on a settings sub-screen. */
 @Composable
 private fun BrowserChoiceRow(
     title: String,
@@ -1054,8 +963,6 @@ private fun BrowserChoiceRow(
     }
 }
 
-
-/** One agent site-list card: footnote, hosts, per-site Remove. */
 @Composable
 private fun AgentSiteListCard(
     footnote: String,
@@ -1104,19 +1011,12 @@ private fun AgentSiteListCard(
     }
 }
 
-/** Shortcut being added (id null) or edited in the Shortcuts screen. */
 private data class ShortcutDraft(
     val id: String?,
     val name: String,
     val url: String,
 )
 
-/**
- * The shortcut board (Duy, 24/12/2026): five columns of round
- * favicon icons with a one-line name, and a + cell at the end.
- * Shared by the new-tab page and the address editor. Long
- * press opens edit / delete / reorder.
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ShortcutGrid(
@@ -1204,12 +1104,6 @@ private fun ShortcutGrid(
     }
 }
 
-/**
- * The Shortcuts screen behind the + cell: display name, URL,
- * and Bookmark / History quick-pick lists that fill both
- * fields. Short rows, one short description, search to pick
- * fast (Duy's settings style, 24/12/2026).
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ShortcutEditorSheet(
@@ -1413,16 +1307,7 @@ fun BrowserScreen(
     onOpenChat: () -> Unit,
     lifecycleOwner: androidx.lifecycle.LifecycleOwner? = null,
 ) {
-    // Report the nav-entry lifecycle so the screenshot gate can
-    // wait out the Chat <-> Browser crossfade instead of
-    // PixelCopying both screens blended (Duy, 18/12/2026):
-    // STARTED while entering, RESUMED once settled, PAUSED
-    // while leaving.
     val transitionToken = remember { Any() }
-    // Blank-browser self-heal (Duy, 24/12/2026): paint is only
-    // requested and confirmed once Browser has settled (RESUMED),
-    // never mid-transition. resumeSeq marks each fresh settle so
-    // the check runs again on every return from Chat.
     var browserResumed by remember { mutableStateOf(lifecycleOwner == null) }
     var browserResumeSeq by remember { mutableStateOf(0) }
     DisposableEffect(lifecycleOwner) {
@@ -1473,10 +1358,6 @@ fun BrowserScreen(
     val taskBrief by session.taskBrief.collectAsState()
     val taskActive by session.taskActive.collectAsState()
     val agentTap by session.agentTapIndicator.collectAsState()
-    // While a visible-tab screenshot is captured, app overlays over
-    // the page are hidden so PixelCopy does not bake them into the
-    // image (Duy, 17/12/2026). State is preserved; they return
-    // right after the capture.
     val overlaysHiddenForScreenshot by
         session.pageOverlaysHiddenForScreenshot.collectAsState()
     val takeoverActive by session.takeoverActiveFlow.collectAsState()
@@ -1496,8 +1377,6 @@ fun BrowserScreen(
     val fullscreenView by session.fullscreenView.collectAsState()
     val findResult by session.findResult.collectAsState()
     val selectedTextForAi by session.selectedTextForAi.collectAsState()
-    // Motion recorder: live gesture for the floating Stop pill, and
-    // the stopped recording waiting for review/save/discard.
     val motionRecording by session.motionRecording.collectAsState()
     var pendingRecording by remember { mutableStateOf<MotionRecording?>(null) }
     var lastRecorderNoticeSeq by remember { mutableStateOf(0L) }
@@ -1509,8 +1388,6 @@ fun BrowserScreen(
         }
     }
 
-    // The address bar follows the ACTIVE TAB, never the agent's last
-    // snapshot (which can be stale or from another tab).
     val activeTab = tabs.firstOrNull { it.isActive }
         ?: tabs.firstOrNull { it.id == activeTabId }
     val currentUrl = activeTab?.url ?: ""
@@ -1518,8 +1395,6 @@ fun BrowserScreen(
     val activeMode = activeTab?.mode ?: TabMode.USER
     val userDriving = ownership == BrowserOwnership.UserDriving
     val agentDriving = ownership == BrowserOwnership.AgentDriving
-    // Paste is for whoever holds the page by hand: takeover, idle
-    // browsing (Paused) and after Stop. Never while the agent drives.
     val pasteUserDriving = ownership == BrowserOwnership.UserDriving ||
         ownership == BrowserOwnership.Paused ||
         ownership == BrowserOwnership.Stopped
@@ -1536,29 +1411,13 @@ fun BrowserScreen(
         currentUrl.isNotBlank() && session.store?.isBookmarked(currentUrl) == true
     }
     var webView by remember { mutableStateOf<WebView?>(null) }
-    // Self-heal tick: bumped when the viewed WebView is detached
-    // or hidden behind our back while Browser is on screen, so
-    // AndroidView re-attaches and repaints instead of leaving a
-    // white page area (Duy, 16/12/2026).
     var webViewHealTick by remember { mutableStateOf(0) }
-    // Bumped on every real attach so the paint-confirmation check
-    // runs again for the fresh surface.
     var webViewAttachSeq by remember { mutableStateOf(0) }
     var webViewReleasing by remember { mutableStateOf(false) }
     val webViewGeneration by session.webViewGeneration.collectAsState()
-    // B05: also re-fetch when the WebView is recreated under the
-    // same tab id (incognito toggle / renderer crash), not only
-    // when the active tab changes.
     LaunchedEffect(activeTabId, webViewGeneration) {
-        // activeWebView() reclaims the WebView from any virtual
-        // screen first, so AndroidView never tries to attach a
-        // WebView whose parent is the Presentation window (blank
-        // browser screen, Duy 15/12/2026).
         webView = runCatching { session.activeWebView() }.getOrNull()
     }
-    // Touch lock must not consume/forward real-screen touches while
-    // the WebView is virtual-hosted. Poll the cheap flag while the
-    // agent drives; the virtual screen now lives only for a capture.
     var viewedVirtualHosted by remember { mutableStateOf(false) }
     LaunchedEffect(activeTabId, agentDriving) {
         viewedVirtualHosted = session.isViewedWebViewVirtualHosted()
@@ -1568,10 +1427,6 @@ fun BrowserScreen(
         }
     }
 
-    // Contextual title row (re-layout v3, Duy 13/12/2026): browsing
-    // shows the page title; tapping it turns the row into a flat
-    // address editor with the current address selected, suggestions
-    // over the page. No permanent address box.
     var editingAddress by remember { mutableStateOf(false) }
     var addressDraft by remember { mutableStateOf(TextFieldValue("")) }
     val addressFocus = remember { FocusRequester() }
@@ -1583,18 +1438,12 @@ fun BrowserScreen(
     }
     LaunchedEffect(activeTabId) { editingAddress = false }
 
-    // Resolved conversation for Main's replies: the one passed in, or
-    // the one the first send created.
     var resolvedCid by remember { mutableStateOf<String?>(conversationId) }
     val generatingCids by container.engine.activeConversations.collectAsState()
     val mainGenerating = resolvedCid != null && resolvedCid in generatingCids
     val activeSubs by container.subRunner.activeSubs.collectAsState()
     val subWorking = resolvedCid != null &&
         activeSubs.keys.any { it.conversationId == resolvedCid }
-    // Three-mode agent status (Duy, 22/12/2026): ANY active agent
-    // run counts, even before its first web tool — Main generating
-    // (engine.activeConversations) or a sub running. The browser
-    // task/ownership then splits working into web vs non-web.
     val agentRunActive = generatingCids.isNotEmpty() || activeSubs.isNotEmpty()
     val agentStatusMode = AgentStatus.mode(
         agentRunActive = agentRunActive,
@@ -1602,14 +1451,8 @@ fun BrowserScreen(
         ownership = ownership,
         takeoverActive = takeoverActive,
     )
-    // Live tool status, shared with chat: a running tool shows its
-    // own held phrase; only non-tool thinking phrases rotate, on a
-    // shared time bucket so both screens agree. Sleeping shows the
-    // one idle phrase chosen for this idle stretch — no rotation.
     val activeTools by container.agentActivity.activeTools.collectAsState()
     val idlePhrase by container.agentActivity.idlePhrase.collectAsState()
-    // Held tool phrases only show while a run is actually working;
-    // sleeping/pausing never wear a stale tool phrase.
     val activeTool = com.example.byokchat.chat.AgentActivityStatus.latest(activeTools)
         ?.takeIf {
             agentStatusMode == AgentStatusMode.WORKING ||
@@ -1634,28 +1477,14 @@ fun BrowserScreen(
         }
     }
     var lastSentAt by remember { mutableStateOf(0L) }
-    // Agent speech heads-up (Duy, 20/12/2026): speak before acting.
-    // It temporarily covers the URL topbar + status row inside that
-    // safezone only — never below the status row's bottom edge, so
-    // it cannot enter the page viewport or a screenshot crop. The
-    // Because it never reaches the viewport, the screenshot
-    // overlay-hide does not hide it either: speech stays up before
-    // and during the action it announces (Duy, 21/12/2026).
     val narrationPops by container.browserNarration.visible.collectAsState()
     val narrationPop = resolvedCid?.let { narrationPops[it] }
     val narrationText = narrationPop?.text
     val narrationKey = narrationPop?.key
-    // Dismissal/expiry are owned by the gate, not remembered here:
-    // this screen is disposed in chat, so a locally remembered
-    // dismissal was forgotten on return and the old heads-up
-    // reappeared. An expired pop never shows, even for one frame.
     val showNarration = narrationPop != null &&
         !container.browserNarration.isExpired(narrationPop) &&
         (taskActive || agentDriving || mainGenerating || subWorking ||
             (lastSentAt > 0L && narrationPop.at >= lastSentAt))
-    // Heads-up auto-dismiss ~5s from first shown (streaming updates
-    // preserve `at`, so the clock never restarts mid-round). On
-    // expiry the pop is removed from the gate for good.
     LaunchedEffect(resolvedCid, narrationKey, narrationPop?.at) {
         val pop = narrationPop ?: return@LaunchedEffect
         val cid = resolvedCid ?: return@LaunchedEffect
@@ -1664,8 +1493,6 @@ fun BrowserScreen(
         if (remaining > 0) delay(remaining)
         container.browserNarration.dismiss(cid, pop.key, pop.at)
     }
-    // Notices are small toasts now: auto-dismiss, never a row that
-    // pushes the status strip and shrinks the viewport.
     LaunchedEffect(notice?.at) {
         val current = notice ?: return@LaunchedEffect
         val remaining = (if (current.actionLabel != null) 10_000L else 5_000L) - (System.currentTimeMillis() - current.at)
@@ -1691,14 +1518,6 @@ fun BrowserScreen(
     var dragStart by remember { mutableStateOf<Offset?>(null) }
     var dragEnd by remember { mutableStateOf<Offset?>(null) }
     var webAreaSize by remember { mutableStateOf(IntSize.Zero) }
-    // Blank-browser self-heal (Duy, 24/12/2026): after Browser
-    // settles, after every re-attach, and after the web area
-    // settles at a new size, ask Chromium to paint AND confirm
-    // the frame with postVisualStateCallback. No confirmation in
-    // time = the paint was dropped: repaint once, then re-attach
-    // the WebView once (the manual Chat round-trip, automated),
-    // then stop and log. One incident = one tab + one settle +
-    // one size; the re-attach itself must not start a new loop.
     var paintHealIncident by remember { mutableStateOf("") }
     var paintHealReattached by remember { mutableStateOf(false) }
     LaunchedEffect(
@@ -1707,7 +1526,6 @@ fun BrowserScreen(
     ) {
         val wv = webView ?: return@LaunchedEffect
         if (!browserResumed) return@LaunchedEffect
-        // Let size changes (keyboard, rotation) settle first.
         delay(BlankBrowserHealPolicy.SIZE_SETTLE_MS)
         val incident = "$activeTabId|$browserResumeSeq|" +
             "${webAreaSize.width}x${webAreaSize.height}"
@@ -1725,7 +1543,7 @@ fun BrowserScreen(
                     heightPx = wv.height,
                     virtualHosted = session.isViewedWebViewVirtualHosted(),
                 )
-            ) return true // nothing to heal right now
+            ) return true
             if (wv.alpha != 1f) wv.alpha = 1f
             if (wv.visibility != View.VISIBLE) {
                 wv.visibility = View.VISIBLE
@@ -1774,7 +1592,6 @@ fun BrowserScreen(
             }
         }
     }
-    // Pull-to-reload progress (px) for the indicator; 0 = idle.
     var pullDyPx by remember { mutableFloatStateOf(0f) }
     var briefTarget by remember { mutableStateOf<BriefTarget?>(null) }
     var briefInput by rememberSaveable { mutableStateOf("") }
@@ -1794,8 +1611,6 @@ fun BrowserScreen(
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by rememberSaveable { mutableStateOf("") }
     var libraryTick by remember { mutableStateOf(0) }
-    // Keep the saved favicon fresh for shortcut/tab icons.
-    // Normal tabs only; the session enforces that.
     LaunchedEffect(currentUrl, activeTab?.loading, showTabsSheet) {
         if (currentUrl.startsWith("http") &&
             activeTab?.loading != true
@@ -1813,10 +1628,6 @@ fun BrowserScreen(
         session.store?.shortcuts().orEmpty()
     }
 
-    // Throttled hint shown when the user tries to drive while the
-    // agent is driving. Only the Take over / Hand back buttons switch
-    // who drives (Duy, 12/12/2026) — touching the page or the address
-    // bar never takes over by itself.
     var lastDriveHintAt by remember { mutableStateOf(0L) }
     fun showDriveHint() {
         val now = System.currentTimeMillis()
@@ -1847,9 +1658,6 @@ fun BrowserScreen(
     }
 
     fun goBack() {
-        // Bottom-bar Back is history only: at the start of
-        // history it does nothing (dimmed), never closes the
-        // tab — closing to the opener is system Back's job.
         if (agentDriving) {
             showDriveHint()
             return
@@ -1873,16 +1681,12 @@ fun BrowserScreen(
             scope.launch {
                 val result = session.reload(agentDriven = false)
                 if (!result.ok && currentUrl.isBlank()) {
-                    // Nothing loaded yet — just read the page state.
                     session.readPage()
                 }
             }
         }
     }
 
-    // Download folder picker: used by the first-download ask and by
-    // the Browser settings / Downloads change entry. The user's
-    // and the agent's folders are separate (Duy, 20/12/2026).
     var folderPickForAsk by remember { mutableStateOf(false) }
     var promptFolder by remember { mutableStateOf<com.example.byokchat.browser.DownloadFolder?>(null) }
     var folderPickOwner by remember { mutableStateOf(DownloadOwner.USER) }
@@ -1893,8 +1697,6 @@ fun BrowserScreen(
         val forAsk = folderPickForAsk
         folderPickForAsk = false
         if (uri == null) {
-            // Picker cancelled: an ask stays open so the user can
-            // still choose Downloads or cancel the download itself.
             if (!forAsk) toast(context, "Download folder unchanged.")
         } else {
             runCatching {
@@ -1959,12 +1761,6 @@ fun BrowserScreen(
         libraryTick++
     }
 
-    // Long-press on a link or image offers the standard menu
-    // (Chrome/Firefox). Only link / image hits are handled, so
-    // normal text selection (Copy / Share / Select all / Web
-    // search from Android, plus Send to AI) still works. While
-    // the agent drives, or while picking elements / capturing a
-    // region, the gesture is left alone entirely.
     LaunchedEffect(webView, agentDriving, selecting, capturing) {
         val wv = webView ?: return@LaunchedEffect
         wv.setOnLongClickListener {
@@ -1977,11 +1773,6 @@ fun BrowserScreen(
                 return@setOnLongClickListener false
             }
             val extra = hit?.extra
-            // requestFocusNodeHref is the standard way to get all
-            // three pieces at the tapped point: "url" = link,
-            // "title" = link text, "src" = image. The hit-test
-            // extra alone cannot do it: for an image inside a
-            // link it holds the image address, not the link.
             val handler = Handler(Looper.getMainLooper()) { msg: Message ->
                 longPressLink = LongPressMenu.targetFrom(
                     type, extra,
@@ -2005,7 +1796,6 @@ fun BrowserScreen(
                 settingsPage == BrowserSettingsPage.PASSWORDS &&
                 passwordsNav != PasswordsNav.List ->
                 passwordsNav = passwordsBackTarget(passwordsNav)
-            // Settings Back goes one level up before closing.
             showBrowserSettings && settingsPage != BrowserSettingsPage.ROOT ->
                 settingsPage = BrowserSettingsHierarchy.parentOf(settingsPage)
             showBrowserSettings -> showBrowserSettings = false
@@ -2018,9 +1808,6 @@ fun BrowserScreen(
                 showFindBar = false
                 scope.launch { session.clearFind() }
             }
-            // System Back (Duy, 24/12/2026): history first; a
-            // child tab closes back to its opener; a root tab
-            // goes to Chat and stays untouched.
             else -> scope.launch {
                 when (session.systemBack()) {
                     SystemBackAction.GO_TO_CHAT -> onBack()
@@ -2051,14 +1838,6 @@ fun BrowserScreen(
         selected = emptyList()
     }
 
-    /**
-     * Finishes a screenshot-region drag: screenshot the visible page,
-     * crop to the dragged rectangle (scaled to the bitmap size), save
-     * it to cache and attach it exactly like "Screenshot to Main",
-     * then open the same brief popup. A drag too small to be a region
-     * stays in capture mode; a failed capture leaves it with a plain
-     * message.
-     */
     fun finishCapture() {
         val start = dragStart
         val end = dragEnd
@@ -2071,10 +1850,7 @@ fun BrowserScreen(
             return
         }
         scope.launch {
-            // Let the selection rectangle leave the composited frame
-            // before PixelCopy, so it is not baked into the crop.
             delay(80)
-            // User's own capture (B01): this exact tab, no agent task.
             val bytes = runCatching { session.screenshotForUser() }.getOrElse { e ->
                 toast(context, e.message ?: "Could not take a picture of the page.")
                 capturing = false
@@ -2097,7 +1873,6 @@ fun BrowserScreen(
                 bottom = maxOf(start.y, end.y),
             )
             if (crop == null) {
-                // A tap, not a drag — stay in capture mode.
                 full.recycle()
                 return@launch
             }
@@ -2127,8 +1902,6 @@ fun BrowserScreen(
         }
     }
 
-    // While selecting, poll the page's picked list (there is no JS
-    // bridge into the app by design — brief §5 — so the UI reads it).
     LaunchedEffect(selecting) {
         while (selecting) {
             delay(600)
@@ -2137,9 +1910,6 @@ fun BrowserScreen(
         }
     }
 
-    // "Send to AI" from the page's text-selection toolbar: the same
-    // brief popup as element selection. It is a brief to Main, not
-    // driving, so it never takes over (Duy, 12/12/2026).
     LaunchedEffect(selectedTextForAi) {
         val text = selectedTextForAi ?: return@LaunchedEffect
         session.consumeSelectedTextForAi()
@@ -2150,8 +1920,6 @@ fun BrowserScreen(
         briefInput = ""
     }
 
-    // Clipboard text for the manual layer: refreshed while the user
-    // holds the page by hand (takeover or idle browsing).
     LaunchedEffect(ownership) {
         while (pasteUserDriving) {
             clipboardText = runCatching { clipboard.getText()?.text }.getOrNull()?.takeIf { it.isNotBlank() }
@@ -2160,12 +1928,6 @@ fun BrowserScreen(
         if (!pasteUserDriving) clipboardText = null
     }
 
-    // Paste (Duy, 14/12/2026): the text 'Paste' sits in the status
-    // strip's fixed right slot, not floating inside the focused
-    // field. While the user drives and the clipboard has text, poll
-    // whether an editable field is focused. Only focus geometry
-    // crosses this channel — never field values, never clipboard
-    // content.
     LaunchedEffect(ownership, clipboardText, activeTabId) {
         if (!pasteUserDriving || clipboardText == null) {
             focusedField = false
@@ -2183,22 +1945,6 @@ fun BrowserScreen(
     Box(Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {
-            // Contextual top block (re-layout v5, Duy 13/12/2026):
-            // top bar + status row share one background by tab
-            // mode, theme tokens only — Normal: flat
-            // surface/onSurface; With AI: vertical gradient
-            // primary (deep, top-left) -> primaryContainer
-            // (lighter, bottom-right), diagonal like the Members
-            // header's themed depth;
-            // top-row content uses onPrimary (readable on the
-            // deep stop), status-row content onPrimaryContainer
-            // (readable on the light stop). Incognito: flat
-            // inverseSurface/inverseOnSurface (dark with light
-            // content whatever the app theme). The URL box itself
-            // stays surface/onSurface in every mode so its text
-            // always contrasts. (Members' own header art is a
-            // full-screen scene drawable, not a reusable gradient
-            // token, so the gradient is built from colorScheme.)
             val topRowContainer = when (activeMode) {
                 TabMode.INCOGNITO -> MaterialTheme.colorScheme.inverseSurface
                 TabMode.AI_COLLAB -> Color.Transparent
@@ -2232,12 +1978,6 @@ fun BrowserScreen(
                     Row(
                         Modifier.fillMaxWidth().statusBarsPadding()
                             .height(48.dp).padding(horizontal = 4.dp)
-                            // Gestures (Duy, 22/12/2026): swipe down
-                            // from the URL bar opens the tab list;
-                            // swipe left/right switches to the
-                            // adjacent tab. Disabled while editing
-                            // the address, so cursor drags are safe;
-                            // taps still land as before.
                             .browserSwipe(enabled = !editingAddress) { swipe ->
                                 when (swipe) {
                                     BrowserSwipe.DOWN -> showTabsSheet = true
@@ -2260,8 +2000,6 @@ fun BrowserScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (editingAddress) {
-                            // Search-engine logo (Soul-style): the
-                            // engine that will handle a search.
                             Box(
                                 Modifier.size(28.dp)
                                     .background(
@@ -2369,9 +2107,6 @@ fun BrowserScreen(
                                 }
                             }
                         } else {
-                            // Tab-mode icon: person / sparkle /
-                            // glasses. Tap opens the mode dropdown.
-                            // The sparkle appears only here.
                             Box {
                                 IconButton(
                                     onClick = { showModeMenu = true },
@@ -2439,7 +2174,6 @@ fun BrowserScreen(
                                     }
                                 }
                             }
-                            // URL box: lock inside left, tap to edit.
                             Surface(
                                 shape = RoundedCornerShape(50),
                                 color = MaterialTheme.colorScheme.surface,
@@ -2452,12 +2186,6 @@ fun BrowserScreen(
                                         .padding(start = 4.dp, end = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    // Lock (or warning on http) opens the
-                                    // address menu, Soul-style (Duy,
-                                    // 19/12/2026): copy / share / paste /
-                                    // open copied URL, clear browsing
-                                    // data. Tapping the rest of the pill
-                                    // still edits the address.
                                     Box {
                                         Box(
                                             Modifier.size(32.dp).clickable {
@@ -2576,7 +2304,6 @@ fun BrowserScreen(
                                 }
                             }
                             Spacer(Modifier.width(4.dp))
-                            // Square tab-count chip.
                             Box(
                                 Modifier.size(36.dp)
                                     .clickable { showTabsSheet = true },
@@ -2599,11 +2326,6 @@ fun BrowserScreen(
                                     )
                                 }
                             }
-                            // Settings gear (Duy, 24/12/2026):
-                            // the familiar gear opens Browser
-                            // settings; Reload lives in the
-                            // bottom hamburger (THIS PAGE) and
-                            // on pull-to-reload in the web area.
                             IconButton(
                                 onClick = {
                                     settingsPage =
@@ -2622,21 +2344,6 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Load failures show ONE friendly error page inside
-                // the WebView itself (Retry + Search, B07) — no
-                // banner stacked over it any more.
-                // Status strip (Duy, 14/12/2026): FIXED 40dp in
-                // every tab and state, so the page viewport height
-                // never jumps when a task starts or stops. Layout
-                // left to right: status phrase | Stop | Take over
-                // or Hand back, the control block pushed to the
-                // right edge so the phrase shows in full (Duy,
-                // 22/12/2026); Paste floats near the bottom.
-                // Driving controls key on the active tab + ownership,
-                // not on an active task: an AI tab the user is
-                // driving always offers Hand back (the takeover lock
-                // fix), a user/incognito tab never offers any of
-                // them. Only Take over / Hand back switch driving.
                 Surface(color = Color.Transparent, contentColor = statusRowContent) {
                     Row(
                         Modifier.fillMaxWidth()
@@ -2654,12 +2361,6 @@ fun BrowserScreen(
                             Spacer(Modifier.width(6.dp))
                         }
                         Text(
-                            // Three modes (Duy, 22/12/2026): sleeping
-                            // while idle, playful verb-ing while the
-                            // agent works (web-flavoured on the web),
-                            // pausing during takeover. Approval and
-                            // stopped stay plain — the user must act
-                            // or know the task ended.
                             when {
                                 ownership == BrowserOwnership.Stopped ->
                                     "Task stopped"
@@ -2692,11 +2393,6 @@ fun BrowserScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        // Stop | Take over/Hand back block pushed to
-                        // the right edge (Duy, 22/12/2026): no
-                        // reserved Paste slot any more — Paste floats
-                        // near the bottom — so the status phrase
-                        // gets the full remaining width.
                         if (AgentStatus.stopVisible(agentStatusMode)) {
                             TextButton(
                                 onClick = { showStopConfirm = true },
@@ -2755,10 +2451,6 @@ fun BrowserScreen(
                     }
                 }
             }
-            // Heads-up safezone: status inset + 48dp URL row + 40dp
-            // status row. Height is capped to that zone (content
-            // ellipsises to fit, no fixed line count), so the card
-            // can never reach the viewport below.
             if (showNarration && narrationText != null && narrationPop != null) {
                 val member = if (narrationPop.owner == "main") {
                     defaultMembers().first { it.id == "main" }
@@ -2818,13 +2510,6 @@ fun BrowserScreen(
         Column(
             Modifier.fillMaxSize().padding(padding).imePadding(),
         ) {
-            // WebView area. Pull-to-reload (Duy, 24/12/2026)
-            // observes touches that START in this web area
-            // only — a swipe down from the top bar opens the
-            // tab grid and never reaches here. The observer
-            // never consumes: the page keeps every touch, and
-            // releasing an armed pull at the very top reloads.
-            // Locked only while the AI is driving the web.
             val pullEnabled = PullToReloadPolicy.enabled(ownership) &&
                 !selecting && !capturing && !editingAddress &&
                 fullscreenView == null && !showTabsSheet &&
@@ -2920,40 +2605,18 @@ fun BrowserScreen(
             ) {
                 val wv = webView
                 if (wv != null) {
-                    // Self-healing invariant: while Browser is on
-                    // screen the viewed WebView must stay attached
-                    // and opaque. Anything that detaches/hides it
-                    // outside the release path (parking steal,
-                    // virtual-screen race, renderer hiccup) bumps
-                    // the heal tick and AndroidView re-attaches it.
                     DisposableEffect(wv) {
                         val listener = object : View.OnAttachStateChangeListener {
                             override fun onViewAttachedToWindow(v: View) {
                                 if (v.alpha != 1f) v.alpha = 1f
-                                // Detach was suppressed while media
-                                // played, so Chromium may hold a dead
-                                // surface and paint white until poked:
-                                // resume + relayout + repaint on every
-                                // real attach (Duy, 16/12/2026).
                                 (v as? WebView)?.onResume()
                                 v.requestLayout()
                                 v.post { v.invalidate() }
-                                // Fresh surface: the paint check
-                                // confirms this attach really drew.
                                 webViewAttachSeq++
                             }
 
                             override fun onViewDetachedFromWindow(v: View) {
                                 if (!webViewReleasing) {
-                                    // Only heal if still homeless when
-                                    // the check runs — a normal
-                                    // re-attach (key change) must not
-                                    // loop the tick. Scheduled on the
-                                    // main looper, NOT v.post: a
-                                    // detached view's queue does not
-                                    // run until re-attach, which is
-                                    // exactly what never happens in
-                                    // the blank case (Duy, 24/12/2026).
                                     Handler(Looper.getMainLooper())
                                         .postDelayed({
                                             if (v.parent == null &&
@@ -2973,9 +2636,6 @@ fun BrowserScreen(
                         onDispose { wv.removeOnAttachStateChangeListener(listener) }
                     }
                     LaunchedEffect(agentDriving, wv) {
-                        // Driving handover (agent done -> user):
-                        // surface can be white until Chromium is
-                        // resumed and asked for a fresh frame.
                         wv.onResume()
                         wv.post { wv.invalidate() }
                     }
@@ -2983,66 +2643,32 @@ fun BrowserScreen(
                         AndroidView(
                             factory = {
                                 webViewReleasing = false
-                                // Reclaim from the playback parking
-                                // spot behind Chat, if it was parked.
                                 (wv.parent as? ViewGroup)?.removeView(wv)
                                 wv.alpha = 1f
                                 wv.visibility = View.VISIBLE
                                 if (!session.isViewedWebViewVirtualHosted()) {
                                     wv.scaleX = 1f
                                     wv.scaleY = 1f
-                                    // Full current frame, no stale
-                                    // parked size/margins: the frame
-                                    // may have changed while parked
-                                    // (keyboard, rotation, tab
-                                    // switch), and the old geometry
-                                    // left the page offset/clipped
-                                    // (Duy, 17/12/2026).
                                     restoreWebViewFullFrame(wv)
                                 }
                                 wv
                             },
                             onRelease = { view ->
                                 webViewReleasing = true
-                                // Leaving Browser for Chat while media
-                                // plays: park the WebView in the window
-                                // instead of detaching it, or Chromium
-                                // pauses the video (Duy, 15/12/2026).
                                 session.parkWebViewForPlayback(view)
                             },
                             update = { view ->
-                                // Re-attached after Chat / parking /
-                                // virtual capture: make sure it is
-                                // visible and paints a fresh frame
-                                // instead of a blank surface
-                                // (Duy, 16/12/2026).
                                 if (view.alpha != 1f) view.alpha = 1f
                                 if (view.visibility != View.VISIBLE) {
                                     view.visibility = View.VISIBLE
                                 }
-                                // Same full-frame invariant on every
-                                // recomposition: a no-op when already
-                                // full-frame, so this cannot loop or
-                                // hitch playback.
                                 if (!session.isViewedWebViewVirtualHosted()) {
                                     restoreWebViewFullFrame(view)
                                 }
-                                // No onResume here: update runs on
-                                // every recomposition, and poking
-                                // Chromium that often can hitch
-                                // playing media. Attach and the
-                                // driving-handover effect below
-                                // resume + repaint instead.
                             },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
-                    // Agent cursor (Duy, 19/12/2026): a solid dot +
-                    // ring at the agent touch point on the viewed
-                    // tab, following motion updates. Drawn only,
-                    // no pointer input, so it never blocks touches
-                    // or covers the target. Hidden-tab taps are
-                    // filtered out by tab id; nothing replays later.
                     agentTap?.takeIf {
                         !overlaysHiddenForScreenshot &&
                             it.tabId == activeTabId &&
@@ -3065,10 +2691,6 @@ fun BrowserScreen(
                                 )
                             }
                             if (progress.value < 1f) {
-                                // Solid cursor (Duy, 19/12/2026): clear
-                                // filled dot + ring following the touch
-                                // point through motion; fades only at
-                                // the very end after the last update.
                                 val ringColor = MaterialTheme.colorScheme.primary
                                 val fade = if (progress.value < 0.75f) 1f
                                     else 1f - (progress.value - 0.75f) / 0.25f
@@ -3102,14 +2724,6 @@ fun BrowserScreen(
                             }
                         }
                     }
-                    // Touch lock while the agent drives (Duy,
-                    // 12/12/2026): touching the page never takes
-                    // over — only the Take over / Hand back buttons
-                    // switch who drives. Taps are swallowed with a
-                    // small hint so links are not hit by accident;
-                    // drags are forwarded to the WebView so the user
-                    // can scroll and watch. Not shown while picking,
-                    // where taps go to the page's own picker.
                     if (TouchLockPolicy.shouldShow(agentDriving, selecting, viewedVirtualHosted)) {
                         Box(
                             Modifier.fillMaxSize().pointerInput(wv) {
@@ -3121,11 +2735,6 @@ fun BrowserScreen(
                                         val downPos = down.position
                                         var forwarding = false
                                         var pinch = false
-                                        // Pointer ids are assigned in
-                                        // arrival order and kept for
-                                        // the whole gesture, so the
-                                        // WebView sees one coherent
-                                        // multi-touch stream.
                                         val pointerIds = mutableMapOf(down.id to 0)
                                         fun pointers(
                                             changes: List<androidx.compose.ui.input.pointer.PointerInputChange>,
@@ -3143,12 +2752,6 @@ fun BrowserScreen(
                                                 it.previousPressed && !it.pressed
                                             }
                                             if (pressed.size > 1 || pinch) {
-                                                // Pinch: forward the real
-                                                // two-finger stream so the
-                                                // user can zoom while
-                                                // watching the agent drive.
-                                                // A one-finger tap still
-                                                // never reaches the page.
                                                 if (!forwarding) {
                                                     forwarding = true
                                                     pinch = true
@@ -3242,11 +2845,6 @@ fun BrowserScreen(
                             },
                         )
                     }
-                    // Drag-to-capture overlay: only while capturing, so
-                    // scrolling and taps work exactly as before when it
-                    // is off. While it is on, drags draw the region
-                    // and taps do nothing (a tap on a link must not
-                    // navigate away mid-capture).
                     if (capturing) {
                         Box(
                             Modifier.fillMaxSize()
@@ -3278,9 +2876,6 @@ fun BrowserScreen(
                                     Offset(minOf(s.x, e.x), minOf(s.y, e.y)),
                                     Offset(maxOf(s.x, e.x), maxOf(s.y, e.y)),
                                 )
-                                // Colours are read here (composable
-                                // scope) — MaterialTheme cannot be read
-                                // inside the Canvas draw scope below.
                                 val capturePrimary = MaterialTheme.colorScheme.primary
                                 Canvas(Modifier.fillMaxSize()) {
                                     drawRect(
@@ -3298,12 +2893,6 @@ fun BrowserScreen(
                             }
                         }
                     }
-                    // New-tab start page over the (blank) WebView:
-                    // the shortcut board only (Duy, 24/12/2026) —
-                    // no big search box, no Recent pages; the
-                    // address bar above is the search entry.
-                    // Not while loading: a foreground about:blank
-                    // popup writing its own content must stay visible.
                     if ((currentUrl.isBlank() || currentUrl == "about:blank") &&
                         activeTab?.loading != true
                     ) {
@@ -3366,8 +2955,6 @@ fun BrowserScreen(
                         Text("Opening the browser…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                // Loading progress: a thin line over the top of the
-                // page, never permanent chrome height.
                 if (!overlaysHiddenForScreenshot && activeTab?.loading == true) {
                     val progress = activeTab.progress
                     if (progress in 1..99) {
@@ -3384,8 +2971,6 @@ fun BrowserScreen(
                     }
                 }
 
-                // Pull-to-reload indicator: follows the pull,
-                // fills toward the armed threshold.
                 if (!overlaysHiddenForScreenshot && pullDyPx > 24f) {
                     val density = LocalDensity.current
                     Surface(
@@ -3423,11 +3008,6 @@ fun BrowserScreen(
                     }
                 }
 
-                // Temporary bars are OVERLAYS over the page (Duy,
-                // 22/12/2026): only the address bar + status strip
-                // take fixed height, so Find / sign-in / selecting /
-                // capturing never shrink the viewport or reflow the
-                // page. They cover the top of the page briefly.
                 if (!overlaysHiddenForScreenshot) {
                     Column(
                         Modifier.align(Alignment.TopCenter)
@@ -3435,7 +3015,6 @@ fun BrowserScreen(
                             .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                // Find-in-page bar.
                 if (showFindBar) {
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                         Row(
@@ -3567,10 +3146,6 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Selection bar (Duy, 21/12/2026): x picked |
-                // Send text | Send elements. The user chooses the
-                // send type before sending: full text content, or
-                // element identity resolved to scan refs.
                 if (selecting) {
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                         Row(
@@ -3635,7 +3210,6 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Capture bar (drag a screenshot region), only while capturing.
                 if (capturing) {
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                         Row(
@@ -3657,9 +3231,6 @@ fun BrowserScreen(
                 }
                     }
                 }
-                // Hand-back result as a heads-up (Duy, 22/12/2026):
-                // overlay, auto-dismiss, swipe to dismiss — never a
-                // header card the user must X away.
                 LaunchedEffect(handbackState) {
                     if (handbackState != null) {
                         delay(6_000)
@@ -3687,9 +3258,6 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Floating Paste (Duy, 22/12/2026): near the bottom
-                // while the user drives and a text field is focused;
-                // unfocus and it disappears. No status-strip slot.
                 val pasteClip = clipboardText
                 if (!overlaysHiddenForScreenshot &&
                     BrowserUiText.pasteButtonVisible(
@@ -3715,10 +3283,6 @@ fun BrowserScreen(
                         ),
                     ) { Text("Paste", fontSize = 14.sp, maxLines = 1) }
                 }
-                // Bottom snackbar for downloads and background tabs:
-                // its own channel at the bottom with a real action,
-                // never competing with agent speech in the top
-                // safezone (Chrome/Firefox convention).
                 if (!overlaysHiddenForScreenshot) {
                     notice?.let { currentNotice ->
                         Surface(
@@ -3799,9 +3363,6 @@ fun BrowserScreen(
                             )
                         }
                 }
-                // Popup ask card (Soul-style): page loads in a
-                // background tab, + foregrounds it once laid
-                // out, x ignores it and closes that tab.
                 if (!overlaysHiddenForScreenshot) {
                     popupBlockedCard?.let { card ->
                         Surface(
@@ -3947,10 +3508,6 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Address suggestions while editing: an overlay over
-                // the page (mockup v3), tap outside to cancel.
-                // Current page first, then a search line, then
-                // history / bookmarks / open tabs matching the draft.
                 if (editingAddress && !overlaysHiddenForScreenshot) {
                     Box(
                         Modifier.fillMaxSize()
@@ -4026,8 +3583,6 @@ fun BrowserScreen(
                                 .heightIn(max = 440.dp)
                                 .verticalScroll(rememberScrollState()),
                         ) {
-                            // Copied text (paste + enter) above
-                            // the shortcut board.
                             val copied = remember(editingAddress) {
                                 runCatching { clipboard.getText()?.text }
                                     .getOrNull()?.trim()
@@ -4037,9 +3592,6 @@ fun BrowserScreen(
                                 mutableStateOf(false)
                             }
                             if (copied != null) {
-                                // Soul-style: the whole row is the
-                                // paste + enter target; only the eye
-                                // is its own button (show/hide).
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .clickable { goTo(copied) }
@@ -4082,10 +3634,6 @@ fun BrowserScreen(
                                 }
                                 HorizontalDivider()
                             }
-                            // Shortcut board, same as the new-tab
-                            // page (Duy, 24/12/2026), replacing the
-                            // old recent/frequent row. Copied text
-                            // stays above it.
                             Column(
                                 Modifier.fillMaxWidth()
                                     .padding(
@@ -4165,10 +3713,6 @@ fun BrowserScreen(
                                 HorizontalDivider()
                             }
                             if (draft.isNotBlank() && draft != currentUrl) {
-                                // B07: both readings of the draft are
-                                // offered — Search and Open <address> —
-                                // with the likely one first (node.js
-                                // searches by default, but can be opened).
                                 val openUrl = AddressInput.forcedAddressUrl(draft)
                                 val likelyAddress = AddressInput.isLikelyAddress(draft) ||
                                     draft.startsWith("http://", true) ||
@@ -4272,19 +3816,12 @@ fun BrowserScreen(
                         }
                     }
                 }
-                // Main's reply card floats
-                // above the bottom row instead of pushing the page
-                // (re-layout v3).
                 Column(
                     Modifier.align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Motion recorder Stop pill (Duy, 17/12/2026):
-                    // floats over the page, gesture live, and
-                    // blocks nothing but its own small area. Hidden
-                    // during a screenshot capture like every overlay.
                     motionRecording?.takeIf { !overlaysHiddenForScreenshot }
                         ?.let { recording ->
                             Surface(
@@ -4331,14 +3868,6 @@ fun BrowserScreen(
                 }
             }
 
-            // Bottom bar (re-layout v5, Duy 13/12/2026): five
-            // equal thumb zones, icon centred in each zone —
-            // Previous | Next | Brief | Back to Chat | hamburger
-            // (the one merged menu). Corner icons are not flush to
-            // the edge. Normal surface in every tab mode. Swipe
-            // right anywhere on the bar goes to Chat; long-press
-            // Previous opens History (Duy, 22/12/2026). Taps are
-            // unchanged — the swipe watcher never eats them.
             Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                 Row(
                     Modifier.fillMaxWidth().navigationBarsPadding()
@@ -4459,19 +3988,6 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Merged menu sheet (bottom hamburger) ----------
-    // One menu for everything (Duy, 22/12/2026), presented exactly as
-    // the approved mockup, in English: FREQUENTLY USED, THIS PAGE,
-    // FOR THIS SITE (two toggle cards), AI FEATURES, OTHER. The sheet
-    // is composed ONLY when opened (kept through the close slide,
-    // then disposed) — never prebuilt off-screen, so a closed sheet
-    // cannot cover or block the bottom bar. Cells are kept light
-    // (icon + title, Soul-style) so composing on open stays smooth.
-    // One offset drives open, drag and close, so releasing a
-    // drag never resets the sheet to the open position before
-    // animating (that reset was the swipe-down judder). The
-    // drag is velocity-aware: a fast downward fling dismisses
-    // with its own velocity, a short slow drag springs back.
     val menuDensity = LocalDensity.current
     val menuClearancePx = with(menuDensity) { 16.dp.roundToPx() }
     var menuHeightPx by remember { mutableStateOf(0) }
@@ -4510,8 +4026,6 @@ fun BrowserScreen(
         menuAnimationJob = coroutineContext[Job]
         if (showMenuSheet) {
             menuComposed = true
-            // Re-opened mid-close (hamburger toggle): slide back
-            // up from wherever the sheet currently is.
             if (menuHasOpened &&
                 menuOffsetY.floatValue > 0f &&
                 menuOffsetY.floatValue != Float.MAX_VALUE
@@ -4551,9 +4065,6 @@ fun BrowserScreen(
                 },
             ),
     ) {
-        // Scrim, stopping above the bottom bar as in the mockup. It
-        // is only clickable while the menu is open: a disabled
-        // clickable would still swallow touches meant for the page.
         Box(
             Modifier.fillMaxSize()
                 .padding(bottom = BrowserMenuSheet.BOTTOM_BAR_DP.dp)
@@ -4572,19 +4083,11 @@ fun BrowserScreen(
             color = MaterialTheme.colorScheme.surface,
             shadowElevation = 8.dp,
             modifier = Modifier.align(Alignment.BottomCenter)
-                // Measure BEFORE the bottom padding: menuHeightPx is
-                // the whole footprint (sheet + bottom bar + nav-bar
-                // inset), so the closed offset travels all of it and
-                // no strip of the closing sheet covers the bottom
-                // bar. Measuring after the padding was the bug that
-                // hid the bottom bar behind the sheet's top edge.
                 .onSizeChanged { menuHeightPx = it.height }
                 .padding(bottom = BrowserMenuSheet.BOTTOM_BAR_DP.dp)
                 .navigationBarsPadding()
                 .fillMaxWidth()
                 .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.88f).dp)
-                // Translation in the draw phase, not layout: a
-                // drag frame never re-measures the sheet.
                 .graphicsLayer {
                     translationY = if (menuHeightPx == 0) {
                         0f
@@ -4595,9 +4098,6 @@ fun BrowserScreen(
                     }
                     alpha = if (menuHeightPx == 0) 0f else 1f
                 }
-                // Closed (or closing) sheet takes no touches at all:
-                // cells, scroll and switches must never swallow taps
-                // meant for the page or the bottom bar.
                 .then(
                     if (BrowserMenuSheet.interactive(showMenuSheet)) {
                         Modifier
@@ -4616,7 +4116,6 @@ fun BrowserScreen(
             Column(
                 Modifier.fillMaxWidth().imePadding(),
             ) {
-                // Drag handle: pull down to dismiss.
                 Box(
                     Modifier.fillMaxWidth().height(28.dp)
                         .draggable(
@@ -4726,10 +4225,6 @@ fun BrowserScreen(
                         }
                     }
                     BrowserMenuGroupTitle("THIS PAGE")
-                    // Two rows of four (Duy, 24/12/2026):
-                    // Bookmark page, Add to shortcuts, Reload,
-                    // New incognito / Find in page, Share link,
-                    // Copy link, Record script.
                     Row(Modifier.fillMaxWidth()) {
                         BrowserMenuCell(
                             title = if (isBookmarked) "Remove bookmark" else "Bookmark page",
@@ -4971,10 +4466,6 @@ fun BrowserScreen(
                             )
                         }
                     }
-                    // Strict state for this site, under the two
-                    // cards. Always shown for a real site; the
-                    // switch only flips while Strict is on for
-                    // the whole browser.
                     if (StrictSiteToggle.visible(adBlockHost)) {
                         val strictEnabled = StrictSiteToggle.enabled(
                             browserSettings.privacyMode,
@@ -5081,8 +4572,6 @@ fun BrowserScreen(
                             onClick = {
                                 showMenuSheet = false
                                 scope.launch {
-                                    // Let the sheet leave the composited
-                                    // frame before PixelCopy captures.
                                     delay(400)
                                     val bytes = runCatching { session.screenshotForUser() }.getOrElse { e ->
                                         toast(context, e.message ?: "Could not take a picture of the page.")
@@ -5111,8 +4600,6 @@ fun BrowserScreen(
                             title = "Screenshot part of the page",
                             onClick = {
                                 showMenuSheet = false
-                                // Capturing a region is a brief to Main,
-                                // not driving, so it never takes over.
                                 dragStart = null
                                 dragEnd = null
                                 capturing = true
@@ -5125,8 +4612,6 @@ fun BrowserScreen(
                             onClick = {
                                 showMenuSheet = false
                                 scope.launch {
-                                    // Plain page text for the preview —
-                                    // never the ref-numbered snapshot.
                                     val pageText = runCatching { session.pageTextForUser() }
                                         .getOrElse { e ->
                                             toast(context, e.message ?: "Could not read this page.")
@@ -5208,10 +4693,6 @@ fun BrowserScreen(
     }
     }
 
-    // ---------- Brief sheet (bottom Brief button) ----------
-    // One input + Send, same send-to-Main path as the old inline
-    // Message Main box. The draft survives dismissing the sheet
-    // (messageText is saveable screen state); sending clears it.
     if (showBriefSheet) {
         ModalBottomSheet(
             onDismissRequest = { showBriefSheet = false },
@@ -5260,17 +4741,8 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Tab grid (full screen, Duy 24/12/2026) ----------
-    // Two-column cards: title, favicon or letter, mode icon,
-    // close button that stays in the grid with Undo, a border
-    // on the viewed tab, "Search your tabs", + for a new tab
-    // and the Incognito button. History is its own screen,
-    // never part of this grid.
     if (showTabsSheet) {
         var tabQuery by remember { mutableStateOf("") }
-        // Undo belongs to the tab closed in this grid visit
-        // only; an incognito/blank close records nothing and
-        // must not resurrect an older Undo bar.
         var undoClosedUrl by remember { mutableStateOf<String?>(null) }
         BackHandler { showTabsSheet = false }
         Surface(
@@ -5431,8 +4903,6 @@ fun BrowserScreen(
                                     }
                                     IconButton(
                                         onClick = {
-                                            // Stay in the grid; Undo
-                                            // below brings it back.
                                             scope.launch {
                                                 val before =
                                                     session.lastClosedTab()
@@ -5521,9 +4991,6 @@ fun BrowserScreen(
                             )
                             TextButton(onClick = {
                                 scope.launch {
-                                    // Undo stays in the grid: the
-                                    // card returns, viewed tab
-                                    // does not change.
                                     session.reopenClosedTab(activate = false)
                                     undoClosedUrl = null
                                     libraryTick++
@@ -5536,8 +5003,6 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Brief preview popup: NO title, NO explanation, NO
-    // suggestion chips — selected content on top, ONE input below. ----------
     briefTarget?.let { target ->
         ModalBottomSheet(
             onDismissRequest = { briefTarget = null },
@@ -5596,7 +5061,6 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Stop confirmation: Stop ends the run, unlike Take over. ----------
     if (showStopConfirm) {
         AlertDialog(
             onDismissRequest = { showStopConfirm = false },
@@ -5614,15 +5078,8 @@ fun BrowserScreen(
                     onClick = {
                         showStopConfirm = false
                         if (agentStatusMode == AgentStatusMode.WORKING_WEB) {
-                            // Ends the browser task and, through
-                            // onUserStopBrowser, the driving run.
                             session.stop()
                         } else {
-                            // Non-web run: stop it through the same
-                            // engine/sub mechanisms Chat uses. The
-                            // resolved conversation when it is the
-                            // one running, otherwise every active
-                            // run the status strip is reporting.
                             val cid = resolvedCid
                             val resolvedRunning = cid != null &&
                                 (cid in generatingCids ||
@@ -5661,10 +5118,6 @@ fun BrowserScreen(
         )
     }
 
-    // ---------- Hand back popup (Duy, 14/12/2026): pressing Hand
-    // back always opens this. Empty note hands back silently; a
-    // note is sent to Main with the handback (this replaces the old
-    // separate "Can't solve" button). Cancel keeps the user driving.
     if (showHandback) {
         AlertDialog(
             onDismissRequest = { showHandback = false },
@@ -5711,9 +5164,6 @@ fun BrowserScreen(
         )
     }
 
-    // ---------- History (full-screen bottom sheet, separate
-    // from the tab grid, Duy 24/12/2026): search, tap to open.
-    // Swipe down or Back closes it. ----------
     if (showHistorySheet) {
         var historyQuery by remember { mutableStateOf("") }
         ModalBottomSheet(
@@ -5846,7 +5296,6 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Bookmarks sheet ----------
     if (showBookmarksSheet) {
         var renameTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
         ModalBottomSheet(
@@ -5956,7 +5405,6 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Soul-style download sheet ----------
     downloadPrompt?.let { req ->
         var promptName by remember(req) { mutableStateOf(req.fileName) }
         val selectedFolder = promptFolder ?: req.defaultFolder
@@ -6044,7 +5492,6 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Downloads sheet ----------
     if (showDownloadsSheet) {
         val currentFolder = remember(libraryTick, downloadFolderTick) {
             session.downloadFolder()
@@ -6082,28 +5529,18 @@ fun BrowserScreen(
         )
     }
 
-    // ---------- Saved scripts sheet (from Browser settings) ----------
     if (showUserScriptsSheet) {
         session.store?.let { store ->
             UserScriptsSheet(
                 store = store,
                 onDismiss = {
                     showUserScriptsSheet = false
-                    // Auto-run switches, edits and deletions in
-                    // the sheet take effect from the next load;
-                    // runs living on open pages whose script was
-                    // switched off stop now.
                     session.refreshAutoRunScripts(stopCurrentRuns = true)
                 },
             )
         }
     }
 
-    // ---------- Recorded motion review sheet ----------
-    // Stop lands here: the captured gesture in plain words, then the
-    // same form as a hand-written entry — name, description, scope
-    // and the editable motion profile — saved tagged "motion".
-    // Cancel or swipe away discards; nothing saves until Save.
     pendingRecording?.let { recording ->
         val store = session.store
         if (store == null) {
@@ -6210,7 +5647,6 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Clear browsing data dialog ----------
     if (showClearDataDialog) {
         var clearHistory by remember { mutableStateOf(true) }
         var clearCookies by remember { mutableStateOf(false) }
@@ -6292,7 +5728,6 @@ fun BrowserScreen(
         )
     }
 
-    // ---------- Shortcuts editor + long-press menu ----------
     shortcutDraft?.let { draft ->
         ShortcutEditorSheet(
             draft = draft,
@@ -6415,7 +5850,6 @@ fun BrowserScreen(
         )
     }
 
-    // ---------- Long-press link / image menu ----------
     longPressLink?.let { target ->
         val link = target.linkUrl
         val image = target.imageUrl
@@ -6435,9 +5869,6 @@ fun BrowserScreen(
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
-                // A new tab keeps this tab's mode: a link from a
-                // With AI tab opens With AI, from incognito stays
-                // incognito (origin-persistent ownership).
                 val actions = LongPressMenu.actions(
                     target,
                     allowBookmark = activeMode != TabMode.INCOGNITO,
@@ -6505,7 +5936,6 @@ fun BrowserScreen(
         }
     }
 
-    // ---------- Fullscreen page content (video etc.) ----------
     fullscreenView?.let { view ->
         Surface(
             color = MaterialTheme.colorScheme.scrim,
@@ -6535,12 +5965,6 @@ fun BrowserScreen(
         }
     }
     }
-    // ---------- Browser settings screen ----------
-    // Its own full screen (not a sheet), grouped Basics / Advanced
-    // / Agent (Duy, 22/12/2026): tapping an item opens its own
-    // sub-screen, Back goes one level. No Diagnostics anywhere —
-    // Browser log and Typing log were removed from the app. Every
-    // change saves immediately, as before.
     if (showBrowserSettings) {
         var draft by remember { mutableStateOf(session.browserSettings()) }
         fun saveSettings(updated: BrowserSettings) {
@@ -6625,7 +6049,6 @@ fun BrowserScreen(
                 }
             }
         }
-        // Import a filter list from a file the user picks.
         val importFilterFile = rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument(),
         ) { uri ->
@@ -8125,9 +7548,6 @@ fun BrowserScreen(
                                     },
                                 )
                                 SettingsRowDivider()
-                                // The same single agent-folder setting
-                                // as Agent downloads — changing it
-                                // here changes it there.
                                 DownloadFolderSettingsRow(
                                     title = "Save agent downloads to",
                                     folderLabel = agentSettingsFolder?.label,
@@ -8276,8 +7696,6 @@ fun BrowserScreen(
                                 expiryByHost = agentUseExpiry,
                             )
                             BrowserSettingsCard {
-                                // Whitelist as text: paste to import,
-                                // copy out to back up.
                                 Column(
                                     Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -8417,9 +7835,6 @@ fun BrowserScreen(
                         }
                         BrowserSettingsPage.AGENT_DOWNLOADS -> {
                             BrowserSettingsCard {
-                                // The same single agent-folder setting
-                                // as Downloads — changing it here
-                                // changes it there.
                                 DownloadFolderSettingsRow(
                                     title = "Save agent downloads to",
                                     folderLabel = agentSettingsFolder?.label,
@@ -8460,8 +7875,6 @@ fun BrowserScreen(
                             }
                         }
                         BrowserSettingsPage.AGENT_EFFICIENCY -> {
-                            // Outside name stays short and tool-suggesting;
-                            // the explanation lives in here (audit item 5).
                             SectionTitle("Image in tool result")
                             BrowserSettingsCard {
                                 BrowserToggleRow(
@@ -8604,9 +8017,6 @@ fun BrowserScreen(
                             }
                         }
                         BrowserSettingsPage.AGENT_LOG -> {
-                            // What the agent did, kept 30 days with a
-                            // size cap (chunk 2). Secrets are masked
-                            // before writing; content is not recorded.
                             var logTick by remember { mutableStateOf(0) }
                             var confirmClearLog by remember {
                                 mutableStateOf(false)

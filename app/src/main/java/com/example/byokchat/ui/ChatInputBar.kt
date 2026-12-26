@@ -56,10 +56,6 @@ import com.example.byokchat.chat.formatFileSize
 import com.example.byokchat.ui.theme.tovExtraColors
 import java.io.File
 
-/**
- * The message box. One rounded block: the text field on top, and below it one row with
- * "+" (attach), the model name, and the send / stop button.
- */
 @Composable
 internal fun InputBar(
     draft: String,
@@ -71,7 +67,6 @@ internal fun InputBar(
     onStop: () -> Unit,
     onPickGallery: () -> Unit,
     onPickCamera: () -> Unit,
-    /** Text files attached in the composer (08/12/2026, Duy). */
     textFiles: List<PendingTextFile>,
     onRemoveTextFile: (PendingTextFile) -> Unit,
     onPickTextFile: () -> Unit,
@@ -79,37 +74,19 @@ internal fun InputBar(
     modelMissing: Boolean,
     onPickModel: () -> Unit,
     inputFocus: FocusRequester,
-    // Renamed 03/12/2026 (was isOcean): Ocean and Forest both draw art
-    // behind the chat, so the bar must be transparent for both.
     hasArtBackground: Boolean = false,
 ) {
     val context = LocalContext.current
     var attachMenu by remember { mutableStateOf(false) }
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
-    // Ocean (spec §4, D16): the outer bar is transparent, so the waves
-    // background shows around the input card — no straight cut line
-    // across the screen. The input card itself is a rounded card on the
-    // waves. Forest is the same (the hills show around the card).
-    // Light/Dark keep the solid bar as before.
     Surface(
         color = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
         tonalElevation = if (hasArtBackground) 0.dp else 3.dp,
     ) {
-        // As a Scaffold bottomBar it must handle the navigation bar and the keyboard itself (order matters).
-        // Không chừa hở trên (Duy 03/12/2026, như app Claude): mép trên
-        // của thẻ nhập chạm thẳng vào vùng cuộn — chữ bị nuốt trực tiếp,
-        // không có khoảng hở khi cuộn.
-        // Đáy ô nhập (03/12/2026): thẻ phải nằm hẳn trên mép đáy. Đo trên
-        // máy: navigationBarsPadding() về đây gần như bằng 0 nên thẻ chỉ
-        // cách mép đúng 8dp đệm của chính nó, trông như bị mép nuốt mất.
-        // Giữ navigationBarsPadding() cho máy nào báo đệm thật, và nâng
-        // đệm đáy lên 16dp (cùng khoảng thở như màn Members) để thẻ luôn
-        // nằm rõ trên mép đáy, mọi theme, mọi máy.
         Column(Modifier.navigationBarsPadding().imePadding().padding(start = 8.dp, end = 8.dp, bottom = 16.dp)) {
             if (images.isNotEmpty()) {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     images.forEachIndexed { idx, path ->
-                        // 76dp box: the picture sits bottom-left, the remove button's 48dp touch area sits top-right.
                         Box(Modifier.size(76.dp)) {
                             AsyncImage(
                                 model = File(path),
@@ -121,7 +98,6 @@ internal fun InputBar(
                                 onClick = { onRemoveImage(path) },
                                 modifier = Modifier.align(Alignment.TopEnd),
                             ) {
-                                // Only the small circle is drawn; the IconButton around it gives the standard 48dp touch target.
                                 Box(
                                     Modifier.size(22.dp).background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f), CircleShape),
                                     contentAlignment = Alignment.Center,
@@ -138,8 +114,6 @@ internal fun InputBar(
                     }
                 }
             }
-            // Chip cho file text đính kèm (08/12/2026, Duy): tên + dung
-            // lượng, bấm × để gỡ. Nội dung file không hiện ở đây.
             if (textFiles.isNotEmpty()) {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     textFiles.forEach { file ->
@@ -213,23 +187,11 @@ internal fun InputBar(
                                 modifier = Modifier.widthIn(max = 260.dp),
                             )
                         }
-                        // One button, toggling state: while generating with
-                        // nothing typed it is Stop; as soon as there is a
-                        // draft (or images) it becomes Send, and sending
-                        // while generating stops the old turn and sends the
-                        // new message in the same tap.
                         if (generating && draft.isBlank() && images.isEmpty() && textFiles.isEmpty()) {
                             FilledIconButton(onClick = onStop) {
                                 Box(Modifier.size(14.dp).background(MaterialTheme.colorScheme.onPrimary, TovShapes.extraSmall))
                             }
                         } else {
-                            // Send button (Duy 02/12/2026, D19): round button,
-                            // arrow inside. Empty: light background (surface)
-                            // + dark arrow (onPrimaryContainer). Has text or
-                            // an image: coloured background (primary) + light
-                            // arrow (onPrimary). Never greyed out — the
-                            // button is always enabled and always shows one
-                            // of these two states; an empty tap is a no-op.
                             val hasContent = draft.isNotBlank() || images.isNotEmpty() || textFiles.isNotEmpty()
                             FilledIconButton(
                                 onClick = { if (hasContent) onSend() },

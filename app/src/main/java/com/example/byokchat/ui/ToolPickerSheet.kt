@@ -50,30 +50,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/**
- * Nhãn hiển thị của một tool trong sheet chọn tool — CHỈ để hiện chữ.
- * UID và Name của tool không đổi (chúng dùng cho tool call của AI).
- * Nhóm lấy từ registry ([Tool.group]), không gán tay ở đây.
- */
 data class ToolDisplayInfo(
-    /** Cụm động từ 3–4 từ, thân thiện với người dùng (vd "list file/folder"). */
     val label: String,
-    /** Mô tả ngắn bằng tiếng Việt, hiện bên dưới tên hiển thị. */
     val description: String,
 )
 
-/**
- * Bảng nhãn hiển thị riêng cho bottom sheet, key theo UID (UID không đổi).
- * Tool nào chưa có trong bảng thì [displayInfoFor] tự suy ra từ tên và UID.
- */
 private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
-    // Files & folders
     "fs.list" to ToolDisplayInfo("list file/folder", "Liệt kê file trong thư mục"),
     "fs.tree" to ToolDisplayInfo("show folder tree", "Xem cây thư mục"),
     "fs.info" to ToolDisplayInfo("show file information", "Xem thông tin file, thư mục"),
     "fs.find" to ToolDisplayInfo("search files by name", "Tìm file theo tên"),
     "fs.grep" to ToolDisplayInfo("search inside text files", "Tìm nội dung trong file văn bản"),
-    // Text files
     "txt.create" to ToolDisplayInfo("create new text file", "Tạo file văn bản mới"),
     "txt.write" to ToolDisplayInfo("write or create file", "Ghi / tạo file mới"),
     "txt.append" to ToolDisplayInfo("append to file", "Thêm nội dung vào cuối file"),
@@ -81,10 +68,8 @@ private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
     "txt.replace_many" to ToolDisplayInfo("find and replace many", "Tìm và thay hàng loạt trong nhiều file"),
     "txt.diff" to ToolDisplayInfo("compare two text files", "So sánh hai file văn bản"),
     "txt.count" to ToolDisplayInfo("count words in file", "Đếm chữ, dòng, ký tự trong file"),
-    // Data processing
     "json.set" to ToolDisplayInfo("set value in json", "Đặt giá trị trong file JSON"),
     "js.run" to ToolDisplayInfo("run JS code", "Run JavaScript code to analyze data"),
-    // Daily tools
     "web.search" to ToolDisplayInfo("search the web", "Tìm kiếm trên web"),
     "web.fetch" to ToolDisplayInfo("read a web page", "Đọc nội dung một trang web"),
     "weather_forecast" to ToolDisplayInfo("check weather forecast", "Xem thời tiết và dự báo"),
@@ -94,17 +79,11 @@ private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
     "alarm.set" to ToolDisplayInfo("schedule a reminder task", "Đặt lịch nhắc / việc lặp lại"),
     "calendar.create" to ToolDisplayInfo("create calendar event", "Tạo sự kiện trong lịch điện thoại"),
     "clipboard.write" to ToolDisplayInfo("copy text to clipboard", "Sao chép chữ vào clipboard"),
-    // Media
     "youtube_search" to ToolDisplayInfo("search YouTube videos", "Tìm video trên YouTube"),
     "youtube_comments" to ToolDisplayInfo("read video comments", "Đọc bình luận của một video"),
     "youtube_download" to ToolDisplayInfo("download from YouTube", "Tải audio, video hoặc phụ đề"),
     "youtube.media.play" to ToolDisplayInfo("stream video audio", "Phát audio trực tuyến, không tải"),
     "local.media.play" to ToolDisplayInfo("play local media", "Tìm và phát nhạc trong thư mục"),
-    // Agents — nhãn ngắn (06/12/2026, đợt wake/tools): một dòng có giới
-    // hạn diện tích, bỏ từ thừa; hậu tố main only / sub-only cố định ở
-    // cả hai sheet, trạng thái khóa khác nhau theo ngữ cảnh. Chỉ tiếng
-    // Anh cho chữ mới; mô tả tiếng Việt sẵn có giữ nguyên, chờ đợt làm
-    // lại ngôn ngữ sau.
     "sub.delegate" to ToolDisplayInfo("Delegate to agent", "Giao việc cho agent con"),
     "sub.stop" to ToolDisplayInfo("Stop working agent (main only)", "Dừng agent con đang làm việc"),
     "sub.recall" to ToolDisplayInfo("Review agent work", "Xem lại một lượt làm việc của agent con"),
@@ -112,16 +91,12 @@ private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
     "sub.wake" to ToolDisplayInfo("Wake inactive agent (sub-only)", "Wake Main or agent with message"),
     "sub.send" to ToolDisplayInfo("Send message (sub-only)", "Send a message to the user or to Main."),
     "ask.user" to ToolDisplayInfo("Ask the user (main only)", "Ask the user a question with options."),
-    // Web — saved user scripts (16/12/2026). English labels, like the
-    // other new entries; the rest of the web group still falls back to
-    // its underscored name.
     "web.create_script" to ToolDisplayInfo("create saved script", "Save a script after your approval"),
     "web.run_script" to ToolDisplayInfo("run saved script", "Run a script you approved"),
     "web.screenshot_full_page" to ToolDisplayInfo("screenshot full page", "Capture the whole page as numbered tiles"),
     "web.zoom" to ToolDisplayInfo("zoom into cell", "Zoom into one screenshot cell"),
     "web.drag" to ToolDisplayInfo("drag between cells", "Drag from one cell to another"),
     "web.swipe" to ToolDisplayInfo("swipe from cell", "Swipe from one cell in a direction"),
-    // Grouped sets (21/12/2026): one label per set, actions inside.
     "fs.manage" to ToolDisplayInfo("manage files and folders", "Tạo, sao chép, di chuyển, đổi tên hoặc xóa tệp/thư mục"),
     "fs.archive" to ToolDisplayInfo("zip and unzip files", "Nén tệp thành .zip hoặc giải nén .zip"),
     "txt.read_set" to ToolDisplayInfo("read text files", "Đọc một tệp hoặc nhiều tệp văn bản"),
@@ -137,14 +112,12 @@ private val TOOL_DISPLAY: Map<String, ToolDisplayInfo> = mapOf(
     "web.tab" to ToolDisplayInfo("manage browser tabs", "Xem, chuyển hoặc đóng tab của AI"),
 )
 
-/** Nhãn hiển thị của một tool: theo bảng riêng; tool mới chưa có trong bảng thì suy ra từ UID/name. Nhóm luôn lấy từ registry ([Tool.group]). */
 internal fun displayInfoFor(tool: Tool): ToolDisplayInfo =
     TOOL_DISPLAY[tool.uid] ?: ToolDisplayInfo(
         label = tool.defaultName.replace('_', ' '),
         description = shortDescription(tool.defaultDescription),
     )
 
-/** Gom tool theo nhóm trong registry ([ToolGroup]), giữ thứ tự nhóm và thứ tự registry trong nhóm. */
 internal fun groupTools(tools: List<Tool>): List<Pair<ToolGroup, List<Tool>>> =
     ToolGroup.entries.mapNotNull { group ->
         val inGroup = tools.filter { it.group == group }
@@ -168,14 +141,12 @@ private fun toToggleableState(state: SelectionState): ToggleableState = when (st
 internal fun toggleOne(selected: Set<String>, uid: String): Set<String> =
     if (uid in selected) selected - uid else selected + uid
 
-/** Bật/tắt cả nhóm: chưa chọn hết thì chọn hết, đã chọn hết thì bỏ hết. Tool ngoài nhóm không động vào. */
 internal fun toggleGroup(selected: Set<String>, groupUids: List<String>): Set<String> =
     if (groupUids.all { it in selected }) selected - groupUids.toSet() else selected + groupUids
 
 internal fun toggleAll(selected: Set<String>, allUids: List<String>): Set<String> =
     if (allUids.all { it in selected }) selected - allUids.toSet() else selected + allUids
 
-/** Tìm kiếm khớp nhãn hiển thị và mô tả tiếng Việt (không khớp UID/Name kỹ thuật). */
 internal fun toolMatchesQuery(tool: Tool, query: String): Boolean {
     val q = query.trim()
     if (q.isEmpty()) return true
@@ -183,26 +154,12 @@ internal fun toolMatchesQuery(tool: Tool, query: String): Boolean {
     return info.label.contains(q, ignoreCase = true) || info.description.contains(q, ignoreCase = true)
 }
 
-/** Dòng tóm tắt lựa chọn ở màn cài đặt ("No tools selected" / "1 tool: …" / "N tools: …"). */
 internal fun toolSelectionSummary(selected: Set<String>, namesByUid: Map<String, String>): String {
     if (selected.isEmpty()) return "No tools selected"
     val names = selected.map { namesByUid[it] ?: it }
     return if (names.size == 1) "1 tool: ${names[0]}" else "${names.size} tools: ${names.joinToString(", ")}"
 }
 
-/**
- * Bottom sheet chọn tool, bắt chước y hệt sheet chọn model ([ModelPickerSheet]):
- * ModalBottomSheet 2 điểm neo, không code nested-scroll tự viết, nhóm là
- * nhãn tĩnh (không gập/mở). Lựa chọn lưu ngay qua [onSelectionChange] như
- * cơ chế cũ; nút "Xong" chỉ đóng sheet.
- *
- * Khóa cứng (06/12/2026, đợt wake/tools): [isMain] cho biết sheet này của
- * Main (thẻ Tools trong RCP) hay của một sub-agent — tool của vai còn lại
- * hiện ra nhưng khóa xám không tích được (chỉ xám untick, không xám tick:
- * không agent nào bị bắt phải chọn tool). Tool bị khóa thật sự không nằm
- * trong tập chọn: mọi hiển thị và mọi thao tác đều tính trên tập đã trừ
- * khóa, nên khóa là thật trong code chứ không chỉ xám trên giao diện.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ToolPickerSheet(
@@ -210,7 +167,6 @@ fun ToolPickerSheet(
     selected: Set<String>,
     onSelectionChange: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
-    /** True = sheet của Main (thẻ Tools trong RCP), false = sheet của một sub-agent. */
     isMain: Boolean,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -229,15 +185,10 @@ private fun ToolPickerBody(
     isMain: Boolean,
 ) {
     var query by remember { mutableStateOf("") }
-    // Chip lọc: null = "Tất cả". selectedOnly = chip "Đã chọn".
     var groupFilter by remember { mutableStateOf<ToolGroup?>(null) }
     var selectedOnly by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val q = query.trim()
-    // Tool khóa xám không tích được theo vai: Main không cầm wake_agent
-    // và send_message (sub-only); sub không cầm stop_subagent và ask_user
-    // (main-only). Hàng khóa không tính vào n/m của nhóm và không tính
-    // vào "Đã chọn" — chỉ tool chọn được mới được đếm.
     val lockedOffUids: Set<String> = if (isMain) {
         setOf(SubAgentTools.WAKE_TOOL_UID, SubAgentRunner.SEND_TOOL_UID)
     } else {
@@ -248,7 +199,6 @@ private fun ToolPickerBody(
     val effectiveSelected = selected - lockedOffUids
     val selectedHere = effectiveSelected.intersect(toolUids.toSet())
     val grouped = groupTools(tools)
-    // Nhóm còn hiện sau khi lọc theo chip + tìm kiếm (nhóm rỗng thì ẩn hẳn).
     val visibleGroups: List<Triple<ToolGroup, List<Tool>, List<Tool>>> = grouped.mapNotNull { (group, groupTools) ->
         if (groupFilter != null && groupFilter != group) return@mapNotNull null
         val visible = groupTools.filter { tool ->
@@ -305,14 +255,7 @@ private fun ToolPickerBody(
                 )
             }
         }
-        // Chiều cao cố định 420.dp như sheet chọn model (danh sách của nó
-        // lúc nào cũng chạm mốc này nên cao thực tế luôn là 420.dp);
-        // danh sách ngắn thì chừa khoảng trắng bên dưới, chiều cao sheet
-        // không đổi khi đổi chip lọc.
         LazyColumn(Modifier.height(420.dp)) {
-            // Dòng chọn tất cả thật sự: chỉ hiện ở chip "Tất cả", bấm là
-            // chọn/bỏ chọn mọi tool chọn được ở mọi nhóm (kể cả tool đang
-            // bị ẩn). Tool khóa không bao giờ vào tập chọn.
             if (!selectedOnly && groupFilter == null) {
                 item(key = "all-tools") {
                     Row(
@@ -360,11 +303,6 @@ private fun ToolPickerBody(
                 items(visible, key = { tool -> "tool:${tool.uid}" }) { tool ->
                     val info = displayInfoFor(tool)
                     val locked = tool.uid in lockedOffUids
-                    // Hàng khóa (06/12/2026): không còn checkbox trống bấm
-                    // không được (trông như app lỗi) — thay bằng icon ổ
-                    // khóa + chữ mờ theo màu disabled của theme, bấm vào
-                    // hiện lý do khóa. Hậu tố "(sub-only)"/"(main only)"
-                    // trong nhãn giữ nguyên.
                     val lockedColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                     Row(
                         Modifier.fillMaxWidth()

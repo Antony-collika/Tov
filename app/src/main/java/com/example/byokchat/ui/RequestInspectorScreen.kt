@@ -63,7 +63,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 
-/** Văn bản dài thì thu gọn, bấm để đọc hết (dùng chung cho Inspector và Request log). */
 @Composable
 internal fun ExpandableText(text: String, previewChars: Int = 500) {
     var expanded by remember { mutableStateOf(false) }
@@ -78,7 +77,6 @@ internal fun ExpandableText(text: String, previewChars: Int = 500) {
     }
 }
 
-/** "Preview request": đúng thứ sẽ gửi cho AI ở lần gửi kế tiếp, kèm nhãn nguồn và token ước lượng. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RequestInspectorScreen(conversationId: String, onBack: () -> Unit) {
@@ -90,14 +88,12 @@ fun RequestInspectorScreen(conversationId: String, onBack: () -> Unit) {
     })
     var preview by remember { mutableStateOf<PreviewResult?>(null) }
     var loading by remember { mutableStateOf(true) }
-    // Bố cục không hợp lệ thì Inspector hiện request của bố cục mặc định + báo lỗi.
     val layoutError by container.layoutStore.layoutError.collectAsState()
     val fileErrors by container.layoutStore.fileErrors.collectAsState()
     LaunchedEffect(conversationId) {
         preview = vm.previewAssembled()
         loading = false
     }
-    // Đọc DB trực tiếp (xem ChatViewModel.previewAssembled) nên một lần gọi là đủ.
     val ready = preview as? PreviewResult.Ready
     val assembled = ready?.request
 
@@ -176,7 +172,6 @@ fun RequestInspectorScreen(conversationId: String, onBack: () -> Unit) {
     }
 }
 
-/** Đợt provider 12/11/2026: dòng stop sequences — Responses API (OpenAI) không có param stop nên không gửi. */
 private fun stopLine(metadata: MetadataParams, type: ProviderType): String =
     if (type == ProviderType.OPENAI) "Stop sequences: not sent — the Responses API doesn't support stop phrases"
     else "Stop sequences: " + if (metadata.stopSequences.isEmpty()) "none" else metadata.stopSequences.joinToString(", ")
@@ -188,9 +183,6 @@ private fun InspectorContent(a: AssembledRequest, ready: PreviewResult.Ready, mo
     val model = ready.model
     val metadata = ready.metadata
     val type = ready.providerType
-    // Nhãn lượt lấy từ số lượt ổn định (Đợt 4) mà RequestAssembler tính từ
-    // turnNo đã lưu, không đếm lại theo vị trí: tin user thứ k lấy số thứ k.
-    // Lượt bị cắt (đứng đầu danh sách) giữ số của nó.
     var userIndex = 0
     var current = 0
     val numbered = a.messages.map { m ->
@@ -205,16 +197,9 @@ private fun InspectorContent(a: AssembledRequest, ready: PreviewResult.Ready, mo
         .groupBy({ it.first }, { it.second })
     val cutGroups = numbered.filter { !it.second.sent && it.second.message.reasoningCut }
         .groupBy({ it.first }, { it.second })
-    // Hub (06/12/2026, Duy): màn hình chỉ còn thẻ Summary + thẻ Sections;
-    // từng mục mở ra bottom sheet riêng. Tool không còn nằm trong
-    // Messages — có khu vực Toolbox riêng.
     var openSheet by remember { mutableStateOf<InspectorSheet?>(null) }
     var selectedTool by remember { mutableStateOf<ToolDef?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    // Đợt 6: hiện đúng metadata lần gửi này dùng — cùng giá trị
-    // ChatEngine gửi. Tool luôn được gửi đủ, với mọi hãng.
-    // Đợt provider 12/11/2026 (Q6): truyền model để hiện đúng effort hãng
-    // thực sự gửi (model không hỗ trợ effort thì không gửi).
     val effortValue = metadata.effortValueFor(type, model)
     val metadataRows = buildList {
         add("Model" to model)
@@ -235,7 +220,6 @@ private fun InspectorContent(a: AssembledRequest, ready: PreviewResult.Ready, mo
     }
     val systemValue = if (a.systemParts.isEmpty()) "No prompt"
         else if (a.systemParts.size == 1) "1 part" else "${a.systemParts.size} parts"
-    // Chỉ đếm tin user + assistant — tin tool không nằm trong Messages nữa.
     val sentVisible = sentGroups.values.flatten().count { it.message.role != Role.TOOL }
     val messagesValue = when {
         sentGroups.isEmpty() -> "No messages"
@@ -278,7 +262,6 @@ private fun InspectorContent(a: AssembledRequest, ready: PreviewResult.Ready, mo
         }
         item { Spacer(Modifier.height(24.dp)) }
     }
-    // Bottom sheets cho từng mục trong thẻ Sections.
     val sheet = openSheet
     if (sheet != null) {
         ModalBottomSheet(
@@ -322,8 +305,6 @@ private fun InspectorContent(a: AssembledRequest, ready: PreviewResult.Ready, mo
                     InspectorSheet.MESSAGES -> {
                         SettingsSheetHeader(messagesTitle, onDismiss = { openSheet = null })
                         LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                            // Đợt provider 12/11/2026: OpenAI gửi dạng items của Responses API,
-                            // không phải danh sách message thường — ghi rõ để user không nhầm.
                             if (type == ProviderType.OPENAI) {
                                 item {
                                     Text(
@@ -435,37 +416,22 @@ private fun InspectorContent(a: AssembledRequest, ready: PreviewResult.Ready, mo
     }
 }
 
-/**
- * Preview phải thể hiện đúng lần gửi tiếp theo sẽ gửi (quyết định Duy
- * 12/11/2026): suy luận của một lượt chỉ được coi là "sẽ gửi" khi hãng
- * thật sự gửi lại nó — cùng luật với code gửi (ResponsesProvider cho
- * OpenAI, OpenAiProvider cho Custom). Trả null khi lượt này không có suy
- * luận để hiện. Gemini thought signatures are shown as sent/cut too.
- */
 internal enum class ReasoningSendStatus {
     SENT,
-    /** Pre-edit reasoning/tool rounds cut by history-integrity policy. */
     NOT_SENT_CUT_AFTER_EDIT,
-    /** OpenAI replay no longer matches current assistant text. */
     NOT_SENT_REPLAY_MISMATCH,
-    /** Custom: request không có tools nên reasoning_content không được gửi. */
     NOT_SENT_NO_TOOLS,
-    /** Suy luận đã lưu là của hãng khác, hãng này không gửi lại được. */
     NOT_SENT_OTHER_PROVIDER,
-    /** Chỉ còn chữ suy luận đọc được, không có item suy luận để gửi lại (OpenAI). */
     NOT_SENT_NO_REPLAY,
-    /** Cả tin nhắn này cũng không được gửi (vượt ngân sách / ngoài số lượt). */
     NOT_SENT_MESSAGE_DROPPED,
 }
 
-/** Item có type cho trước có trong replay JSON đã lưu không (OpenAI). */
 private fun replayHasItemType(replay: String?, itemType: String): Boolean {
     if (replay == null) return false
     val items = runCatching { Json.parseToJsonElement(replay).jsonArray }.getOrNull() ?: return false
     return items.any { (it as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull == itemType }
 }
 
-/** Message text inside stored OpenAI replay, or null when replay has no message item. */
 private fun replayMessageText(replay: String?): String? {
     if (replay == null) return null
     val items = runCatching { Json.parseToJsonElement(replay).jsonArray }.getOrNull() ?: return null
@@ -480,19 +446,6 @@ private fun replayMessageText(replay: String?): String? {
     return if (texts.isEmpty()) null else texts.joinToString("")
 }
 
-/**
- * Suy luận của tin này có được gửi ở lần gửi tiếp theo không — cùng luật
- * với code gửi, để Preview không nói sai:
- * - OpenAI (Responses): intact/future-epoch reasoning items resend
- *   automatically; pre-edit items are cut. Chỉ item của
- *   hãng openai mới dùng được. Replay JSON được ghi cho mọi câu trả lời
- *   (kể cả khi không suy luận) nên phải kiểm tra trong đó thật sự có item
- *   reasoning thì mới coi là "đã suy luận".
- * - Custom (Chat Completions): gửi reasoningText làm reasoning_content chỉ
- *   khi request có tools và suy luận là của hãng tương thích. Custom không
- *   dùng replay JSON.
- * - Gemini: thought signature resends when intact/future-epoch, cut after edit.
- */
 internal fun reasoningSendStatus(
     m: AssembledMessage,
     type: ProviderType,
@@ -521,7 +474,7 @@ internal fun reasoningSendStatus(
             ReasoningSendStatus.SENT
         }
         ProviderType.CUSTOM -> {
-            if (!hasText) return null // Custom không dùng replay JSON.
+            if (!hasText) return null
             if (msg.reasoningProvider != "custom" && msg.reasoningProvider != "deepseek") return ReasoningSendStatus.NOT_SENT_OTHER_PROVIDER
             if (!toolsOffered) return ReasoningSendStatus.NOT_SENT_NO_TOOLS
             ReasoningSendStatus.SENT
@@ -530,9 +483,8 @@ internal fun reasoningSendStatus(
     }
 }
 
-/** Lý do suy luận không được gửi, để hiện trong Preview (chỉ gọi khi không gửi). */
 internal fun reasoningNotSentReason(status: ReasoningSendStatus, dropReason: String?): String = when (status) {
-    ReasoningSendStatus.SENT -> "" // Không dùng — chỉ gọi khi status != SENT.
+    ReasoningSendStatus.SENT -> ""
     ReasoningSendStatus.NOT_SENT_CUT_AFTER_EDIT -> "cut after history edit"
     ReasoningSendStatus.NOT_SENT_REPLAY_MISMATCH -> "saved replay does not match the current text"
     ReasoningSendStatus.NOT_SENT_NO_TOOLS -> "no tools offered, so reasoning isn't sent back"
@@ -561,9 +513,6 @@ private fun MessageCard(turn: Int, m: AssembledMessage, type: ProviderType, tool
             } else {
                 ExpandableText(msg.text)
             }
-            // Suy luận của lượt này — chỉ hiện là "được gửi" khi lần gửi tiếp
-            // theo thật sự gửi lại nó (xem reasoningSendStatus). Không được
-            // gửi thì ghi rõ lý do thay vì im lặng bỏ qua hay nói sai là đã gửi.
             when (val status = reasoningSendStatus(m, type, toolsOffered)) {
                 null -> Unit
                 ReasoningSendStatus.SENT -> {
@@ -594,13 +543,8 @@ private fun MessageCard(turn: Int, m: AssembledMessage, type: ProviderType, tool
     }
 }
 
-/** Mục nào trong thẻ Sections đang mở thành bottom sheet. */
 private enum class InspectorSheet { METADATA, SYSTEM, MESSAGES, TOOLBOX }
 
-/**
- * Tiêu đề nhóm trong màn Preview (Summary / Sections): cùng kiểu với
- * SectionTitle nhưng không thụt thêm 16dp — nhãn thẳng hàng với thẻ.
- */
 @Composable
 private fun InspectorSectionTitle(text: String) {
     Text(
@@ -611,7 +555,6 @@ private fun InspectorSectionTitle(text: String) {
     )
 }
 
-/** Chi tiết một tool trong sheet Toolbox: mô tả + parameters (JSON). */
 @Composable
 private fun ToolboxToolDetail(tool: ToolDef, onBack: () -> Unit, onDismiss: () -> Unit) {
     var showParams by remember(tool) { mutableStateOf(false) }
@@ -635,7 +578,6 @@ private fun ToolboxToolDetail(tool: ToolDef, onBack: () -> Unit, onDismiss: () -
     if (showParams) ExpandableText(pretty, previewChars = 1000)
 }
 
-/** Bản Markdown để Copy: cùng nội dung với màn hình, để đối chiếu với Request log. */
 private fun inspectorMarkdown(a: AssembledRequest, ready: PreviewResult.Ready): String = buildString {
     val providerName = ready.providerName
     val model = ready.model
@@ -646,7 +588,6 @@ private fun inspectorMarkdown(a: AssembledRequest, ready: PreviewResult.Ready): 
     appendLine("Estimated tokens: ${a.estimatedTokens} (history ${a.historyTokens})")
     appendLine()
     appendLine("## Metadata")
-    // Đợt provider 12/11/2026 (Q6): truyền model để hiện đúng effort hãng thực sự gửi.
     val effortValue = metadata.effortValueFor(type, model)
     appendLine("Model: $model")
     appendLine("Reasoning effort: ${metadata.effectiveEffort(type).name.lowercase()}" + (if (effortValue != null) " (${metadata.effortFieldName(type)}: $effortValue)" else " (not sent — the provider uses its default)"))
@@ -667,8 +608,6 @@ private fun inspectorMarkdown(a: AssembledRequest, ready: PreviewResult.Ready): 
     }
     appendLine()
     appendLine("## Messages")
-    // Nhãn lượt lấy từ số lượt ổn định (Đợt 4), cùng cách đánh số với màn hình.
-    // Tool không nằm trong Messages nữa (06/12/2026, Duy) — xem mục Tools.
     var userIndex = 0
     var current = 0
     a.messages.filter { it.message.role != Role.TOOL && it.sent }.forEach { m ->
@@ -684,9 +623,6 @@ private fun inspectorMarkdown(a: AssembledRequest, ready: PreviewResult.Ready): 
         }
         appendLine("### T$turn · $label" + if (!m.sent) " · not sent (${m.dropReason ?: "dropped"})" else "")
         appendLine(m.message.text)
-        // Suy luận của lượt này — cùng luật hiển thị với màn hình (xem
-        // reasoningSendStatus): chỉ ghi "sent back" khi lần gửi tiếp theo
-        // thật sự gửi lại nó, không được gửi thì ghi rõ lý do.
         when (val status = reasoningSendStatus(m, type, a.toolDefs.isNotEmpty())) {
             null -> Unit
             ReasoningSendStatus.SENT -> {

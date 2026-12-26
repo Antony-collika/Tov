@@ -6,39 +6,21 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-/**
- * Chuẩn hóa host dùng cho vault + allowlist (11/12/2026, web-session MVP,
- * brief §5 layer 1 + layer 5): lowercase, bỏ scheme, bỏ dấu chấm cuối.
- * Port (nếu có) được GIỮ NGUYÊN — example.com:8443 là origin khác
- * example.com nên không được gộp chung. So khớp LUÔN exact-host, không
- * suffix matching: "evil-example.com" không bao giờ khớp "example.com".
- */
 fun normalizeBrowserHost(raw: String): String {
     var host = raw.trim().lowercase()
     if (host.startsWith("https://")) host = host.removePrefix("https://")
     if (host.startsWith("http://")) host = host.removePrefix("http://")
-    host = host.substringBefore('/') // bỏ path/query còn sót
+    host = host.substringBefore('/')
     host = host.trimEnd('.')
     return host
 }
 
-/**
- * Kiểm tra host có giống một host đã duyệt tới mức đáng ngờ không
- * (11/12/2026, web-session MVP, brief §5 layer 5 — cảnh báo lookalike
- * trước khi duyệt/fill): cờ khi
- * - chỉ khác 1 ký tự (Levenshtein <= 1), ví dụ "examp1e.com" (nhờ
- *   gập confusable 1->l, 0->o, rn->m, vv->w nên vẫn bắt được),
- * - thêm/bớt dấu gạch ngang, ví dụ "example-com.com".
- * Host trùng khớp exact hoặc là subdomain hợp lệ thì KHÔNG cờ.
- * Chỉ là cảnh báo — hàm này không chặn gì, người quyết vẫn là user.
- */
 fun isLookalikeHost(host: String, approvedHosts: Set<String>): Boolean {
     val norm = normalizeBrowserHost(host)
     if (norm.isBlank() || norm.length < 4) return false
     for (approvedRaw in approvedHosts) {
         val approved = normalizeBrowserHost(approvedRaw)
         if (approved.isBlank() || norm == approved) continue
-        // Subdomain / domain cha hợp lệ, không phải giả mạo.
         if (norm.endsWith(".$approved") || approved.endsWith(".$norm")) continue
         if (isLookalikePair(norm, approved)) return true
     }
@@ -47,13 +29,11 @@ fun isLookalikeHost(host: String, approvedHosts: Set<String>): Boolean {
 
 private fun isLookalikePair(a: String, b: String): Boolean {
     if (levenshtein(a, b) <= 1) return true
-    // Gập confusable ASCII rồi so lại: rn->m, vv->w, 0->o, 1->l.
     val foldedA = foldConfusables(a)
     val foldedB = foldConfusables(b)
     if (foldedA != a || foldedB != b) {
         if (foldedA == foldedB || levenshtein(foldedA, foldedB) <= 1) return true
     }
-    // Bỏ hết gạch ngang rồi so lại: thêm/bớt hyphen.
     val bareA = a.replace("-", "")
     val bareB = b.replace("-", "")
     if (bareA != a || bareB != b) {
@@ -62,11 +42,9 @@ private fun isLookalikePair(a: String, b: String): Boolean {
     return false
 }
 
-/** Gập các cặp ký tự dễ nhầm về một dạng: "rn"->"m", "vv"->"w", "0"->"o", "1"->"l". */
 fun foldConfusables(host: String): String =
     host.replace("rn", "m").replace("vv", "w").replace('0', 'o').replace('1', 'l')
 
-/** Khoảng cách Levenshtein thuần (không phụ thuộc Android, test được trên JVM). */
 fun levenshtein(a: String, b: String): Int {
     if (a == b) return 0
     if (a.isEmpty()) return b.length
@@ -86,11 +64,6 @@ fun levenshtein(a: String, b: String): Int {
     return prev[b.length]
 }
 
-/**
- * Một tài khoản web đã lưu. toString() KHÔNG bao giờ lộ mật khẩu —
- * log/debug chỉ thấy "***" (brief §5 layer 1: mật khẩu không bao giờ
- * xuất hiện trong log).
- */
 data class BrowserLogin(
     val host: String,
     val username: String,
@@ -100,7 +73,6 @@ data class BrowserLogin(
         "BrowserLogin(host=$host, username=$username, password=***)"
 }
 
-/** Backend lưu trữ của vault — tách riêng để unit test dùng fake trên JVM. */
 interface BrowserVaultStore {
     fun getString(key: String): String?
     fun putString(key: String, value: String)
@@ -108,7 +80,6 @@ interface BrowserVaultStore {
     fun keys(): Set<String>
 }
 
-/** Backend thật: EncryptedSharedPreferences, cùng scheme với SettingsRepository. */
 class EncryptedBrowserVaultStore(context: Context) : BrowserVaultStore {
     private val prefs: SharedPreferences = createVaultPrefs(context.applicationContext)
 
@@ -125,13 +96,6 @@ class EncryptedBrowserVaultStore(context: Context) : BrowserVaultStore {
     override fun keys(): Set<String> = prefs.all.keys
 
     companion object {
-        /**
-         * Cùng pattern với SettingsRepository.createSecurePrefs: AES256_SIV
-         * cho key, AES256_GCM cho value, khóa master trong Keystore. Kho
-         * hỏng (hiếm, thường do khôi phục máy) thì xóa và tạo lại để app
-         * không treo — mật khẩu vault đã lưu sẽ mất theo (chấp nhận được,
-         * user nhập lại).
-         */
         fun createVaultPrefs(ctx: Context): SharedPreferences {
             fun build(): SharedPreferences {
                 return EncryptedSharedPreferences.create(

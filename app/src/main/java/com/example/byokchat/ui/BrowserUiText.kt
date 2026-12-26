@@ -6,22 +6,8 @@ import com.example.byokchat.browser.SearchEngine
 import com.example.byokchat.browser.HandbackState
 import com.example.byokchat.browser.TabMode
 
-/**
- * Pure, unit-testable text helpers for the browser screen (wave 3,
- * web-session MVP, brief §7). Everything user-facing on the browser
- * screen goes through here so the wording stays plain English with no
- * technical terms — no tool names, no ref numbers, no "snapshot".
- */
 object BrowserUiText {
 
-    /**
-     * What the script-approval dialog shows.
-     *
-     * Follow-up (tools wave, 11/12/2026): when the interpreter cannot
-     * verify a script, the explanation is EMPTY and the reason is
-     * "Could not verify this script." — so a blank explanation falls
-     * back to the reason text, and the dialog is never empty.
-     */
     fun scriptDialogText(explanation: String, reason: String?): String {
         val plain = explanation.trim()
         if (plain.isNotEmpty()) return plain
@@ -30,29 +16,16 @@ object BrowserUiText {
         return "This step could not be checked before running."
     }
 
-    /**
-     * Whether the dialog may offer "Run it".
-     *
-     * The harness only ever shows a flagged verdict as blocked (only
-     * Skip): a script the checker did not clear never runs from this
-     * dialog, whatever the reason says.
-     */
     fun isScriptRunAllowed(verdictClean: Boolean): Boolean = verdictClean
 
-    /** mm:ss for the takeover countdown. */
     fun formatCountdown(seconds: Int): String {
         val s = seconds.coerceAtLeast(0)
         return "%d:%02d".format(s / 60, s % 60)
     }
 
-    /** Plain-language ownership line for the bar under the address bar. */
-
-
-    /** Address or search phrase -> URL. Blank stays blank. */
     fun normalizeAddressInput(input: String, engine: SearchEngine = SearchEngine.GOOGLE): String =
         AddressInput.resolve(input, engine) ?: ""
 
-    /** Plain-language lines for the hand-back card, from the state's fields. */
     fun handbackLines(state: HandbackState): List<String> {
         val lines = mutableListOf<String>()
         lines += if (state.samePage) "Same page as before" else "The page changed while you were driving"
@@ -61,18 +34,6 @@ object BrowserUiText {
         return lines
     }
 
-    /**
-     * The message sent to Main from the brief popup: the user's brief
-     * first, then the selected content with the page it came from.
-     * Content is capped so a long selection cannot flood the chat.
-     */
-    /**
-     * Identity of the tab a brief was sent from (batch 3): title,
-     * domain and sharing state, so Main knows which page the user
-     * means and whether the agent may read that tab itself. This is
-     * metadata the user actively sent from the tab; the tab's
-     * content still never leaks on its own.
-     */
     fun briefTabIdentity(title: String?, url: String, mode: TabMode): String {
         val domain = AddressInput.hostOf(url).removePrefix("www.")
         val name = title?.trim()?.takeIf { it.isNotEmpty() }
@@ -100,9 +61,6 @@ object BrowserUiText {
             if (body.isNotEmpty()) body.append("\n\n")
             body.append(tabIdentity)
         }
-        // Send text from the element picker carries the full
-        // content untrimmed (Duy, 21/12/2026); other briefs keep
-        // the cap so a long selection cannot flood the chat.
         val trimmedContent = if (fullContent) content else content.trim().take(4000)
         if (trimmedContent.isNotEmpty()) {
             if (body.isNotEmpty()) body.append("\n\n")
@@ -114,18 +72,8 @@ object BrowserUiText {
         return body.toString()
     }
 
-    /** A crop rectangle in bitmap pixels: top-left corner + size. */
     data class CropRect(val left: Int, val top: Int, val width: Int, val height: Int)
 
-    /**
-     * Maps a drag rectangle in view pixels to a crop rectangle in
-     * bitmap pixels for the screenshot-region capture (brief §7): the
-     * drag is measured in the on-screen view's pixels, the screenshot
-     * bitmap may be a different size, so each edge scales separately.
-     * Returns null when the drag is too small to be a region (a tap,
-     * not a drag) — the caller stays in capture mode. The result is
-     * always clamped inside the bitmap, at least 1px wide and tall.
-     */
     fun cropRectForBitmap(
         viewWidth: Float,
         viewHeight: Float,
@@ -151,12 +99,6 @@ object BrowserUiText {
         return CropRect(cropLeft, cropTop, cropRight - cropLeft, cropBottom - cropTop)
     }
 
-    /**
-     * What the flat top row shows while browsing (re-layout v3,
-     * Duy 13/12/2026): the page title, else the site host, else
-     * empty — the screen then shows the search/address placeholder
-     * (new tab). Tapping the row edits the address instead.
-     */
     fun topRowTitle(pageTitle: String?, url: String): String {
         if (url.isBlank() || url == "about:blank") return ""
         val title = pageTitle?.trim().orEmpty()
@@ -164,48 +106,16 @@ object BrowserUiText {
         return AddressInput.hostOf(url).ifBlank { url }
     }
 
-    /**
-     * The address editor's starting text: the current address, or
-     * empty on a new tab so the placeholder shows.
-     */
     fun addressDraftFor(url: String): String =
         if (url.isBlank() || url == "about:blank") "" else url
 
-    /**
-     * Status strip height in dp (Duy, 14/12/2026): FIXED at 40dp in
-     * every tab and state. It used to grow 28 -> 40dp when a task
-     * started, shrinking the WebView below by 12dp so the page
-     * viewport height jumped and CSS vh units recomputed. 40dp also
-     * gives the status text pleasant bottom padding; 28dp squeezed
-     * it against the bottom edge.
-     */
     const val STATUS_STRIP_HEIGHT_DP = 40
 
-    /**
-     * Control widths (dp) for the status strip's right block
-     * (Duy, 22/12/2026): Stop | Take over/Hand back pushed to
-     * the right edge, no reserved slots, so the status phrase
-     * shows in full. Paste floats near the bottom instead.
-     */
     const val STRIP_STOP_SLOT_DP = 56
     const val STRIP_DRIVE_SLOT_DP = 104
 
-    /** Which driving control the status strip shows, if any. */
     enum class StripDriveControl { NONE, TAKE_OVER, HAND_BACK, REOPEN }
 
-    /**
-     * Driving controls are keyed to the ACTIVE TAB + ownership
-     * (Duy, 14/12/2026), never to whether a task is running:
-     * - user/incognito tab: no Take over / Hand back / Stop, ever;
-     * - AI tab + agent driving: Take over (Stop alongside);
-     * - AI tab + user driving after takeover: Hand back ALWAYS,
-     *   even after the agent run has ended — keying it to an active
-     *   task was the takeover lock (run ends, brief clears, button
-     *   vanishes, agent blocked with no way to hand back);
-     * - AI tab + takeover countdown expired: Hand back still
-     *   offered, resuming explicitly;
-     * - AI tab + stopped: Reopen.
-     */
     fun stripDriveControl(
         mode: TabMode,
         ownership: BrowserOwnership,
@@ -230,19 +140,11 @@ object BrowserUiText {
         }
     }
 
-    /**
-     * Paste visibility (Duy, 22/12/2026): a floating Paste button
-     * near the bottom while the user drives, the clipboard has
-     * text and a page field is focused; unfocus hides it.
-     * Password fields count as focused-editable upstream — paste
-     * is allowed; only the AI reading the value is blocked.
-     */
     fun pasteButtonVisible(
         userDriving: Boolean,
         clipboardHasText: Boolean,
         fieldFocused: Boolean,
     ): Boolean = userDriving && clipboardHasText && fieldFocused
 
-    /** A drag shorter than this in either direction is a tap, not a region. */
     private const val MIN_CAPTURE_DRAG_PX = 8f
 }

@@ -63,17 +63,6 @@ import com.example.byokchat.data.ProviderType
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-/**
- * Provider settings (redesigned 06/12/2026, Duy): the provider is set up,
- * not "edited" — title "Provider settings" (new: "Add provider"). Two
- * summary cards open bottom sheets (~75% of the screen, like the tool
- * picker): Provider info (type, name, key, base URL, Advanced headers)
- * and Configuration (context limit, max reply length). Fetch models and
- * Delete sit at the end, in that order. No "Use as default" — the user
- * picks the model on the chat screen, and there is no disable, so the
- * default/active concept is gone entirely (Duy 06/12/2026). Save stays
- * in the top bar; Back with unsaved changes asks Save | Discard | Cancel.
- */
 private enum class ProviderSheet { INFO, CONFIG }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -92,16 +81,10 @@ fun ProviderEditScreen(providerId: String?, newType: String?, onDone: () -> Unit
     val models = remember { mutableStateListOf<String>().apply { addAll(existing?.models ?: emptyList()) } }
     var contextText by remember { mutableStateOf(existing?.contextTokens?.takeIf { it > 0 }?.toString() ?: "") }
     var maxOutText by remember { mutableStateOf((existing?.maxOutputTokens ?: 8192).toString()) }
-    // Đợt 7: include_usage theo từng provider — chỉ có ý nghĩa với loại
-    // Custom (OpenAI Responses và Gemini tự gửi usage).
-    // Provider mới mặc định bật.
     var includeUsage by remember { mutableStateOf(existing?.includeUsage ?: true) }
-    // Header HTTP tùy chỉnh (mục Advanced): mở sẵn khi provider đã có
-    // header, thu gọn khi chưa có.
     val headers = remember { mutableStateListOf<CustomHeader>().apply { addAll(existing?.customHeaders ?: emptyList()) } }
     var advancedExpanded by remember { mutableStateOf(existing?.customHeaders?.isNotEmpty() == true) }
     var fetching by remember { mutableStateOf(false) }
-    /** Kết quả lần fetch gần nhất: null = chưa fetch. */
     var fetchMessage by remember { mutableStateOf<String?>(null) }
     var fetchFailed by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -122,14 +105,10 @@ fun ProviderEditScreen(providerId: String?, newType: String?, onDone: () -> Unit
             contextTokens = contextText.trim().toIntOrNull() ?: 0,
             maxOutputTokens = maxOutText.trim().toIntOrNull()?.coerceAtLeast(256) ?: 8192,
             includeUsage = includeUsage,
-            // Hàng có tên rỗng thì bỏ; tên và giá trị đều trim.
             customHeaders = headers.map { CustomHeader(it.name.trim(), it.value.trim()) }.filter { it.name.isNotBlank() },
         )
     }
 
-    // Hộp Save | Discard | Cancel khi Back mà chưa lưu (quy tắc chung
-    // 06/12/2026, như màn sửa thẻ): Save khóa khi chưa hợp lệ, giống
-    // nút Save góc phải trên.
     val saveValid = (type != ProviderType.CUSTOM && apiKey.isNotBlank()) ||
         (type == ProviderType.CUSTOM && baseUrl.trim().startsWith("http"))
     val dirty = name != (existing?.name ?: type.label.substringBefore(" (")) ||
@@ -180,7 +159,6 @@ fun ProviderEditScreen(providerId: String?, newType: String?, onDone: () -> Unit
         }
     }
 
-    // Tóm tắt cho 2 thẻ: tên · loại (+ số header), context · max reply.
     val displayName = name.trim().ifBlank { type.label }
     val infoSummary = displayName + " · " + type.label +
         if (headers.isNotEmpty()) " · ${headers.size} header(s)" else ""
@@ -244,9 +222,6 @@ fun ProviderEditScreen(providerId: String?, newType: String?, onDone: () -> Unit
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Delete this provider", color = MaterialTheme.colorScheme.error) }
                 }
-                // Đáy cuộn (03/12/2026): một khoảng trống duy nhất NẰM TRONG
-                // khung cuộn, như màn Members — mục cuối nằm hẳn trên dải đáy
-                // trong mọi trường hợp (mới/cũ, OpenAI hay không).
                 Spacer(Modifier.height(16.dp))
             }
         }
@@ -292,10 +267,6 @@ fun ProviderEditScreen(providerId: String?, newType: String?, onDone: () -> Unit
         )
     }
 
-    // Hộp hỏi khi Back mà chưa lưu (Duy, 06/12/2026): 3 lựa chọn —
-    // Save (lưu rồi thoát), Discard (thoát không lưu), Cancel (ở lại
-    // sửa tiếp). Chạm ngoài hộp / nút Back của máy = Cancel (ở lại).
-    // Nút Save khóa khi chưa hợp lệ, giống nút Save góc phải trên.
     if (confirmDiscard) {
         AlertDialog(
             onDismissRequest = { confirmDiscard = false },
@@ -319,13 +290,6 @@ fun ProviderEditScreen(providerId: String?, newType: String?, onDone: () -> Unit
     }
 }
 
-/**
- * Sheet Provider info (~75% chiều cao màn hình, như sheet chọn tools):
- * các trường sửa thẳng vào nháp của màn (chưa lưu cho tới khi bấm Save
- * trên thanh top); nút Save ở đáy sheet chỉ đóng sheet lại. Loại
- * provider cố định lúc tạo (chọn ở danh sách provider) nên chỉ hiện,
- * không sửa được.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProviderInfoSheet(
@@ -381,8 +345,6 @@ private fun ProviderInfoSheet(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                // Advanced: header HTTP tùy chỉnh, gửi kèm mọi request tới
-                // provider này (giống FPilot). Mở sẵn khi đã có header.
                 Row(
                     modifier = Modifier.fillMaxWidth().clickable { onToggleAdvanced() },
                     verticalAlignment = Alignment.CenterVertically,
@@ -432,12 +394,6 @@ private fun ProviderInfoSheet(
     }
 }
 
-/**
- * Sheet Configuration (~75% chiều cao màn hình, như sheet chọn tools):
- * giới hạn context, độ dài trả lời tối đa, và (chỉ loại Custom) xin
- * số token thật. Sửa thẳng vào nháp của màn; nút Save ở đáy sheet chỉ
- * đóng sheet lại.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProviderConfigSheet(
@@ -477,9 +433,6 @@ private fun ProviderConfigSheet(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                // Chỉ loại Custom mới có trường này: OpenAI Responses tự
-                // gửi usage trong event response.completed, Gemini tự gửi
-                // usage nên không cần xin thêm, ẩn hẳn để user không nhầm.
                 if (type == ProviderType.CUSTOM) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {

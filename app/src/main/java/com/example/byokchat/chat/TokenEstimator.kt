@@ -2,7 +2,6 @@ package com.example.byokchat.chat
 
 import com.example.byokchat.ai.AiMessage
 
-/** Đếm token ước lượng (thiên về dư, để không bị tràn giới hạn của mô hình). */
 object TokenEstimator {
     fun text(s: String): Int {
         var t = 0.0
@@ -18,8 +17,6 @@ object TokenEstimator {
     }
 
     fun message(m: AiMessage): Int {
-        // Cut reasoning/tool rounds and retained-but-not-sent tool rows
-        // cost no request tokens (edit-history reset).
         val sent = m.forRequest() ?: return 0
         return 6 + text(sent.text) + sent.imagePaths.size * 1100 +
             sent.toolCalls.sumOf { text(it.name) + text(it.argsJson) + 8 }

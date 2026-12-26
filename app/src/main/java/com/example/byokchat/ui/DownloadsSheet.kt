@@ -60,23 +60,6 @@ import com.example.byokchat.browser.DownloadProgress
 import com.example.byokchat.browser.DownloadStatus
 import java.io.File
 
-/**
- * The Downloads list, redesigned after the browsers people know:
- * Chrome's row (file name, source host and size, progress with
- * percent, inline Cancel, tap to open, clear finished), Orbit's
- * speed and time-left line, and Via/Soul's compact single list.
- * In-progress downloads sit above finished ones; each row shows
- * only the actions that make sense for its state.
- *
- * There is no Pause button: the engine keeps no partial file a
- * later resume could continue, so the honest pair is Cancel
- * while running and Retry afterwards (http downloads only).
- *
- * Layout is designed at 360dp first: the name column flexes, the
- * meta/progress lines wrap, and actions sit on their own row so
- * nothing is squeezed off the edge. Colours come from the theme
- * tokens only. All strings are English.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadsSheet(
@@ -118,7 +101,6 @@ fun DownloadsSheet(
                 }
             }
 
-            // Where downloads go: one shared folder, changeable here.
             Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
                 Text("Save downloads to", style = MaterialTheme.typography.bodyMedium)
                 Text(
@@ -279,8 +261,6 @@ private fun DownloadRow(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     } else {
-                        // No byte yet: indeterminate, never a
-                        // determinate 0% that looks stuck.
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                     Spacer(Modifier.height(4.dp))
@@ -313,8 +293,6 @@ private fun DownloadRow(
                     )
                 }
             }
-            // Actions on their own row: at 360dp they never squeeze
-            // the file name, and each state shows only its own.
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -400,7 +378,6 @@ private fun StatusIcon(status: DownloadStatus) {
     }
 }
 
-/** Open a finished download with whatever app handles its type. */
 internal fun openDownload(context: Context, entry: DownloadEntry) {
     val uri: Uri? = when {
         entry.path.startsWith("content://") -> Uri.parse(entry.path)

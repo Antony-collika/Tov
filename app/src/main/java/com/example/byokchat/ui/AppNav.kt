@@ -37,15 +37,12 @@ fun AppNav() {
     val container = context.container
     val settings = container.settings
     val scope = rememberCoroutineScope()
-    // One Markwon for the whole app (building one per message was slow)
     val markwon = remember { createMarkwon(context) }
 
-    // Which conversation the chat screen shows. Saved so it survives rotation / process restart.
     var chatId by rememberSaveable { mutableStateOf<String?>(null) }
     var focusMsg by rememberSaveable { mutableStateOf<String?>(null) }
     var initialQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var branchFrom by rememberSaveable { mutableStateOf<String?>(null) }
-    // Changes on every openChat() so that opening a search result in the conversation that is already shown still refreshes it.
     var openNonce by rememberSaveable { mutableIntStateOf(0) }
 
     fun openChat(id: String, msg: String? = null, q: String? = null, from: String? = null) {
@@ -60,17 +57,14 @@ fun AppNav() {
         scope.launch { openChat(container.conversations.create()) }
     }
 
-    // The app opens straight into a (new) chat.
     LaunchedEffect(Unit) {
         val cur = chatId
         if (cur == null || container.db.conversations().get(cur) == null) {
             val fresh = container.conversations.create()
-            // Do not overwrite a conversation that was opened in the meantime (e.g. from a notification)
             if (chatId == null || chatId == cur) openChat(fresh)
         }
     }
 
-    // Leave the welcome screen: back to the chat (no welcome screen left on the stack), optionally on the new conversation.
     fun leaveOnboarding(id: String?) {
         if (id != null) openChat(id)
         if (!nav.popBackStack("chat", inclusive = false)) {
@@ -78,17 +72,12 @@ fun AppNav() {
         }
     }
 
-    // Chờ kho mã hóa đọc xong (xem SettingsRepository.ready). Trong lúc chờ chỉ hiện nền trống,
-    // nên không có màn chào hay thẻ "No AI connected" chớp lên với người dùng cũ.
-    // Việc tạo/mở cuộc chat ở trên vẫn chạy song song.
     val ready by settings.ready.collectAsState()
     if (!ready) {
         Box(Modifier.fillMaxSize())
         return
     }
 
-    // New users (no provider yet, welcome screen not finished/skipped) start at the welcome screen.
-    // Tính sau khi đã sẵn sàng, vì khi đó mới biết có nhà cung cấp hay không.
     val start = remember { if (settings.providers.value.isEmpty() && !settings.onboardingDone.value) "onboarding" else "chat" }
 
     CompositionLocalProvider(LocalMarkwon provides markwon) {
@@ -98,15 +87,6 @@ fun AppNav() {
             }
             composable(
                 "chat",
-                // Chat <-> Browser: short matched fade on both
-                // sides. One side instant and the other fading
-                // exposed an empty background for ~700ms; the
-                // default fade is also long enough that a WebView
-                // paint requested mid-fade can be dropped. 180ms
-                // both ways keeps the switch soft and near-instant,
-                // and the blank-browser paint check self-heals if
-                // a frame is still dropped. Other routes keep the
-                // default fade.
                 enterTransition = {
                     if (initialState.destination.route
                             ?.startsWith("browser") == true
@@ -143,10 +123,6 @@ fun AppNav() {
                         onNewChat = { newChat() },
                         onBranchNoticeShown = { branchFrom = null },
                         onSettings = {
-                            // Đợt fix 11/11/2026 (B2): mang id session theo đường
-                            // Settings → panel, nhưng chỉ khi session đã có lượt
-                            // chat (session trống thì Preview/Messages cũng không
-                            // có gì để xem nên không cần mang id).
                             scope.launch {
                                 val hasTurns = withContext(Dispatchers.IO) {
                                     container.db.messages().maxSeq(id) != null
@@ -175,9 +151,6 @@ fun AppNav() {
             composable(
                 "browser?cid={cid}",
                 arguments = listOf(navArgument("cid") { type = NavType.StringType; nullable = true; defaultValue = null }),
-                // Same 180ms fade as the Chat side, matched both
-                // ways. The WebView paint is confirmed after entry
-                // and self-heals if Chromium drops a frame.
                 enterTransition = { fadeIn(tween(180)) },
                 exitTransition = { fadeOut(tween(180)) },
                 popEnterTransition = { fadeIn(tween(180)) },
@@ -194,9 +167,6 @@ fun AppNav() {
                 "settings?id={id}",
                 arguments = listOf(navArgument("id") { type = NavType.StringType; nullable = true; defaultValue = null }),
             ) { entry ->
-                // Đợt fix 11/11/2026 (B2): id session mang từ màn chat (chỉ có
-                // khi session đã có lượt chat) để mục Request panel mở đúng
-                // panel của session đó — Preview và Manage messages mới hiện.
                 val sid = entry.arguments?.getString("id")
                 SettingsScreen(
                     onBack = { nav.popBackStack() },
@@ -219,8 +189,6 @@ fun AppNav() {
             composable("backup-archived") {
                 ArchivedChatsScreen(
                     onBack = { nav.popBackStack() },
-                    // Opens the chat on top of the Settings → Backup stack, so
-                    // Back from the chat returns to the Backup screen.
                     onOpenConversation = { id ->
                         openChat(id)
                         nav.navigate("chat")
@@ -255,16 +223,12 @@ fun AppNav() {
                     cardId = entry.arguments?.getString("cardId") ?: "",
                     conversationId = entry.arguments?.getString("cid"),
                     onBack = { nav.popBackStack() },
-                    // Đợt 4: chỉ thẻ History của một cuộc cụ thể mới mở được màn
-                    // Messages (panel mở từ Settings thì không có cuộc nào).
                     onOpenMessages = entry.arguments?.getString("cid")?.let { cid -> { nav.navigate("messages/$cid") } },
                 )
             }
             composable("messages/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
                 MessagesScreen(
                     conversationId = entry.arguments?.getString("id") ?: "",
-                    // Back quay về Request panel, không dừng ở màn sửa thẻ
-                    // History (như FPilot): pop màn Messages rồi pop card-edit.
                     onBack = { nav.popBackStack(); nav.popBackStack() },
                 )
             }
@@ -316,8 +280,6 @@ fun AppNav() {
                 "request-log?id={id}",
                 arguments = listOf(navArgument("id") { type = NavType.StringType; nullable = true; defaultValue = null }),
             ) { entry ->
-                // Đợt fix 11/11/2026 (F1): log theo từng chat — có id thì chỉ
-                // thấy log của chat đó; không có id thì xem mục cũ ("Older logs").
                 RequestLogScreen(
                     conversationId = entry.arguments?.getString("id"),
                     onBack = { nav.popBackStack() },
@@ -346,7 +308,6 @@ fun AppNav() {
         }
     }
 
-    // Open a conversation from a notification (ignored if it no longer exists)
     val pending by container.pendingConversation.collectAsState()
     LaunchedEffect(pending) {
         val id = pending ?: return@LaunchedEffect
@@ -355,11 +316,6 @@ fun AppNav() {
         openChat(id)
         nav.popBackStack("chat", inclusive = false)
     }
-    // A link shared into Tov opens in a new user tab in the Browser
-    // (private from the AI by default; never the agent's tab, and an
-    // agent task running on its own tab is left alone). The tab is
-    // created before the page loads, so showing the Browser first
-    // lets the user watch it load instead of waiting in Chat.
     val pendingBrowserUrl by container.pendingBrowserUrl.collectAsState()
     LaunchedEffect(pendingBrowserUrl) {
         val url = pendingBrowserUrl ?: return@LaunchedEffect
@@ -368,17 +324,10 @@ fun AppNav() {
             val cid = chatId
             nav.navigate(if (cid != null) "browser?cid=$cid" else "browser")
         }
-        // In the composition scope, not this effect: clearing the
-        // pending value above restarts the effect, which must not
-        // cancel the tab opening halfway.
         scope.launch { container.browserSession.openUserTab(TabMode.USER, url) }
     }
     ConfirmationHost()
     AskUserHost()
-    // Every agent prompt lives at the root so it shows on any screen
-    // and is answered by button only; rendered once, never
-    // duplicated in Browser. Manual login needs the page itself, so
-    // that one choice also opens Browser.
     BrowserApprovalHost(
         onOpenBrowser = {
             if (nav.currentDestination?.route?.startsWith("browser") != true) {

@@ -55,13 +55,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * Nhật ký request/response: mỗi lần gọi model một mục, ghi ra file trong bộ
- * nhớ riêng của app. Đợt fix 11/11/2026 (F1–F4): log theo từng chat — mở
- * một chat thì chỉ thấy log của chat đó (kèm số lượt), sao chép cả một lượt
- * (request + response) và xuất cả chat ra file .md khi user yêu cầu.
- * `conversationId = null` = mục cũ ghi trước khi log theo chat.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RequestLogScreen(conversationId: String? = null, onBack: () -> Unit) {
@@ -81,8 +74,6 @@ fun RequestLogScreen(conversationId: String? = null, onBack: () -> Unit) {
     }
     LaunchedEffect(conversationId) { refresh() }
 
-    // F4: xuất cả chat ra file .md — user chọn chỗ lưu bằng hộp chọn file
-    // của hệ thống; đọc lại log lúc ghi để luôn lấy bản mới nhất.
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/markdown"),
     ) { uri ->
@@ -137,8 +128,6 @@ fun RequestLogScreen(conversationId: String? = null, onBack: () -> Unit) {
                 )
             },
         ) { padding ->
-            // Đáy cuộn (03/12/2026): khoảng trống NẰM TRONG khung cuộn,
-            // như màn Members — thẻ cuối nằm hẳn trên dải đáy.
             LazyColumn(
                 Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp),
                 contentPadding = PaddingValues(bottom = 16.dp),
@@ -294,18 +283,15 @@ fun RequestLogScreen(conversationId: String? = null, onBack: () -> Unit) {
     }
 }
 
-/** Giờ chỉ (HH:mm) cho hàng mục trong thẻ Entries. */
 private fun timeOnly(ms: Long): String =
     if (ms <= 0) "?" else SimpleDateFormat("HH:mm", Locale.US).format(Date(ms))
 
-/** Nhãn một hàng mục: "Naming · Turn 1 · 16:17" (thẻ naming riêng 29/11/2026). */
 private fun entryRowLabel(e: RequestLogEntry): String = buildString {
     if (e.kind == REQUEST_LOG_KIND_NAMING) append("Naming · ")
     if (e.turnNo != null) append("Turn ${e.turnNo} · ")
     append(timeOnly(e.timeMillis))
 }
 
-/** Giá trị một hàng mục: "HTTP 200 · 2.1k tok" (token thật hãng báo). */
 private fun entryRowValue(e: RequestLogEntry): String {
     val http = "HTTP ${e.httpStatus ?: "?"}"
     val u = e.usage ?: return "$http · [usage] not reported"
@@ -313,7 +299,6 @@ private fun entryRowValue(e: RequestLogEntry): String {
     return "$http · ${formatTokens(total)} tok"
 }
 
-/** Tiêu đề sheet chi tiết: "Turn 1 · 2026-12-04 16:17". */
 private fun entryDetailTitle(e: RequestLogEntry): String = buildString {
     if (e.kind == REQUEST_LOG_KIND_NAMING) append("Naming · ")
     if (e.turnNo != null) append("Turn ${e.turnNo} · ")

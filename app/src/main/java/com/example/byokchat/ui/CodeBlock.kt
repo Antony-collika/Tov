@@ -28,7 +28,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Khối code: có nút Sao chép (chỉ phần code) và cuộn ngang khi dòng dài. */
 @Composable
 fun CodeBlock(language: String, code: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current

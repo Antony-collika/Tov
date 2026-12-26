@@ -1,52 +1,5 @@
 package com.example.byokchat.chat
 
-/**
- * Agent config as a markdown file — the external form of [SubAgentConfig].
- *
- * Format (same section style as tools.md — one `## Heading` per field):
- *
- * ```
- * ## Name
- * My Reviewer
- * ## Role
- * Review agent
- * ## Description
- * Reviews a draft and reports back.
- * ## System prompt
- * You are Review. ...
- * ## Workspace folder
- * Review
- * ## Tools
- * web.search
- * web.fetch
- * ## Model
- * provider: gemini
- * model: gemini-3.5-flash-lite
- * ## Max rounds
- * 10
- * ## Token budget
- * 32000
- * ## History
- * brief
- * ## Enabled
- * on
- * ```
- *
- * - Lines starting with `>` are notes and are ignored.
- * - Unknown sections are ignored, so the file can carry extra notes.
- * - Missing sections mean "leave that field as it is" — a partial file
- *   only fills the fields it has ([ParsedAgentConfig] keeps every field
- *   nullable for exactly that).
- * - `## Model` with no provider/model lines means "follow Main's model".
- *   A provider without a model (or the reverse) is ignored as a pair.
- * - `## History` takes `brief` or `history`; `## Enabled` takes `on` or
- *   `off` (also `true`/`false`). Anything else is ignored, never an
- *   error: a hand-edited file should not wipe a field by accident.
- *
- * Pure functions, so they can be unit-tested without Android.
- */
-
-/** One agent config as read from a file: null = that section was absent (or unusable). */
 data class ParsedAgentConfig(
     val name: String? = null,
     val role: String? = null,
@@ -61,13 +14,6 @@ data class ParsedAgentConfig(
     val historyVisibility: HistoryVisibility? = null,
     val enabled: Boolean? = null,
 ) {
-    /**
-     * True when at least one parsed field differs from [config] — the
-     * sync check: the file only overwrites the fields when something
-     * actually changed. Tool order does not count (the settings screen
-     * keeps tools as a set). The model only counts when both halves are
-     * present (a lone provider/model line is ignored on merge).
-     */
     fun differsFrom(config: SubAgentConfig): Boolean {
         if (name != null && name != config.name) return true
         if (role != null && role != config.role) return true
@@ -85,11 +31,6 @@ data class ParsedAgentConfig(
         return false
     }
 
-    /**
-     * True when the file had no usable section at all — not an agent
-     * config (parse never throws, so an unusable file parses to this).
-     * A lone provider/model line without its pair does not count.
-     */
     fun isEmpty(): Boolean =
         name == null && role == null && description == null && systemPrompt == null &&
             workspaceFolder == null && toolUids.isNullOrEmpty() &&
@@ -97,7 +38,6 @@ data class ParsedAgentConfig(
             roundCap == null && tokenBudget == null &&
             historyVisibility == null && enabled == null
 
-    /** A copy of [config] with every parsed field applied (id never changes). */
     fun mergeInto(config: SubAgentConfig): SubAgentConfig = config.copy(
         name = name ?: config.name,
         role = role ?: config.role,
@@ -116,7 +56,6 @@ data class ParsedAgentConfig(
 
 object AgentConfigMd {
 
-    /** Parse an agent config file. Never throws — an unusable file parses to an empty config. */
     fun parse(text: String): ParsedAgentConfig {
         val sections = readSections(text)
         val firstLine: (String) -> String? = { heading ->
@@ -160,7 +99,6 @@ object AgentConfigMd {
         )
     }
 
-    /** Write a full agent config as a markdown file (the write-back on save). */
     fun serialize(agent: SubAgentConfig): String = buildString {
         appendLine("> Agent config. One section per field — edit this file in any editor,")
         appendLine("> then open the agent's settings: the fields are filled from the file.")
@@ -206,7 +144,6 @@ object AgentConfigMd {
         appendLine(if (agent.enabled) "on" else "off")
     }
 
-    /** A blank starting file for a new agent (the "Create template" content). */
     fun agentTemplate(): String = serialize(
         SubAgentConfig(
             id = "agent",
@@ -219,12 +156,6 @@ object AgentConfigMd {
         ),
     )
 
-    /**
-     * Split the file into sections: heading (lowercased, after `## `) ->
-     * its lines (`>` notes dropped; blank lines kept as "" so multi-line
-     * values keep their paragraph breaks; other lines trimmed of trailing
-     * space only). Text before the first heading is ignored.
-     */
     private fun readSections(text: String): Map<String, List<String>> {
         val sections = linkedMapOf<String, MutableList<String>>()
         var current: MutableList<String>? = null

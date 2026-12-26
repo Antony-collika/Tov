@@ -2,15 +2,6 @@ package com.example.byokchat.tools
 
 import com.example.byokchat.weather.OpenMeteoApi
 
-/**
- * Weather tool (2026-11-14). One tool only:
- * weather_forecast — current weather + forecast from Open-Meteo
- * (free, no API key, no sign-up, no Settings entry).
- *
- * Deliberately a separate file from DailyTools.kt: two other agents are
- * working in this repo at the same time, so this tool lives on its own
- * and is registered by adding WeatherTools.build() to ToolRegistry.all.
- */
 object WeatherTools {
     fun build(): List<Tool> = listOf(
         Tool(

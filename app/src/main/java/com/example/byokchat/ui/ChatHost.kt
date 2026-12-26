@@ -25,12 +25,6 @@ import androidx.compose.ui.unit.dp
 import com.example.byokchat.container
 import kotlinx.coroutines.launch
 
-/**
- * Home screen: the chat, with the conversation list in a drawer.
- * - Swipe right (or tap the menu icon) opens the drawer.
- * - Back on the chat opens the drawer; Back again while it was opened that way leaves the app.
- * - Conversations (including branches) are all equal: switching just shows another one, there is no back stack of chats.
- */
 @Composable
 fun ChatHost(
     conversationId: String,
@@ -48,16 +42,11 @@ fun ChatHost(
     onInspector: () -> Unit,
     onRequestLog: () -> Unit,
     onPanel: () -> Unit,
-    /** Opens the Messages screen (chat history) for this chat. */
     onOpenMessages: () -> Unit,
-    /** Opens the Members screen for this chat. */
     onOpenMembers: () -> Unit,
-    /** Opens the Main↔sub conversation for a whole session (tapping a sub's avatar on the chat screen). */
     onOpenSubConversation: (agentId: String) -> Unit,
-    /** Opens Main's inbox for a whole session (tapping Main's avatar on the chat screen). */
     onOpenMainConversation: () -> Unit,
     onOpenStorage: () -> Unit,
-    /** Opens the browser screen for this chat. */
     onOpenBrowser: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -69,7 +58,6 @@ fun ChatHost(
     var openedByBack by remember { mutableStateOf(false) }
     val drawerOpen = drawerState.currentValue == DrawerValue.Open
 
-    // Hide the keyboard whenever the drawer opens
     LaunchedEffect(drawerOpen) {
         if (drawerOpen) {
             keyboard?.hide()
@@ -79,7 +67,6 @@ fun ChatHost(
         }
     }
 
-    // Registered before the content so that handlers inside the chat (e.g. closing in-chat search) win.
     BackHandler(enabled = !drawerOpen) {
         openedByBack = true
         scope.launch { drawerState.open() }
@@ -93,9 +80,6 @@ fun ChatHost(
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            // The drawer is 90% of the screen width (the chat screen peeks out
-            // behind it). Its container follows the theme (surfaceContainerLow),
-            // so it stays readable in both Light and Dark.
             ModalDrawerSheet(
                 modifier = Modifier.fillMaxWidth(0.9f),
                 drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -111,7 +95,6 @@ fun ChatHost(
                     onNewChat = {
                         closeDrawer()
                         scope.launch {
-                            // Already on an empty chat: nothing to create.
                             val empty = container.db.messages().maxSeq(conversationId) == null
                             if (!empty) onNewChat()
                         }
@@ -126,7 +109,6 @@ fun ChatHost(
             }
         },
     ) {
-        // key(): every conversation (and every "open from search") gets its own fresh screen state (search, editing, scroll position...)
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
         key(conversationId, openNonce) {
             ChatScreen(

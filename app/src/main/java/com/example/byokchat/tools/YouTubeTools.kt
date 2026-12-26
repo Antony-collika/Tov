@@ -32,18 +32,6 @@ fun youtubeTool(
     run: suspend (ToolEnv, JsonObject) -> String,
 ) = Tool(uid, group, risk, name, description, schema, needsWorkspace, null, isAvailable, preview, null, run = run)
 
-/**
- * YouTube tools (2026-11-13, FINAL design). Four new tools only:
- * youtube_search, youtube_comments, youtube_download, youtube.media.play
- * (the last lives in MediaTools, next to local.media.play).
- * No youtube_info and no in-chat transcript tool — search returns enough
- * to choose, and transcripts are download-only because they are long.
- *
- * - youtube_search / youtube_comments use the official YouTube Data API v3
- *   (key in Settings → Web search) and are not offered without a key.
- * - youtube_download / youtube.media.play use NewPipeExtractor only, so
- *   they need no API key — but they do need a Playground folder.
- */
 object YouTubeTools {
     fun build(): List<Tool> = listOf(
         youtubeTool(
@@ -159,8 +147,6 @@ object YouTubeTools {
             val videoId = parseVideoId(a.reqStr("video"))
                 ?: throw ToolException("Give a YouTube video ID or link, e.g. 'https://www.youtube.com/watch?v=...'.")
             val rawPath = a.reqStr("path").trim()
-            // Validate the path against the Playground virtual root first:
-            // unknown first segment errors back with the granted folder list.
             env.fs.locate(rawPath)
             val resolved = YouTubeExtractor.fetch(videoId)
             val title = resolved.title.ifBlank { videoId }
@@ -197,7 +183,6 @@ object YouTubeTools {
         return YouTubeApi(key)
     }
 
-    /** Channel info + its newest videos, in one tool call (checking a channel). */
     private suspend fun channelResults(api: YouTubeApi, channelId: String, max: Int, pageToken: String?): String {
         val channel = api.channelById(channelId)
             ?: return "No YouTube channel was found with ID '$channelId'."
@@ -207,7 +192,6 @@ object YouTubeTools {
         else head + "\nNewest videos in this channel:\n" + formatSearchResults(videos)
     }
 
-    /** Folder target (app names the file) or full file path -> the final file path. */
     private fun resolveTargetFile(env: ToolEnv, rawPath: String, fileName: String): String {
         val trimmed = rawPath.trimEnd('/')
         val last = trimmed.substringAfterLast('/')
@@ -215,7 +199,6 @@ object YouTubeTools {
             runCatching { env.fs.find(rawPath) }.getOrNull()?.let { env.fs.isDir(it) } == true ||
             !last.contains('.')
         val finalPath = if (isFolder) "$trimmed/$fileName" else trimmed
-        // The final file must sit inside a granted folder (never at the virtual root).
         env.fs.checkOp(PlaygroundOp.WRITE_FILE, finalPath)
         return finalPath
     }
@@ -231,8 +214,6 @@ object YouTubeTools {
         val track = selectSubtitleTrack(resolved.subtitles, language)
             ?: throw ToolException("This video has no subtitles to download.")
         val vtt = YouTubeExtractor.fetchText(track.contentUrl)
-        // txt is the default: plain text without timestamps, for reading and
-        // analysis. srt keeps the timestamps; only when the user asks for it.
         val ext = if (format?.trim()?.lowercase() == "srt") "srt" else "txt"
         val text = if (ext == "srt") webVttToSrt(vtt) else webVttToPlainText(vtt)
         if (text.isBlank()) throw ToolException("The subtitles for this video could not be read. Try again.")
@@ -245,8 +226,6 @@ object YouTubeTools {
     }
 
     private suspend fun downloadStreamTo(env: ToolEnv, url: String, target: String) {
-        // Chroot (12/2026): đoạn hiệu dụng — đoạn đầu của sub là tên folder
-        // workspace của nó, không phải đoạn đầu của đường dẫn thô.
         val segs = env.fs.effectiveSegments(target)
         val root = env.fs.rootForPath(target)
         val parent = env.fs.ensureDir(segs.drop(1).dropLast(1), root = root.requireDoc())
@@ -254,8 +233,6 @@ object YouTubeTools {
         var doc = env.fs.childByName(parent, name)
         if (doc != null && env.fs.isDir(doc)) throw ToolException("'$target' is a folder.")
         if (doc == null) doc = env.fs.createFileNamed(parent, name)
-        // Live progress for the tool card ("Running. Progress 42%"): reported
-        // through the call's progress scope, never into the result text.
         try {
             env.fs.openOut(doc).use { out ->
                 YouTubeExtractor.downloadTo(url, out) { downloaded, total ->
@@ -263,7 +240,6 @@ object YouTubeTools {
                 }
             }
         } catch (e: CancellationException) {
-            // A stopped download must not leave a half-written file in the Playground.
             runCatching { doc.delete() }
             throw e
         }

@@ -76,20 +76,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * Agent settings screen (reorganized, 01/12/2026): a list screen — the
- * identity fields on top, then an "Agent settings" card and a "Content &
- * files" card. Every row opens one editor (a bottom sheet, or the
- * existing Model/Tool pickers). Draft + one Save button, exactly like the
- * old screen; only the layout is new. The old screen's data flow (draft,
- * validation in the store, Save, Delete, file/folder pickers, one-way
- * config-file import) is kept unchanged.
- *
- * Layout reference only: the approved interactive prototype (Space
- * agent-settings-prototype). Every value shown here comes from the real
- * SubAgentConfig / store defaults — nothing from the prototype is
- * hardcoded (no "Bob", no "GPT-5.2", no "8 tools", no "bob.md").
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
@@ -103,7 +89,6 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     val agent = if (isNew) null else team.byId(agentId)
     val key = agent?.id ?: "new"
 
-    // Field state, keyed by the agent so switching agents resets the form.
     var name by remember(key) { mutableStateOf(agent?.name ?: "") }
     var role by remember(key) { mutableStateOf(agent?.role ?: "") }
     var description by remember(key) { mutableStateOf(agent?.description ?: "") }
@@ -111,11 +96,6 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     var workspaceFolder by remember(key) { mutableStateOf(agent?.workspaceFolder ?: "") }
     var roundCapText by remember(key) { mutableStateOf(agent?.roundCap?.toString() ?: SubAgentConfig.DEFAULT_ROUND_CAP.toString()) }
     var tokenBudgetText by remember(key) { mutableStateOf(agent?.tokenBudget?.toString() ?: SubAgentConfig.DEFAULT_TOKEN_BUDGET.toString()) }
-    // A new agent starts with the web tools (the common case) plus
-    // send_message — the sub greets the user and messages Main with it
-    // (taught in its system prompt), so a new sub has it selected by
-    // default, like every sub did before the send_message normalization
-    // (06/12/2026). Uncheck to take any of them away.
     var toolUids by remember(key) {
         mutableStateOf(
             agent?.toolUids?.toSet()
@@ -132,20 +112,13 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var folderError by remember { mutableStateOf<String?>(null) }
     var showDelete by remember { mutableStateOf(false) }
-    // One overlay at a time: opening any sheet closes the others.
     var openSheet by remember { mutableStateOf<AgentSettingsSheet?>(null) }
-    // Config file (Stage 2): an optional external file the fields are
-    // imported from, one-way only (Duy 07/12/2026). Blank = the fields
-    // live in agents.json only.
     var configFile by remember(key) { mutableStateOf(agent?.configFile ?: "") }
     var configFileError by remember { mutableStateOf<String?>(null) }
     var syncNote by remember { mutableStateOf<String?>(null) }
     var configFileName by remember(configFile) { mutableStateOf(configFile.substringAfterLast('/').ifEmpty { configFile }) }
     val scope = rememberCoroutineScope()
 
-    // Hộp Save | Discard | Cancel khi Back mà chưa lưu (quy tắc chung
-    // 06/12/2026, như màn sửa thẻ): so nháp với agent đã lưu (mới: với
-    // mặc định). Trước đây màn này bấm Back là lặng lẽ bỏ thay đổi.
     val initialModelChoice = if (agent?.hasOwnModel == true) agent.modelProviderId!! to agent.model!! else null
     val dirty = name != (agent?.name ?: "") ||
         role != (agent?.role ?: "") ||
@@ -163,13 +136,10 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     BackHandler(enabled = dirty) { confirmDiscard = true }
     val goBack: () -> Unit = { if (dirty) confirmDiscard = true else onBack() }
 
-    /** The agent as the form stands now (id slugged from the name for a new agent). */
     fun formConfig() = SubAgentConfig(
         id = if (isNew) agentIdSlug(name) else agent?.id ?: agentIdSlug(name),
         name = name, role = role, description = description,
         systemPrompt = systemPrompt,
-        // Đợt wake/tools (06/12/2026): stop_subagent stays Main-only —
-        // a sub never saves it, even if a linked config file listed it.
         toolUids = (toolUids - SubAgentTools.STOP_TOOL_UID).toList(),
         workspaceFolder = workspaceFolder,
         roundCap = roundCapText.toIntOrNull() ?: SubAgentConfig.DEFAULT_ROUND_CAP,
@@ -180,27 +150,17 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
         configFile = configFile.trim().ifEmpty { null },
     )
 
-    /** Save the agent as the form stands now — the same action the old
-     * bottom Save button did. It now lives as text in the top bar
-     * (Duy 30/11/2026: Save is text at the top right, unified across
-     * all screens, colour + bold, standard touch area). */
     fun saveAgent() {
-        // Unknown agent id: nothing to save (the screen only shows an error).
         if (!isNew && agent == null) return
         val updated = formConfig()
         val result = if (isNew) store.addAgent(updated) else store.updateAgent(updated)
         if (result.isFailure) {
             error = result.exceptionOrNull()?.message
         } else {
-            // Saved in agents.json, then back (Save = Save and back).
-            // One-way import (Duy 07/12/2026): a linked config file is
-            // only read from, never written back to — editing in the
-            // app does not touch the file.
             onBack()
         }
     }
 
-    /** Fill the form from a parsed config file (only the fields the file has). */
     fun applyParsed(p: ParsedAgentConfig) {
         p.name?.let { name = it }
         p.role?.let { role = it }
@@ -215,9 +175,6 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
         p.enabled?.let { enabled = it }
     }
 
-    // Pick a config file: parse it at once and fill the fields with it.
-    // Only read permission is kept (Duy 07/12/2026): the file is
-    // imported one-way into the app, never written back to.
     val pickConfigFile = rememberCardFilePicker(
         onPicked = { path ->
             configFile = path
@@ -242,28 +199,17 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
         onPickError = { configFileError = it },
     )
 
-    // Pick the workspace folder with the system folder picker (GĐ4
-    // batch): no more typing a folder name by hand. Picking adds the
-    // folder to the AI playground; the agent just stores its name.
     val pickAgentFolder = rememberAgentFolderPicker(
         onPicked = { name -> workspaceFolder = name; folderError = null },
         onPickError = { folderError = it },
     )
 
-    // Display name of the linked file (a URI needs a provider lookup).
     LaunchedEffect(configFile) {
         if (configFile.isNotBlank()) {
             configFileName = withContext(Dispatchers.IO) { container.fs.cardFileDisplayName(configFile) }
         }
     }
 
-    // One-way import (Duy 07/12/2026), change-triggered ONLY — no file
-    // watcher, no polling, no background sync (performance: the app must
-    // not slow down watching a file). Only one import point exists: here,
-    // when this screen opens for a linked agent — the file is re-read
-    // once, and when its content differs from the stored fields the file
-    // wins and the fields are filled from it. Saving never writes back
-    // to the file; editing in the app only changes agents.json.
     LaunchedEffect(key) {
         val stored = agent ?: return@LaunchedEffect
         val path = stored.configFile?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
@@ -281,12 +227,6 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
         }
     }
 
-    /**
-     * Create a new template file in Storage/template/ and link this agent
-     * to it. The file starts from the form when the agent already has a
-     * name; otherwise from the blank template (and the form is filled
-     * with it, so a new agent has a starting point).
-     */
     fun createTemplate() {
         scope.launch(Dispatchers.IO) {
             runCatching {
@@ -320,18 +260,11 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
         }
     }
 
-    // Tools a sub may use (peer mode, 19/11/2026): the whole pool — the
-    // sheet shows ALL tools and locks the Main-only one (stop_subagent)
-    // greyed out instead of hiding it (đợt wake/tools, 06/12/2026).
-    // Delegate, recall, wake and send_message are pickable, so a sub can
-    // hand work to a peer, read a peer's result back, wake whoever needs
-    // its result next, and message the user or Main.
     val pickableTools = container.registry.all
     val modelLabel = modelChoice?.let { (pid, m) ->
         providers.firstOrNull { it.id == pid }?.let { "${it.name} — $m" } ?: "$pid — $m"
     } ?: "Follow Main's model"
 
-    // Row values, derived from the draft (same fallbacks as formConfig()).
     val toolLabel = when (toolUids.size) {
         0 -> "No tools"
         1 -> "1 tool"
@@ -344,17 +277,10 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     val configFileLabel = if (configFile.isBlank()) "(no file linked)" else configFileName
     val folderLabel = if (workspaceFolder.isBlank()) "(no folder chosen)" else workspaceFolder
 
-    // Round 2 (D26, Duy 02/12/2026): same background as Settings — the
-    // Box becomes SettingsBackground so the Ocean scene shows behind
-    // this sub-screen too.
     SettingsBackground { hasArtBackground ->
         Scaffold(
             containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
             topBar = {
-                // Like the mockup: chevron-only back, "Members" centred
-                // as the title, Save at the right — all on one row, with
-                // room below the status bar (the old bar only left 4.dp,
-                // so Save sat tight against the status bar).
                 Box(
                     Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp, vertical = 4.dp),
                 ) {
@@ -395,19 +321,12 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                     .fillMaxSize()
                     .padding(padding)
                     .verticalScroll(rememberScrollState())
-                    // Đáy cuộn (03/12/2026): 16dp NẰM TRONG khung cuộn, như
-                    // màn Members — mục cuối nằm hẳn trên dải đáy.
                     .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (loadError != null) {
                     Text(loadError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
-                // Identity: avatar beside the Name/Role fields, like the
-                // mockup. The avatar colour follows the same fixed rule
-                // as the Members screen (5 colours by id hash); a new
-                // agent has no id yet, so its colour follows the typed
-                // name, and it is slate while the name is blank.
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Top,
@@ -424,11 +343,6 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                         Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        // Hộp nhập (06/12/2026, Duy): nền là màu thẻ (cùng
-                        // màu các thẻ bên dưới) để chữ luôn nằm trên nền ô
-                        // nhập, không nằm thẳng trên nền background — contrast
-                        // ổn định bất kể theme gì. Chỉ 2 ô này đổi, còn lại
-                        // của màn giữ nguyên.
                         OutlinedTextField(
                             value = name, onValueChange = { name = it },
                             placeholder = { Text("Name") },
@@ -527,7 +441,6 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
             }
         }
 
-        // One overlay at a time.
         when (openSheet) {
             AgentSettingsSheet.MODEL -> ModelPickerSheet(
                 providers = providers,
@@ -542,8 +455,6 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                         container.settings.saveProvider(cfg.copy(pinnedModels = pinned))
                     }
                 },
-                // No provider setup flow from here — connect an AI in
-                // Settings, then come back to pick its models.
                 onConnect = { openSheet = null },
                 onDismiss = { openSheet = null },
                 onFollowMain = { modelChoice = null; openSheet = null },
@@ -632,11 +543,6 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
             )
         }
 
-        // Hộp hỏi khi Back mà chưa lưu (Duy, 06/12/2026): 3 lựa chọn —
-        // Save (lưu rồi thoát), Discard (thoát không lưu), Cancel (ở lại
-        // sửa tiếp). Chạm ngoài hộp / nút Back của máy = Cancel (ở lại).
-        // Lưu từ hộp chạy đúng saveAgent() như nút Save góc phải trên
-        // (lỗi thì hiện lỗi, màn hình ở lại).
         if (confirmDiscard) {
             AlertDialog(
                 onDismissRequest = { confirmDiscard = false },
@@ -660,12 +566,10 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
     }
 }
 
-/** Which editor sheet is open on the reorganized agent settings screen. */
 private enum class AgentSettingsSheet {
     MODEL, TOOL, LIMITS, HISTORY, FILE, FOLDER, TEXT_DESC, TEXT_SYS
 }
 
-/** One row in a settings card: title + current value + chevron, no description line. */
 @Composable
 private fun SettingRow(title: String, value: String, onClick: () -> Unit) {
     Row(
@@ -712,20 +616,17 @@ private fun HistoryVisibility.label(): String = when (this) {
     HistoryVisibility.SEES_HISTORY -> "Sees Main's history"
 }
 
-/** Compact token count for the Run limits row: 50000 → "50k", 8000 → "8k", 200000 → "200k". */
 private fun formatTokenBudget(n: Int): String {
     if (n < 1000) return n.toString()
-    val tenths = (n + 50) / 100 // tenths of a thousand, rounded
+    val tenths = (n + 50) / 100
     return if (tenths % 10 == 0) "${tenths / 10}k" else "${tenths / 10}.${tenths % 10}k"
 }
 
-/** One-line preview of a long text: its first line, or "(empty)" when blank. */
 private fun firstLinePreview(text: String): String {
     val line = text.lineSequence().firstOrNull()?.trim().orEmpty()
     return line.ifEmpty { "(empty)" }
 }
 
-/** Run limits sheet: two number fields + Done. Values are clamped to their ranges on Done. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RunLimitsSheet(
@@ -777,7 +678,6 @@ private fun RunLimitsSheet(
     }
 }
 
-/** History sheet: two choices, the current one marked with a ✓. Tapping one applies it at once. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HistorySheet(
@@ -834,9 +734,6 @@ private fun HistorySheet(
     }
 }
 
-/** Config file sheet: the management face for the linked file. Choosing a
- * file or creating a template uses the flows from the old screen; the
- * sheet only shows the state and the actions. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ConfigFileSheet(
@@ -897,7 +794,6 @@ private fun ConfigFileSheet(
     }
 }
 
-/** Workspace folder sheet: the management face for the agent's folder. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WorkspaceFolderSheet(
@@ -943,7 +839,6 @@ private fun WorkspaceFolderSheet(
     }
 }
 
-/** A full-width, left-aligned text action inside a management sheet. */
 @Composable
 private fun SheetAction(
     text: String,
@@ -959,10 +854,6 @@ private fun SheetAction(
     }
 }
 
-// Avatar colours: the same fixed palette as the Members screen
-// (GroupChat.kt) — 5 colours, picked by id hash. Duplicated here
-// because GroupChat's avatarColorFor is private and only this file
-// may change in this fix; keep the two lists in sync.
 private val AVATAR_COLORS = listOf(
     TovColors.AvatarBlue,
     TovColors.AvatarSlate,
@@ -971,16 +862,11 @@ private val AVATAR_COLORS = listOf(
     TovColors.AvatarBrown,
 )
 
-/** Avatar colour for an agent id (or, for a new agent, its typed name). */
 private fun agentAvatarColor(key: String): Color {
     val idx = (key.hashCode() and Int.MAX_VALUE) % AVATAR_COLORS.size
     return AVATAR_COLORS[idx]
 }
 
-/**
- * Round avatar with the agent's initial, like the mockup. Display-only:
- * the colour comes from the id/name rule, it is not user-editable.
- */
 @Composable
 private fun AgentAvatar(initial: Char?, color: Color, modifier: Modifier = Modifier) {
     Box(

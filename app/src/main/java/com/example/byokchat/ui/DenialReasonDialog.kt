@@ -16,15 +16,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-/**
- * Denial reason box (audit item 2, 23/12/2026), following the
- * Hand-back pattern: tapping Deny / Don't allow / Skip opens this
- * box instead of denying at once. The reason is optional — Send
- * with an empty box confirms the denial with no reason, Send with
- * text passes it to the agent as `Reason: "..."`. Cancel returns
- * to the original approval, which is still waiting; an outside tap
- * or Back never answers either dialog.
- */
 @Composable
 fun DenialReasonDialog(
     onSend: (String) -> Unit,
@@ -32,7 +23,7 @@ fun DenialReasonDialog(
 ) {
     var reason by remember { mutableStateOf("") }
     AlertDialog(
-        onDismissRequest = { /* must choose Send or Cancel */ },
+        onDismissRequest = { },
         properties = AgentPromptDialogProperties,
         title = { Text("Deny this?") },
         text = {

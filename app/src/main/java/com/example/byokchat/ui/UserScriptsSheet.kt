@@ -57,13 +57,6 @@ import com.example.byokchat.tools.CheckpointResult
 import com.example.byokchat.tools.ScriptCheckpoint
 import java.util.UUID
 
-/**
- * Why a draft cannot be saved at all (chunk 3): the same static
- * checkpoint an agent-proposed script gets, against the origins
- * in its scope. A script the checkpoint blocks everywhere could
- * never run, so saving it is refused with the specific cause.
- * Motion entries carry a recording, not code, and skip this.
- */
 private fun staticBlocker(draft: UserScriptDraft): String? {
     if (draft.kind == MotionScripts.KIND_MOTION) return null
     val origins = if (draft.allSites) {
@@ -85,13 +78,11 @@ private fun staticBlocker(draft: UserScriptDraft): String? {
     return firstReason
 }
 
-/** Why a script cannot auto-run, in the user's wording; null when it can. */
 private fun autoRunBlocker(script: UserScript): String? =
     AutoRunScripts.eligibilityBlocker(script) { code, origin ->
         (ScriptCheckpoint.check(code, origin) as? CheckpointResult.Blocked)?.reason
     }
 
-/** Top bar shared by the saved-scripts screens: back, title, optional Save. */
 @Composable
 private fun ScriptScreenHeader(
     title: String,
@@ -120,34 +111,17 @@ private fun ScriptScreenHeader(
     }
 }
 
-/**
- * Saved scripts (Duy, 19/12/2026): full screens, not bottom sheets.
- * The list is plain — name, description, sites; tapping a script
- * opens its modify screen, where the Enabled and auto-run switches
- * live (no toggle in the list, Duy 22/12/2026).
- * A script created here goes through the same validation and scope
- * rules as one the agent proposes; there is no approval dialog,
- * because the user typing and saving it is the approval. Scripts
- * are intent scripts: no intent/motion choice and no parameters
- * field in the form. Kind and parameters of an existing entry are
- * preserved untouched underneath, so editing an agent-created
- * script (or an old recorded motion) never silently drops them.
- */
 @Composable
 fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
     var tick by remember { mutableStateOf(0) }
     val scripts = remember(tick) { store.list() }
     var editingId by remember { mutableStateOf<String?>(null) }
-    // Nonce so reopening the create form after a cancel starts blank
-    // instead of resurrecting the abandoned draft.
     var createNonce by remember { mutableStateOf<Int?>(null) }
     var deleting by remember { mutableStateOf<UserScript?>(null) }
     val editing = scripts.firstOrNull { it.id == editingId }
 
     Dialog(
         onDismissRequest = {
-            // The form handles its own back (unsaved-changes prompt);
-            // a dismiss from the list closes the whole screen.
             if (editing == null && createNonce == null) onDismiss()
         },
         properties = DialogProperties(
@@ -189,10 +163,6 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                         }
                         scripts.forEach { script ->
                             HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                            // Tap a script to modify it (Duy,
-                            // 22/12/2026): no Enabled toggle in the
-                            // list — that switch lives inside the
-                            // modify screen only.
                             Row(
                                 Modifier.fillMaxWidth()
                                     .clickable { editingId = script.id }
@@ -388,7 +358,6 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
     }
 }
 
-/** Early (default) or after load — labels only, no notes. */
 @Composable
 internal fun AutoRunTimingSelector(
     timing: AutoRunTiming,
@@ -411,17 +380,6 @@ internal fun AutoRunTimingSelector(
     }
 }
 
-/**
- * Create or edit one saved script, full screen with Save at the
- * top right: name, description, site scope, code, enabled and
- * auto-run. No intent/motion choice and no parameters field —
- * scripts are intent scripts; an existing entry's kind and
- * parameters ride along unchanged. [initial] null = a new script.
- * [onSave] returns the specific cause when it cannot be saved,
- * null on success. Auto-run starts off for a new script; only the
- * user switches it on here. Leaving with unsaved changes asks
- * Save / Discard / Cancel, never silently discards.
- */
 @Composable
 internal fun UserScriptForm(
     title: String,
@@ -429,8 +387,6 @@ internal fun UserScriptForm(
     initial: UserScript?,
     onCancel: () -> Unit,
     onSave: (UserScriptDraft, Boolean, Boolean, AutoRunTiming) -> String?,
-    // False only inside the recorded-motion sheet, whose own column
-    // already scrolls; the Saved scripts screens are full screen.
     fullScreen: Boolean = true,
 ) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
@@ -448,7 +404,6 @@ internal fun UserScriptForm(
     }
     var error by remember { mutableStateOf<String?>(null) }
     var showDiscardPrompt by remember { mutableStateOf(false) }
-    // Preserved underneath, never edited here (see file header).
     val kind = initial?.kind ?: MotionScripts.KIND_INTENT
     val params = initial?.params ?: emptyList()
 
@@ -485,8 +440,6 @@ internal fun UserScriptForm(
     }
     BackHandler { attemptBack() }
 
-    // Why this draft cannot auto-run, recomputed as the user edits,
-    // so the warning sits with the switch in this form.
     val autoRunBlockerReason = remember(code, sitesText, allSites) {
         if (kind != MotionScripts.KIND_INTENT) {
             null
@@ -655,12 +608,6 @@ internal fun UserScriptForm(
     }
 }
 
-/**
- * The site-scope editor shared by the approval dialog and the edit
- * form: every site, or a list of hosts (one per line). Each host
- * covers its exact address and the www pair; subdomains are a
- * separate tick, off by default (chunk 3).
- */
 @Composable
 internal fun UserScriptScopeEditor(
     allSites: Boolean,

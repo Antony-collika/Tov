@@ -2,49 +2,9 @@ package com.example.byokchat.tools
 
 import java.security.SecureRandom
 
-/**
- * Long content (audit item 4, 23/12/2026): about 20,000 characters
- * of content per send, counted in characters, never tokens (the app
- * cannot know each provider's tokenisation). When content is longer,
- * the app holds the full text, the result the model reads says
- * plainly which part was not sent, and the agent reads on from the
- * exact stopping point with a marker — one extra round, only when
- * it actually needs the rest. Nothing is ever cut silently: the
- * overall safety cap in ToolRegistry stores its overflow the same
- * way instead of dropping it.
- *
- * One shared store/pager for every long-text tool (files, fetch_url,
- * web_get_text, downloads, CSV/JSON, lists, script output, ...), so
- * the wording and the continuation call are the same everywhere.
- * Continuation goes through the same tool that produced the marker
- * (the agent certainly has that tool; a separate read-more tool
- * might not be in a sub-agent's selected set).
- *
- * Markers are 128-bit random and scoped to one conversation and one
- * agent: a marker copied into another chat, or handed to another
- * agent, reads nothing. The originating run is recorded, but the
- * same agent in the same conversation may read on in a later turn —
- * that is the same reader the content was first sent to. Storage is
- * bounded (entries, total characters, one entry's size) and entries
- * expire; an unknown or expired marker fails with that exact cause,
- * never with empty or wrong content. The store is in memory only:
- * after an app restart a marker is unknown and the agent re-reads
- * the source, which the error says.
- *
- * The tool-result panel shows exactly the text the model read; the
- * held, unread part lives only here and is never mixed into that
- * panel (Glassbox).
- */
 object LongContentPolicy {
-    /** Content characters per send. Headers/manifests ride on top. */
     const val PAGE_CHARS = 20_000
 
-    /**
-     * Last-resort cap on one whole tool result (script output and
-     * its snapshot each have their own 20,000 budget, so a result
-     * may legitimately approach twice the page size). Overflow is
-     * stored behind a marker, never dropped.
-     */
     const val RESULT_SAFETY_CHARS = 45_000
 
     const val MAX_ENTRIES = 64
@@ -53,7 +13,6 @@ object LongContentPolicy {
     const val TTL_MS = 24L * 60 * 60 * 1000
 }
 
-/** Item offset for list/search pagination; negative is a specific error, never silently 0. */
 internal fun itemOffset(args: kotlinx.serialization.json.JsonObject, name: String = "offset"): Int {
     val value = args.int(name) ?: 0
     if (value < 0) throw ToolException(
@@ -62,18 +21,14 @@ internal fun itemOffset(args: kotlinx.serialization.json.JsonObject, name: Strin
     return value
 }
 
-/** Who may read a marker back: one conversation, one agent. */
 data class LongContentScope(
     val conversationId: String,
     val agentId: String,
-    /** Run that produced the marker (recorded, not a read gate). */
     val runKey: String? = null,
 )
 
-/** How the agent reads on: the same tool, plus its fixed arguments. */
 data class ContinuationCall(
     val toolName: String,
-    /** Fixed JSON fragment, e.g. `"action":"read",` — or empty. */
     val fixedArgsJson: String = "",
 ) {
     fun render(marker: String, offset: Int): String =
@@ -92,31 +47,22 @@ class LongContentStore(
         val marker: String,
         val scope: LongContentScope,
         val label: String,
-        /** Stored text; may be a prefix when [totalChars] is larger. */
         val text: String,
-        /** Full length of the source content, stored or not. */
         val totalChars: Int,
-        /** Why the tail is not held, when [text] is only a prefix. */
         val notHeldNote: String?,
         val continuation: ContinuationCall,
         var lastAccessMs: Long,
-        /** Untrusted kind of the held text; read-on pages re-wrap. */
         val untrusted: UntrustedKind? = null,
     )
 
     sealed interface Lookup {
         data class Found(val entry: Entry) : Lookup
-        /** No such marker (never existed, or the app restarted). */
         data object Unknown : Lookup
-        /** Existed for this scope, but expired or was evicted. */
         data object Expired : Lookup
-        /** Exists, but for another conversation or agent. */
         data object WrongScope : Lookup
     }
 
     private val entries = LinkedHashMap<String, Entry>()
-    // Bounded memory of dead markers, so "expired" can be told apart
-    // from "unknown" with the specific cause.
     private val tombstones = LinkedHashMap<String, Pair<LongContentScope, Long>>()
     private var totalChars = 0
 
@@ -145,7 +91,6 @@ class LongContentStore(
             note, continuation, nowMs(), untrusted,
         )
         entries[marker] = entry
-        // this.: the totalChars parameter shadows the store counter.
         this.totalChars += stored.length
         evictOverflow(keep = marker)
         return entry
@@ -165,7 +110,6 @@ class LongContentStore(
             return Lookup.Expired
         }
         entry.lastAccessMs = nowMs()
-        // Refresh LRU order.
         entries.remove(marker)
         entries[marker] = entry
         return Lookup.Found(entry)
@@ -184,10 +128,8 @@ class LongContentStore(
         }
     }
 
-    /** Evict least-recently-used entries until the bounds hold. */
     private fun evictOverflow(keep: String) {
         val now = nowMs()
-        // Expired entries go first.
         entries.values.filter { now - it.lastAccessMs > ttlMs && it.marker != keep }
             .forEach { remove(it) }
         while (entries.size > maxEntries || totalChars > maxTotalChars) {
@@ -207,16 +149,9 @@ class LongContentStore(
     }
 }
 
-/**
- * The pager every long-text tool shares. [page] sends the first
- * [LongContentPolicy.PAGE_CHARS] content characters (or fewer when
- * the caller asks for a smaller page) and holds the rest;
- * [continuePage] serves the exact next slice for a marker.
- */
 object LongContent {
     val store = LongContentStore()
 
-    /** Scope of the running tool call; null outside a conversation. */
     suspend fun currentScope(): LongContentScope? {
         val conversationId = currentConversationId() ?: return null
         return LongContentScope(
@@ -226,14 +161,6 @@ object LongContent {
         )
     }
 
-    /**
-     * First send of [text]. Fits in one page: returned as-is (the
-     * caller's probe header already states the totals). Longer: a
-     * partial header, the exact first slice, and a footer naming
-     * the marker call that reads on from the stopping point.
-     * [pageChars] lets a caller honour a smaller requested page
-     * (fetch_url max_chars); it never exceeds the policy page.
-     */
     suspend fun page(
         label: String,
         text: String,
@@ -264,10 +191,6 @@ object LongContent {
     ): String {
         val size = pageChars.coerceIn(1, LongContentPolicy.PAGE_CHARS)
         if (text.length <= size) {
-            // Everything held fits in this send, so no marker is
-            // needed. But when the source had more that was never
-            // held (totalChars beyond the held text), that must
-            // still be said, never silent.
             val note = notHeldNote ?: if (totalChars > text.length) {
                 "Only the first ${text.length} of $totalChars characters " +
                     "were held and shown; the remainder was not held."
@@ -277,8 +200,6 @@ object LongContent {
         }
         val end = sliceEnd(text, 0, size)
         if (scope == null) {
-            // No conversation to scope a marker to: say so plainly
-            // instead of holding content nobody may read back.
             val slice = text.substring(0, end)
             return "[Partial content: characters 1–$end of $totalChars shown; " +
                 "${totalChars - end} not shown. The app could not hold the rest " +
@@ -290,12 +211,6 @@ object LongContent {
         return renderSlice(entry, 0, end, first = true)
     }
 
-    /**
-     * Read on from [offset] (0-based character offset, exactly where
-     * the previous send stopped). Throws [ToolException] with the
-     * specific cause for an unknown, expired or foreign marker, and
-     * for an offset outside the held content.
-     */
     suspend fun continuePage(marker: String, offset: Int): String {
         val scope = currentScope()
             ?: throw ToolException(
@@ -356,17 +271,11 @@ object LongContent {
         return renderSlice(entry, offset, end, first = false)
     }
 
-    /**
-     * Marker continuation for a tool whose own run handles it:
-     * returns the next page when the call carries a marker, null
-     * when it does not (the tool then runs normally).
-     */
     suspend fun markerPage(args: kotlinx.serialization.json.JsonObject): String? {
         val marker = args.str("marker")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return continuePage(marker, args.int("offset") ?: 0)
     }
 
-    /** Store [text] without sending any of it (snapshot long blocks, batch excerpts). */
     suspend fun hold(
         label: String,
         text: String,
@@ -415,7 +324,6 @@ object LongContent {
         return head + "\n" + body + "\n" + tail
     }
 
-    /** End of a slice, never splitting a surrogate pair. */
     internal fun sliceEnd(text: String, start: Int, size: Int): Int {
         var end = minOf(text.length, start + size)
         if (end > start && end < text.length && text[end - 1].isHighSurrogate()) end--

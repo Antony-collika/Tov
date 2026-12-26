@@ -1,16 +1,5 @@
 package com.example.byokchat.tools
 
-/**
- * What an approval box shows (chunk 2): the actual content behind
- * the action, not just its label. A fill ask shows the text about
- * to be typed; a send/sensitive ask shows the main content, the
- * recipient or destination, and the amount or consequence when
- * they can be recognised from the page's fields. Sensitive values
- * (card numbers, codes, tokens, emails, phone numbers) are masked
- * in the preview. Pure, so extraction and masking are unit-tested.
- * This detail is for the user's eyes only: it is never logged and
- * never sent to the model.
- */
 object ApprovalContent {
 
     private val CARD = Regex("""\b(?:\d[ -]?){12,18}\d\b""")
@@ -24,7 +13,6 @@ object ApprovalContent {
         """(?i)(?:[$€£¥]|USD|EUR|GBP|VND|VNĐ|đ)\s?[\d][\d.,]*|[\d][\d.,]*\s?(?:[$€£¥]|USD|EUR|GBP|VND|VNĐ|đ)\b""",
     )
 
-    /** Mask secrets inside preview text; ordinary text stays readable. */
     fun maskSensitiveText(text: String): String {
         var out = SECRET_PAIR.replace(text) { "${it.groupValues[1]}=***" }
         out = BEARER.replace(out, "Bearer ***")
@@ -52,7 +40,6 @@ object ApprovalContent {
             "\n… (${text.length} characters in full)"
     }
 
-    /** Detail lines for a fill ask: site, field, text about to be typed. */
     fun fillDetail(
         host: String,
         fieldLabel: String,
@@ -93,7 +80,6 @@ object ApprovalContent {
         "nội dung", "tiêu đề", "tin nhắn",
     )
 
-    /** Consequence line for a sensitive label, or null when unclear. */
     fun consequenceOf(actionLabel: String): String? {
         val label = actionLabel.lowercase()
         return when {
@@ -115,12 +101,6 @@ object ApprovalContent {
         }
     }
 
-    /**
-     * Detail lines for a send/sensitive ask, extracted from the
-     * current page fields: recipient/destination, amount, main
-     * content, consequence. Lines that cannot be recognised are
-     * left out rather than guessed.
-     */
     fun actionDetail(
         host: String,
         actionLabel: String,

@@ -18,11 +18,6 @@ import androidx.compose.ui.unit.dp
 import com.example.byokchat.media.PlayedSource
 import com.example.byokchat.media.PlayedTrack
 
-/**
- * "Recently played" (menu ⋮, dưới Search): những bài AI đã phát trong cuộc
- * trò chuyện này, mới nhất trước. Bấm một bài để phát lại (app resolve lại
- * link stream mới, không dùng link cũ). Chưa phát bài nào thì báo rõ.
- */
 @Composable
 fun RecentlyPlayedDialog(
     tracks: List<PlayedTrack>,
@@ -37,9 +32,6 @@ fun RecentlyPlayedDialog(
                 Text("Nothing has been played yet in this conversation.")
             } else {
                 LazyColumn(Modifier.heightIn(max = 400.dp)) {
-                    // Khóa gồm cả vị trí: store đã chống trùng, nhưng khóa
-                    // vẫn phải duy nhất tuyệt đối — lỡ dữ liệu cũ còn trùng
-                    // thì UI cũng không được crash ("Key ... was already used").
                     itemsIndexed(tracks, key = { index, track -> "$index:${track.source.name}:${track.key}" }) { _, track ->
                         Column(
                             Modifier.fillMaxWidth()

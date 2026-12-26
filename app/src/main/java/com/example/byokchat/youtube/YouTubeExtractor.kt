@@ -21,22 +21,6 @@ import org.schabi.newpipe.extractor.MediaFormat
 import java.io.IOException
 import java.io.OutputStream
 
-/**
- * NewPipeExtractor adapter (YouTube tools, 2026-11-13).
- * The extractor is used ONLY for what the official API cannot give:
- * subtitles, audio streams and video streams / downloads. It is NEVER
- * used to search (that would abuse it instead of the API).
- *
- * Known limits, stated plainly instead of hidden behind a fallback:
- * - Some videos ask YouTube for a bot check (po_token). This build has no
- *   WebView po_token provider yet, so those videos fail with a clear
- *   message instead of silently falling back to something else.
- * - Auto-translated subtitle tracks are not returned by the extractor
- *   (its source has an unused TODO for translationLanguages), so they
- *   are not offered at all.
- */
-
-/** OkHttp-backed Downloader for the extractor (page fetches are small text). */
 class OkHttpDownloader : Downloader() {
     override fun execute(request: ExtractorRequest): ExtractorResponse {
         val builder = okhttp3.Request.Builder().url(request.url())
@@ -46,10 +30,6 @@ class OkHttpDownloader : Downloader() {
         val body = request.dataToSend()?.toRequestBody(null)
         builder.method(request.httpMethod(), body)
         val call = Http.client.newCall(builder.build())
-        // The extractor calls this synchronously, with no coroutine in sight —
-        // but the tool run that drives it parks its Job in the cancelJob
-        // ThreadLocal (ToolRegistry), so a Stop press can still cancel the
-        // in-flight call instead of waiting for the read timeout.
         val job = WorkspaceFs.cancelJob.get()
         val handle = job?.invokeOnCompletion { call.cancel() }
         try {
@@ -93,7 +73,6 @@ object YouTubeExtractor {
         }
     }
 
-    /** Fetch a video's streams + subtitles. Blocking extractor calls run on IO. */
     suspend fun fetch(videoId: String): ResolvedStreams = withContext(Dispatchers.IO) {
         ensureInitialized()
         val url = "https://www.youtube.com/watch?v=$videoId"
@@ -142,11 +121,9 @@ object YouTubeExtractor {
         }
     }
 
-    /** Best audio stream: highest average bitrate. */
     fun bestAudioStream(streams: List<AudioStream>): AudioStream? =
         streams.maxByOrNull { it.averageBitrate }
 
-    /** Video stream for a requested quality ("720p" default, "best", "1080p", ...). */
     fun videoStreamForQuality(streams: List<VideoStream>, quality: String?): VideoStream? {
         if (streams.isEmpty()) return null
         if (quality.equals("best", ignoreCase = true)) {
@@ -154,7 +131,6 @@ object YouTubeExtractor {
         }
         val target = quality?.let { Regex("(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() } ?: 720
         streams.firstOrNull { resolutionHeight(it) == target }?.let { return it }
-        // Highest stream at or below the target, else the lowest one available.
         return streams.filter { resolutionHeight(it) in 1..target }.maxByOrNull { resolutionHeight(it) }
             ?: streams.minByOrNull { resolutionHeight(it) }
     }
@@ -178,10 +154,8 @@ object YouTubeExtractor {
 
     private const val DOWNLOAD_BUFFER_BYTES = 8192
 
-    /** At most one progress report per interval, so the tool card is not recomposed on every buffer. */
     private const val PROGRESS_REPORT_INTERVAL_MS = 250L
 
-    /** Fetch small text (a subtitle file) over HTTP. */
     suspend fun fetchText(url: String): String {
         val req = okhttp3.Request.Builder().url(url)
             .header("User-Agent", "Mozilla/5.0 (Android) ByokChat").build()
@@ -195,13 +169,6 @@ object YouTubeExtractor {
         }
     }
 
-    /**
-     * Stream a media URL straight into an open output stream (no whole file in memory).
-     * [onProgress] is called with (downloaded bytes, total bytes) as the bytes
-     * stream in — throttled to ~250ms so the UI is not recomposed on every
-     * buffer. Total is null when the server sent no Content-Length; callers
-     * must show downloaded size then, never invent a %.
-     */
     suspend fun downloadTo(
         url: String,
         out: OutputStream,

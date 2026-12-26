@@ -48,7 +48,6 @@ fun dailyTool(
     run: suspend (ToolEnv, JsonObject) -> String,
 ) = Tool(uid, group, risk, name, description, schema, false, unavailableHint, isAvailable, preview, null, run = run)
 
-// ---------- Máy tính ----------
 private class Calc(private val s: String) {
     private var i = 0
 
@@ -162,7 +161,6 @@ private fun fmtResult(d: Double): String {
     return if (Math.abs(d) >= 1e15 || Math.abs(d) < 1e-6) bd.toString() else bd.toPlainString()
 }
 
-// ---------- Ngày giờ ----------
 private val weekdays = mapOf(
     DayOfWeek.MONDAY to "Monday", DayOfWeek.TUESDAY to "Tuesday", DayOfWeek.WEDNESDAY to "Wednesday",
     DayOfWeek.THURSDAY to "Thursday", DayOfWeek.FRIDAY to "Friday", DayOfWeek.SATURDAY to "Saturday", DayOfWeek.SUNDAY to "Sunday",
@@ -183,13 +181,10 @@ private fun parseDateTime(s: String, zone: ZoneId): ZonedDateTime {
     throw ToolException("Cannot parse the date/time '$s'. Use a format like 2026-11-06, 2026-11-06T14:30 or 06/11/2026.")
 }
 
-// ---------- Web ----------
-// Biểu thức chính quy dựng một lần (không tạo lại mỗi lần đọc trang).
 private val HTML_HIDDEN_BLOCK = Regex("(?is)<(script|style|noscript|svg|head)[^>]*>.*?</\\1>")
 private val HTML_LINE_BREAK = Regex("(?i)<br\\s*/?>|</p>|</div>|</li>|</h[1-6]>|</tr>")
 private val HTML_TITLE = Regex("(?is)<title[^>]*>(.*?)</title>")
 
-/** Markup beyond this is not read; fetch_url says so in its result (audit item 4). */
 private const val MAX_PAGE_CHARS = 600_000
 
 private fun htmlToText(html: String): String {
@@ -202,17 +197,12 @@ private fun htmlToText(html: String): String {
 
 private fun noteId() = UUID.randomUUID().toString().take(8)
 
-// ---------- Web search (Brave / Tavily / Serper / DuckDuckGo) ----------
-
-/** Một kết quả tìm kiếm web, dùng chung cho mọi engine. */
 data class WebSearchResult(val title: String, val url: String, val snippet: String)
 
-/** Engine nào cần key thì key trống là lỗi rõ ràng, không tự đổi engine khác. */
 private fun requireSearchKey(provider: String, key: String) {
     if (key.isBlank()) throw ToolException("No API key for $provider. Enter it in Settings → Web search.")
 }
 
-/** Định dạng chung "• title\n  url\n  snippet" cho mọi engine. */
 fun formatWebSearchResults(query: String, results: List<WebSearchResult>): String =
     if (results.isEmpty()) "No results for '$query'."
     else "Search results for '$query' (${results.size} shown):\n" + results.joinToString("\n") {
@@ -222,7 +212,6 @@ fun formatWebSearchResults(query: String, results: List<WebSearchResult>): Strin
         "• ${it.title}\n  ${it.url}\n  $snippet"
     }
 
-/** Brave: web.results[] với title/url/description (description có thể chứa HTML). */
 fun parseBraveResults(root: JsonObject): List<WebSearchResult> =
     root["web"]?.jsonObject?.get("results")?.jsonArray?.mapNotNull { r ->
         val o = r.jsonObject
@@ -231,7 +220,6 @@ fun parseBraveResults(root: JsonObject): List<WebSearchResult> =
         WebSearchResult(title, o["url"]?.jsonPrimitive?.contentOrNull ?: "", desc)
     } ?: emptyList()
 
-/** Tavily: results[] với title/url/content. */
 fun parseTavilyResults(root: JsonObject): List<WebSearchResult> =
     root["results"]?.jsonArray?.mapNotNull { r ->
         val o = r.jsonObject
@@ -239,7 +227,6 @@ fun parseTavilyResults(root: JsonObject): List<WebSearchResult> =
         WebSearchResult(title, o["url"]?.jsonPrimitive?.contentOrNull ?: "", o["content"]?.jsonPrimitive?.contentOrNull ?: "")
     } ?: emptyList()
 
-/** Serper (google.serper.dev): organic[] với title/link/snippet. */
 fun parseSerperResults(root: JsonObject): List<WebSearchResult> =
     root["organic"]?.jsonArray?.mapNotNull { r ->
         val o = r.jsonObject
@@ -254,10 +241,8 @@ private val HTML_TAG = Regex("<[^>]+>")
 private val HTML_ENTITY_DEC = Regex("&#(\\d+);")
 private val HTML_ENTITY_HEX = Regex("&#x([0-9a-fA-F]+);")
 
-/** Bỏ thẻ HTML, giữ lại text. */
 fun stripHtmlTags(html: String): String = html.replace(HTML_TAG, "")
 
-/** Giải mã HTML entities thường gặp (&amp; &lt; &gt; &quot; &#39; &#123; &#x7B;). Thuần Kotlin, không cần Android. */
 fun decodeHtmlEntities(text: String): String {
     var out = text
         .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
@@ -272,12 +257,6 @@ fun decodeHtmlEntities(text: String): String {
     return out
 }
 
-/**
- * DuckDuckGo (html.duckduckgo.com/html/): mỗi kết quả là một link
- * class="result__a" (tiêu đề + href) kèm một link class="result__snippet"
- * (mô tả), theo đúng thứ tự xuất hiện. Href thường là link chuyển hướng
- * //duckduckgo.com/l/?uddg=<url đã encode> nên giải mã uddg để lấy URL thật.
- */
 fun parseDuckDuckGoResults(html: String): List<WebSearchResult> {
     val anchors = DDG_ANCHOR.findAll(html).toList()
     val titles = anchors.filter { it.groupValues[1].contains("result__a") }
@@ -293,24 +272,16 @@ fun parseDuckDuckGoResults(html: String): List<WebSearchResult> {
     }.filter { it.title.isNotEmpty() }
 }
 
-/** Xuất một note ra Storage/notes/<id>.md. Best-effort: Storage chưa
- * chọn hay lỗi ghi đều bỏ qua, không bao giờ làm lỗi tool. */
 private fun exportNote(env: ToolEnv, note: NoteEntity) {
     runCatching {
         env.fs.writeSessionText("notes/${note.id}.md", "# ${note.title}\n\n${note.content}")
     }
 }
 
-/** Xóa file .md của một note trong Storage. Best-effort. */
 private fun deleteNoteFile(env: ToolEnv, id: String) {
     runCatching { env.fs.findSession("notes/$id.md")?.delete() }
 }
 
-/**
- * Xuất toàn bộ to-dos ra Storage/to-dos/to-dos.md (một chiều: DB là nguồn
- * chính xác, app không bao giờ đọc lại file này). Ghi đè toàn bộ file sau
- * mỗi lần thêm / đổi trạng thái / xóa. Best-effort như notes.
- */
 private suspend fun exportTodos(env: ToolEnv) {
     runCatching {
         val text = buildString {
@@ -323,21 +294,15 @@ private suspend fun exportTodos(env: ToolEnv) {
     }
 }
 
-
-/** Marker continuation where `offset` already pages items (note/todo lists). */
 private suspend fun markerPageDaily(a: JsonObject): String? {
     val marker = a.str("marker")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     return LongContent.continuePage(marker, a.int("marker_offset") ?: a.int("offset") ?: 0)
 }
 
-/** Nhóm 4: công cụ công việc hằng ngày. */
 object DailyTools {
     fun build(): List<Tool> {
         val members = memberTools()
         fun member(uid: String) = members.first { it.uid == uid }
-        // Member order here is not the offer order: ToolRegistry
-        // sorts by group (orderToolsForOffer), which moves
-        // web_search/fetch_url to the end of Internet access.
         val head = members.takeWhile { it.uid != "note.save" }
         val tail = members.dropWhile { it.uid != "alarm.set" }
         return head + listOf(
@@ -421,8 +386,6 @@ object DailyTools {
         dailyTool("time.now", Risk.READ, "current_time",
             "Get the current date and time (with weekday). Returns date and time only — no time zone or location. The timezone parameter is accepted but ignored.",
             schema { str("timezone", "Accepted for compatibility but ignored: the answer always uses the device's time zone and never reveals it.") }) { _, _ ->
-            // Date and time only, no time zone or location: the device time
-            // zone is used, and the timezone parameter is ignored.
             val now = ZonedDateTime.now(ZoneId.systemDefault())
             "${now.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))} (${weekdays[now.dayOfWeek]})"
         },
@@ -445,9 +408,6 @@ object DailyTools {
                 "• Calendar form: ${p.years} years ${p.months} months ${p.days} days"
         },
 
-        // Quick public lookup, outside the browser (audit items
-        // 6+8): Internet access group, offered just before the Web
-        // browser tools. No login, JavaScript, elements or actions.
         dailyTool("web.fetch", Risk.READ, "fetch_url",
             "Read the public content of a web page from a link (http/https) and return it as plain text with markup removed. " +
                 "About 20,000 characters are sent at a time; a partial result gives a marker and offset to read on with this same tool, from the app's held copy. " +
@@ -593,7 +553,6 @@ object DailyTools {
             )
         },
 
-        // ----- Ghi chú nhớ lâu -----
         dailyTool("note.save", Risk.WRITE, "save_note",
             "Save a long-term note (persists across conversations).",
             schema {
@@ -701,7 +660,6 @@ object DailyTools {
             "Note deleted."
         },
 
-        // ----- Việc cần làm -----
         dailyTool("todo.add", Risk.WRITE, "add_todo", "Add an item to the to-do list.",
             schema { str("text", "To-do text.", required = true) },
             preview = { _, a -> "Add to-do: ${a.reqStr("text")}" }) { env, a ->
@@ -764,7 +722,6 @@ object DailyTools {
             "To-do deleted."
         },
 
-        // ----- Báo thức, lịch, clipboard -----
         dailyTool("alarm.set", Risk.WRITE, "set_alarm",
             "Set an alarm in the phone's Clock app. Without 'days' it rings once at the next occurrence of that time (within 24 hours).",
             schema {

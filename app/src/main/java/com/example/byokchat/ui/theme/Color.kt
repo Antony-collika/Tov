@@ -4,28 +4,6 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 
-/**
- * Tov colour schemes (fresh Light & Dark, 30/11/2026).
- *
- * Built from scratch from the v2 mockup — the old palette was never a design
- * intent (there has never been a UI spec in this project's history), so all
- * old values are ignored here. One accent only: a restrained steel blue.
- * No purple anywhere — purple was only inherited from the old app.
- *
- * Light: page #FFFFFF, cards white, text #1F2225.
- * Light is bright white like ChatGPT / DeepSeek / Claude (Duy 30/11/2026,
- * from pixel samples of the three apps — near-pure white, no blue tint):
- * page and surface are #FFFFFF, containers are neutral grey (R=G=B),
- * input box #F4F4F4 like ChatGPT. Cards stay white and stay readable
- * because they already carry a 1dp outlineVariant border.
- * Dark: page #17191C, cards #212428, text #F0F1F2.
- * Dark roles are chosen per role (design-tokens Rule 3: shift, don't invert)
- * — the accent lightens in Dark (#8FB3CC) instead of staying dark (#3D5A73),
- * so it keeps contrast on the dark page.
- *
- * These are app-owned themes: they never follow the Android system mode and
- * dynamic color stays OFF (see Theme.kt).
- */
 val TovLightColorScheme = lightColorScheme(
     primary = Color(0xFF3D5A73),
     onPrimary = Color(0xFFFFFFFF),
@@ -96,17 +74,6 @@ val TovDarkColorScheme = darkColorScheme(
     inversePrimary = Color(0xFF3D5A73),
 )
 
-/**
- * Forest theme ("Natural & Balanced", Duy 01/12/2026): the green theme.
- * Built the same way as Ocean (light scheme, tinted neutrals, one
- * dominant colour used selectively — principles A–D, 01/12/2026).
- * Page #F4F6EB (the pale green from the Welcome sample), white surfaces,
- * near-black text like Light, dark-green primary #28513E with mid-green
- * secondary #4E6E52 and light-green tertiary #9DB493. Semantic colours
- * stay the same across themes (principle C): error #EF4444 as in Ocean.
- * Only the Welcome background art exists so far (welcome_forest, Duy
- * 03/12/2026); a chat with messages is the plain scheme background.
- */
 val TovForestColorScheme = lightColorScheme(
     primary = Color(0xFF28513E),
     onPrimary = Color(0xFFFFFFFF),
@@ -142,23 +109,6 @@ val TovForestColorScheme = lightColorScheme(
     inversePrimary = Color(0xFF9DB493),
 )
 
-/**
- * Ember theme ("Warm & Energetic", Duy 01/12/2026): the red theme.
- * Built the same way as Ocean/Forest (light scheme, tinted neutrals,
- * one dominant colour used selectively — principles A–D, 01/12/2026).
- * Page #FFE7CF (the cream from the Welcome fire art), white surfaces,
- * near-black text like Light. Polychromatic, not monochrome (Duy
- * 01/12/2026): deep terracotta-brown primary #8F2D22 with dusty-blue
- * secondary and warm-amber tertiary, plus the flame oranges in the art.
- * Primary is the DARKEST Ember tone, browned (#D93420 mixed 40% toward
- * #1F2225) so it stays visibly distinct from Error #EF4444 (principle
- * C — Ember is easy to confuse with Error). Semantic colours stay the
- * same across themes (principle C): error #EF4444 as in Ocean/Forest.
- * Secondary #647687 is the dusty blue darkened from #7A8BA0 so white
- * on it passes WCAG AA (4.68:1; #7A8BA0 was 3.48:1).
- * Only the Welcome background art exists so far (welcome_ember, Duy
- * 04/12/2026); a chat with messages is the plain scheme background.
- */
 val TovEmberColorScheme = lightColorScheme(
     primary = Color(0xFF8F2D22),
     onPrimary = Color(0xFFFFFFFF),
@@ -194,20 +144,6 @@ val TovEmberColorScheme = lightColorScheme(
     inversePrimary = Color(0xFFFFB17B),
 )
 
-/**
- * Ocean theme ("Calm & Trustworthy", Duy 01–02/12/2026): the blue theme.
- * Sampled from the reference images (medium confidence, ±3 — spec §2.3).
- * Light scheme: pale blue-white page, white surfaces, navy text, blue
- * primary with teal secondary and amber tertiary. The chat background is
- * LIGHT like Welcome (Duy 02/12/2026, spec D15): the dark navy chat bg
- * in the reference was an AI inconsistency — only the bubble + wave
- * ideas come from the chat sample. Members is a plain themed screen
- * (Duy 02/12/2026: all Ocean Members changes reverted).
- * FIX 02/12/2026 (D16): background is sampled from the sample PAGE
- * (#E8EEFC, clear pale blue), NOT from a card background (#F3F6FD was
- * near-white and wrong). Input box #E5ECF9 matches the approved chat
- * image's input area.
- */
 val TovOceanColorScheme = lightColorScheme(
     primary = Color(0xFF3160A8),
     onPrimary = Color(0xFFFFFFFF),
@@ -228,9 +164,6 @@ val TovOceanColorScheme = lightColorScheme(
     surfaceVariant = Color(0xFFE7EFFA),
     onSurfaceVariant = Color(0xFF5B7285),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    // Round 2 (02/12/2026): a very pale blue tint, not pure white — the
-    // sample's cards are pale blue-white, and pure white cards looked
-    // flat against the pale blue page.
     surfaceContainerLow = Color(0xFFF4F8FE),
     surfaceContainer = Color(0xFFF5F8FD),
     surfaceContainerHigh = Color(0xFFE5ECF9),

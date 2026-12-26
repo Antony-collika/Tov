@@ -70,7 +70,6 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import com.example.byokchat.ui.theme.TovColors
 
-// Palette for the redesigned Members screen (dac-ta-members.md).
 private val RunningBg = TovColors.BadgeBackground
 private val RunningText = TovColors.BadgeText
 
@@ -79,18 +78,6 @@ private fun formatGrouped(value: Int): String =
 
 private enum class MemberTab { Available, Working }
 
-/**
- * Members screen (UI/UX redesign 27/11/2026, per dac-ta-members.md):
- * top bar with an Invite text action, a Session card, two tabs
- * (Available first and open by default, Working second), one member
- * row per agent in the open tab, and a Token budget card at the bottom.
- * Journal UI and the Safety ceilings block are gone. Tapping anywhere
- * on a member's row opens that agent's settings — except Main, whose
- * whole row opens the session's Request Control Panel instead (Main is
- * not a sub-agent, so it has no agent-settings screen; 28/11/2026, Duy:
- * tapping Main's row used to open agent-settings/main and show
- * "Unknown agent 'main'.").
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MembersScreen(
@@ -107,7 +94,6 @@ fun MembersScreen(
     })
     val members by vm.members.collectAsState()
     val sessionInfo by vm.sessionInfo.collectAsState()
-    // Ticking clock for the session elapsed time and the per-sub timers.
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -121,22 +107,6 @@ fun MembersScreen(
     val visibleMembers = if (selectedTab == MemberTab.Available) availableMembers else workingMembers
     val anyWorking = workingMembers.isNotEmpty()
 
-    // Ocean (02/12/2026, Duy) + Forest (03/12/2026, Duy) + Ember
-    // (04/12/2026, Duy): Members gets a background too — the
-    // full-screen scene behind the whole screen, top bar included.
-    // All three scenes are dark at the top, so the header text/icons
-    // use the inverseOnSurface token (light) when a scene is drawn;
-    // everywhere else the header stays exactly as before.
-    // Light is the exception (Duy 05/12/2026, yellow theme): its scene
-    // is light at the top, so its header keeps the dark onSurface text
-    // even though a background is drawn — light text on pale yellow
-    // would be unreadable. Dark is pale at the top too, and in the Dark
-    // theme the dark header text is inverseOnSurface, so Dark joins the
-    // inverse-text group. hasArtBackground (draw the scene, transparent
-    // containers) and hasDarkArtBackground (light header text) are
-    // therefore separate flags.
-    // Renamed 03/12/2026 (was isOcean): Ocean and Forest both draw art
-    // here, same as SettingsBackground and the input bar.
     val theme by container.settings.themeMode.collectAsState()
     val membersBackgroundRes = when (theme) {
         ThemeMode.LIGHT -> R.drawable.bg_light_members
@@ -175,9 +145,6 @@ fun MembersScreen(
                             }
                         },
                         actions = {
-                            // Invite is text only (Duy 30/11/2026): no pill
-                            // container, just the accent colour + semibold text.
-                            // TextButton keeps the standard 48dp touch target.
                             TextButton(
                                 onClick = onAddAgent,
                                 modifier = Modifier.padding(end = 12.dp),
@@ -190,8 +157,6 @@ fun MembersScreen(
                         },
                         colors = TopAppBarDefaults.topAppBarColors(containerColor = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface),
                     )
-                    // Không có vạch ngăn dưới tiêu đề (Duy 03/12/2026, như màn
-                    // Settings): vạch mỏng làm thẻ cuộn lên trông như bị nuốt xuống dưới nó.
                 }
             },
         ) { padding ->
@@ -200,8 +165,6 @@ fun MembersScreen(
                     .fillMaxSize()
                     .padding(padding)
                     .padding(horizontal = 16.dp),
-                // Không chừa hở trên (Duy 03/12/2026, như màn Settings): thẻ
-                // cuộn lên bị cắt trực tiếp ở mép trên, không vạch ngăn, không khoảng hở.
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
                 sessionInfo?.let { info ->
@@ -239,30 +202,17 @@ fun MembersScreen(
                             member = member,
                             now = now,
                             isWorkingTab = selectedTab == MemberTab.Working,
-                            // Main has no agent-settings screen (it is not in
-                            // agents.json, so agent-settings/main shows
-                            // "Unknown agent 'main'"): its whole row opens the
-                            // Request Control Panel instead. Subs keep opening
-                            // their agent settings.
                             onOpenSettings = {
                                 if (member.id == "main") onRequestPanel()
                                 else onAgentSettings(member.id)
                             },
                             onOpenRequestPanel = onRequestPanel,
-                            // Main has no sub-run, so stopSub("main") would be a no-op:
-                            // Main's Stop stops Main's current streaming reply only
-                            // (ChatViewModel.stop), never the subs.
                             onStop = { if (member.id == "main") vm.stop() else vm.stopSub(member.id) },
                         )
                         Spacer(Modifier.height(4.dp))
                         HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
                     }
                 }
-                // Stop all (07/12/2026, Duy): one red button under the
-                // working list, above the Token budget card — Working tab
-                // only, and only while something is working. All agents
-                // asleep means no button. It stops every running sub plus
-                // Main's turn, and Main stays asleep afterwards.
                 if (selectedTab == MemberTab.Working && workingMembers.isNotEmpty()) {
                     item { Spacer(Modifier.height(16.dp)) }
                     item {
@@ -275,9 +225,6 @@ fun MembersScreen(
                             shape = TovShapes.medium,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            // Stop square, drawn: no Stop icon in the
-                            // material-icons-core set — a square in the
-                            // button's content colour.
                             Box(
                                 Modifier
                                     .size(14.dp)
@@ -302,17 +249,8 @@ fun MembersScreen(
     }
 }
 
-/**
- * One tab: the text itself is the tab (wrap-content width). The active
- * underline is drawn under the text with drawBehind — never a fillMaxWidth
- * child: that made the first tab stretch full-width, pushed the Working
- * tab off-screen (working agents "disappeared"), and stretched the tab
- * row tall, leaving the big blank gap above the list.
- */
 @Composable
 private fun MemberTabItem(title: String, selected: Boolean, onClick: () -> Unit) {
-    // Hoisted out of drawBehind: MaterialTheme is @Composable, the draw
-    // scope is not, so the colour must be read here first.
     val primary = MaterialTheme.colorScheme.primary
     Text(
         title,
@@ -497,9 +435,6 @@ private fun MemberRow(
             }
         }
         if (isWorkingTab) {
-            // Stop is text only (Duy 30/11/2026), like Invite: no pill
-            // container, just red + bold text. TextButton keeps the
-            // standard 48dp touch target.
             TextButton(
                 onClick = onStop,
                 colors = ButtonDefaults.textButtonColors(
@@ -517,7 +452,6 @@ private fun MemberRow(
     }
 }
 
-/** Round avatar with the member's initial and a status dot at the bottom right. */
 @Composable
 private fun MemberRowAvatar(member: GroupMember, onAvatarClick: (() -> Unit)?) {
     Box(
@@ -552,17 +486,14 @@ private fun MemberRowAvatar(member: GroupMember, onAvatarClick: (() -> Unit)?) {
     }
 }
 
-/** Stack of three coins, drawn with Canvas (no such icon in Material). */
 @Composable
 private fun CoinsIcon(modifier: Modifier = Modifier) {
-    // Hoisted out of the Canvas draw scope (not a @Composable context).
     val coinFill = MaterialTheme.colorScheme.surfaceContainerLow
     val coinStroke = MaterialTheme.colorScheme.onSurface
     Canvas(modifier.size(18.dp, 16.dp)) {
         val coinWidth = size.width
         val coinHeight = 6.dp.toPx()
         val stroke = 1.6.dp.toPx()
-        // Bottom coin first, so each upper coin covers the top arc of the one below.
         for (i in 2 downTo 0) {
             val top = i * 5.dp.toPx()
             drawOval(

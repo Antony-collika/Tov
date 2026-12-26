@@ -8,18 +8,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/**
- * Collect everything the backup holds (DB only — Duy, 2026-11-17): the
- * providers + keys, tool edits, the sub-agent team, the default system
- * prompt, metadata, and the Room tables, plus the attached images the
- * backed-up messages reference. No files from the playground, no session
- * files, no SAF permissions, no Request panel layout, no theme / max tool
- * rounds / request log (all excluded by Duy's decisions).
- *
- * Folder display names come from the UI (Settings already loads them off
- * the main thread): they only remind the user which folders to pick again
- * after a restore, because SAF permissions cannot be restored.
- */
 suspend fun collectBackupData(
     db: AppDatabase,
     settings: SettingsRepository,
@@ -29,8 +17,6 @@ suspend fun collectBackupData(
     sessionFolderName: String?,
 ): CollectedBackup = withContext(Dispatchers.IO) {
     val messages = db.messages().all()
-    // Attached images: old absolute path -> ZIP entry name. Two different
-    // files with the same name get a numbered suffix so nothing collides.
     val usedEntryNames = mutableSetOf<String>()
     val imagePaths = messages.flatMap { decodeImagePaths(it.imagePaths) }.distinct()
     val images = mutableMapOf<String, String>()
@@ -77,5 +63,4 @@ suspend fun collectBackupData(
     data to imageBytes
 }
 
-/** The collected backup plus the image bytes to put in the ZIP. */
 typealias CollectedBackup = Pair<BackupData, Map<String, ByteArray>>

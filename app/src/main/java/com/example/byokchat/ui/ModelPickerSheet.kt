@@ -46,7 +46,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.data.ProviderConfig
 
-/** Khung trượt từ dưới lên để chọn mô hình cho cuộc trò chuyện hiện tại. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelPickerSheet(
@@ -58,11 +57,6 @@ fun ModelPickerSheet(
     onTogglePin: (providerId: String, model: String) -> Unit,
     onConnect: () -> Unit,
     onDismiss: () -> Unit,
-    /**
-     * Agent settings only: when set, the sheet offers a "Follow Main's
-     * model" row on top (an agent with no own model follows Main). Null
-     * = the chat picker, no such row.
-     */
     onFollowMain: (() -> Unit)? = null,
     followMainSelected: Boolean = false,
 ) {
@@ -97,16 +91,11 @@ private fun PickerBody(
 ) {
     var query by remember { mutableStateOf("") }
     var manual by remember { mutableStateOf(false) }
-    // Chip lọc provider: null = "Tất cả". Gấp/mở nhóm: chỉ provider đang
-    // dùng mở sẵn lúc mở sheet, các provider khác gấp lại; đóng sheet rồi
-    // mở lại thì về mặc định này.
     var providerFilter by remember { mutableStateOf<String?>(null) }
     var collapsed by remember { mutableStateOf(defaultCollapsedProviders(providers, providerId)) }
     val q = query.trim()
-    // Ghim ở trên cùng, gom từ mọi provider (mỗi hàng ghi rõ provider của nó).
     val pinned = visiblePinnedModels(providers, query, providerFilter)
     val groups = visibleModelGroups(providers, query, providerFilter)
-    // Nhập tay một tên mô hình thì áp cho provider của cuộc trò chuyện hiện tại.
     val manualProvider = providers.firstOrNull { it.id == providerId } ?: providers.first()
 
     Column(
@@ -141,7 +130,7 @@ private fun PickerBody(
                     selected = providerFilter == p.id,
                     onClick = {
                         providerFilter = p.id
-                        collapsed = collapsed - p.id // Chip chọn provider nào thì nhóm đó tự mở ra.
+                        collapsed = collapsed - p.id
                     },
                     label = { Text(p.name) },
                 )
@@ -244,25 +233,14 @@ private fun PickerBody(
     }
 }
 
-/** Một nhóm provider như hiện trong sheet chọn model, sau khi đã lọc. */
 internal data class ModelPickerGroup(
     val providerId: String,
     val providerName: String,
-    /** Model sẽ hiện trong nhóm sau khi lọc theo tìm kiếm + chip provider. */
     val models: List<String>,
-    /** Model đã ghim của provider (để vẽ sao ghim ở mỗi hàng). */
     val pinnedModels: List<String>,
-    /** Tổng số model của provider (hiện ở tiêu đề nhóm khi không tìm kiếm). */
     val totalModels: Int,
 )
 
-/**
- * Nhóm provider hiện trong sheet sau khi lọc theo ô tìm kiếm và chip
- * provider. Tìm kiếm khớp cả tên model lẫn tên provider — gõ tên provider
- * thì hiện toàn bộ model của provider đó. Lúc đang tìm kiếm, nhóm nào lọc
- * ra rỗng thì bị ẩn hẳn (không hiện tiêu đề nhóm hay "No models match.").
- * Thứ tự provider và thứ tự model trong nhóm giữ nguyên như trong kho.
- */
 internal fun visibleModelGroups(
     providers: List<ProviderConfig>,
     query: String,
@@ -278,11 +256,6 @@ internal fun visibleModelGroups(
     }
 }
 
-/**
- * Model đã ghim sẽ hiện ở mục Pinned, lọc theo cùng một luật như danh
- * sách chính (tìm kiếm khớp tên model hoặc tên provider; chip provider
- * chỉ giữ lại model đã ghim của provider đó).
- */
 internal fun visiblePinnedModels(
     providers: List<ProviderConfig>,
     query: String,
@@ -297,17 +270,11 @@ internal fun visiblePinnedModels(
     }
 }
 
-/** Mặc định lúc mở sheet: chỉ provider đang dùng mở, các provider khác gấp lại. */
 internal fun defaultCollapsedProviders(
     providers: List<ProviderConfig>,
     currentProviderId: String,
 ): Set<String> = providers.filter { it.id != currentProviderId }.map { it.id }.toSet()
 
-/**
- * Một nhóm có mở hay không: lúc đang tìm kiếm thì nhóm có kết quả luôn
- * mở (người dùng vẫn bấm tiêu đề nhóm để gấp/mở như thường — trạng thái
- * gấp/mở có hiệu lực trở lại khi xóa ô tìm kiếm).
- */
 internal fun isGroupExpanded(providerId: String, query: String, collapsed: Set<String>): Boolean =
     query.trim().isNotEmpty() || providerId !in collapsed
 

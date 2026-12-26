@@ -20,7 +20,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-/** Khung toàn chiều cao để bôi đen một phần tin nhắn. Dùng văn bản gốc (đã gồm ký hiệu Markdown). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SelectTextSheet(text: String, onCopyAll: () -> Unit, onDismiss: () -> Unit) {

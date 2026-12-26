@@ -10,10 +10,6 @@ import androidx.core.app.ServiceCompat
 import com.example.byokchat.MainActivity
 import com.example.byokchat.R
 
-/**
- * Dịch vụ nền giữ cho AI tiếp tục trả lời khi tắt màn hình / chuyển app.
- * Chỉ chạy khi có ít nhất một cuộc trò chuyện đang được trả lời (App.kt bật/tắt).
- */
 class GenerationService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -39,7 +35,6 @@ class GenerationService : Service() {
         return START_NOT_STICKY
     }
 
-    /** Android 15 giới hạn thời gian của dịch vụ loại dataSync; hết giờ thì phải dừng. */
     override fun onTimeout(startId: Int, fgsType: Int) {
         stopSelf()
     }

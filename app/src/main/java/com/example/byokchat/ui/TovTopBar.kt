@@ -14,16 +14,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/**
- * Thanh trên dùng chung toàn app (Duy 06/12/2026): cao 56dp, title
- * 20sp SemiBold như title màn Members. TopAppBar mặc định của
- * Material 3 cao 64dp, title 22sp (titleLarge).
- *
- * Title được bọc bằng ProvideTextStyle nên các title Text(...) không
- * style sẵn trong từng màn tự nhận 20sp SemiBold; title nào đặt
- * fontSize explicit (vd màn Members) thì giữ giá trị của nó. Màu chữ
- * vẫn lấy từ LocalContentColor (titleContentColor của colors) như cũ.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TovTopBar(

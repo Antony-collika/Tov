@@ -29,7 +29,6 @@ private fun lineRange(a: JsonObject, total: Int): Pair<Int, Int> {
     return s to minOf(e, total)
 }
 
-/** Nhóm 2 (phần văn bản): đọc, ghi, sửa, so sánh, thống kê. */
 object TextTools {
     fun build(): List<Tool> {
         val members = memberTools()
@@ -339,7 +338,6 @@ object TextTools {
             val la = TextDoc.parse(env.fs.readText(a.reqStr("path_a"))).lines
             val lb = TextDoc.parse(env.fs.readText(a.reqStr("path_b"))).lines
             if (la.size.toLong() * lb.size > 6_000_000L) throw ToolException("The two files are too large to compare in detail.")
-            // LCS bằng quy hoạch động
             val n = la.size
             val m = lb.size
             val dp = Array(n + 1) { IntArray(m + 1) }
@@ -382,15 +380,6 @@ object TextTools {
         },
     )
 
-
-    /**
-     * read_many under one shared content budget (audit item 4): a
-     * manifest first — every requested file is complete, partial,
-     * not delivered, or an error with its cause; none vanishes —
-     * then the bodies. Partial and undelivered files are held
-     * whole behind markers, readable through text_read from the
-     * exact character where this send stopped.
-     */
     private suspend fun readMany(env: ToolEnv, paths: List<String>): String {
         data class Loaded(val path: String, val text: String?, val error: String?)
         val loaded = paths.map { p ->
@@ -410,7 +399,6 @@ object TextTools {
         }
         val lengths = loaded.map { it.text?.length ?: 0 }
         val allocated = allocateReadMany(lengths, LongContentPolicy.PAGE_CHARS)
-        // Never split a surrogate pair at a file's stopping point.
         val shown = loaded.mapIndexed { i, file ->
             file.text?.let { LongContent.sliceEnd(it, 0, allocated[i]) } ?: 0
         }
@@ -471,11 +459,6 @@ object TextTools {
         return if (bodies.isEmpty()) head else head + "\n\n" + bodies.toString()
     }
 
-    /**
-     * Share one content budget across files: equal shares with
-     * redistribution, so small files complete and one huge file
-     * cannot crowd out the rest. Order is preserved in the result.
-     */
     internal fun allocateReadMany(lengths: List<Int>, budget: Int): List<Int> {
         val shown = IntArray(lengths.size)
         var remaining = budget.coerceAtLeast(0)

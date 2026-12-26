@@ -36,14 +36,6 @@ import com.example.byokchat.tools.AskUserAnswer
 import com.example.byokchat.tools.AskUserRequest
 import androidx.compose.material3.MaterialTheme
 
-/**
- * Shown app-wide when Main asks the user a question (ask_user tool,
- * 08/12/2026, Duy) — same host pattern as [ConfirmationHost]: the
- * broker holds the pending request, the sheet answers it. Back,
- * scrim tap and swipe never dismiss it (Duy, 21/12/2026): the user
- * must tap Send answers or Skip all, so an accidental touch is
- * never read as skipping.
- */
 @Composable
 fun AskUserHost() {
     val container = LocalContext.current.container
@@ -57,12 +49,6 @@ fun AskUserHost() {
     )
 }
 
-/**
- * The questions Main asked: 1-3 questions, each with 2-4 tappable
- * options and an optional note field. Anything left unanswered is a
- * skip — the model decides that question itself. "Send answers"
- * submits even with unanswered questions; "Skip all" skips them all.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AskUserSheet(
@@ -70,7 +56,6 @@ private fun AskUserSheet(
     onSubmit: (List<AskUserAnswer>) -> Unit,
     onSkipAll: () -> Unit,
 ) {
-    // Keyed by the request id so a second question round starts fresh.
     val selected = remember(req.id) { mutableStateMapOf<Int, Int>() }
     val notes = remember(req.id) { mutableStateMapOf<Int, String>() }
     val sheetState = rememberModalBottomSheetState(
@@ -80,7 +65,7 @@ private fun AskUserSheet(
     fun answers(): List<AskUserAnswer> = req.questions.indices.map { i ->
         AskUserAnswer(selected[i], notes[i].orEmpty().trim())
     }
-    ModalBottomSheet(onDismissRequest = { /* must choose a button */ }, sheetState = sheetState) {
+    ModalBottomSheet(onDismissRequest = { }, sheetState = sheetState) {
         Column(
             Modifier.fillMaxWidth().fillMaxHeight(0.75f)
                 .padding(horizontal = 16.dp).navigationBarsPadding().imePadding()
