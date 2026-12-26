@@ -5,13 +5,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Add text file (08/12/2026): the app reads a text file and sends its
- * content straight to the model wrapped in <name.ext>...</name.ext> —
- * no tool calls. The file content travels inside the message's text,
- * so the UI strips it back out for display/editing and re-attaches it
- * on save/regenerate/branch.
- */
 class TextFileAttachmentTest {
 
     @Test
@@ -52,12 +45,9 @@ class TextFileAttachmentTest {
 
     @Test
     fun readTextFileUsesTheConfiguredLimit() {
-        // Default 100 KB still rejects a 200 KB file…
         val bytes200k = ByteArray(200 * 1024) { 'a'.code.toByte() }
         assertTrue(readTextFile("big.txt", bytes200k).isFailure)
-        // …but a 2 MB limit (the max the setting allows) accepts it.
         assertTrue(readTextFile("big.txt", bytes200k, 2 * 1024 * 1024).isSuccess)
-        // …and a small custom limit rejects even a 2 KB file.
         assertTrue(readTextFile("small.txt", ByteArray(2048) { 'a'.code.toByte() }, 1024).isFailure)
         assertTrue(readTextFile("small.txt", ByteArray(512) { 'a'.code.toByte() }, 1024).isSuccess)
     }

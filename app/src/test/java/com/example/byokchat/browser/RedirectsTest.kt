@@ -18,8 +18,8 @@ class RedirectsTest {
     fun countsRedirectsAndDomainJumps() {
         val tracker = chain(
             "https://news.example.com/a",
-            "https://news.example.com/b", // same domain: redirect, no jump
-            "https://www.news.example.com/c", // www pair: no jump
+            "https://news.example.com/b",
+            "https://www.news.example.com/c",
             "https://ads1.example.net/x",
             "https://ads2.example.org/y",
         )
@@ -46,7 +46,6 @@ class RedirectsTest {
         )
         assertEquals(5, tracker.domainJumps)
         val openedAt = 0L
-        // Too young: never closed yet.
         assertFalse(
             RedirectVerdict.shouldClosePopupTab(
                 isPopupTab = true, isActiveTab = false,
@@ -54,7 +53,6 @@ class RedirectsTest {
                 loading = true, tracker = tracker,
             ),
         )
-        // Old enough and still loading: closed.
         assertTrue(
             RedirectVerdict.shouldClosePopupTab(
                 isPopupTab = true, isActiveTab = false,
@@ -62,7 +60,6 @@ class RedirectsTest {
                 loading = true, tracker = tracker,
             ),
         )
-        // Settled long ago (not loading, no recent redirect): kept.
         assertFalse(
             RedirectVerdict.shouldClosePopupTab(
                 isPopupTab = true, isActiveTab = false,
@@ -106,9 +103,7 @@ class RedirectsTest {
         val report = RedirectVerdict.mainTabReport(adChain, settled = false)
         assertTrue(report!!.contains("3 redirects across 4 domains"))
         assertTrue(report.contains("ad redirect chain"))
-        // Settled in the end: no report.
         assertNull(RedirectVerdict.mainTabReport(adChain, settled = true))
-        // Slow but same-domain: still-loading only, no ad label.
         val slow = chain(
             "https://news.example.com/a",
             "https://news.example.com/b",

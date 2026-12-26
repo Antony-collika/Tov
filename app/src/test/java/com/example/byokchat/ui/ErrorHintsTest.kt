@@ -47,8 +47,6 @@ class ErrorHintsTest {
         assertEquals(ErrorFix.PICK_MODEL, errorFix("x", ok, ""))
     }
 
-    // Reasoning resend is automatic; stale data is cut, never resent.
-
     private val custom = ProviderConfig(id = "p", type = ProviderType.CUSTOM, name = "DeepSeek", apiKey = "sk-1")
     private val gemini = ProviderConfig(id = "p", type = ProviderType.GEMINI, name = "Gemini", apiKey = "k")
 

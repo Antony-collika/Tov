@@ -12,7 +12,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-/** A test agent built directly — there is no seed agent anymore. */
 internal fun testAgent(
     id: String = "review",
     name: String = "Review",
@@ -30,7 +29,6 @@ internal fun testAgent(
     enabled = enabled,
 )
 
-/** Tests for the team model (config, validation) and the file store. No agent is shipped. */
 class SubAgentsTest {
 
     @Test fun fallbackBriefPrefersTheLastMessageSentToTheUser() {
@@ -72,8 +70,6 @@ class SubAgentsTest {
     @Test fun configValidationFlagsBlankFieldsAndHalfAModel() {
         val blank = testAgent().copy(name = " ", systemPrompt = " ", workspaceFolder = "")
         assertTrue(blank.validate().size >= 2)
-        // Workspace folder không bắt buộc (Duy 05/12/2026): chỉ trống
-        // folder thì vẫn lưu được.
         assertTrue(testAgent().copy(workspaceFolder = "").validate().isEmpty())
         val halfModel = testAgent().copy(modelProviderId = "p1", model = null)
         assertEquals(1, halfModel.validate().size)
@@ -160,12 +156,7 @@ class SubAgentsTest {
         assertFalse(isWakeError(SubRunStatus.INTERRUPTED))
     }
 
-    // Stop all (07/12/2026, Duy): only a run Stop all stopped never
-    // wakes Main for itself — `userStopped` below means stopped by
-    // Stop all. A per-sub Stop leaves the run to wake as before.
     @Test fun perSubStoppedRunAloneWakesMain() {
-        // Per-sub Stop (07/12/2026, Duy): unchanged — Main still wakes
-        // when every sub is done, with the stopped run's report.
         val run = wakeRun(status = SubRunStatus.INTERRUPTED)
         val (next, wake) = wakeAfterRunFinished(
             run, userStopped = false,
@@ -215,8 +206,6 @@ class SubAgentsTest {
     }
 
     @Test fun stopAllStoppedRunLeavesEarlierOutcomesWaiting() {
-        // One sub stopped by Stop all while another still runs: the stopped
-        // run adds nothing, the earlier done outcome keeps waiting.
         val done = wakeRun()
         val (next, wake) = wakeAfterRunFinished(
             wakeRun(agentName = "Bob", status = SubRunStatus.INTERRUPTED), userStopped = true,
@@ -227,9 +216,6 @@ class SubAgentsTest {
     }
 
     @Test fun stopAllStoppedLastRunWakesForEarlierDoneWork() {
-        // The wake here is for the earlier run's completed work, not
-        // for the stop. After Stop all this never happens: stopAllSubs
-        // drops the waiting outcomes first, so the queue is empty.
         val done = wakeRun()
         val (next, wake) = wakeAfterRunFinished(
             wakeRun(agentName = "Bob", status = SubRunStatus.INTERRUPTED), userStopped = true,
@@ -272,7 +258,6 @@ class SubAgentsTest {
         assertTrue(text.contains("\"Find football news\""))
         assertTrue(text.contains("(turn 5)"))
         assertTrue(text.contains("failed"))
-        // The provider error stays verbatim in the wake text.
         assertTrue(text.contains("429 Too Many Requests"))
         assertTrue(text.contains(failedDetail))
     }
@@ -298,7 +283,6 @@ class SubAgentsTest {
     }
 }
 
-/** Tests for SubAgentStore: seeded team on first launch, save/load, corrupt file. */
 class SubAgentStoreTest {
 
     private fun tempFile(): File {
@@ -371,14 +355,13 @@ class SubAgentStoreTest {
         val file = tempFile()
         val store = SubAgentStore(file)
         assertTrue(store.addAgent(testAgent()).isSuccess)
-        assertTrue(store.addAgent(testAgent()).isFailure) // duplicate id
+        assertTrue(store.addAgent(testAgent()).isFailure)
         assertEquals(listOf("web-agent", "review"), store.team.value.agents.map { it.id })
         assertTrue(store.removeAgent("review").isSuccess)
         assertTrue(store.removeAgent("review").isFailure)
         assertEquals(listOf("web-agent"), store.team.value.agents.map { it.id })
     }
 
-    /** An agents.json holding the given agents (raw JSON). */
     private fun teamJson(vararg agents: JsonObject): String {
         val json = Json { encodeDefaults = true; ignoreUnknownKeys = true; prettyPrint = true }
         return json.encodeToString(JsonObject(mapOf("version" to JsonPrimitive(6), "agents" to JsonArray(agents.toList()))))

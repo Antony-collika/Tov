@@ -4,7 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** Links shared into Tov: extraction from shared text and VIEW data. */
 class SharedLinkTest {
 
     @Test
@@ -37,7 +36,6 @@ class SharedLinkTest {
             "https://example.com/page",
             SharedLink.extractUrl("Really? https://example.com/page!"),
         )
-        // A bracket the URL itself opened stays.
         assertEquals(
             "https://en.wikipedia.org/wiki/X_(disambiguation)",
             SharedLink.extractUrl("https://en.wikipedia.org/wiki/X_(disambiguation)"),
@@ -88,7 +86,6 @@ class SharedLinkTest {
                 data = "https://example.com/viewed",
             ),
         )
-        // A shared image is not a link share; a launcher intent neither.
         assertNull(
             SharedLink.urlFromIntent(
                 action = "android.intent.action.SEND",

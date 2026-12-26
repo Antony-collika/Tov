@@ -4,12 +4,6 @@ import com.example.byokchat.ai.AiToolCall
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/**
- * Pill labels (17/11/2026, mockup v2): one short Vietnamese sentence per
- * step, naming the concrete object from the call's own arguments — never
- * file contents or tool results. Tools in the same group share one
- * sentence pattern; the model-facing tool descriptions are untouched.
- */
 class WorkPillLabelTest {
 
     private fun tool(uid: String, args: String) = WorkStep.Tool(AiToolCall("c1", "some_name", args, uid = uid), null)
@@ -60,9 +54,6 @@ class WorkPillLabelTest {
 
     @Test
     fun youtubePlayHasNoTitleInArgs() {
-        // The play call only carries video ids/links, so the pill must not
-        // invent a title — the track name lives in the tool result, which
-        // the pill never streams.
         val step = tool("youtube.media.play", """{"videos":["dQw4w9WgXcQ"]}""")
         assertEquals("Phát nhạc trên YouTube", stepPhrase(step))
     }

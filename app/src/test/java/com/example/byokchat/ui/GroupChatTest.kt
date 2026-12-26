@@ -10,7 +10,6 @@ import org.junit.Test
 
 class GroupChatTest {
 
-    /** Name-resolution tests need a known agent in the store snapshot; there is no seed anymore. */
     private fun installReviewAgent() {
         val dir = File(System.getProperty("java.io.tmpdir"), "tov-agents-${System.nanoTime()}")
         dir.mkdirs()

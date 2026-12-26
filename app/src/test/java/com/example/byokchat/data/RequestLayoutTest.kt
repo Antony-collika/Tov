@@ -10,7 +10,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Test cho Đợt C: mô hình thẻ, luật kiểm tra, bố cục mặc định. */
 class RequestLayoutTest {
 
     private fun defs() = listOf(
@@ -29,7 +28,6 @@ class RequestLayoutTest {
         assertTrue(layout.isValid())
         assertEquals(emptyList<String>(), layout.validate())
         assertEquals("Be helpful", layout.systemCard()?.text)
-        // Đợt 2: thẻ Time mặc định BẬT nên dòng giờ được chèn vào cuối system.
         val vars = mapOf("date" to "2026-11-10", "time" to "14:32")
         assertEquals("Be helpful\n\nCurrent time: 2026-11-10 14:32", layout.systemText(vars))
         assertEquals(
@@ -85,7 +83,6 @@ class RequestLayoutTest {
 
     @Test
     fun timeCardOffKeepsTimeTool() {
-        // Đợt 2: tắt thẻ Time chỉ ngừng chèn dòng giờ; time.now vẫn được offer.
         val layout = RequestLayout.defaultLayout("x").copy(
             cards = RequestLayout.defaultLayout("x").cards.map {
                 if (it.kind == CardKind.TIME) it.copy(enabled = false) else it
@@ -135,7 +132,6 @@ class RequestLayoutTest {
 
     @Test
     fun timeLineHasDateAndTimeOnly() {
-        // Chỉ ngày + giờ: không giây, không weekday, không múi giờ/vị trí.
         assertEquals(
             "Current time: 2026-11-10 14:32",
             RequestLayout.currentTimeLine(mapOf("date" to "2026-11-10", "time" to "14:32")),
@@ -173,7 +169,6 @@ class RequestLayoutTest {
         val vars = mapOf("date" to "2026-11-10", "time" to "14:32", "model" to "claude-x", "provider" to "Anthropic")
         assertEquals("You are claude-x from Anthropic", layout.systemParts(vars)[0].text)
         assertEquals("Today is 2026-11-10 14:32.", layout.systemParts(vars)[1].text)
-        // Thẻ Time BẬT nên dòng giờ đứng cuối, sau thẻ Free vai system.
         assertEquals("Current time: 2026-11-10 14:32", layout.systemParts(vars)[2].text)
         assertEquals(SystemSource.APP_ADDED, layout.systemParts(vars)[2].source)
         assertEquals(
@@ -201,8 +196,6 @@ class RequestLayoutTest {
 
     @Test
     fun fileMayHaveAnyExtension() {
-        // Đợt fix 11/11/2026 (I1): file thẻ trỏ tới có thể ở bất cứ đâu, đuôi
-        // bất kỳ — nội dung mới là thứ được parse, không còn kiểm tra .md.
         val layout = RequestLayout.defaultLayout("x").copy(
             cards = RequestLayout.defaultLayout("x").cards.map {
                 if (it.kind == CardKind.SYSTEM) it.copy(file = "folder_01/prompts/system.txt") else it
@@ -224,12 +217,8 @@ class RequestLayoutTest {
         assertEquals(listOf("Base", "Extra rules"), layout.systemParts(emptyMap()).map { it.text })
     }
 
-    // ---------- RCP (17/11/2026): thẻ Tools chọn trong app, không parse file ----------
-
     @Test
     fun noSavedToolsSelectionDefaultsToAllTools() {
-        // 17/11/2026 — bỏ hẳn file tools.md: thẻ chưa có lựa chọn nào lưu
-        // (null: mới, cũ, thêm lại) thì mặc định chọn hết.
         val all = listOf("time.now", "txt.read_set", "web.search")
         assertEquals(all, RequestLayout.defaultLayout("x").toolsCard()?.effectiveSelectedToolUids(all))
         assertNull(RequestLayout.defaultLayout("x").toolsCard()?.selectedToolUids)
@@ -237,9 +226,6 @@ class RequestLayoutTest {
 
     @Test
     fun savedEmptyToolsSelectionMeansZeroTools() {
-        // Sửa 17/11/2026 (Duy: bỏ hết tick rồi Save = 0 tools, tương đương
-        // tắt thẻ): đã lưu rỗng khác với chưa lưu — rỗng đã lưu là 0 tools,
-        // không phải chọn hết.
         val card = RequestCard(RequestLayout.TOOLS_ID, CardKind.TOOLS, selectedToolUids = emptyList())
         assertEquals(emptyList<String>(), card.effectiveSelectedToolUids(listOf("time.now", "txt.read_set", "web.search")))
     }
@@ -252,9 +238,6 @@ class RequestLayoutTest {
 
     @Test
     fun subOnlyToolsAreNeverOfferedToMain() {
-        // 06/12/2026 (đợt wake/tools): wake_agent và send_message chỉ
-        // dành cho sub — thẻ Tools của Main không offer chúng, kể cả khi
-        // chưa lưu (mặc định chọn hết) hay lựa chọn đã lưu còn chứa chúng.
         val all = listOf("time.now", "sub.wake", "sub.send", "web.search")
         assertEquals(
             listOf("time.now", "web.search"),
@@ -283,8 +266,6 @@ class RequestLayoutTest {
 
     @Test
     fun savedEmptyToolsSelectionRoundTripsAsEmptyNotNull() {
-        // Rỗng đã lưu phải sống qua JSON thành rỗng (không hóa thành null):
-        // encode ghi "selectedToolUids": [] rõ ràng, decode giữ nguyên [].
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
         val card = RequestCard(RequestLayout.TOOLS_ID, CardKind.TOOLS, selectedToolUids = emptyList())
         val decoded = json.decodeFromString(
@@ -297,8 +278,6 @@ class RequestLayoutTest {
 
     @Test
     fun toolsSelectionMissingFromJsonMeansNoSavedChoice() {
-        // JSON cũ không có khóa selectedToolUids thì decode thành null
-        // (chưa lưu) — mặc định chọn hết, không phải 0 tools.
         val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
         val decoded = json.decodeFromString(
             RequestCard.serializer(),
@@ -310,7 +289,6 @@ class RequestLayoutTest {
 
     @Test
     fun metadataCardMustBeExactlyOnceFirstAndAlwaysOn() {
-        // Đợt 6: Metadata cố định như FPilot — đúng 1, đầu tiên, không tắt.
         val base = RequestLayout.defaultLayout("x").cards
         val noMetadata = RequestLayout(base.filter { it.kind != CardKind.METADATA })
         assertTrue(noMetadata.validate().any { it.contains("Metadata") && it.contains("exactly once") })
@@ -323,17 +301,13 @@ class RequestLayoutTest {
         assertTrue(RequestLayout.defaultLayout("x").metadataCard()?.isFixed() == true)
     }
 
-    // ---------- Đợt 8 (ui-polish): tên thẻ System dùng label ----------
-
     @Test
     fun systemDisplayNameUsesLabelWhenSet() {
-        // Mặc định vẫn là "System" (bố cục cũ có label rỗng không đổi tên).
         assertEquals("System", RequestLayout.defaultLayout("x").systemCard()?.displayName())
         val named = RequestCard(RequestLayout.SYSTEM_ID, CardKind.SYSTEM, label = "My rules", text = "x")
         assertEquals("My rules", named.displayName())
         val blank = RequestCard(RequestLayout.SYSTEM_ID, CardKind.SYSTEM, label = "   ", text = "x")
         assertEquals("System", blank.displayName())
-        // Thẻ Free giữ nguyên luật cũ.
         assertEquals("Free card", RequestCard("f", CardKind.FREE).displayName())
         assertEquals("Note", RequestCard("f", CardKind.FREE, label = "Note").displayName())
     }

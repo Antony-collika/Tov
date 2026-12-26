@@ -14,7 +14,6 @@ import org.junit.Test
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeoutException
 
-/** js.run (09/12/2026): logic thuần, test được trên JVM (engine thật cần Android nên dùng fake). */
 class JsToolsTest {
 
     private fun args(code: String, file: String? = null) = buildJsonObject {
@@ -26,8 +25,6 @@ class JsToolsTest {
         val props = tool.schema["properties"]!!.jsonObject
         return props[name]!!.jsonObject["description"]!!.jsonPrimitive.content
     }
-
-    // ---------- Định nghĩa tool: đúng từng chữ đã duyệt ----------
 
     @Test
     fun toolDefinitionMatchesApprovedSpec() {
@@ -60,10 +57,6 @@ class JsToolsTest {
             "With marker, the character offset the partial result named.",
             paramDescription(tool, "offset"),
         )
-        // Continuation is the alternative to a normal call, so no
-        // parameter is unconditionally required; 'code' states its
-        // conditional requirement above and the handler refuses a
-        // normal call without it by name.
         assertEquals(null, tool.schema["required"])
         assertEquals(
             setOf("code", "file", "marker", "offset"),
@@ -77,12 +70,8 @@ class JsToolsTest {
         assertEquals(2_000_000L, JsTools.MAX_INPUT_BYTES)
     }
 
-    // ---------- Tách nhóm TEXT -> TEXT + DATA ----------
-
     @Test
     fun groupSplitMovesDataToolsToDataAndKeepsTextTools() {
-        // Grouped sets (21/12/2026): csv/json/convert members are
-        // actions inside sets now.
         val data = DataTools.build()
         assertEquals(5, data.size)
         assertTrue(data.all { it.group == ToolGroup.DATA })
@@ -103,8 +92,6 @@ class JsToolsTest {
         )
         assertEquals(ToolGroup.DATA, JsTools.build().single().group)
     }
-
-    // ---------- Chạy code đúng trả kết quả ----------
 
     @Test
     fun correctCodeReturnsEngineResult() = runBlocking {
@@ -147,8 +134,6 @@ class JsToolsTest {
         assertEquals(0, reads)
     }
 
-    // ---------- Dựng script ----------
-
     @Test
     fun buildScriptEscapesInputAsJson() {
         val script = JsTools.buildScript("input.length", "a\nb\"c")
@@ -163,8 +148,6 @@ class JsToolsTest {
         assertFalse(script.contains("const input"))
         assertTrue(script.contains("eval(\"1 + 1\")"))
     }
-
-    // ---------- Lỗi JS trả đúng lỗi thật ----------
 
     @Test
     fun syntaxErrorReturnsRealMessage() {
@@ -186,8 +169,6 @@ class JsToolsTest {
         assertEquals("boom", plain.message)
     }
 
-    // ---------- Timeout dừng đúng giờ ----------
-
     @Test
     fun timeoutStopsTheRun() {
         val engine = JsEngine {
@@ -207,8 +188,6 @@ class JsToolsTest {
         )
     }
 
-    // ---------- Đọc file ngoài folder bị chặn ----------
-
     @Test
     fun pathWithDotDotIsBlockedBeforeAnyRead() {
         var reads = 0
@@ -226,8 +205,6 @@ class JsToolsTest {
         assertThrows(ToolException::class.java) { JsTools.validateFileArg("a/../../b.csv") }
     }
 
-    // ---------- File quá 2 MB / không phải text bị từ chối ----------
-
     @Test
     fun fileOver2MBIsRejected() {
         val e = assertThrows(ToolException::class.java) {
@@ -235,7 +212,6 @@ class JsToolsTest {
         }
         assertTrue(e.message!!.contains("too large"))
         assertTrue(e.message!!.contains("read limit is"))
-        // Đúng 2 MB vẫn được.
         assertEquals(2_000_000, JsTools.validateInputBytes(ByteArray(2_000_000) { 'a'.code.toByte() }, "big.csv").length)
     }
 

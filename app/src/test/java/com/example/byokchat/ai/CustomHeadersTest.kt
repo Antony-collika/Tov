@@ -12,15 +12,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Test cho custom HTTP headers theo từng provider: model đọc/ghi JSON
- * và helper gắn header lên request. Header xác thực luôn thắng custom
- * header cùng tên vì các provider gọi withCustomHeaders() TRƯỚC
- * withAuth() ở mọi chỗ dựng request (stream + listModels).
- */
 class CustomHeadersTest {
 
-    /** Cùng cấu hình JSON như SettingsRepository dùng để lưu provider. */
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private fun cfg(headers: List<CustomHeader> = emptyList()) = ProviderConfig(
@@ -69,8 +62,6 @@ class CustomHeadersTest {
 
     @Test
     fun `auth applied after custom headers wins`() {
-        // Mô phỏng đúng thứ tự các provider dùng: withCustomHeaders()
-        // trước, withAuth() sau. Custom header cùng tên phải thua.
         val req = Request.Builder().url("https://example.test/v1/chat/completions")
             .withCustomHeaders(cfg(listOf(CustomHeader("Authorization", "Bearer fake"))))
             .header("Authorization", "Bearer real-key")

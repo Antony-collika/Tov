@@ -8,7 +8,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Tests for the consecutive-error block (24/11/2026). */
 class ToolErrorBlockerTest {
 
     @Test fun twoErrorsDoNotDisableThirdOneDoes() {
@@ -51,8 +50,6 @@ class ToolErrorBlockerTest {
     }
 
     @Test fun aNewBlockerStartsCountingAgain() {
-        // A new run creates a fresh blocker: the same tool may fail
-        // again from zero, exactly as Main re-delegating the sub does.
         val firstRun = ToolErrorBlocker(3)
         repeat(3) { firstRun.record("web.fetch", true) }
         assertTrue(firstRun.isDisabled("web.fetch"))
@@ -75,8 +72,6 @@ class ToolErrorBlockerTest {
     }
 
     @Test fun refusalCarriesTheMarkerTheChatCardFilterUses() {
-        // The file-card rule (07/12/2026) tells a refusal apart from a
-        // real result by this phrase — it must stay in the refusal text.
         val blocker = ToolErrorBlocker(3)
         repeat(3) { blocker.record("txt.write", true) }
         val refusal = blocker.refusalFor("txt.write", "write_file")
@@ -85,9 +80,6 @@ class ToolErrorBlockerTest {
     }
 
     @Test fun identicalErrorsAcrossBrowserToolsDoNotLockTheFamily() {
-        // Audit item 1: no cross-tool identical-error lock. Three
-        // alternating browser tools with the identical error lock
-        // nothing — each tool is below its own limit.
         val blocker = ToolErrorBlocker(3)
         blocker.record("web.url", true, "current_tab")
         blocker.record("web.tab", true, "list")
@@ -95,8 +87,6 @@ class ToolErrorBlockerTest {
         assertNull(blocker.refusalFor("web.url", "web_url", "current_tab"))
         assertNull(blocker.refusalFor("web.tab", "web_tab", "list"))
         assertNull(blocker.refusalFor("web.click", "web_click"))
-        // The same tool/action reaching its own limit still locks —
-        // only itself.
         blocker.record("web.url", true, "current_tab")
         blocker.record("web.url", true, "current_tab")
         val refusal = blocker.refusalFor("web.url", "web_url", "current_tab")
@@ -133,7 +123,6 @@ class ToolErrorBlockerTest {
         val blocker = ToolErrorBlocker(3)
         blocker.record("fs.manage", true, "delete")
         blocker.record("fs.manage", true, "delete")
-        // Copy succeeding neither increments nor resets delete.
         blocker.record("fs.manage", false, "copy")
         blocker.record("fs.manage", true, "delete")
         assertTrue(blocker.isDisabled("fs.manage", "delete"))
@@ -159,8 +148,6 @@ class ToolErrorBlockerTest {
             "fs.manage", "delete",
             com.example.byokchat.tools.ToolResultClassification.NEUTRAL,
         )
-        // Not reset: one more error reaches the limit. Not counted:
-        // the denial/timeout themselves did not lock it above.
         assertFalse(blocker.isDisabled("fs.manage", "delete"))
         blocker.record("fs.manage", true, "delete")
         assertTrue(blocker.isDisabled("fs.manage", "delete"))
@@ -172,7 +159,6 @@ class ToolErrorBlockerTest {
         repeat(3) { blocker.record("note", true, "archive") }
         assertTrue(blocker.isDisabled("fs.manage", null))
         assertTrue(blocker.isDisabled("note", "archive"))
-        // Every valid action stays usable.
         assertNull(blocker.refusalFor("fs.manage", "file_manage", "copy"))
         assertNull(blocker.refusalFor("fs.manage", "file_manage", "delete"))
         assertNull(blocker.refusalFor("note", "note", "read"))

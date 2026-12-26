@@ -56,7 +56,6 @@ class YoutubeAdBlockTest {
         assertFalse(pruned.containsKey("playerAds"))
         val formats = (pruned["streamingData"] as Map<*, *>)["formats"] as List<*>
         assertFalse((formats[0] as Map<*, *>).containsKey("adSlots"))
-        // Real content survives untouched.
         assertEquals("Song", (pruned["videoDetails"] as Map<*, *>)["title"])
         assertEquals(18, (formats[0] as Map<*, *>)["itag"])
     }
@@ -72,8 +71,6 @@ class YoutubeAdBlockTest {
 
     @Test
     fun scriptCarriesEveryAdFieldName() {
-        // The script is built from the same constant the pure logic
-        // uses, so the two cannot drift apart.
         for (field in YoutubeAdBlock.AD_FIELD_NAMES) {
             assertTrue("script misses $field", field in YoutubeAdBlock.SCRIPT)
         }

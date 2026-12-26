@@ -12,7 +12,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** weather_forecast (2026-11-14): one tool, Daily group, READ, no key. */
 class WeatherToolsTest {
 
     @Test
@@ -22,16 +21,14 @@ class WeatherToolsTest {
         assertEquals(listOf("weather_forecast"), tools.map { it.defaultName })
         assertEquals(ToolGroup.DAILY, tools[0].group)
         assertEquals(Risk.READ, tools[0].risk)
-        assertEquals(ToolMode.AUTO, tools[0].defaultMode) // READ -> AUTO by default
-        assertFalse(tools[0].needsWorkspace) // needs only the network, no Playground folder
+        assertEquals(ToolMode.AUTO, tools[0].defaultMode)
+        assertFalse(tools[0].needsWorkspace)
     }
 
     @Test
     fun schemaRequiresPlaceAndDescriptionNamesNoKey() {
         val tool = WeatherTools.build()[0]
         assertTrue(tool.defaultDescription.contains("no API key"))
-        // Coordinates are documented on the place parameter now
-        // (descriptions are neutral technical wording since 2026-11-15).
         val props = tool.schema["properties"] as JsonObject
         assertTrue(((props["place"] as JsonObject)["description"] as JsonPrimitive).content.contains("lat,lon"))
         assertTrue(tool.defaultDescription.contains("at most 7"))

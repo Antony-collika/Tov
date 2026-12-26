@@ -47,21 +47,18 @@ class BlankBrowserHealPolicyTest {
                 widthPx = 1080, heightPx = 2000, virtualHosted = false,
             ),
         )
-        // Still entering / leaving: the old crossfade trap.
         assertFalse(
             BlankBrowserHealPolicy.shouldCheck(
                 browserResumed = false, attached = true, shown = true,
                 widthPx = 1080, heightPx = 2000, virtualHosted = false,
             ),
         )
-        // Agent screenshot owns the surface on the virtual screen.
         assertFalse(
             BlankBrowserHealPolicy.shouldCheck(
                 browserResumed = true, attached = true, shown = true,
                 widthPx = 1080, heightPx = 2000, virtualHosted = true,
             ),
         )
-        // No real size yet (keyboard mid-flight, first layout).
         assertFalse(
             BlankBrowserHealPolicy.shouldCheck(
                 browserResumed = true, attached = true, shown = true,

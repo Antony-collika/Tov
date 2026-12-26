@@ -9,17 +9,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Tool-call adjacency (16/11/2026) + sub messages excluded from Main's
- * request (17/11/2026): a sub-agent writes its own messages into the chat
- * DURING the delegate tool call, so in the stored order they land between
- * Main's tool-call message and the tool result. They used to be moved
- * after the result (orderToolResults) — but a request ending with those
- * model messages is rejected by Gemini with a 400 ("Requests ending with
- * a model turn are not supported"), so they are now excluded from Main's
- * request entirely. Main already has the detailed report as the delegate
- * tool's result; the sub's short messages stay in the DB and on screen.
- */
 class ContextBuilderToolOrderTest {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -79,10 +68,6 @@ class ContextBuilderToolOrderTest {
 
     @Test
     fun subMessagesAtTheEndDoNotEndTheRequestWithAModelTurn() {
-        // The 400 case (17/11/2026): after the delegate result, Monica sent
-        // two short messages to the user, so the request ended with model
-        // turns and Gemini refused it. The request must end with the tool
-        // result instead, and carry no "[Monica] ..." text.
         val calls = json.encodeToString(
             callsSer,
             listOf(AiToolCall("c1", "delegate_to_subagent", "{}", uid = "sub.delegate")),
@@ -108,13 +93,6 @@ class ContextBuilderToolOrderTest {
 
     @Test
     fun subToolCardsDoNotLeakIntoMainRequest() {
-        // The sub's tool cards (17/11/2026): a sub assistant row holding a
-        // round's work calls, plus one tool row per call, both written to
-        // the DB so the chat shows them as cards. They must never reach
-        // Main — the assistant row is dropped for its sender, and the tool
-        // results are dropped by sanitize as orphans (no kept assistant
-        // call references them), so the request still ends with the
-        // delegate result, exactly as in the 400 case above.
         val delegateCalls = json.encodeToString(
             callsSer,
             listOf(AiToolCall("c1", "delegate_to_subagent", "{}", uid = "sub.delegate")),

@@ -80,7 +80,6 @@ class ElementPickerTest {
                 entries,
             ),
         )
-        // Tapped container resolves to its scanned descendant.
         assertEquals(
             3,
             ElementPickerText.resolveRef(
@@ -88,7 +87,6 @@ class ElementPickerTest {
                 entries,
             ),
         )
-        // Tapped child resolves to its scanned ancestor.
         assertEquals(
             1,
             ElementPickerText.resolveRef(

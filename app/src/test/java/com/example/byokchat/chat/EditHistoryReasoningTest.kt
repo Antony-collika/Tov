@@ -12,10 +12,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Edit-history reasoning reset (14/12/2026): cut present + past, keep
- * future. Assembly is the request boundary; DB/UI/log artifacts remain.
- */
 class EditHistoryReasoningTest {
     private val json = Json { ignoreUnknownKeys = true }
     private val callsSer = ListSerializer(AiToolCall.serializer())
@@ -72,8 +68,6 @@ class EditHistoryReasoningTest {
 
     @Test
     fun editTurn3Of5CutsAllExistingReasoningAndTools() {
-        // All 5 turns existed before the edit (epoch 0); conversation is
-        // now epoch 1. Boundary is edit moment, not edited turn position.
         val out = assemble(rows(1..5, epoch = 0), epoch = 1)
         assertEquals(
             listOf("Q1", "A1", "Q2", "A2", "Q3", "A3", "Q4", "A4", "Q5", "A5"),
@@ -84,10 +78,8 @@ class EditHistoryReasoningTest {
         assertTrue(out.sentMessages.all { it.reasoningText == null })
         assertTrue(out.sentMessages.all { it.reasoningReplay == null })
         assertTrue(out.sentMessages.all { it.thoughtSignature == null })
-        // Artifacts retained for Preview/UI/log: cut rows are present in
-        // assembled messages, marked not sent, reasoning still readable.
         val cut = out.messages.filter { !it.sent && it.message.reasoningCut }
-        assertEquals(10, cut.size) // blank tool-call row + tool result per turn
+        assertEquals(10, cut.size)
         assertTrue(cut.any { it.message.text == "tool fact 3" })
         assertTrue(out.messages.any { it.message.reasoningText == "thinking 3" && it.message.reasoningCut })
     }
@@ -103,7 +95,6 @@ class EditHistoryReasoningTest {
         assertTrue(out.sentMessages.filter { it.text in listOf("A1", "A2", "A3", "A4", "A5") }
             .all { it.reasoningText == null && it.toolCalls.isEmpty() })
 
-        // Second edit: epoch 2 cuts all 8 existing; turn 9 (epoch 2) keeps.
         val afterSecondEdit = afterFirstEdit + rows(9..9, epoch = 2)
         val out2 = assemble(afterSecondEdit, epoch = 2)
         val sent2 = out2.sentMessages.map { it.text }
@@ -148,15 +139,10 @@ class EditHistoryReasoningTest {
 
     @Test
     fun plainRegenerateRetryAndTailDeleteDoNotResetReasoning() {
-        // Plain regenerate and retry pass no replacement question.
         assertFalse(HistoryEditPolicy.regenerateResetsReasoning("Q1", null))
-        // Edit & regenerate with unchanged text is plain regenerate.
         assertFalse(HistoryEditPolicy.regenerateResetsReasoning("Q1", "Q1"))
-        // An actual question edit changes the remaining reality.
         assertTrue(HistoryEditPolicy.regenerateResetsReasoning("Q1", "Q1 edited"))
 
-        // Deleting the tail only truncates; deleting before later rows
-        // changes the remaining history.
         assertFalse(HistoryEditPolicy.deleteResetsReasoning(deletedTurnMaxSeq = 12, conversationMaxSeq = 12))
         assertTrue(HistoryEditPolicy.deleteResetsReasoning(deletedTurnMaxSeq = 8, conversationMaxSeq = 12))
     }
@@ -171,11 +157,9 @@ class EditHistoryReasoningTest {
         }
         val synced = existing.map { it.id }.toSet()
         assertFalse(isSemanticHistoryEdit(existing, parsed(base), synced) { it })
-        // Title-only and whitespace-only do not trigger.
         assertFalse(isSemanticHistoryEdit(existing, parsed(base, title = "Renamed"), synced) { it })
         val whitespace = base.mapIndexed { i, m -> if (i == 0) m.copy(text = "  ${m.text}  \n\n") else m }
         assertFalse(isSemanticHistoryEdit(existing, parsed(whitespace), synced) { it })
-        // Text edit, added message and deleted synced message trigger.
         val edited = base.mapIndexed { i, m -> if (i == 1) m.copy(text = "B1") else m }
         assertTrue(isSemanticHistoryEdit(existing, parsed(edited), synced) { it })
         assertTrue(isSemanticHistoryEdit(existing, parsed(base + ParsedHistoryMessage("new", 3, "user", "Q3")), synced) { it })
@@ -203,9 +187,6 @@ class EditHistoryReasoningTest {
         assertEquals("sig-call-1", round.signature)
         assertEquals("tool fact 1", round.result)
         assertEquals(0, round.reasoning_epoch)
-        // The app-wide switch is not mirrored per session. Meta written
-        // by the short-lived per-conversation build still parses, with
-        // its stale switch field ignored.
         assertFalse(meta.contains("history_editing_enabled"))
         val legacyMeta = meta.replaceFirst(
             "\"history_edit_warning_shown\":true",

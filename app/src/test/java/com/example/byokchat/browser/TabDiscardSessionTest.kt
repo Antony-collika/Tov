@@ -14,13 +14,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 
-/**
- * Discard/restore wiring with a fake driver per tab: opening
- * more tabs than the live limit discards the least recently
- * used inactive ones (never the viewed tab), and switching
- * back restores the saved state instead of a blank page.
- * Real WebView save/restore is device behaviour.
- */
 private class DiscardFakeVaultStore : BrowserVaultStore {
     private val map = mutableMapOf<String, String>()
     override fun getString(key: String): String? = map[key]
@@ -121,9 +114,6 @@ class TabDiscardSessionTest {
             settleUnknownMs = 100L,
             settleLoadedAcceptMs = 300L,
         )
-        // Initial tab plus eight opened tabs, each navigated so
-        // it holds a live driver. The viewed tab keeps moving to
-        // the newest; the oldest inactive tabs must be discarded.
         session.navigate("https://example.com/0", agentDriven = false)
         for (i in 1..8) {
             session.openUserTab(url = "https://example.com/$i")
@@ -142,13 +132,11 @@ class TabDiscardSessionTest {
             "expected at least 3 discarded, got ${discarded.size}",
             discarded.size >= 3,
         )
-        // The viewed tab is never discarded, metadata survives.
         val viewed = tabs.first { it.isActive }
         assertFalse(viewed.discarded)
         assertTrue(discarded.all { it.url.startsWith("https://example.com/") })
         assertTrue(drivers.any { it.destroyed && it.saveCalls > 0 })
 
-        // Switching to a discarded tab restores its saved state.
         val target = discarded.first()
         val snapshot = session.switchTabByUser(target.id)
         assertTrue(snapshot.ok)

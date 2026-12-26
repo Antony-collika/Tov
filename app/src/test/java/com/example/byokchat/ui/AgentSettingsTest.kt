@@ -4,7 +4,6 @@ import com.example.byokchat.chat.agentIdSlug
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Tests for the new-agent id slug (Agent settings screen). */
 class AgentSettingsTest {
 
     @Test fun agentIdSlugLowercasesAndDashesSpaces() {

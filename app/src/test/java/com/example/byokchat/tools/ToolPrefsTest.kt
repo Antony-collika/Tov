@@ -6,7 +6,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Tests for the per-tool overrides in ToolPrefs (RCP, 17/11/2026). Pure only — ToolPrefs itself needs a Context. */
 class ToolPrefsTest {
 
     @Test
@@ -26,8 +25,6 @@ class ToolPrefsTest {
 
     @Test
     fun entryWithOnlyADescriptionIsKept() {
-        // update()/load() must keep an entry that only has a description
-        // (no mode) — otherwise an edited description would vanish.
         assertFalse(ToolPref(description = "Edited.").isEmpty())
         assertFalse(ToolPref(mode = "OFF").isEmpty())
         assertTrue(ToolPref().isEmpty())

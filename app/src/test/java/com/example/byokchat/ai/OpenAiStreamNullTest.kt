@@ -14,17 +14,6 @@ import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/**
- * Provider tương thích trả `usage: null` ở mọi chunk trừ chunk cuối khi
- * stream_options.include_usage bật (tài liệu OpenAI), và có thể trả
- * `delta: null` / `*_tokens_details: null` — trước fix, `?.jsonObject`
- * ném "Element class ... is not a JsonObject" và làm hỏng cả lượt
- * (20/11/2026). Các chunk null đó phải được bỏ qua, chữ vẫn chảy ra,
- * số token thật ở chunk cuối vẫn được đọc.
- *
- * Server giả dùng ServerSocket thô như SseCancelTest, trả SSE theo
- * chunked framing giống server thật.
- */
 class OpenAiStreamNullTest {
 
     @Test(timeout = 30_000)
@@ -34,7 +23,6 @@ class OpenAiStreamNullTest {
         val serverThread = Thread {
             try {
                 server.accept().use { socket ->
-                    // Đọc hết header request rồi mới trả lời.
                     val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
                     var line: String?
                     do { line = reader.readLine() } while (line != null && line.isNotEmpty())
@@ -59,7 +47,6 @@ class OpenAiStreamNullTest {
                     served.countDown()
                 }
             } catch (_: Exception) {
-                // Teardown đóng socket; không có gì để báo.
             }
         }.also { it.isDaemon = true; it.start() }
         try {

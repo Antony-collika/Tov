@@ -11,7 +11,6 @@ class FullPageScreenshotTest {
         assertEquals(6, FullPageScreenshot.COLUMNS)
         assertEquals(3, FullPageScreenshot.ROWS)
         assertTrue(FullPageScreenshot.IMAGE_MAX_PX <= 1568)
-        // One phone screen shrunk, portrait ratio kept.
         val (w, h) = FullPageScreenshot.tileSizePx(1078, 1947)
         assertTrue(w <= 256)
         assertTrue(h <= 512)
@@ -28,7 +27,6 @@ class FullPageScreenshotTest {
         assertEquals(1, tiles.first().number)
         assertEquals(0, tiles.first().yStart)
         assertEquals(466, tiles.first().yEnd)
-        // Numbering is consecutive and ranges overlap slightly.
         for ((a, b) in tiles.zipWithNext()) {
             assertEquals(a.number + 1, b.number)
             assertTrue(b.yStart < a.yEnd)

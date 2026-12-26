@@ -17,7 +17,6 @@ class PageLogTest {
         assertFalse(text.contains("line 1"))
         assertTrue(text.contains("line 2"))
         assertTrue(text.contains("line 4"))
-        // Oldest kept line first.
         assertTrue(text.indexOf("line 2") < text.indexOf("line 4"))
     }
 
@@ -25,7 +24,6 @@ class PageLogTest {
     fun lineFormatCarriesTimeHostAndLevel() {
         val line = PageLogBuffer.format("09:45:59", "example.com", "error", "boom")
         assertEquals("09:45:59 [example.com] ERROR boom", line)
-        // Blank host/level still produce a readable line.
         assertEquals("09:45:59 [-] LOG hi", PageLogBuffer.format("09:45:59", "", "", "hi"))
     }
 
@@ -56,7 +54,6 @@ class PageLogTest {
         val full = batcher.add(mapOf("message" to "c"))
         assertEquals(listOf("a", "b", "c"), full?.map { it["message"] })
         assertEquals(0, batcher.pendingCount())
-        // Timer/export drain returns the trickle, then nothing.
         batcher.add(mapOf("message" to "d"))
         assertEquals(listOf("d"), batcher.drain().map { it["message"] })
         assertTrue(batcher.drain().isEmpty())

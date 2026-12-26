@@ -19,11 +19,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/**
- * Test cho Đợt 6: body thật gửi đi của từng hãng (qua buildBody tách riêng
- * khỏi stream, không cần mạng). Kiểm tra metadata map đúng trường, và
- * KHÔNG BAO GIỜ gửi temperature/top_p/top_k.
- */
 class ProviderBodyTest {
 
     private fun cfg(type: ProviderType) = ProviderConfig(
@@ -64,8 +59,6 @@ class ProviderBodyTest {
         assertNull(gen["frequencyPenalty"])
     }
 
-    // ---- Custom (Chat Completions — OpenAI chính hãng giờ dùng ResponsesProvider) ----
-
     @Test
     fun customIncludeUsageOnByDefault() {
         val body = OpenAiProvider(cfg(ProviderType.CUSTOM)).buildBody(request(ProviderType.CUSTOM))
@@ -74,8 +67,6 @@ class ProviderBodyTest {
 
     @Test
     fun customIncludeUsageOffPerProviderOmitsStreamOptions() {
-        // Đợt 7: include_usage theo từng provider — tắt ở provider này thì
-        // body không còn stream_options, provider khác không bị ảnh hưởng.
         val off = cfg(ProviderType.CUSTOM).copy(includeUsage = false)
         val body = OpenAiProvider(off).buildBody(request(ProviderType.CUSTOM))
         assertNull(body["stream_options"])
@@ -93,8 +84,6 @@ class ProviderBodyTest {
 
     @Test
     fun customDefaultEffortSendsToolsWithEffortMedium() {
-        // Đợt provider 12/11/2026: không ép "none" nữa — effort đã lưu mặc
-        // định là medium, Custom gửi nguyên "medium" + đủ tool.
         val body = OpenAiProvider(cfg(ProviderType.CUSTOM)).buildBody(request(ProviderType.CUSTOM))
         assertEquals("medium", body["reasoning_effort"]?.jsonPrimitive?.content)
         assertEquals(1, body["tools"]?.jsonArray?.size)
@@ -123,7 +112,6 @@ class ProviderBodyTest {
             )
         )
         assertEquals(listOf("a", "b", "c", "d"), body["stop"]?.jsonArray?.map { it.jsonPrimitive.content })
-        // Structured output và service tier đã bỏ khỏi Metadata (D4/D6).
         assertNull(body["response_format"])
         assertNull(body["service_tier"])
     }
@@ -133,8 +121,6 @@ class ProviderBodyTest {
         val body = OpenAiProvider(cfg(ProviderType.CUSTOM)).buildBody(request(ProviderType.CUSTOM))
         assertNull(body["service_tier"])
     }
-
-    // ---- OpenAI Responses ----
 
     @Test
     fun responsesBodyHasCorrectShape() {
@@ -153,7 +139,6 @@ class ProviderBodyTest {
         assertEquals("function", tools[0].jsonObject["type"]?.jsonPrimitive?.content)
         assertEquals("time_now", tools[0].jsonObject["name"]?.jsonPrimitive?.content)
         assertEquals("auto", body["tool_choice"]?.jsonPrimitive?.content)
-        // Responses không có param stop, không có stream_options, không có sampling.
         assertNull(body["stop"])
         assertNull(body["stream_options"])
         assertNoSamplingFields(body)
@@ -180,7 +165,6 @@ class ProviderBodyTest {
         val input = ResponsesProvider(cfg(ProviderType.OPENAI)).buildInput(msgs)
         assertEquals(5, input.size)
         assertEquals("user", input[0].jsonObject["role"]?.jsonPrimitive?.content)
-        // Reasoning item gửi lại nguyên vẹn, kể cả encrypted_content.
         assertEquals("rs_1", input[1].jsonObject["id"]?.jsonPrimitive?.content)
         assertEquals("reasoning", input[1].jsonObject["type"]?.jsonPrimitive?.content)
         assertEquals("abc", input[1].jsonObject["encrypted_content"]?.jsonPrimitive?.content)
@@ -194,7 +178,6 @@ class ProviderBodyTest {
 
     @Test
     fun responsesInputDropsOrphanFunctionCall() {
-        // Function_call không có kết quả tool đi kèm thì bỏ (API từ chối lệnh gọi lẻ).
         val replay = """[{"id":"fc_9","type":"function_call","call_id":"call-orphan","name":"time_now","arguments":"{}"}]"""
         val msgs = listOf(
             AiMessage(Role.USER, text = "Hi"),
@@ -207,7 +190,6 @@ class ProviderBodyTest {
 
     @Test
     fun responsesInputFallsBackForLegacyMessages() {
-        // Tin cũ / nhập từ file (không có response items): dựng lại từ chữ + tool calls.
         val msgs = listOf(
             AiMessage(Role.USER, text = "Hi"),
             AiMessage(
@@ -228,8 +210,6 @@ class ProviderBodyTest {
 
     @Test
     fun responsesLegacyReplaySwitchIsIgnoredOnPlainTurns() {
-        // Legacy stored switch value false must not control correctness:
-        // intact reasoning resends automatically.
         val replay = """[{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"abc"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"It is 09:00."}]}]"""
         val req = request(
             ProviderType.OPENAI,
@@ -270,7 +250,6 @@ class ProviderBodyTest {
 
     @Test
     fun responsesReplayReasoningOnByDefaultSendsReasoningOnPlainTurns() {
-        // Mặc định BẬT: lượt thường vẫn gửi reasoning như trước.
         val replay = """[{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"abc"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"It is 09:00."}]}]"""
         val req = request(ProviderType.OPENAI, model = "gpt-5").copy(
             messages = listOf(
@@ -283,8 +262,6 @@ class ProviderBodyTest {
         assertEquals("reasoning", input[1].jsonObject["type"]?.jsonPrimitive?.content)
         assertEquals("message", input[2].jsonObject["type"]?.jsonPrimitive?.content)
     }
-
-    // ---- Custom (kể cả DeepSeek qua Custom) ----
 
     @Test
     fun customSendsReasoningContentWhenToolsAreSent() {
@@ -303,7 +280,6 @@ class ProviderBodyTest {
 
     @Test
     fun customDoesNotSendReasoningContentWithoutTools() {
-        // Không có tools thì máy chủ bỏ qua reasoning_content nên không gửi.
         val req = AiRequest(
             model = "deepseek-chat", system = "Be helpful",
             messages = listOf(
@@ -319,8 +295,6 @@ class ProviderBodyTest {
 
     @Test
     fun customReplaysLegacyDeepSeekReasoning() {
-        // Tin cũ của loại DeepSeek (reasoningProvider "deepseek") vẫn gửi
-        // lại reasoning_content sau khi chuyển sang Custom.
         val req = AiRequest(
             model = "deepseek-chat", system = "Be helpful",
             messages = listOf(
@@ -336,7 +310,6 @@ class ProviderBodyTest {
 
     @Test
     fun customDoesNotReplayOtherProvidersReasoning() {
-        // Suy luận của hãng khác (vd OpenAI) không phải reasoning_content.
         val req = AiRequest(
             model = "test-model", system = "Be helpful",
             messages = listOf(
@@ -352,8 +325,6 @@ class ProviderBodyTest {
 
     @Test
     fun customEffortVerbatimExceptDeepSeekServer() {
-        // Máy chủ tương thích khác gửi nguyên vẹn tên mức; riêng DeepSeek
-        // (api.deepseek.com) thì kẹp về low/high/max như loại cũ.
         val medium = OpenAiProvider(cfg(ProviderType.CUSTOM)).buildBody(request(ProviderType.CUSTOM, model = "some-model"))
         assertEquals("medium", medium["reasoning_effort"]?.jsonPrimitive?.content)
         val deepSeekCfg = cfg(ProviderType.CUSTOM).copy(baseUrl = "https://api.deepseek.com")
@@ -366,8 +337,6 @@ class ProviderBodyTest {
         assertTrue(OpenAiProvider(deepSeekCfg).isDeepSeekServer())
         assertFalse(OpenAiProvider(cfg(ProviderType.CUSTOM)).isDeepSeekServer())
     }
-
-    // ---- Gemini ----
 
     @Test
     fun geminiDefaultThinkingLevelMedium() {
@@ -429,13 +398,11 @@ class ProviderBodyTest {
         )
         val gen = body["generationConfig"]!!.jsonObject
         assertEquals(listOf("END"), gen["stopSequences"]?.jsonArray?.map { it.jsonPrimitive.content })
-        // Structured output đã bỏ khỏi Metadata (D4).
         assertNull(gen["responseMimeType"])
     }
 
     @Test
     fun geminiToolsStillSentWithReasoningOn() {
-        // Gemini không có xung đột reasoning+tools như OpenAI.
         val body = GeminiProvider(cfg(ProviderType.GEMINI)).buildBody(request(ProviderType.GEMINI))
         assertEquals(1, body["tools"]?.jsonArray?.size)
     }
@@ -467,7 +434,6 @@ class ProviderBodyTest {
                 req.copy(metadata = MetadataParams(keepThoughtSignature = false)),
             ),
         )
-        // Legacy stored switch is ignored for intact history.
         assertEquals("sig-text", offParts.first { it.containsKey("text") }["thoughtSignature"]?.jsonPrimitive?.content)
         assertEquals("sig-call", offParts.first { it.containsKey("functionCall") }["thoughtSignature"]?.jsonPrimitive?.content)
     }
@@ -475,8 +441,6 @@ class ProviderBodyTest {
     @Test
     fun openAiEditedTextWinsOverReplayA() {
         val replay = """[{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"abc"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"A"}]},{"id":"fc_1","type":"function_call","call_id":"call-1","name":"time_now","arguments":"{}"}]"""
-        // Cut path (normal assembly) and mismatch path (defense in depth)
-        // both send edited B only: no reasoning, no A, no tool round.
         for (cut in listOf(true, false)) {
             val input = ResponsesProvider(cfg(ProviderType.OPENAI)).buildInput(
                 listOf(
@@ -560,7 +524,6 @@ class ProviderBodyTest {
             assertTrue(e.message!!.contains("history was edited"))
             assertFalse(e.message!!.contains("about A"))
         }
-        // Without tools the edited Q&A can be sent.
         val noTools = OpenAiProvider(deepSeekCfg).buildBody(req.copy(tools = emptyList()))
         assertFalse(noTools.toString().contains("about A"))
     }

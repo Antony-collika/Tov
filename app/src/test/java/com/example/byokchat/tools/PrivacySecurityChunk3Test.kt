@@ -21,12 +21,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 
-/**
- * Privacy & security chunk 3: script static-check additions,
- * saved-script check before approval, subdomain scope tick,
- * the convention table's three groups, the AI checker and its
- * fallbacks, and the redirect gate decision.
- */
 class PrivacySecurityChunk3Test {
 
     private fun assertBlocked(code: String, origin: String = "https://example.com") {
@@ -42,8 +36,6 @@ class PrivacySecurityChunk3Test {
         )
     }
 
-    // ---------- script static check additions ----------
-
     @Test
     fun checkpointBlocksClipboard() {
         assertBlocked("await navigator.clipboard.readText()")
@@ -53,7 +45,6 @@ class PrivacySecurityChunk3Test {
         assertBlocked("document.execCommand('paste')")
         assertBlocked("var c = 'copy'; document.execCommand(c)")
         assertBlocked("new ClipboardItem({'text/plain': blob})")
-        // Plain formatting commands still pass.
         assertAllowed("document.execCommand('bold')")
     }
 
@@ -72,7 +63,6 @@ class PrivacySecurityChunk3Test {
         assertBlocked(
             "document.querySelector('.checkout-btn').click()",
         )
-        // Ordinary clicks stay allowed.
         assertAllowed("document.querySelector('video').click()")
         assertAllowed(
             "document.querySelector('.play-button').click()",
@@ -88,32 +78,25 @@ class PrivacySecurityChunk3Test {
         assertBlocked("x.constructor.constructor('return 1')()")
         assertBlocked("String.fromCharCode(102, 101, 116, 99, 104)")
         assertBlocked("Reflect.get(window, 'fetch')('/x')")
-        // Dynamic member lookup cannot be verified.
         assertBlocked("window[name]('/api')")
         assertBlocked("window['fet' + 'ch']('/api')")
         assertBlocked("navigator[method]()")
         assertBlocked("globalThis[apiName]()")
-        // Bracket lookup of a sensitive API by plain name.
         assertBlocked("window['fetch']('/api')")
         assertBlocked("navigator['clipboard'].readText()")
         assertBlocked("window['XMLHttpRequest']")
-        // Joined string pieces spelling a sensitive API.
         assertBlocked("var n = 'fet' + 'ch'; window[n]('/api')")
         assertBlocked("var n = 'clip' + 'board';")
         assertBlocked("var n = 'send' + 'Beacon';")
-        // Aliasing a checked API into a variable.
         assertBlocked("var f = fetch; f('/api')")
         assertBlocked("var f = window.fetch;")
         assertBlocked("const { fetch } = window;")
         assertBlocked("var b = navigator.sendBeacon;")
-        // Direct, verifiable use still passes.
         assertAllowed("fetch('/api/quote')")
         assertAllowed("window['__tovMotionQueue']")
         assertAllowed("setTimeout(function () { return 1; }, 100)")
         assertAllowed("var label = 'Show ' + 'more';")
     }
-
-    // ---------- subdomain scope ----------
 
     @Test
     fun subdomainScopeNeedsTheTick() {
@@ -137,7 +120,6 @@ class PrivacySecurityChunk3Test {
                 ticked, "https://youtube.com.evil.example/",
             ),
         )
-        // A named subdomain is its own exact host.
         val named = exact.copy(sites = listOf("music.youtube.com"))
         assertTrue(
             UserScripts.matchesScope(named, "https://music.youtube.com/"),
@@ -164,8 +146,6 @@ class PrivacySecurityChunk3Test {
             UserScripts.decode(UserScripts.encode(listOf(ticked)))
                 .single().includeSubdomains,
         )
-        // Saved before the tick existed: that approval included
-        // subdomains, so decoding keeps them.
         val legacy = """
             [{"id":"1","name":"S","description":"d","code":"return 1;",
               "sites":["youtube.com"],"allSites":false}]
@@ -175,8 +155,6 @@ class PrivacySecurityChunk3Test {
             UserScripts.decode(legacy).single().includeSubdomains,
         )
     }
-
-    // ---------- convention table: three groups ----------
 
     private fun classify(ctx: ActionContext): ActionClass =
         GrayActionClassifier.classify(ctx).kind
@@ -215,7 +193,6 @@ class PrivacySecurityChunk3Test {
 
     @Test
     fun threeGroupsOrdinarySendSensitive() {
-        // Ordinary known labels run.
         for (label in listOf(
             "Search", "Next", "Continue", "Save", "Cancel", "Back",
             "Play", "Show more",
@@ -230,7 +207,6 @@ class PrivacySecurityChunk3Test {
                 ),
             )
         }
-        // Send/submit labels run inside the send grant.
         for (label in listOf("Send", "Submit", "Publish", "Post")) {
             assertEquals(
                 label, ActionClass.SEND_SUBMIT,
@@ -242,7 +218,6 @@ class PrivacySecurityChunk3Test {
                 ),
             )
         }
-        // Certainly sensitive labels ask.
         for (label in listOf(
             "Pay", "Checkout", "Place order", "Buy now", "Transfer",
             "Delete", "Remove account", "Confirm payment",
@@ -257,7 +232,6 @@ class PrivacySecurityChunk3Test {
                 ),
             )
         }
-        // Continue inside a checkout form is sensitive, not ordinary.
         assertEquals(
             ActionClass.SENSITIVE,
             classify(
@@ -268,7 +242,6 @@ class PrivacySecurityChunk3Test {
                 ),
             ),
         )
-        // Submit with a card field in the same form is sensitive.
         assertEquals(
             ActionClass.SENSITIVE,
             classify(
@@ -279,7 +252,6 @@ class PrivacySecurityChunk3Test {
                 ),
             ),
         )
-        // Amount next to a confirm control is sensitive.
         assertEquals(
             ActionClass.SENSITIVE,
             classify(
@@ -294,7 +266,6 @@ class PrivacySecurityChunk3Test {
 
     @Test
     fun threeGroupsGray() {
-        // Unknown button label.
         assertEquals(
             ActionClass.GRAY,
             classify(
@@ -304,7 +275,6 @@ class PrivacySecurityChunk3Test {
                 ),
             ),
         )
-        // Icon with no text.
         assertEquals(
             ActionClass.GRAY,
             classify(
@@ -314,7 +284,6 @@ class PrivacySecurityChunk3Test {
                 ),
             ),
         )
-        // Unfamiliar language label.
         assertEquals(
             ActionClass.GRAY,
             classify(
@@ -324,7 +293,6 @@ class PrivacySecurityChunk3Test {
                 ),
             ),
         )
-        // Known label in an unusual (sensitive) context.
         assertEquals(
             ActionClass.GRAY,
             classify(
@@ -335,7 +303,6 @@ class PrivacySecurityChunk3Test {
                 ),
             ),
         )
-        // Unknown link only navigates: ordinary.
         assertEquals(
             ActionClass.ORDINARY,
             classify(
@@ -345,8 +312,6 @@ class PrivacySecurityChunk3Test {
                 ),
             ),
         )
-        // Enter: ordinary page is a send; card form is gray;
-        // card form with an amount is sensitive.
         assertEquals(
             ActionClass.SEND_SUBMIT,
             classify(
@@ -374,8 +339,6 @@ class PrivacySecurityChunk3Test {
         )
     }
 
-    // ---------- checker verdicts and fallbacks ----------
-
     private fun grayCtx() = ActionContext(
         host = "example.com", label = "Frobnicate",
         role = "button", type = "submit", inForm = true,
@@ -402,7 +365,6 @@ class PrivacySecurityChunk3Test {
         })
         assertEquals(CheckerDecision.BLOCK, block.decision)
 
-        // Error, unclear answer and timeout all ask the user.
         val error = GrayActionChecker.check(ctx, classification, callModel = { _, _ ->
             throw IllegalStateException("provider down")
         })
@@ -421,15 +383,12 @@ class PrivacySecurityChunk3Test {
         )
         assertEquals(CheckerDecision.ASK, timeout.decision)
 
-        // The summary carries no secret-shaped content.
         val summary = GrayActionChecker.summary(ctx, classification)
         assertTrue(summary.contains("example.com"))
         assertTrue(summary.contains("Frobnicate"))
         assertFalse(summary.contains("password"))
         assertFalse(summary.contains("cookie"))
     }
-
-    // ---------- redirect gate ----------
 
     @Test
     fun redirectGateDecisions() {
@@ -446,12 +405,10 @@ class PrivacySecurityChunk3Test {
             approved, subdomains, once,
         )
 
-        // New unapproved host in an AI tab while agent drives: ask.
         assertEquals(
             RedirectGate.Decision.ASK,
             decide(target = "https://other.example/page"),
         )
-        // User tab never asks; user driving the AI tab never asks.
         assertEquals(
             RedirectGate.Decision.ALLOW,
             decide(aiTab = false, target = "https://other.example/"),
@@ -463,7 +420,6 @@ class PrivacySecurityChunk3Test {
                 target = "https://other.example/",
             ),
         )
-        // Same host / www pair / approved / once-approved: allow.
         assertEquals(
             RedirectGate.Decision.ALLOW,
             decide(target = "https://www.example.com/next"),
@@ -482,7 +438,6 @@ class PrivacySecurityChunk3Test {
                 once = setOf("other.example"),
             ),
         )
-        // Subdomain opt-in covers subdomains.
         assertEquals(
             RedirectGate.Decision.ALLOW,
             decide(
@@ -491,20 +446,15 @@ class PrivacySecurityChunk3Test {
                 subdomains = setOf("other.example"),
             ),
         )
-        // Login subdomain of the current/approved family loads
-        // without holding; the after-action check still asks.
         assertEquals(
             RedirectGate.Decision.ALLOW,
             decide(target = "https://accounts.example.com/login"),
         )
-        // Non-web schemes are not this gate's business.
         assertEquals(
             RedirectGate.Decision.ALLOW,
             decide(target = "about:blank"),
         )
     }
-
-    // ---------- saved script check before approval ----------
 
     private class FakeGateway(
         var refs: List<RefEntry> = emptyList(),
@@ -652,7 +602,6 @@ class PrivacySecurityChunk3Test {
         assertTrue(gateway.userScriptCalls.isEmpty())
         assertTrue(store.list().isEmpty())
 
-        // No checker model wired: not verified, not saved.
         val unverified = WebTools.executeCreateScript(
             gateway, store, audit, { audit.startSession() },
             seekArgs("return document.title;"),
@@ -685,8 +634,6 @@ class PrivacySecurityChunk3Test {
         assertTrue(store.list().single().includeSubdomains)
     }
 
-    // ---------- gray click through the checker ----------
-
     private fun grayGateway(): FakeGateway = FakeGateway(
         refs = listOf(
             RefEntry(
@@ -713,8 +660,6 @@ class PrivacySecurityChunk3Test {
     @Test
     fun grayClickCheckerOrdinaryStillNeedsSendGrant() = runBlocking {
         val audit = tempAudit()
-        // Ordinary verdict, no send grant on this site: the user
-        // is asked through the send approval, checker grants none.
         val gateway = grayGateway()
         val result = WebTools.executeClick(
             gateway, 1,
@@ -728,7 +673,6 @@ class PrivacySecurityChunk3Test {
         assertTrue(gateway.sensitiveCalls.isEmpty())
         assertEquals(listOf(1), gateway.clickCalls)
 
-        // With a send grant, ordinary runs without asking.
         val granted = grayGateway().apply { sendGrant = true }
         WebTools.executeClick(
             granted, 1,
@@ -745,7 +689,6 @@ class PrivacySecurityChunk3Test {
     @Test
     fun grayClickCheckerAskBlockAndSwitchOff() = runBlocking {
         val audit = tempAudit()
-        // Ask verdict: user approval box.
         val askGateway = grayGateway().apply {
             sensitiveAnswer = ApprovalOutcome.Denied()
         }
@@ -760,7 +703,6 @@ class PrivacySecurityChunk3Test {
         assertEquals(1, askGateway.sensitiveCalls.size)
         assertTrue(askGateway.clickCalls.isEmpty())
 
-        // Block verdict: system denial, no user box, no click.
         val blockGateway = grayGateway()
         val blocked = WebTools.executeClick(
             blockGateway, 1,
@@ -773,7 +715,6 @@ class PrivacySecurityChunk3Test {
         assertTrue(blockGateway.sensitiveCalls.isEmpty())
         assertTrue(blockGateway.clickCalls.isEmpty())
 
-        // Checker error: falls back to asking the user.
         val errorGateway = grayGateway().apply {
             sensitiveAnswer = ApprovalOutcome.Denied()
         }
@@ -790,7 +731,6 @@ class PrivacySecurityChunk3Test {
         assertEquals("User denied.", errored)
         assertEquals(1, errorGateway.sensitiveCalls.size)
 
-        // Switch off: gray asks the user directly, no model call.
         val offGateway = grayGateway().apply {
             checkerSwitch = false
             sensitiveAnswer = ApprovalOutcome.Denied()

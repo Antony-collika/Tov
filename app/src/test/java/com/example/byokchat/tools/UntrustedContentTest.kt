@@ -5,11 +5,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Untrusted content (chunk 2): page/file/script content is wrapped
- * as data with a random-id tag, forged closing tags are escaped,
- * captions state the rule, and approval boxes show masked content.
- */
 class UntrustedContentTest {
 
     @Test
@@ -20,7 +15,6 @@ class UntrustedContentTest {
         val wrapped = UntrustedContent.wrap(UntrustedKind.WEB, hostile, id = "abc123")
         assertTrue(wrapped.contains("<untrusted_web_content id=\"abc123\">"))
         assertTrue(wrapped.endsWith("</untrusted_web_content id=\"abc123\">"))
-        // The only real closing tag is the app's, with its id.
         assertEquals(
             1,
             Regex("""</untrusted_web_content""").findAll(wrapped).count(),
@@ -55,8 +49,6 @@ class UntrustedContentTest {
             scope, "page", text, ContinuationCall("web_get_text"),
             store = store, untrusted = UntrustedKind.WEB,
         )
-        // Partial header and read-on marker are app text, outside
-        // the untrusted block; the block closes before the tail.
         assertTrue(first.startsWith("[Partial content:"))
         assertTrue(first.contains("<untrusted_web_content id=\""))
         val close = first.indexOf("</untrusted_web_content")
@@ -87,7 +79,6 @@ class UntrustedContentTest {
             1,
             Regex("""</untrusted_web_content""").findAll(rendered).count(),
         )
-        // Header stays one line.
         assertTrue(rendered.lines().first().contains("changed=true"))
     }
 
@@ -116,8 +107,6 @@ class UntrustedContentTest {
         assertTrue(note.contains("could not be checked for sensitive fields"))
         assertEquals("", WebTools.maskingNote(0, 0))
     }
-
-    // ---------- Approval content ----------
 
     @Test
     fun fillDetailShowsTextWithSecretsMasked() {

@@ -53,8 +53,6 @@ class LongPressMenuTest {
 
     @Test
     fun `linked image keeps link and image apart`() {
-        // Hit-test extra for a linked image is the image address;
-        // the real link only comes from requestFocusNodeHref.
         val target = LongPressMenu.targetFrom(
             LongPressMenu.HIT_SRC_IMAGE_ANCHOR,
             extra = "https://example.com/thumb.jpg",
@@ -67,7 +65,6 @@ class LongPressMenuTest {
         val actions = LongPressMenu.actions(target, allowBookmark = false)
         assertEquals(LongPressAction.OPEN_LINK, actions.first())
         assertEquals(LongPressAction.SHARE_IMAGE, actions.last())
-        // No bookmark in incognito, no copy-text without anchor text.
         assertEquals(false, LongPressAction.BOOKMARK_LINK in actions)
         assertEquals(false, LongPressAction.COPY_LINK_TEXT in actions)
     }

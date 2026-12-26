@@ -48,8 +48,6 @@ class ConversationNamingTest {
 
     @Test
     fun parseIconAcceptsVariationSelectorEmoji() {
-        // ☢️ and 🎙️ were dropped before (29/11/2026) because the old
-        // parser required exactly 1 code point; both carry U+FE0F.
         assertEquals(AutoName("Cuộc đua điện hạt nhân", "☢️"), parseAutoNameJson("{\"title\": \"Cuộc đua điện hạt nhân\", \"icon\": \"☢️\"}"))
         assertEquals(AutoName("Tìm phần mềm lồng tiếng", "🎙️"), parseAutoNameJson("{\"title\": \"Tìm phần mềm lồng tiếng\", \"icon\": \"🎙️\"}"))
     }
@@ -74,7 +72,6 @@ class ConversationNamingTest {
     fun isSingleEmojiAcceptsOneEmojiOnly() {
         assertTrue(isSingleEmoji("🎹"))
         assertTrue(isSingleEmoji("⭐"))
-        // One grapheme cluster with a variation selector is one emoji.
         assertTrue(isSingleEmoji("☢️"))
         assertTrue(isSingleEmoji("🎙️"))
         assertFalse(isSingleEmoji("ab"))
@@ -85,9 +82,6 @@ class ConversationNamingTest {
 
     @Test
     fun namingContentFromReplyCapsAt500CodePoints() {
-        // Fallback tin đầu không có text (29/11/2026): chỉ lấy 500 ký
-        // tự đầu của câu trả lời chính — AI overview ở phần đầu nên đủ
-        // để đặt tên, lại đỡ tốn token input.
         assertEquals("short reply", namingContentFromReply("  short reply\n"))
         val long = "a".repeat(600)
         val capped = namingContentFromReply(long)

@@ -12,10 +12,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Grouped tool sets (Duy, 21/12/2026): the 13 approved sets, closed
- * action enums, specific validation errors, and per-action risk.
- */
 class ToolSetsTest {
 
     private fun args(json: String): JsonObject =
@@ -36,8 +32,6 @@ class ToolSetsTest {
             ),
             names,
         )
-        // The three web sets are asserted in WebToolsTest (they need
-        // browser deps to build); their uids are in WEB_TOOL_UIDS.
         assertTrue(
             WebTools.WEB_TOOL_UIDS.containsAll(
                 listOf("web.url", "web.navigation", "web.tab"),
@@ -84,7 +78,6 @@ class ToolSetsTest {
     @Test
     fun foreignParameterIsRefusedByName() {
         val manage = groupedTools().first { it.uid == "fs.manage" }
-        // new_name belongs to rename, not delete.
         val cause = manage.validateArgs!!.invoke(
             args("""{"action":"delete","path":"folder_01/a.txt","new_name":"b.txt"}"""),
         )!!
@@ -116,8 +109,6 @@ class ToolSetsTest {
 
     @Test
     fun everySetDescriptionCarriesCompactExample() {
-        // Audit item 3: one few-shot example per set teaching
-        // "only that action's parameters, never nulls".
         for (tool in groupedTools()) {
             assertTrue(
                 "${tool.defaultName} description has no example",
@@ -134,9 +125,6 @@ class ToolSetsTest {
 
     @Test
     fun foreignNullAndEmptyAreRefusedByName() {
-        // Audit item 3: a foreign null/empty is never silently
-        // ignored — the error names the wrong field and the fields
-        // this action actually takes.
         val manage = groupedTools().first { it.uid == "fs.manage" }
         val nullCause = manage.validateArgs!!.invoke(
             args("""{"action":"delete","path":"folder_01/a.txt","new_name":null}"""),
@@ -155,12 +143,9 @@ class ToolSetsTest {
         val manage = groupedTools().first { it.uid == "fs.manage" }
         assertEquals(Risk.DELETE, manage.riskFor(args("""{"action":"delete"}""")))
         assertEquals(Risk.WRITE, manage.riskFor(args("""{"action":"copy"}""")))
-        // The set itself is never DELETE, so Manage tools can offer
-        // Auto for the safe actions; modeFor still asks for delete.
         assertEquals(Risk.WRITE, manage.risk)
         val analyze = groupedTools().first { it.uid == "csv.analyze" }
         assertEquals(Risk.READ, analyze.risk)
-        // json format overwrites in place: a write inside json_read.
         val json = groupedTools().first { it.uid == "json.read" }
         assertEquals(Risk.WRITE, json.riskFor(args("""{"action":"format"}""")))
         assertEquals(Risk.READ, json.riskFor(args("""{"action":"get"}""")))

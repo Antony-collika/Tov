@@ -9,12 +9,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Auto-run saved scripts (18/12/2026): default off, per-script
- * opt-in, scope + timing decisions, safety fences, and the
- * in-page wrapper. The real WebView document-start injection is
- * not unit-tested; the decision core and wrapper text are.
- */
 class AutoRunScriptsTest {
 
     private companion object {
@@ -53,8 +47,6 @@ class AutoRunScriptsTest {
         scripts, url, timing, allowlist, checkpoint, NOW,
     )
 
-    // ----------------------------------------------------- default off
-
     @Test
     fun `auto-run is off by default and timing defaults to early`() {
         val script = bagScript()
@@ -66,8 +58,6 @@ class AutoRunScriptsTest {
             AutoRunTiming.AFTER_LOAD,
             AutoRunTiming.fromName("AFTER_LOAD"),
         )
-        // A script that was never switched on is not a candidate,
-        // however well the page matches.
         assertTrue(decisions(listOf(script), "https://voz.vn/thread/1").isEmpty())
     }
 
@@ -124,8 +114,6 @@ class AutoRunScriptsTest {
         assertFalse(store.list().single().autoRun)
     }
 
-    // ------------------------------------------------ scope and timing
-
     @Test
     fun `site scope decides, subdomains only with the tick, lookalikes excluded`() {
         val script = bagScript().copy(
@@ -173,7 +161,6 @@ class AutoRunScriptsTest {
             decisions(listOf(early, afterLoad), url, AutoRunTiming.AFTER_LOAD)
                 .map { it.script.id },
         )
-        // No timing filter (in-page navigation): both fire.
         assertEquals(
             listOf("bag-1", "bag-2"),
             decisions(listOf(early, afterLoad), url, null)
@@ -186,8 +173,6 @@ class AutoRunScriptsTest {
         val script = bagScript().copy(autoRun = true, enabled = false)
         assertTrue(decisions(listOf(script), "https://voz.vn/").isEmpty())
     }
-
-    // -------------------------------------------------------- fences
 
     @Test
     fun `cloudflare check page is never touched`() {
@@ -218,8 +203,6 @@ class AutoRunScriptsTest {
         ).single()
         assertFalse(skipped.run)
         assertTrue(skipped.skipReason!!.contains("ad blocking is off"))
-        // Naming the site and enabling auto-run is the explicit
-        // per-script decision; the allowlist does not veto it.
         val named = bagScript().copy(autoRun = true)
         val runs = decisions(
             listOf(named), "https://voz.vn/",
@@ -279,7 +262,6 @@ class AutoRunScriptsTest {
         assertTrue(
             AutoRunScripts.blocker(motionStep)!!.contains("motion(...)"),
         )
-        // The bag script itself is eligible.
         assertNull(
             AutoRunScripts.eligibilityBlocker(
                 bagScript().copy(autoRun = true), checkpoint,
@@ -317,11 +299,8 @@ class AutoRunScriptsTest {
         assertTrue(decisions(listOf(changed), url).isEmpty())
     }
 
-    // ------------------------------------------------- early variants
-
     @Test
     fun `origin variants cover exact www and subdomains per site`() {
-        // No tick: exact + www only, no wildcard variant.
         val exactRules = AutoRunScripts.originVariants(bagScript())
             .map { it.first }
         assertTrue(setOf("https://voz.vn") in exactRules)
@@ -336,8 +315,6 @@ class AutoRunScriptsTest {
         assertTrue(setOf("https://www.voz.vn") in rules)
         assertTrue(setOf("http://voz.vn") in rules)
         assertTrue(setOf("https://*.voz.vn", "http://*.voz.vn") in rules)
-        // Exact variants checkpoint against their own origin; the
-        // wildcard variant is checked strictly.
         assertEquals(
             "https://voz.vn",
             variants.first { it.first == setOf("https://voz.vn") }.second,
@@ -358,20 +335,14 @@ class AutoRunScriptsTest {
         val fetching = bagScript().copy(
             code = "await fetch('https://voz.vn/api'); return 1;",
         )
-        // Named site: its own address is a same-site fetch.
         assertNull(AutoRunScripts.checkpointBlocker(fetching, checkpoint))
-        // All sites: the origin is unknown ahead of time, so an
-        // absolute address cannot be verified.
         val allSites = fetching.copy(sites = emptyList(), allSites = true)
         assertNotNull(AutoRunScripts.checkpointBlocker(allSites, checkpoint))
-        // Relative fetch is fine either way.
         val relative = allSites.copy(
             code = "await fetch('/api'); return 1;",
         )
         assertNull(AutoRunScripts.checkpointBlocker(relative, checkpoint))
     }
-
-    // -------------------------------------------------------- wrapper
 
     @Test
     fun `wrapper re-checks fences in the page and reports with a token`() {
@@ -391,20 +362,14 @@ class AutoRunScriptsTest {
         assertTrue(js.contains("tovAutoRun"))
         assertTrue(js.contains("token-123"))
         assertTrue(js.contains("floating-ad-wrapper-"))
-        // Script-scope guard installed before the code runs, and
-        // observers tracked so Current page can disconnect them.
         assertTrue(js.contains("__tovPendingGuardRunId"))
         assertTrue(js.contains("__tovAutoRunObservers"))
-        // Sealed after the synchronous part, so the page's own
-        // timers and observers are never claimed as the script's.
         assertTrue(js.contains("guard.sealed = true"))
         assertTrue(js.contains("CURRENT_PAGE"))
         assertTrue(
             js.indexOf("__tovPendingGuardRunId") <
                 js.indexOf("floating-ad-wrapper-"),
         )
-        // Started is reported for document-start runs only; the
-        // session audits direct evaluations from the return word.
         assertTrue(js.contains("report(\"started\""))
         val direct = AutoRunScripts.runJs(
             script, emptySet(), ScriptScopeLevel.CURRENT_TAB,

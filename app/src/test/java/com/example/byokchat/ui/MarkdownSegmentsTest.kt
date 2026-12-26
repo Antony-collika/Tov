@@ -104,7 +104,6 @@ class MarkdownSegmentsTest {
 
     @Test
     fun longerFenceNeedsLongerClosingFence() {
-        // Mở bằng 4 dấu huyền: dòng đóng 3 dấu chưa đóng được khối (nó là chữ trong khối).
         val four = "````"
         val r = parseMarkdownSegments(four + "\nabc\n$f\nxyz\n" + four)
         assertEquals(listOf(MdSegment.Code("", "abc\n$f\nxyz", true)), r)
@@ -178,8 +177,6 @@ class MarkdownSegmentsTest {
         )
     }
 
-    // ---------- HTML + bảng (08/12/2026) ----------
-
     @Test
     fun htmlFenceBecomesHtmlSegment() {
         val r = parseMarkdownSegments("$f" + "html\n<div>hi</div>\n$f")
@@ -241,11 +238,9 @@ class MarkdownSegmentsTest {
         val md = "| A |\n|---|\n$rows"
         val (capped, total) = capTableRows(md)
         assertEquals(60, total)
-        assertEquals(52, capped.lines().size) // header + separator + 50 rows
+        assertEquals(52, capped.lines().size)
         assertTrue(capped.endsWith("| 50 |"))
     }
-
-    // ---------- HTML trần dạng khối (08/12/2026) ----------
 
     @Test
     fun bareDivBlockBecomesHtmlSegment() {

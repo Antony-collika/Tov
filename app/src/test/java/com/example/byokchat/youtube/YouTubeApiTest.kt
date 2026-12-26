@@ -17,7 +17,6 @@ class YouTubeApiTest {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    /** Fake client that records request URLs and answers every call with an empty search result. */
     private fun capturingClient(captured: MutableList<String>): OkHttpClient =
         OkHttpClient.Builder().addInterceptor { chain ->
             captured += chain.request().url.toString()
@@ -36,11 +35,8 @@ class YouTubeApiTest {
         val api = YouTubeApi("key", capturingClient(urls))
         val results = api.search(q = "", channelId = "UCx", order = "date")
         assertTrue(results.items.isEmpty())
-        // One search.list call, no enrichment calls (no items).
         assertEquals(1, urls.size)
         val url = urls[0]
-        // order=date used to ride on the q parameter, so a channel listing
-        // (empty q) silently lost it and came back in relevance order.
         assertTrue(url.contains("order=date"))
         assertTrue(url.contains("channelId=UCx"))
         assertTrue(url.contains("type=video"))
@@ -88,7 +84,6 @@ class YouTubeApiTest {
         assertTrue(results.items[0] is SearchItem.Video)
         assertTrue(results.items[1] is SearchItem.Channel)
         assertTrue(results.items[2] is SearchItem.Playlist)
-        // Bare search items have no enrichment yet.
         assertEquals(0L, (results.items[0] as SearchItem.Video).video.durationSeconds)
         assertNull((results.items[1] as SearchItem.Channel).channel.subscriberCount)
     }

@@ -5,11 +5,6 @@ import com.example.byokchat.data.MessageEntity
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/**
- * Số thật đã dùng trong hộp «Context window» (20/11/2026): tổng input +
- * output server đếm ở lượt Main gần nhất, điều chỉnh cho các lượt mới hơn
- * và các lượt bị cắt. Reasoning KHÔNG cộng thêm — nó đã nằm trong output.
- */
 class ContextUsageTest {
 
     private fun row(
@@ -31,8 +26,6 @@ class ContextUsageTest {
 
     @Test
     fun `no newer or dropped turns returns last total unchanged`() {
-        // Tin assistant của chính lượt đã đếm (cùng turnNo) không cộng thêm:
-        // nó là output, đã nằm trong tổng rồi.
         val rows = listOf(
             row(id = "u1", turnNo = 1, role = "user", text = "hello"),
             row(id = "a1", turnNo = 1, role = "assistant", text = "hello world, this is a long reply"),
@@ -42,7 +35,6 @@ class ContextUsageTest {
 
     @Test
     fun `newer turns are added by estimate`() {
-        // "hello" = ceil(5 * 0.28) + 6 = 8; "hello world" = ceil(11 * 0.28) + 6 = 10.
         val rows = listOf(
             row(id = "u2", turnId = "t2", turnNo = 2, text = "hello"),
             row(id = "a2", turnId = "t2", turnNo = 2, role = "assistant", text = "hello world"),

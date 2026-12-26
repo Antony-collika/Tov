@@ -5,13 +5,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Test cho "Recently played" (menu ⋮, 2026-11-14): ghi, chống trùng liên tiếp, giới hạn 50, tách theo cuộc trò chuyện, lưu bền qua store mới (fake storage thay Room). */
 class RecentlyPlayedTest {
 
     private fun track(name: String, source: PlayedSource = PlayedSource.YOUTUBE, key: String = name) =
         PlayedTrack(source, key, name)
 
-    /** Fake cho RecentlyPlayedStorage: giữ nguyên danh sách đã lưu theo cuộc. */
     private class FakeStorage : RecentlyPlayedStorage {
         val saved = mutableMapOf<String, List<PlayedTrack>>()
         override suspend fun load(conversationId: String): List<PlayedTrack> =
@@ -39,7 +37,6 @@ class RecentlyPlayedTest {
         store.record("conv", track("song-a"))
         store.record("conv", track("song-a"))
         assertEquals(listOf("song-a"), store.list("conv").map { it.name })
-        // Cùng tên nhưng khác nguồn/khóa thì không phải trùng: ghi thêm.
         store.record("conv", track("song-a", PlayedSource.YOUTUBE, "other-key"))
         assertEquals(2, store.list("conv").size)
     }
@@ -60,8 +57,6 @@ class RecentlyPlayedTest {
         store.record("conv", track("song-a"))
         store.record("conv", track("song-b"))
         store.record("conv", track("song-a"))
-        // Ghi lại bài cũ thì bài đó lên đầu, bản cũ mất — danh sách không
-        // bao giờ có hai mục trùng (khóa LazyColumn trong hộp thoại).
         assertEquals(listOf("song-a", "song-b"), store.list("conv").map { it.name })
     }
 
@@ -72,7 +67,6 @@ class RecentlyPlayedTest {
         val store = RecentlyPlayedStore(storage)
         store.load("conv")
         assertEquals(listOf("song-a", "song-b"), store.list("conv").map { it.name })
-        // Danh sách đã lọc cũng được ghi lại xuống DB để lần sau sạch hẳn.
         assertEquals(listOf("song-a", "song-b"), storage.saved.getValue("conv").map { it.name })
     }
 
@@ -107,13 +101,10 @@ class RecentlyPlayedTest {
         val first = RecentlyPlayedStore(storage)
         first.record("conv", track("song-a"))
         first.record("conv", track("song-b"))
-        // Store mới trong "phiên chạy" mới, cùng bộ nhớ lâu dài: cache ban
-        // đầu trống, nạp lại được y nguyên thứ tự.
         val second = RecentlyPlayedStore(storage)
         assertTrue(second.list("conv").isEmpty())
         second.load("conv")
         assertEquals(listOf("song-b", "song-a"), second.list("conv").map { it.name })
-        // Nạp lần hai không đổi gì.
         second.load("conv")
         assertEquals(listOf("song-b", "song-a"), second.list("conv").map { it.name })
     }
@@ -123,9 +114,6 @@ class RecentlyPlayedTest {
         val storage = FakeStorage()
         val store = RecentlyPlayedStore(storage)
         store.record("conv", track("song-a"))
-        // Bộ nhớ lâu dài đổi sau lưng store (trong app thật không xảy ra,
-        // vì mọi lần ghi đều qua store): lần nạp sau không được ghi đè
-        // cache mới hơn.
         storage.saved["conv"] = listOf(track("stale"))
         store.load("conv")
         assertEquals(listOf("song-a"), store.list("conv").map { it.name })

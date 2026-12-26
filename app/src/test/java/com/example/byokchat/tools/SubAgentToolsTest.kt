@@ -17,7 +17,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/** Tests for the delegate tool's schema, built from the loaded team (Phase 3). */
 class SubAgentToolsTest {
 
     private fun agentParam(schema: JsonObject): JsonObject =
@@ -62,11 +61,6 @@ class SubAgentToolsTest {
     }
 
     @Test fun sendMessageIsInTheRegistry_MainCannotHoldIt() {
-        // 06/12/2026 (đợt wake/tools, bình thường hóa send_message):
-        // send_message là tool thường trong registry — 6 tool nhóm Agents.
-        // Main vẫn không bao giờ cầm được nó: lựa chọn hiệu dụng của thẻ
-        // Tools lọc tool sub-only (xem RequestLayoutTest) và sheet chọn
-        // tool khóa xám nó ở phía Main. Runner vẫn trả lời nó tại chỗ.
         val tools = SubAgentTools.build({ null })
         assertEquals(listOf("sub.delegate", "sub.stop", "sub.recall", "sub.recruit", "sub.wake", "sub.send"), tools.map { it.uid })
         assertEquals("sub.send", SubAgentRunner.SEND_TOOL_UID)
@@ -96,11 +90,6 @@ class SubAgentToolsTest {
 
     @Test fun stopSchemaRequiresAgentUnlessMarker() {
         val schema = SubAgentTools.stopSchema(listOf(testAgent()))
-        // A marker call reads the held remainder without stopping
-        // anything, so 'agent' is conditionally required: stated in
-        // its description, enforced by the handler with that cause,
-        // and not declared unconditionally required. Marker/offset
-        // are the optional continuation parameters.
         assertNull(schema["required"])
         val props = schema["properties"] as JsonObject
         assertEquals(setOf("agent", "marker", "offset"), props.keys)
@@ -126,9 +115,6 @@ class SubAgentToolsTest {
         assertEquals(setOf("agent", "turn", "marker", "offset"), props.keys)
         val turn = props["turn"] as JsonObject
         assertEquals("integer", (turn["type"] as JsonPrimitive).content)
-        // Agent + turn are required for a normal recall; a marker
-        // call is the alternative. The conditional requirement is
-        // stated in both descriptions and enforced by the handler.
         assertNull(schema["required"])
         val agentDesc = (agentParam(schema)["description"] as JsonPrimitive).content
         assertTrue(agentDesc.endsWith("Required unless 'marker' is given."))
@@ -221,10 +207,6 @@ class SubAgentToolsTest {
     )
 
     @Test fun recallSubRunReturnsRefusalWhenSameTurnRunStillWorking() = runBlocking {
-        // Bob delegated Danny in turn 1 and polls it in the same turn:
-        // no stored record yet, the run is still working — return the
-        // refusal as a normal result, not an error, so the caller reads
-        // it as an instruction to finish its turn and wait to be woken.
         val text = SubAgentTools.recallSubRun(
             lookup = { _, _, _ -> null },
             conversationId = "conv-1", agentId = "danny", turnNo = 1,
@@ -239,8 +221,6 @@ class SubAgentToolsTest {
     }
 
     @Test fun recallSubRunStillReturnsFinishedRecordWhenRunAlreadyStored() = runBlocking {
-        // Stored record wins: even if a run with the same agent and turn
-        // is somehow still listed as active, a finished turn 1 reads back.
         val text = SubAgentTools.recallSubRun(
             lookup = { _, agent, turn -> if (agent == "danny" && turn == 1) storedRun() else null },
             conversationId = "conv-1", agentId = "danny", turnNo = 1,
@@ -251,9 +231,6 @@ class SubAgentToolsTest {
     }
 
     @Test fun recallSubRunThrowsWhenActiveRunIsADifferentTurn() = runBlocking {
-        // Per-run check, not per-agent: Danny turn 2 is still working,
-        // but the caller asked for turn 1, which was never stored and
-        // is not running — so this is a missing run, not polling.
         try {
             SubAgentTools.recallSubRun(
                 lookup = { _, _, _ -> null },
@@ -267,9 +244,6 @@ class SubAgentToolsTest {
     }
 
     @Test fun recallSubRunThrowsWhenCallerIsInALaterTurn() = runBlocking {
-        // Same-turn scope: the run was delegated in turn 1 and is still
-        // working, but the caller is now in turn 2 — the refusal only
-        // covers polling inside the turn that delegated it.
         try {
             SubAgentTools.recallSubRun(
                 lookup = { _, _, _ -> null },
@@ -298,9 +272,6 @@ class SubAgentToolsTest {
     }
 
     @Test fun formatSubRunRecordShowsStepResultsForFailedRun() {
-        // A web search that fetched four of five pages before the run
-        // failed: the four already fetched are enough to answer, so the
-        // delegator must see them, not just the tool names.
         val calls = encodeSubRunToolCalls(
             listOf(
                 SubRunToolCall("web_search", "{\"q\": \"football news\"}", "Page 1: City won 2-0. Page 2: United drew 1-1."),
@@ -313,15 +284,10 @@ class SubAgentToolsTest {
         assertTrue(text.contains("Steps completed before the run ended:"))
         assertTrue(text.contains("City won 2-0"))
         assertTrue(text.contains("Arsenal lost 0-1"))
-        // The third call has no result, so it gets no step line at all
-        // (its URL still shows in "Tools called:" above, as it should).
         assertTrue(!text.contains("- web_fetch: \n"))
     }
 
     @Test fun formatSubRunRecordOmitsStepResultsForDoneRun() {
-        // A finished run keeps no step results (its full report carries
-        // the outcome); even if a record somehow holds them, recall does
-        // not show the section.
         val calls = encodeSubRunToolCalls(
             listOf(SubRunToolCall("web_search", "{\"q\": \"football news\"}", "Page 1: City won 2-0.")),
         )
@@ -422,8 +388,6 @@ class SubAgentToolsTest {
     }
 
     @Test fun buildRecruitConfigAllowsBlankWorkspaceFolder() {
-        // Workspace folder không bắt buộc (Duy 05/12/2026): Main tuyển
-        // thêm đồng đội không cần chọn folder.
         val config = recruitConfig(workspaceFolder = "")
         assertEquals("", config.workspaceFolder)
         assertTrue(config.validate().isEmpty())
@@ -445,7 +409,6 @@ class SubAgentToolsTest {
         assertEquals("array", ((props["tools"] as JsonObject)["type"] as JsonPrimitive).content)
         val required = (schema["required"] as JsonArray).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
         assertEquals(listOf("name", "role", "description", "system_prompt", "tools"), required)
-        // Workspace folder có trong schema nhưng không bắt buộc (Duy 05/12/2026).
         assertTrue((props["workspace_folder"] as JsonObject).containsKey("description"))
     }
 }

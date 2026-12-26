@@ -40,9 +40,6 @@ class UsageTest {
 
     @Test
     fun parsesOpenAiUsageWithNullDetails() {
-        // Máy chủ tương thích trả *_tokens_details là JSON null thay vì bỏ
-        // đi: tổng số token vẫn đọc được, chi tiết chỉ là không biết.
-        // Trước fix, ?.jsonObject ném "is not a JsonObject" (20/11/2026).
         val u = Usage.fromOpenAi(obj("""{"prompt_tokens":300,"completion_tokens":40,"prompt_tokens_details":null,"completion_tokens_details":null}"""))
         assertEquals(300, u.inputTokens)
         assertEquals(40, u.outputTokens)

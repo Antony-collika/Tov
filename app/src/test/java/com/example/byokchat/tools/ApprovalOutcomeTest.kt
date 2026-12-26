@@ -4,7 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** Denial wording and classification (audit item 2, 23/12/2026). */
 class ApprovalOutcomeTest {
 
     @Test fun userDeniedWording() {

@@ -5,7 +5,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Speak-before-action heads-up timing (Duy, 20/12/2026). */
 class BrowserNarrationTest {
 
     private var now = 1_000L
@@ -23,8 +22,6 @@ class BrowserNarrationTest {
         now = 4_500L
         gate.toolStarting(cid)
         assertEquals("Opening the page.", pop()?.text)
-        // Dismiss clock refreshes at tool start, so speech made
-        // before the action is still up when it happens.
         assertEquals(4_500L, pop()?.at)
         gate.actionExecuted(cid)
         gate.toolFinished(cid, "main", completed = true)
@@ -69,15 +66,11 @@ class BrowserNarrationTest {
     @Test
     fun `dismissed or expired heads-up never reappears`() {
         gate.roundText(cid, "main", "m1", "Opening the page.")
-        // User taps it away: removed for good, leaving and returning
-        // to the Browser screen cannot resurrect it.
         gate.dismiss(cid, "m1", 1_000L)
         assertNull(pop())
-        // A stale dismiss never removes a newer pop.
         gate.roundText(cid, "main", "m2", "Next round.")
         gate.dismiss(cid, "m1", 1_000L)
         assertEquals("Next round.", pop()?.text)
-        // Expiry is judged from first shown / last tool-start refresh.
         assertTrue(!gate.isExpired(pop()!!))
         now = 1_000L + BrowserNarrationGate.AUTO_DISMISS_MS
         assertTrue(gate.isExpired(pop()!!))

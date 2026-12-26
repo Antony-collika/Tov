@@ -42,8 +42,6 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1"
-        // ABIs the native adblock engine is built for
-        // (rust/adblock-jni via tools/build-native.sh).
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -103,8 +101,6 @@ dependencies {
     implementation(libs.androidx.security.crypto)
     implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.documentfile)
-    // js.run (09/12/2026): A2 JavaScriptEngine — chạy code JS của AI trong
-    // tiến trình sandbox riêng, không dùng WebView.
     implementation(libs.androidx.javascriptengine)
     implementation(libs.androidx.webkit)
     implementation(libs.androidx.biometric)
@@ -118,10 +114,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.coil.compose)
 
-    // YouTube tools: subtitles / audio-video streams / downloads only.
-    // Search and comments go through the official YouTube Data API v3.
     implementation(libs.newpipe.extractor)
-    // NewPipeExtractor needs core library desugaring below minSdk 33.
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
     implementation(libs.markwon.core)
@@ -135,12 +128,6 @@ dependencies {
     testImplementation(libs.junit)
 }
 
-// Native adblock engine (adblock-rust via rust/adblock-jni).
-// CI builds it with tools/build-native.sh before Gradle runs and
-// passes -Ptov.requireNative=true for the release build, so a
-// missing .so fails loudly instead of shipping an APK that silently
-// stops blocking. Local builds without Rust/cargo-ndk still work:
-// unit tests run, and the app falls back to no native blocking.
 val nativeAbis = listOf("arm64-v8a")
 val requireNative = providers.gradleProperty("tov.requireNative")
     .map { it.toBoolean() }.getOrElse(false)

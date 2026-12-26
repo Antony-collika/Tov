@@ -77,7 +77,6 @@ class RequestLogTest {
 
     @Test
     fun perSessionLogKeepsSessionsSeparate() {
-        // Đợt fix 11/11/2026 (F1/F2): log theo từng chat, kèm số lượt.
         val log = RequestLog(dir)
         val id1 = log.beginRequest("Claude", "m1", body(), sessionId = "chat-a", turnNo = 1)
         log.finishRequest(id1, 200, "r1", null, null)
@@ -92,11 +91,9 @@ class RequestLogTest {
         assertEquals(1, a[0].turnNo)
         assertEquals("r1", a[0].responseText)
         assertEquals(listOf("m2"), log.entries("chat-b").map { it.model })
-        // Mục cũ (không có chat) chỉ thấy ở mục "Older logs".
         assertEquals(listOf("m0"), log.entries().map { it.model })
         assertEquals(emptyList<RequestLogEntry>(), log.entries("chat-c"))
 
-        // Xóa một chat không động đến chat khác hay mục cũ.
         log.clear("chat-a")
         assertEquals(emptyList<RequestLogEntry>(), log.entries("chat-a"))
         assertEquals(1, log.entries("chat-b").size)
@@ -118,9 +115,6 @@ class RequestLogTest {
 
     @Test
     fun namingEntryHasOwnKindAndSitsBySendTime() {
-        // Thẻ naming riêng (29/11/2026): request naming gửi trước lượt
-        // chính nên trong danh sách mới-nhất-trước nó nằm dưới thẻ Turn 1
-        // — vị trí do thời điểm gửi quyết định, không hardcode.
         val log = RequestLog(dir)
         val namingId = log.beginRequest("Groq", "gpt-oss-120b", body(), sessionId = "chat-a", turnNo = 1, kind = REQUEST_LOG_KIND_NAMING)
         log.finishRequest(namingId, 200, "{\"title\": \"Test\"}", Usage(50, 40, 10, null), null)
@@ -150,8 +144,6 @@ class RequestLogTest {
 
     @Test
     fun notSentNamingEntryExplainsWhy() {
-        // Thẻ "not sent" (29/11/2026): request naming không gửi được thì
-        // vẫn có thẻ log nói rõ lý do, thay vì im lặng.
         val log = RequestLog(dir)
         val body = buildJsonObject {
             put("naming", "not sent")
@@ -169,7 +161,6 @@ class RequestLogTest {
 
     @Test
     fun oldEntriesWithoutKindDecodeAsNull() {
-        // Mục log cũ (ghi trước khi có kind/note) vẫn đọc được.
         val log = RequestLog(dir)
         val id = log.beginRequest("Claude", "m", body())
         log.finishRequest(id, 200, "r", null, null)

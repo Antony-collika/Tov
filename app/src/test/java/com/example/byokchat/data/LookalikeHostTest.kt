@@ -4,11 +4,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Test cảnh báo lookalike (11/12/2026, web-session MVP, brief §5
- * layer 5): host giả mạo gần giống host đã duyệt thì phải cờ, host
- * khác hẳn thì không.
- */
 class LookalikeHostTest {
 
     private val approved = setOf("example.com")
@@ -26,14 +21,11 @@ class LookalikeHostTest {
 
     @Test
     fun `rn swapped for m is flagged`() {
-        // "exarnple" đọc lên gần như "example" (rn ~ m).
         assertTrue(isLookalikeHost("exarnple.com", approved))
     }
 
     @Test
     fun `added hyphens are flagged`() {
-        // Hai gạch ngang chèn thêm: khoảng cách thường là 2, nhưng bỏ
-        // hết gạch ngang thì hai host giống hệt nhau.
         assertTrue(isLookalikeHost("ex-am-ple.com", approved))
     }
 

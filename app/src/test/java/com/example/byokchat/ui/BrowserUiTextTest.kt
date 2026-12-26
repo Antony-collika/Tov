@@ -8,11 +8,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Plain-language text for the browser screen (wave 3, web-session MVP,
- * brief §7): the script dialog is never empty, a flagged script never
- * offers Run, and no technical wording leaks into user-facing text.
- */
 class BrowserUiTextTest {
 
     @Test
@@ -25,9 +20,6 @@ class BrowserUiTextTest {
 
     @Test
     fun scriptDialogFallsBackToReasonWhenExplanationIsBlank() {
-        // Tools wave follow-up (11/12/2026): an unverifiable script
-        // arrives with an EMPTY explanation and this reason — the dialog
-        // must show the reason, never an empty box.
         assertEquals(
             "Could not verify this script.",
             BrowserUiText.scriptDialogText("", "Could not verify this script."),
@@ -114,14 +106,12 @@ class BrowserUiTextTest {
             "", content, "https://example.com/x", fullContent = true,
         )
         assertTrue(msg.endsWith(content))
-        // The default brief path still trims and caps.
         val capped = BrowserUiText.briefMessage("", content, "https://example.com/x")
         assertTrue(capped.length < msg.length)
     }
 
     @Test
     fun cropRectScalesDragToBitmapSize() {
-        // View 1000x2000, bitmap 500x1000 (half scale).
         assertEquals(
             BrowserUiText.CropRect(50, 100, 100, 200),
             BrowserUiText.cropRectForBitmap(1000f, 2000f, 500, 1000, 100f, 200f, 300f, 600f),
@@ -138,7 +128,6 @@ class BrowserUiTextTest {
 
     @Test
     fun cropRectNormalisesReversedDrag() {
-        // Dragged bottom-right to top-left: same rectangle as the forward drag.
         assertEquals(
             BrowserUiText.CropRect(50, 100, 100, 200),
             BrowserUiText.cropRectForBitmap(1000f, 2000f, 500, 1000, 300f, 600f, 100f, 200f),
@@ -147,7 +136,6 @@ class BrowserUiTextTest {
 
     @Test
     fun cropRectClampsToBitmapEdges() {
-        // Drag runs off the right and bottom edges of the view.
         assertEquals(
             BrowserUiText.CropRect(450, 900, 50, 100),
             BrowserUiText.cropRectForBitmap(1000f, 2000f, 500, 1000, 900f, 1800f, 1400f, 2400f),
@@ -156,7 +144,6 @@ class BrowserUiTextTest {
 
     @Test
     fun cropRectRejectsTinyDrags() {
-        // A tap, not a drag — too narrow, then too short.
         assertNull(BrowserUiText.cropRectForBitmap(1000f, 2000f, 500, 1000, 100f, 100f, 104f, 300f))
         assertNull(BrowserUiText.cropRectForBitmap(1000f, 2000f, 500, 1000, 100f, 100f, 300f, 103f))
     }
@@ -166,11 +153,6 @@ class BrowserUiTextTest {
         assertNull(BrowserUiText.cropRectForBitmap(0f, 2000f, 500, 1000, 0f, 0f, 100f, 100f))
         assertNull(BrowserUiText.cropRectForBitmap(1000f, 2000f, 0, 1000, 0f, 0f, 100f, 100f))
     }
-
-    // Re-layout v3 (Duy 13/12/2026): flat contextual title row and
-    // slim status strip. Chrome heights: top row 48dp + strip
-    // 28/40dp + bottom row 48dp, so the page keeps most of the
-    // screen at any size (the nguonc drawer fix, B31).
 
     @Test
     fun topRowTitleShowsPageTitle() {
@@ -194,7 +176,6 @@ class BrowserUiTextTest {
 
     @Test
     fun topRowTitleEmptyOnNewTab() {
-        // Empty means the screen shows the search/address placeholder.
         assertEquals("", BrowserUiText.topRowTitle(null, ""))
         assertEquals("", BrowserUiText.topRowTitle(null, "about:blank"))
         assertEquals("", BrowserUiText.topRowTitle("New tab", "about:blank"))
@@ -212,8 +193,6 @@ class BrowserUiTextTest {
 
     @Test
     fun statusStripHeightIsFixedAt40dp() {
-        // Duy, 14/12/2026: fixed in every tab and state so the page
-        // viewport height never jumps when a task starts/stops.
         assertEquals(40, BrowserUiText.STATUS_STRIP_HEIGHT_DP)
     }
 
@@ -222,7 +201,6 @@ class BrowserUiTextTest {
         val ai = com.example.byokchat.browser.TabMode.AI_COLLAB
         val user = com.example.byokchat.browser.TabMode.USER
         val incognito = com.example.byokchat.browser.TabMode.INCOGNITO
-        // AI tab + live task + takeover: Hand back.
         assertEquals(
             BrowserUiText.StripDriveControl.HAND_BACK,
             BrowserUiText.stripDriveControl(
@@ -230,7 +208,6 @@ class BrowserUiTextTest {
                 taskActive = true, takeoverActive = true,
             ),
         )
-        // AI tab + agent driving: Take over, with Stop alongside.
         assertEquals(
             BrowserUiText.StripDriveControl.TAKE_OVER,
             BrowserUiText.stripDriveControl(
@@ -238,7 +215,6 @@ class BrowserUiTextTest {
                 taskActive = true,
             ),
         )
-        // Takeover expired: Hand back still offered.
         assertEquals(
             BrowserUiText.StripDriveControl.HAND_BACK,
             BrowserUiText.stripDriveControl(
@@ -246,7 +222,6 @@ class BrowserUiTextTest {
                 taskActive = true, takeoverActive = true,
             ),
         )
-        // Idle AI tab: no driving control.
         assertEquals(
             BrowserUiText.StripDriveControl.NONE,
             BrowserUiText.stripDriveControl(
@@ -260,8 +235,6 @@ class BrowserUiTextTest {
                 taskActive = false, takeoverActive = false,
             ),
         )
-        // User/incognito tabs: never any driving control or Stop,
-        // whatever the ownership.
         for (mode in listOf(user, incognito)) {
             for (ownership in BrowserOwnership.entries) {
                 assertEquals(

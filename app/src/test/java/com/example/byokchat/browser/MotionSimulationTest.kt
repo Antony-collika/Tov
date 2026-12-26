@@ -19,7 +19,6 @@ class MotionSimulationTest {
                 it.type == MotionSimulation.ScrollType.TYPE_2
             })
             val large = MotionSimulation.planScroll(20000.0, random)
-            // Type 2 block runs first when it participates.
             val firstNon2 = large.strokes.indexOfFirst {
                 it.type != MotionSimulation.ScrollType.TYPE_2
             }
@@ -35,11 +34,7 @@ class MotionSimulationTest {
             repeat(200) {
                 val plan = MotionSimulation.planScroll(distance, random)
                 assertTrue(plan.strokes.isNotEmpty())
-                // Type 4 random count is capped at 0-3.
                 assertTrue((plan.counts[MotionSimulation.ScrollType.TYPE_4] ?: 0) in 0..3)
-                // Expected travel stays near the request: residual is
-                // at most half the compensating type median plus the
-                // small-distance edge case.
                 val fastestMedian = when {
                     distance > 10000.0 -> 5366.0
                     distance > 1000.0 -> 584.0
@@ -49,7 +44,6 @@ class MotionSimulationTest {
                     "distance $distance expected ${plan.expectedTravelCss}",
                     kotlin.math.abs(plan.expectedTravelCss - distance) <= fastestMedian / 2 + 1,
                 )
-                // Planned counts match the stroke sequence.
                 for ((type, count) in plan.counts) {
                     assertEquals(count, plan.strokes.count { it.type == type })
                 }
@@ -58,7 +52,6 @@ class MotionSimulationTest {
     }
 
     @Test fun type4CountWeightedTowardFewer() {
-        // 0-3 weighted 40/30/20/10 (Duy, 23/12/2026).
         val random = Random(42)
         val counts = IntArray(4)
         repeat(20_000) { counts[MotionSimulation.chooseType4Count(random)]++ }
@@ -74,7 +67,6 @@ class MotionSimulationTest {
         val tiny = MotionSimulation.planScroll(60.0, random)
         assertEquals(1, tiny.strokes.size)
         assertEquals(MotionSimulation.ScrollType.TYPE_4, tiny.strokes[0].type)
-        // Rest gaps rise with release velocity on average.
         var slowGap = 0.0; var slowN = 0
         var fastGap = 0.0; var fastN = 0
         repeat(300) {

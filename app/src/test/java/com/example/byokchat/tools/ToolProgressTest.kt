@@ -7,7 +7,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Live download progress shown in the tool card ("Running. Progress 42%"). */
 class ToolProgressTest {
 
     @Test

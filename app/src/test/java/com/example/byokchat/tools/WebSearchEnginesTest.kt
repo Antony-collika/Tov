@@ -6,13 +6,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Test cho web search engines (DuckDuckGo + Serper, 2026-11-14): chỉ test
- *  parser thuần (sample HTML/JSON), không gọi mạng thật. */
 class WebSearchEnginesTest {
 
     private fun json(text: String) = Json.parseToJsonElement(text).jsonObject
-
-    // ----- Serper -----
 
     private val serperSample = """
         {
@@ -39,8 +35,6 @@ class WebSearchEnginesTest {
         assertTrue(parseSerperResults(json("""{"organic": []}""")).isEmpty())
         assertTrue(parseSerperResults(json("""{}""")).isEmpty())
     }
-
-    // ----- DuckDuckGo (html endpoint) -----
 
     private val ddgSample = """
         <div class="result results_links results_links_deep web-result ">
@@ -81,8 +75,6 @@ class WebSearchEnginesTest {
         assertTrue(parseDuckDuckGoResults("<html><body>No results.</body></html>").isEmpty())
     }
 
-    // ----- Các engine cũ vẫn parse như trước -----
-
     @Test
     fun braveParsesWebResultsAndStripsHtmlFromDescription() {
         val root = json("""
@@ -105,8 +97,6 @@ class WebSearchEnginesTest {
             parseTavilyResults(root),
         )
     }
-
-    // ----- Định dạng chung -----
 
     @Test
     fun formatResultsUsesBulletTitleUrlSnippet() {

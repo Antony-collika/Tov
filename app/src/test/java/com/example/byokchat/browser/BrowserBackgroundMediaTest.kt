@@ -39,7 +39,6 @@ class BrowserBackgroundMediaTest {
 
     @Test
     fun pausedCurrentTargetKeepsServiceWithoutWakeLock() {
-        // The notification Play button must still be able to resume.
         val d = decideBackgroundMedia(
             enabled = true,
             probed = listOf(media("a", playing = false)),
@@ -148,11 +147,8 @@ class BrowserBackgroundMediaTest {
         assertTrue(fakeVisibilityJs(on = true).contains("visibilityState"))
     }
 
-    // ---------- Engine-level keep-visible + play() rejection (Duy, 12/12/2026) ----------
-
     @Test
     fun windowVisibilityKeptVisibleOnlyWhileBackgroundPlaybackActive() {
-        // View.VISIBLE=0, INVISIBLE=4, GONE=8 (compile-time constants).
         assertEquals(0, windowVisibilityToForward(keepVisible = true, visibility = 8))
         assertEquals(0, windowVisibilityToForward(keepVisible = true, visibility = 4))
         assertEquals(0, windowVisibilityToForward(keepVisible = true, visibility = 0))
@@ -168,9 +164,6 @@ class BrowserBackgroundMediaTest {
 
     @Test
     fun playingTabParksInWindowInsteadOfDetaching() {
-        // Detach alone pauses video (surface destroyed), so a playing
-        // tab leaving Browser parks invisibly in the window. A paused
-        // tab detaches normally; a virtual-hosted tab is left alone.
         assertTrue(shouldParkForPlayback(keepVisible = true, virtualHosted = false))
         assertFalse(shouldParkForPlayback(keepVisible = false, virtualHosted = false))
         assertFalse(shouldParkForPlayback(keepVisible = true, virtualHosted = true))
@@ -183,7 +176,6 @@ class BrowserBackgroundMediaTest {
         assertTrue(MEDIA_SIGNAL_JS.contains("addEventListener('pause'"))
         assertTrue(MEDIA_SIGNAL_JS.contains("addEventListener('ended'"))
         assertTrue(MEDIA_SIGNAL_JS.contains("postMessage"))
-        // Enum only: no page data crosses the bridge.
         assertFalse(MEDIA_SIGNAL_JS.contains("document.title"))
         assertFalse(MEDIA_SIGNAL_JS.contains("location"))
     }
@@ -224,9 +216,6 @@ class BrowserBackgroundMediaTest {
 
     @Test
     fun eventFlowDecisionsFollowSignalsWithoutPolling() {
-        // Simulate the controller's known-media map as signals
-        // arrive: each event updates only its own tab, then the
-        // pure decision reconciles. No periodic sweep involved.
         val known = mutableMapOf<String, PageMedia>()
         var current: String? = null
         fun reconcile(dismissed: String? = null): BackgroundMediaDecision {
@@ -234,33 +223,25 @@ class BrowserBackgroundMediaTest {
             current = d.target?.tabId
             return d
         }
-        // Play signal on A: A becomes the playing target.
         known["a"] = media("a", playing = true)
         assertEquals("a", reconcile().target?.tabId)
         assertTrue(reconcile().holdWakeLock)
-        // Play signal on B while A plays: control stays with A.
         known["b"] = media("b", playing = true)
         assertEquals("a", reconcile().target?.tabId)
-        // Pause signal on A: B (still playing) takes over.
         known["a"] = media("a", playing = false)
         val afterPause = reconcile()
         assertEquals("b", afterPause.target?.tabId)
         assertTrue(afterPause.holdWakeLock)
-        // B pauses: B stays as paused target so Play can resume it,
-        // wake lock released, service kept.
         known["b"] = media("b", playing = false)
         val paused = reconcile()
         assertEquals("b", paused.target?.tabId)
         assertTrue(paused.runService)
         assertFalse(paused.holdWakeLock)
-        // Ended/closed/navigation removes B: nothing runs.
         known.remove("b")
         known.remove("a")
         val gone = reconcile()
         assertNull(gone.target)
         assertFalse(gone.runService)
-        // Dismissed (Stop) paused target is dropped; playing again
-        // clears the dismissal in the controller before deciding.
         known["a"] = media("a", playing = false)
         current = "a"
         assertNull(reconcile(dismissed = "a").target)

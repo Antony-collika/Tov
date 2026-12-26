@@ -5,7 +5,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Tab-under gate: one tap, one outside action; plus its log. */
 class TabUnderGateTest {
 
     private val t0 = 1_700_000_000_000L
@@ -72,16 +71,12 @@ class TabUnderGateTest {
         nowMs = at,
     )
 
-    // ------------------------------------------------ popup first
-
     @Test
     fun `popup then source host change is held`() {
         val gate = TabUnderGate()
         val first = gate.evaluate(popup(), enabled = true)
         assertEquals(TabUnderDecision.ALLOW, first.decision)
         assertTrue(first.spentRight)
-        // The classic tab-under: source tab diverted after the
-        // intended pop-up, with or without a gesture flag.
         val diverted = gate.evaluate(
             mainNav("https://ads.example.net/landing", at = t0 + 300),
             enabled = true,
@@ -150,7 +145,6 @@ class TabUnderGateTest {
             enabled = true,
         )
         assertEquals(TabUnderDecision.BLOCK, diverted.decision)
-        // And an intent after it is a second action too.
         val intent = gate.evaluate(
             external("intent://open#Intent;scheme=app;end", at = t0 + 500),
             enabled = true,
@@ -170,7 +164,6 @@ class TabUnderGateTest {
         )
         assertEquals(TabUnderDecision.BLOCK, blocked.decision)
         assertEquals("popup-blocked-no-gesture", blocked.reason)
-        // The tap's real destination can still follow.
         val nav = gate.evaluate(
             mainNav("https://story.example.org/a", at = t0 + 300),
             enabled = true,
@@ -178,8 +171,6 @@ class TabUnderGateTest {
         assertEquals(TabUnderDecision.ALLOW, nav.decision)
         assertTrue(nav.spentRight)
     }
-
-    // ------------------------------------------------ host first
 
     @Test
     fun `host change then popup is blocked`() {
@@ -205,10 +196,8 @@ class TabUnderGateTest {
         assertEquals(TabUnderDecision.ALLOW, sub.decision)
         assertFalse(sub.spentRight)
         assertEquals("same-family", sub.reason)
-        // Pop-up after a same-family move is still the first action.
         val pop = gate.evaluate(popup(at = t0 + 200), enabled = true)
         assertEquals(TabUnderDecision.ALLOW, pop.decision)
-        // And a same-family source move after the pop-up is fine.
         val back = gate.evaluate(
             mainNav("https://www.example.com/home", at = t0 + 400),
             enabled = true,
@@ -239,7 +228,6 @@ class TabUnderGateTest {
             mainNav("https://idp.example.net/auth"),
             enabled = true,
         )
-        // SSO hop: the tab is on the IdP and redirects onward.
         val hop = gate.evaluate(
             mainNav(
                 "https://news.example.com/callback",
@@ -252,7 +240,6 @@ class TabUnderGateTest {
         assertEquals(TabUnderDecision.ALLOW, hop.decision)
         assertEquals("redirect-chain", hop.reason)
         assertFalse(hop.spentRight)
-        // A pop-up in the same window is still the second action.
         val pop = gate.evaluate(popup(at = t0 + 1_100), enabled = true)
         assertEquals(TabUnderDecision.BLOCK, pop.decision)
     }
@@ -291,8 +278,6 @@ class TabUnderGateTest {
         assertEquals(TabUnderDecision.ALLOW, pop.decision)
     }
 
-    // ------------------------------------------------ external
-
     @Test
     fun `direct external first asks, second intent blocked`() {
         val gate = TabUnderGate()
@@ -326,7 +311,6 @@ class TabUnderGateTest {
         )
         assertEquals(TabUnderDecision.BLOCK, auto.decision)
         assertEquals("auto-external", auto.reason)
-        // Iframe auto intent too.
         val frame = gate.evaluate(
             external(
                 "intent://open#Intent;scheme=app;end",
@@ -336,7 +320,6 @@ class TabUnderGateTest {
             enabled = true,
         )
         assertEquals(TabUnderDecision.BLOCK, frame.decision)
-        // The tap's real destination still gets its right.
         val nav = gate.evaluate(
             mainNav("https://story.example.org/a", at = t0 + 200),
             enabled = true,
@@ -391,8 +374,6 @@ class TabUnderGateTest {
         assertEquals(null, queue.popHead())
     }
 
-    // ------------------------------------------------ window / gesture
-
     @Test
     fun `window expiry frees the next action`() {
         val gate = TabUnderGate()
@@ -432,12 +413,9 @@ class TabUnderGateTest {
         assertEquals(TabUnderDecision.BLOCK, scripted.decision)
     }
 
-    // ------------------------------------------------ agent ledger
-
     @Test
     fun `agent touch has its own ledger and no user card`() {
         val gate = TabUnderGate()
-        // Agent pop-up does not spend the user's right.
         val agentPopup = gate.evaluate(
             popup(origin = GestureOrigin.AGENT),
             enabled = true,
@@ -449,8 +427,6 @@ class TabUnderGateTest {
             enabled = true,
         )
         assertEquals(TabUnderDecision.ALLOW, userPopup.decision)
-        // Agent navigation after the user's pop-up is not blocked
-        // by the user's spent right, and does not clear it.
         val agentNav = gate.evaluate(
             mainNav(
                 "https://story.example.org/a",
@@ -464,7 +440,6 @@ class TabUnderGateTest {
             enabled = true,
         )
         assertEquals(TabUnderDecision.BLOCK, diverted.decision)
-        // Agent external link: stopped, never an ask card.
         val agentExternal = gate.evaluate(
             external(
                 "tel:+84123456789",
@@ -475,8 +450,6 @@ class TabUnderGateTest {
         assertEquals(TabUnderDecision.BLOCK, agentExternal.decision)
         assertEquals("agent-external", agentExternal.reason)
     }
-
-    // ------------------------------------------------ form exceptions
 
     @Test
     fun `form signal classifier reads host and path tokens`() {
@@ -554,8 +527,6 @@ class TabUnderGateTest {
         assertEquals("redirect-chain", back.reason)
     }
 
-    // ------------------------------------------------ switch off
-
     @Test
     fun `switch off keeps old behaviour and reports would-block`() {
         val gate = TabUnderGate()
@@ -571,7 +542,6 @@ class TabUnderGateTest {
             "would-block:second-action-main-navigation",
             diverted.reason,
         )
-        // External ask box is the old behaviour either way.
         val gate2 = TabUnderGate()
         val ask = gate2.evaluate(
             external("tel:+84123456789"),

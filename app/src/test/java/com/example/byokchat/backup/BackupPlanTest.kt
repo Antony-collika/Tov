@@ -14,13 +14,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Restore-plan rules (Duy, 2026-11-17): never replace — append where
- * possible; where there is only one value, ask once on a single screen
- * (each conflict: keep current / use backup, default keep current).
- * The screen appears only when there is a conflict to decide — no
- * conflicts, no screen, the restore applies straight away (2026-11-17 ~15:32).
- */
 class BackupPlanTest {
     private fun provider(id: String, name: String, key: String) =
         ProviderConfig(id = id, type = ProviderType.OPENAI, name = name, apiKey = key)
@@ -217,9 +210,6 @@ class BackupPlanTest {
 
     @Test
     fun `tool whose backup description differs only because defaults changed is a conflict`() {
-        // Neither side edited the tool, but the backup's effective
-        // description differs from this device's (the app versions
-        // rewrote the default) — ask, don't silently overwrite.
         val plan = computeRestorePlan(
             current(),
             backup(toolDescriptions = mapOf("fs.list" to "A newer default description.")),
@@ -243,10 +233,8 @@ class BackupPlanTest {
 
     @Test
     fun `default prompt conflict only when the device has a different one`() {
-        // Fresh device (blank prompt) just takes the backup's silently.
         val fresh = computeRestorePlan(current(defaultPrompt = ""), backup(defaultPrompt = "Be helpful."))
         assertTrue(fresh.conflicts.none { it.id == "defaultPrompt" })
-        // Device with a different prompt is asked.
         val clash = computeRestorePlan(
             current(defaultPrompt = "My prompt."),
             backup(defaultPrompt = "Be helpful."),
@@ -290,8 +278,6 @@ class BackupPlanTest {
 
     @Test
     fun `theme max rounds and request log are never conflicts`() {
-        // Those three are not backed up at all (Duy, 2026-11-17), so the
-        // plan must never ask about them — even when everything else differs.
         val plan = computeRestorePlan(
             current(defaultPrompt = "Mine.", searchKeys = mapOf("BRAVE" to "old"), youtubeKey = "old"),
             backup(defaultPrompt = "Backup.", searchKeys = mapOf("BRAVE" to "new"), youtubeKey = "new"),
@@ -301,8 +287,6 @@ class BackupPlanTest {
 
     @Test
     fun `review screen only appears when there is a conflict to decide`() {
-        // Duy, 2026-11-17 ~15:32: no conflicts means no screen at all —
-        // the restore applies straight away, never a popup per conflict.
         val noConflicts = computeRestorePlan(
             current(defaultPrompt = ""),
             backup(defaultPrompt = "Be helpful.", youtubeKey = "yk"),

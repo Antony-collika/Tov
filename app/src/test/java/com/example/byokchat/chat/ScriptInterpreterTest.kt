@@ -25,7 +25,6 @@ class ScriptInterpreterTest {
     @Test
     fun buildPromptContainsCodeRefsAndTask() {
         val prompt = buildPrompt(sampleInput())
-        // Code + các ref đã resolve (chạm tới + locked) + task + trang.
         assertTrue(prompt.contains("document.querySelector"))
         assertTrue(prompt.contains("Get quote"))
         assertTrue(prompt.contains("Stats"))
@@ -38,8 +37,6 @@ class ScriptInterpreterTest {
     @Test
     fun buildPromptContainsNoUnlistedContent() {
         val prompt = buildPrompt(sampleInput())
-        // Không full ref map, không secret: những chuỗi không có trong
-        // input thì không được lọt vào prompt.
         assertFalse(prompt.contains("ref=99"))
         assertFalse(prompt.contains("Hidden admin field"))
         assertFalse(prompt.contains("hunter2"))
@@ -48,8 +45,6 @@ class ScriptInterpreterTest {
 
     @Test
     fun systemPromptInstructsPlainLanguageAndNoSecrets() {
-        // Dặn model dùng ngôn ngữ thường, không số ref, không tên tool;
-        // và không bao giờ hỏi/đưa giá trị mật khẩu hay secret.
         assertTrue(INTERPRETER_SYSTEM_PROMPT.contains("plain", ignoreCase = true))
         assertTrue(INTERPRETER_SYSTEM_PROMPT.contains("no reference numbers", ignoreCase = true))
         assertTrue(INTERPRETER_SYSTEM_PROMPT.contains("no tool names", ignoreCase = true))

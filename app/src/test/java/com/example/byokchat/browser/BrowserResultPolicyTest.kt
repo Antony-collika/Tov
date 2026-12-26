@@ -75,17 +75,12 @@ class BrowserResultPolicyTest {
 
     @Test
     fun screenshotReadinessWaitsOnLoadingImagesNotWhiteness() {
-        // No loading images: capture immediately, however white
-        // the page is (whiteness is not the criterion).
         assertFalse(ScreenshotImageReadiness.shouldRetake(0, 0))
         assertNull(ScreenshotImageReadiness.incompleteCause(0, 0))
-        // Loading viewport images: retake, bounded at 2.
         assertTrue(ScreenshotImageReadiness.shouldRetake(3, 0))
         assertTrue(ScreenshotImageReadiness.shouldRetake(3, 1))
         assertFalse(ScreenshotImageReadiness.shouldRetake(3, 2))
         assertFalse(ScreenshotImageReadiness.shouldRetake(3, 5))
-        // Still loading after the bound: specific cause, and only
-        // then — a retake that fixed it says nothing.
         assertNull(ScreenshotImageReadiness.incompleteCause(3, 1))
         val cause = ScreenshotImageReadiness.incompleteCause(3, 2)
         assertTrue(cause!!.contains("3 image(s)"))
@@ -113,9 +108,7 @@ class BrowserResultPolicyTest {
             phase, phaseAgeMs, alpha, translated, layoutRequested,
             attached, shown, attachAgeMs,
         )
-        // Settled screen, opaque, layout done, stable frame: capture.
         assertNull(reason())
-        // Crossfade either way: blended Chat+Browser, never capture.
         assertTrue(
             reason(BrowserScreenTransition.Phase.ENTERING)!!
                 .contains("still entering"),
@@ -124,26 +117,22 @@ class BrowserResultPolicyTest {
             reason(BrowserScreenTransition.Phase.EXITING)!!
                 .contains("leaving"),
         )
-        // Just closed: exit transition may still be running.
         assertTrue(
             reason(BrowserScreenTransition.Phase.ABSENT, phaseAgeMs = 100)!!
                 .contains("just closed"),
         )
-        // Never registered / long absent does not block.
         assertNull(
             reason(
                 BrowserScreenTransition.Phase.ABSENT,
                 phaseAgeMs = Long.MAX_VALUE,
             ),
         )
-        // Alpha blending, translation, pending layout, fresh attach.
         assertTrue(reason(alpha = 0.5f)!!.contains("alpha-blended"))
         assertTrue(reason(translated = true)!!.contains("translated"))
         assertTrue(reason(layoutRequested = true)!!.contains("not settled"))
         assertTrue(reason(attachAgeMs = 10)!!.contains("just attached"))
         assertTrue(reason(attached = false)!!.contains("not attached"))
         assertTrue(reason(shown = false)!!.contains("not shown"))
-        // Bounded retakes, then a specific-cause refusal.
         assertTrue(ScreenshotTransitionReadiness.shouldRetake("x", 0))
         assertTrue(ScreenshotTransitionReadiness.shouldRetake("x", 2))
         assertFalse(ScreenshotTransitionReadiness.shouldRetake("x", 3))
@@ -154,7 +143,6 @@ class BrowserResultPolicyTest {
         assertTrue(cause.contains("still entering"))
         assertTrue(cause.contains("after 3 retakes"))
         assertTrue(cause.contains("mix two screens"))
-        // Total wait covers a full crossfade but stays bounded.
         val total = (1..ScreenshotTransitionReadiness.MAX_RETAKES)
             .sumOf { ScreenshotTransitionReadiness.retakeDelayMs(it) }
         assertTrue(total in 700..2_000)
@@ -175,23 +163,18 @@ class BrowserResultPolicyTest {
         ) = WebViewFramePolicy.needsFullFrameRestore(
             width, height, left, top, right, bottom, tx, ty, matchParent,
         )
-        // Already full-frame: no restore, no relayout churn.
         assertFalse(needs())
-        // Parked fixed size / margins / translation: restore.
         assertTrue(needs(width = 1080, height = 1800))
         assertTrue(needs(left = 0, top = 240))
         assertTrue(needs(right = 12))
         assertTrue(needs(bottom = 8))
         assertTrue(needs(tx = -40f))
         assertTrue(needs(ty = 16f))
-        // Missing params (0) also restore.
         assertTrue(needs(width = 0, height = 0))
     }
 
     @Test
     fun virtualHostedNeverClassifiesAsFull() {
-        // Shown + visible window inside the virtual Presentation is
-        // still virtual, never FULL/PixelCopy.
         assertEquals(
             BrowserPresentation.VIRTUAL_SCREEN,
             PresentationClassifier.classify(
@@ -211,7 +194,6 @@ class BrowserResultPolicyTest {
     @Test
     fun cellGridParse() {
         assertEquals("C10", CellGrid.name(2, 9))
-        // 15x27 grid (A-O, 1-27); a cell names its centre.
         assertEquals(15, CellGrid.COLS); assertEquals(27, CellGrid.ROWS)
         val centre = CellGrid.parse("C10") as CellGrid.Parsed.Ok
         assertEquals(166, centre.centreX)
@@ -226,27 +208,21 @@ class BrowserResultPolicyTest {
         assertTrue(cluster.cause.contains("Cluster syntax"))
         assertTrue(cluster.cause.contains("no longer used"))
         assertTrue(cluster.cause.contains("E11"))
-        // Auto-catch: sole candidate within 12dp, clearly nearest.
         assertTrue(AutoCatch.shouldCatch(10.0, null))
         assertTrue(AutoCatch.shouldCatch(10.0, 20.0))
         assertFalse(AutoCatch.shouldCatch(10.0, 12.0))
         assertFalse(AutoCatch.shouldCatch(13.0, null))
-        // Zoom has no sub-grid: the dotted form is refused and
-        // the error teaches plain main-grid cells instead.
         val dotted = CellGrid.parse("A4.D2") as CellGrid.Parsed.Error
         assertTrue(dotted.cause.contains("no longer used"))
         assertTrue(dotted.cause.contains("no sub-grid"))
         assertTrue(dotted.cause.contains("\"A4\""))
         assertTrue(CellGrid.parse("K10.L10") is CellGrid.Parsed.Error)
         assertTrue(CellGrid.parse("A4.D2+A4.E2") is CellGrid.Parsed.Error)
-        // A zoomed region keeps only its own main-grid labels:
-        // D3:H7 shows columns D-H and rows 3-7, centre F5.
         val zoomRegion = CellGrid.parseZoom("D3:H7")!!
         assertEquals(listOf('D', 'E', 'F', 'G', 'H'), zoomRegion.colLabels)
         assertEquals(listOf(3, 4, 5, 6, 7), zoomRegion.rowLabels)
         assertEquals("F5", zoomRegion.centreName)
         assertTrue(CellGrid.parse("Z99") is CellGrid.Parsed.Error)
-        // Spreadsheet header: ~30px at 1011px wide, scaled by width.
         val region = CellGrid.parseZoom("A1:F5")!!
         assertEquals(6, region.cols); assertEquals(5, region.rows)
         assertEquals("A1:F5", CellGrid.parseZoom("F5:A1")!!.label)
@@ -261,21 +237,16 @@ class BrowserResultPolicyTest {
 
     @Test
     fun scrollClickPolicyTouchesScrollsOrFallsBack() {
-        // In viewport, unobscured: touch the real centre.
         assertEquals(ScrollClickPolicy.Decision.TOUCH,
             ScrollClickPolicy.decide(500, 120, false, false, afterScroll = false))
-        // Outside: scroll centre toward y=500 first.
         assertEquals(ScrollClickPolicy.Decision.SCROLL_THEN_TOUCH,
             ScrollClickPolicy.decide(500, 1400, false, false, afterScroll = false))
-        // After scroll, only the middle zone is touched.
         assertEquals(ScrollClickPolicy.Decision.TOUCH,
             ScrollClickPolicy.decide(500, 500, false, false, afterScroll = true))
         assertEquals(ScrollClickPolicy.Decision.TOUCH,
             ScrollClickPolicy.decide(500, 400, false, false, afterScroll = true))
-        // Cannot centre (video at page top): code fallback, no near-middle touch.
         assertEquals(ScrollClickPolicy.Decision.FALLBACK_CODE,
             ScrollClickPolicy.decide(500, 180, false, false, afterScroll = true))
-        // Obscured, sticky needing scroll, unmeasurable: silent fallback.
         assertEquals(ScrollClickPolicy.Decision.FALLBACK_CODE,
             ScrollClickPolicy.decide(500, 500, true, false, afterScroll = false))
         assertEquals(ScrollClickPolicy.Decision.FALLBACK_CODE,
@@ -304,9 +275,6 @@ class BrowserResultPolicyTest {
 
     @Test
     fun virtualScreenReleaseIsIdempotent() {
-        // Nothing hosted, nothing left: a second release (capture
-        // finally after Browser reclaimed mid-capture) is a no-op
-        // and must not detach the WebView from the Browser screen.
         assertFalse(
             VirtualScreenReleasePolicy.needed(
                 hosted = false, hasPresentation = false,

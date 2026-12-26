@@ -20,11 +20,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Parity test cho Đợt A: cùng dữ liệu vào, RequestAssembler phải cho ra đúng
- * thứ mà code cũ (ChatEngine.run / computeTokenStats) từng gửi đi — thứ tự
- * tin, lượt bị cắt, đổi tên công cụ theo UID, lượt lỗi bị bỏ.
- */
 class RequestAssemblerTest {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -62,8 +57,6 @@ class RequestAssemblerTest {
 
     @Test
     fun systemIsTheSavedPromptPlusTimeLine() {
-        // Đợt 2: bố cục mặc định có thẻ Time BẬT nên system gồm prompt đã lưu
-        // + dòng giờ ở cuối, gắn nhãn APP_ADDED.
         val out = RequestAssembler.assemble(
             systemPrompt = "Be helpful",
             rows = emptyList(),
@@ -84,7 +77,6 @@ class RequestAssemblerTest {
 
     @Test
     fun blankSystemHasOnlyTimePart() {
-        // Đợt 2: system trống nhưng thẻ Time BẬT nên vẫn có một phần là dòng giờ.
         val out = RequestAssembler.assemble("", emptyList(), emptyList(), 10_000, ::noRename)
         assertEquals(1, out.systemParts.size)
         assertEquals(SystemSource.APP_ADDED, out.systemParts[0].source)
@@ -119,10 +111,6 @@ class RequestAssemblerTest {
 
     @Test
     fun dropToolTurnIdDropsThatTurnsToolRound() {
-        // Đợt bỏ provider 12/11/2026: Retry sau lỗi chữ ký suy luận của
-        // Gemini bỏ lượt tool gần nhất — kết quả tool biến mất và lệnh gọi
-        // lẻ của tin assistant cùng lượt cũng bị loại (sanitize), các lượt
-        // khác và chữ trong lượt đó còn nguyên.
         val calls = json.encodeToString(callsSer, listOf(AiToolCall("c1", "old_name", "{}", uid = "calc")))
         val rows = listOf(
             row("u1", "t1", 1, "user", "hello"),
@@ -211,8 +199,6 @@ class RequestAssemblerTest {
         assertTrue(tool.defaultDescription.contains("date and time only"))
         assertEquals(RequestLayout.TIME_NOW_UID, tool.uid)
     }
-
-    // ---------- Đợt C: bố cục ----------
 
     private fun layoutWith(vararg cards: RequestCard): RequestLayout = RequestLayout(cards.toList())
 
@@ -377,7 +363,6 @@ class RequestAssemblerTest {
 
     @Test
     fun compactToolResultNoteUsesStoredTurnNumber() {
-        // Đợt 4: ghi chú rút gọn ghi số lượt đã lưu (T3), không đếm theo vị trí.
         val history = RequestCard(RequestLayout.HISTORY_ID, CardKind.HISTORY, compactToolResults = true, compactToolResultsAfterTurns = 1)
         val layout = layoutWith(
             RequestCard(RequestLayout.SYSTEM_ID, CardKind.SYSTEM, text = ""),
@@ -432,9 +417,6 @@ class RequestAssemblerTest {
 
     @Test
     fun shortenOldToolResultsBoundaryExactlyNTurnsOldKept() {
-        // Audit item 7: N=2 over 5 turns. Ages from the latest
-        // turn: t1=4, t2=3 (older than 2, shortened), t3=2
-        // (exactly N, kept full), t4=1 and latest t5 kept full.
         val longResult = "x".repeat(600)
         val rows = toolTurnRows(5, longResult)
         val history = RequestCard(
@@ -450,7 +432,6 @@ class RequestAssemblerTest {
         assertEquals(longResult, toolTexts[2])
         assertEquals(longResult, toolTexts[3])
         assertEquals(longResult, toolTexts[4])
-        // Stored rows are verbatim; only the request shortened.
         assertTrue(rows.filter { it.role == "tool" }.all { it.text == longResult })
     }
 
@@ -458,7 +439,6 @@ class RequestAssemblerTest {
     fun shortenOldToolResultsOffKeepsAllAndDefaultsOff() {
         val longResult = "x".repeat(600)
         val rows = toolTurnRows(4, longResult)
-        // Default remains off, with 5 as the first-enabled value.
         val defaultCard = RequestCard(RequestLayout.HISTORY_ID, CardKind.HISTORY)
         assertFalse(defaultCard.compactToolResults)
         assertEquals(5, defaultCard.compactToolResultsAfterTurns)
@@ -471,8 +451,6 @@ class RequestAssemblerTest {
 
     @Test
     fun shortenOldToolResultsLatestTurnAlwaysKept() {
-        // Even the smallest threshold keeps the latest turn's
-        // result full; only earlier turns shorten.
         val longResult = "x".repeat(600)
         val rows = toolTurnRows(3, longResult)
         val history = RequestCard(
@@ -505,7 +483,6 @@ class RequestAssemblerTest {
 
     @Test
     fun turnTagsUseStoredTurnNumbers() {
-        // Đợt 4: T1 đã xóa, chỉ còn T2 và T5 — thẻ gắn số đã lưu, không đếm lại.
         val history = RequestCard(RequestLayout.HISTORY_ID, CardKind.HISTORY, turnTags = true)
         val layout = layoutWith(
             RequestCard(RequestLayout.SYSTEM_ID, CardKind.SYSTEM, text = ""),
@@ -540,11 +517,6 @@ class RequestAssemblerTest {
 
     @Test
     fun subAgentMessageIsNotSentToMain() {
-        // 17/11/2026: a sub's short message used to reach Main with a
-        // "[Review] ..." prefix — but a request ending with those model
-        // messages is rejected by Gemini with a 400, and Main already has
-        // the detailed report as the delegate tool's result. The message
-        // stays in the DB and on screen; it is no longer sent to Main.
         val out = RequestAssembler.assemble(
             systemPrompt = "Be helpful",
             rows = listOf(

@@ -9,7 +9,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** User script store core (16/12/2026): params, scope, persistence codec. */
 class UserScriptsTest {
 
     private fun seekScript() = UserScript(
@@ -29,8 +28,6 @@ class UserScriptsTest {
 
     private fun json(text: String): JsonObject =
         Json.parseToJsonElement(text) as JsonObject
-
-    // ---------------------------------------------------------- params
 
     @Test
     fun `valid params pass and keep declared order`() {
@@ -89,14 +86,11 @@ class UserScriptsTest {
         assertEquals("""{"seconds":1}""", (nulled as UserScripts.ParamCheck.Ok).values.toString())
     }
 
-    // ----------------------------------------------------------- scope
-
     @Test
     fun `site scope covers bare and www, subdomains only with the tick`() {
         val script = seekScript()
         assertTrue(UserScripts.matchesScope(script, "https://youtube.com/watch?v=x"))
         assertTrue(UserScripts.matchesScope(script, "https://www.youtube.com/watch?v=x"))
-        // Chunk 3: no subdomain tick, no subdomain scope.
         assertFalse(UserScripts.matchesScope(script, "https://m.youtube.com/watch?v=x"))
         val ticked = script.copy(includeSubdomains = true)
         assertTrue(UserScripts.matchesScope(ticked, "https://m.youtube.com/watch?v=x"))
@@ -128,8 +122,6 @@ class UserScriptsTest {
             UserScripts.normalizeSites(listOf("www.youtube.com", "youtube.com", "example.com")),
         )
     }
-
-    // ----------------------------------------------------------- draft
 
     @Test
     fun `draft validation names each specific cause`() {
@@ -168,8 +160,6 @@ class UserScriptsTest {
         )
     }
 
-    // ------------------------------------------------- manual creation
-
     @Test
     fun `manual create builds a stored script under the same rules`() {
         val draft = UserScriptDraft(
@@ -189,10 +179,8 @@ class UserScriptsTest {
         assertEquals("Seek to a second.", script.description)
         assertEquals(listOf("youtube.com", "m.youtube.com"), script.sites)
         assertFalse(script.allSites)
-        // Created disabled stays disabled: saved, but not runnable.
         assertFalse(script.enabled)
         assertEquals(456L, script.createdAt)
-        // And it round-trips through persistence like an approved one.
         assertEquals(listOf(script), UserScripts.decode(UserScripts.encode(listOf(script))))
     }
 
@@ -224,7 +212,6 @@ class UserScriptsTest {
             assertNull(script)
             return error!!
         }
-        // Duplicate name, case-insensitive — and no model-facing wording.
         val duplicate = cause(good, existing = listOf("youtube SEEK"))
         assertTrue(duplicate.contains("already exists"))
         assertFalse(duplicate.contains("ask the user"))
@@ -250,8 +237,6 @@ class UserScriptsTest {
             ).contains("declared twice"),
         )
     }
-
-    // ------------------------------------------------------ persistence
 
     @Test
     fun `codec round-trips a script exactly`() {
@@ -285,8 +270,6 @@ class UserScriptsTest {
         assertNull(store.find("YouTube seek"))
     }
 
-    // --------------------------------------------------------- wrapping
-
     @Test
     fun `seek example wraps params as a JSON args object`() {
         val script = seekScript()
@@ -307,8 +290,6 @@ class UserScriptsTest {
             script, json("""{"label":"\"; evilCode();//"}"""),
         )
         val wrapped = UserScripts.wrapCode(script, (check as UserScripts.ParamCheck.Ok).values)
-        // The quote is JSON-escaped inside the args object, so the value
-        // can never break out and become code.
         assertTrue(wrapped.contains("""{"label":"\"; evilCode();//"}"""))
     }
 

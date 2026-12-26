@@ -52,7 +52,6 @@ class WeatherApiTest {
         assertNull(parseLatLon("Ha Noi"))
         assertNull(parseLatLon("21.02"))
         assertNull(parseLatLon("21.02,105.85,3"))
-        // Out of range is not a valid lat/lon pair.
         assertNull(parseLatLon("91,0"))
         assertNull(parseLatLon("0,181"))
     }

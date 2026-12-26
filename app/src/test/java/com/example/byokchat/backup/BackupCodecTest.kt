@@ -37,8 +37,6 @@ class BackupCodecTest {
         val decoded = decodeBackupData(json.toByteArray(Charsets.UTF_8))
         assertEquals("hi", decoded.defaultPrompt)
         assertEquals(emptyList<ConversationEntity>(), decoded.conversations)
-        // Theme is not backed up at all (Duy, 2026-11-17): an old backup
-        // that still carries it is read fine, the field is just ignored.
         val withTheme = """{"version":1,"dbVersion":11,"theme":"DARK","maxToolRounds":20}"""
         decodeBackupData(withTheme.toByteArray(Charsets.UTF_8))
     }
@@ -50,7 +48,6 @@ class BackupCodecTest {
             decodeBackupData(json.toByteArray(Charsets.UTF_8))
             fail("expected NeedsAppUpdate")
         } catch (e: BackupOpenError.NeedsAppUpdate) {
-            // expected
         }
     }
 
@@ -60,7 +57,6 @@ class BackupCodecTest {
             decodeBackupData("{not json".toByteArray(Charsets.UTF_8))
             fail("expected Damaged")
         } catch (e: BackupOpenError.Damaged) {
-            // expected
         }
     }
 
@@ -87,7 +83,6 @@ class BackupCodecTest {
             readBackupZip(out.toByteArray())
             fail("expected Damaged")
         } catch (e: BackupOpenError.Damaged) {
-            // expected
         }
     }
 
@@ -106,7 +101,6 @@ class BackupCodecTest {
             readBackupZip(out.toByteArray())
             fail("expected Damaged")
         } catch (e: BackupOpenError.Damaged) {
-            // expected
         }
     }
 
@@ -123,8 +117,6 @@ class BackupCodecTest {
 
     @Test
     fun `older backup data version still reads`() {
-        // An old backup reads on a newer app: missing fields take
-        // defaults instead of failing.
         val json = """{"version":0,"dbVersion":10,"defaultPrompt":"old"}"""
         assertEquals("old", decodeBackupData(json.toByteArray(Charsets.UTF_8)).defaultPrompt)
     }

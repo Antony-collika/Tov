@@ -7,13 +7,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Tests for the model-picker bottom sheet on the chat screen (17/11/2026,
- * mockup "Model picker mockup"): provider filter chips, collapsible
- * provider groups, search matching provider names, and every model row
- * showing its provider — so same-named models from different providers
- * can be told apart.
- */
 class ModelPickerSheetTest {
 
     private fun provider(
@@ -52,8 +45,6 @@ class ModelPickerSheetTest {
 
     @Test
     fun searchMatchesModelNameAcrossProviders() {
-        // Same-named model offered by two providers: it must show up under
-        // both groups, each row carrying its own provider name.
         val groups = visibleModelGroups(providers, "terra", null)
         assertEquals(listOf("openai", "azure"), groups.map { it.providerId })
         assertEquals(listOf("gpt-6.1-terra"), groups[0].models)
@@ -106,7 +97,6 @@ class ModelPickerSheetTest {
 
     @Test
     fun defaultCollapsedWithUnknownCurrentCollapsesAll() {
-        // Agent settings with "Follow Main's model": no current provider.
         assertEquals(setOf("openai", "azure", "gemini"), defaultCollapsedProviders(providers, ""))
     }
 
@@ -115,7 +105,6 @@ class ModelPickerSheetTest {
         assertTrue(isGroupExpanded("openai", "terra", setOf("openai")))
         assertFalse(isGroupExpanded("openai", "", setOf("openai")))
         assertTrue(isGroupExpanded("azure", "", setOf("openai")))
-        // Whitespace-only query trims to empty: no search, collapsed stays collapsed.
         assertFalse(isGroupExpanded("azure", "  ", setOf("azure", "gemini")))
     }
 
@@ -142,8 +131,6 @@ class ModelPickerSheetTest {
 
     @Test
     fun groupCarriesProviderNameAndPinnedModelsForRowSubtitle() {
-        // The row shows the provider name under the model name, so the
-        // group must carry both the name and which of its models are pinned.
         val groups = visibleModelGroups(providers, "", null)
         assertEquals("OpenAI", groups[0].providerName)
         assertEquals(listOf("gpt-6.1-terra"), groups[0].pinnedModels)

@@ -9,13 +9,9 @@ class HorizontalOverflowGuardTest {
     @Test
     fun guardOnlyScansWhenDocumentOverflows() {
         val js = HorizontalOverflowGuard.INSTALL_JS
-        // Cheap gate first: a fitting page is never scanned or
-        // shrunk.
         assertTrue(js.contains("docOverflow"))
         assertTrue(js.contains("scrollWidth"))
         assertTrue(js.contains("if(overflow<=2)"))
-        // Clamp is to viewport width, only wider-than-viewport
-        // elements.
         assertTrue(js.contains("r.width<=vw+2"))
         assertTrue(js.contains("'max-width','100vw'"))
     }
@@ -23,14 +19,11 @@ class HorizontalOverflowGuardTest {
     @Test
     fun guardRespectsScrollableClippedTransformedAndOffCanvas() {
         val js = HorizontalOverflowGuard.INSTALL_JS
-        // Scrollable / clipped ancestors are contained by design.
         assertTrue(js.contains("ox==='auto'"))
         assertTrue(js.contains("ox==='scroll'"))
         assertTrue(js.contains("ox==='hidden'"))
         assertTrue(js.contains("ox==='clip'"))
-        // Transformed elements/ancestors: drawers, carousels.
         assertTrue(js.contains("cs.transform!=='none'"))
-        // Fully off-canvas and fixed/absolute overlays untouched.
         assertTrue(js.contains("r.left>=vw||r.right<=0"))
         assertTrue(js.contains("cs.position==='fixed'"))
         assertTrue(js.contains("cs.position==='absolute'"))
@@ -42,8 +35,6 @@ class HorizontalOverflowGuardTest {
         assertTrue(js.contains("requestIdleCallback"))
         assertTrue(js.contains("MutationObserver"))
         assertTrue(js.contains("addEventListener('resize'"))
-        // No continuous full-page scanning: element and clamp caps,
-        // scan count cap, backing-off check interval.
         assertTrue(js.contains("Math.min(els.length,4000)"))
         assertTrue(js.contains("clamped<50"))
         assertTrue(js.contains("scans<40"))
@@ -54,9 +45,6 @@ class HorizontalOverflowGuardTest {
     @Test
     fun guardClipsRootOnlyForRealOverflowAndResetsShift() {
         val js = HorizontalOverflowGuard.INSTALL_JS
-        // overflow-x:clip, not hidden, so sticky keeps working;
-        // only past a real-overflow threshold, removed when the
-        // document fits again.
         assertTrue(js.contains("overflow-x:clip"))
         assertFalse(js.contains("overflow-x:hidden"))
         assertTrue(js.contains("overflow>24"))

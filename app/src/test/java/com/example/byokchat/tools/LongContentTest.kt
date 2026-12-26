@@ -6,12 +6,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/**
- * Long content (audit item 4, 23/12/2026): about 20,000 characters
- * per send, the app holds the rest behind a scoped marker, and the
- * agent reads on from the exact stopping point. Nothing is cut
- * silently.
- */
 class LongContentTest {
 
     private val scope = LongContentScope("chat-1", "main", "run-1")
@@ -19,8 +13,6 @@ class LongContentTest {
 
     private fun markerOf(text: String): String =
         Regex(""""marker":"(lc_[0-9a-f]{32})"""").find(text)!!.groupValues[1]
-
-    // ---------- Pager boundaries ----------
 
     @Test
     fun exactlyOnePageFitsWithoutPartialHeader() {
@@ -56,7 +48,6 @@ class LongContentTest {
     @Test
     fun surrogatePairIsNeverSplit() {
         val store = LongContentStore()
-        // Emoji (a surrogate pair) straddles the page boundary.
         val text = "a".repeat(LongContentPolicy.PAGE_CHARS - 1) + "😀" + "b"
         val first = LongContent.pageWithScope(scope, "page", text, call, store = store)
         assertTrue(first.contains(""""offset":19999"""))
@@ -85,8 +76,6 @@ class LongContentTest {
         assertTrue(out.startsWith("short"))
         assertTrue(out.contains("The rest was not held."))
     }
-
-    // ---------- Marker scope, expiry, errors ----------
 
     @Test
     fun sameAgentSameChatReadsOnInALaterRun() {
@@ -152,14 +141,13 @@ class LongContentTest {
         val markers = (1..3).map { i ->
             store.put(scope, "item $i", "x".repeat(10), continuation = call).marker
         }
-        assertEquals(32 + 3, markers.first().length) // lc_ + 128-bit hex
+        assertEquals(32 + 3, markers.first().length)
         try {
             LongContent.continuePageWithScope(scope, markers.first(), 0, store)
             fail("evicted marker must fail")
         } catch (e: ToolException) {
             assertTrue(e.message!!.contains("has expired"))
         }
-        // The newest still reads.
         assertTrue(
             LongContent.continuePageWithScope(scope, markers.last(), 0, store)
                 .contains("item 3"),
@@ -168,9 +156,6 @@ class LongContentTest {
 
     @Test
     fun totalCharsBoundEvictsOldestByStoredLength() {
-        // The store counter must grow on put (the put parameter of
-        // the same name must not swallow it), and it counts stored
-        // characters, not the source totalChars a caller reports.
         val store = LongContentStore(maxTotalChars = 25)
         val markers = (1..3).map { i ->
             store.put(
@@ -208,11 +193,8 @@ class LongContentTest {
         }
     }
 
-    // ---------- read_many allocation ----------
-
     @Test
     fun readManySharesBudgetSoSmallFilesComplete() {
-        // One huge file must not crowd out the small ones.
         assertEquals(
             listOf(100, 19_900),
             TextTools.allocateReadMany(listOf(100, 100_000), 20_000),
@@ -229,21 +211,17 @@ class LongContentTest {
             listOf(0, 0),
             TextTools.allocateReadMany(listOf(0, 0), 20_000),
         )
-        // Budget smaller than the file count: the rest are simply
-        // not delivered (the manifest says so), never dropped.
         assertEquals(
             listOf(1, 1, 0),
             TextTools.allocateReadMany(listOf(10, 10, 10), 2),
         )
     }
 
-    // ---------- Snapshot long elements ----------
-
     private fun refEntry(ref: Int, el: DistilledElement) = RefEntry(ref, el)
 
     @Test
     fun snapshotLongTextBlockIsExcerptPlusHeldBlock() {
-        val full = "word ".repeat(2_000).trim() // 9,999 chars
+        val full = "word ".repeat(2_000).trim()
         val entries = listOf(
             refEntry(
                 1,
@@ -261,7 +239,6 @@ class LongContentTest {
             "https://example.com", "Story", entries,
         )
         assertTrue(text.contains("text cut for length: ${full.length} characters in full"))
-        // The long block does not crowd out the following element.
         assertTrue(text.contains("- button \"Next\" [ref=2]"))
         assertEquals(1, blocks.size)
         assertEquals(full, blocks.single().text)
@@ -323,12 +300,9 @@ class LongContentTest {
         )
         assertTrue(text.contains("[locked]"))
         assertTrue(blocks.isEmpty())
-        // The distiller must not use a locked value as label/full text.
         assertTrue(WebDomDistiller.DISTILLER_JS.contains("!sens"))
         assertTrue(WebDomDistiller.DISTILLER_JS.contains("sens ? null : longText"))
     }
-
-    // ---------- Schema promises ----------
 
     @Test
     fun fetchUrlSchemaPromisesOnlyWhatIsDelivered() {

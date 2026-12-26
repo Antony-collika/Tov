@@ -12,7 +12,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** YouTube tools (2026-11-13, FINAL): 3 API/download tools, no info, no in-chat transcript. */
 class YouTubeToolsTest {
 
     @Test
@@ -25,11 +24,11 @@ class YouTubeToolsTest {
         assertEquals(ToolGroup.MEDIA, tools[2].group)
         assertEquals(Risk.READ, tools[0].risk)
         assertEquals(Risk.READ, tools[1].risk)
-        assertEquals(Risk.WRITE, tools[2].risk) // download writes files -> ASK by default
+        assertEquals(Risk.WRITE, tools[2].risk)
         assertEquals(ToolMode.AUTO, tools[0].defaultMode)
         assertEquals(ToolMode.ASK, tools[2].defaultMode)
-        assertFalse(tools[0].needsWorkspace) // search needs only the API key
-        assertTrue(tools[2].needsWorkspace) // download needs a Playground folder
+        assertFalse(tools[0].needsWorkspace)
+        assertTrue(tools[2].needsWorkspace)
     }
 
     @Test
@@ -37,11 +36,6 @@ class YouTubeToolsTest {
         val tools = YouTubeTools.build()
         val search = tools[0]
         assertTrue(search.defaultDescription.contains("default 20"))
-        // Channel listing lives in the parameter descriptions now
-        // (descriptions are neutral technical wording since 2026-11-15, no
-        // instructions): q is not needed when channel_id is given, and a
-        // channel/playlist link alone is enough — so q must NOT be required
-        // any more.
         val searchProps = search.schema["properties"] as JsonObject
         assertTrue(((searchProps["q"] as JsonObject)["description"] as JsonPrimitive).content.contains("Not needed when channel_id is given"))
         assertTrue(((searchProps["channel_id"] as JsonObject)["description"] as JsonPrimitive).content.contains("Only search videos in this channel"))
@@ -50,9 +44,6 @@ class YouTubeToolsTest {
         val comments = tools[1]
         assertTrue(comments.defaultDescription.contains("Default 20 threads"))
         val download = tools[2]
-        // Transcript (2026-11-14): the app lists tracks and picks one
-        // itself, and txt is the default format. The "do not re-call with
-        // another language" guidance is instructions now, not description.
         assertTrue(download.defaultDescription.contains("lists the available subtitle tracks and picks one by itself"))
         assertTrue(download.defaultDescription.contains("plain text (txt) by default"))
         val kind = (download.schema["properties"] as JsonObject)["kind"] as JsonObject

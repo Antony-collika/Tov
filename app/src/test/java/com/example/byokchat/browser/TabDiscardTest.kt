@@ -7,12 +7,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Pure Group A policy: discard selection (LRU, protection),
- * saved-state bounding/fallback, blob chunking, and download
- * cookie-profile selection. The real WebView save/restore and
- * profile cookie managers are device behaviour, not unit-tested.
- */
 class TabDiscardTest {
 
     private fun candidate(
@@ -50,7 +44,6 @@ class TabDiscardTest {
             candidate("virtual", 7, reason = TabProtectReason.VIRTUAL_SCREEN),
             candidate("old", 8),
         )
-        // 8 live, limit 6, but only one tab may go.
         assertEquals(listOf("old"), TabDiscardPolicy.selectToDiscard(tabs))
     }
 
@@ -204,8 +197,6 @@ class TabDiscardTest {
             DownloadCookieProfile.NORMAL,
             DownloadCookiePolicy.profileFor(TabMode.AI_COLLAB),
         )
-        // Retry from the list: no tab, and incognito records
-        // keep no URL, so this is always the normal profile.
         assertEquals(
             DownloadCookieProfile.NORMAL,
             DownloadCookiePolicy.profileFor(null),

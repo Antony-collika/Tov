@@ -21,8 +21,6 @@ class BrowserActionEventsTest {
 
     @Test
     fun `change before baseline is not attributed to the action`() {
-        // Clipboard already changed before the action started: the
-        // baseline already holds the new token, so no event.
         val events = ActionEventDiff.diff(
             ActionEventBaseline(clipboardToken = "hash-b", mediaPlaying = true),
             ActionEventBaseline(clipboardToken = "hash-b", mediaPlaying = true),
@@ -120,9 +118,6 @@ class BrowserActionEventsTest {
 
     @Test
     fun `virtual screen plan is idempotent from original size`() {
-        // 392x708 CSS at dpr 2.75 = 1078x1947 view px. Planning
-        // repeatedly from the ORIGINAL size gives the same half
-        // surface and scale every time — no cumulative shrink.
         val first = VirtualScreenGeometry.plan(1078, 1947)
         val second = VirtualScreenGeometry.plan(first.originalWidthPx, first.originalHeightPx)
         val third = VirtualScreenGeometry.plan(second.originalWidthPx, second.originalHeightPx)
@@ -138,8 +133,6 @@ class BrowserActionEventsTest {
     fun `virtual screen halves surface and density keeping css viewport`() {
         assertEquals(540 to 1200, VirtualScreenGeometry.surfaceSize(1080, 2400))
         assertEquals(220, VirtualScreenGeometry.densityDpi(440))
-        // Sensitive rect at CSS (100,200) size 80x40 with half-scale
-        // dpr 1.375: mask lands at half the real-screen pixels.
         val m = VirtualScreenGeometry.maskRect(100.0, 200.0, 80.0, 40.0, 1.375, 1.0)
         assertEquals(137.5f, m[0], 0.01f)
         assertEquals(275f, m[1], 0.01f)

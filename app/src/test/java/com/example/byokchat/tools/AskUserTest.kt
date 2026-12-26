@@ -12,7 +12,6 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Ask-the-user tool (human-in-the-loop, 08/12/2026): arg validation, result text, broker. */
 class AskUserTest {
 
     private fun args(vararg questions: Pair<String, List<Pair<String, String>>>): JsonObject =

@@ -6,10 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Chroot cho sub-agent (12/2026): logic thuần, test được trên JVM. */
 class WorkspaceJailTest {
-
-    // ---------- Gắn / bỏ tên folder workspace ----------
 
     @Test
     fun jailSegmentsPrefixesRelativePath() {
@@ -22,8 +19,6 @@ class WorkspaceJailTest {
 
     @Test
     fun jailSegmentsIsIdempotent() {
-        // Đường dẫn đã có tên folder thì giữ nguyên — các hàm nhận đoạn
-        // hiệu dụng (resolveTarget, find) không gắn trùng.
         assertEquals(
             listOf("research", "notes.md"),
             jailSegments("research", listOf("research", "notes.md")),
@@ -43,8 +38,6 @@ class WorkspaceJailTest {
             stripJailPrefix("research", listOf("notes.md")),
         )
     }
-
-    // ---------- Viết lại mô tả tool cho sub bị nhốt ----------
 
     @Test
     fun jailToolTextRewritesPathNote() {

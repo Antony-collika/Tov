@@ -4,11 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.text.Normalizer
 
-/**
- * Kiểm tra TextUtil.findAll (tìm không phân biệt hoa/thường và dấu tiếng Việt).
- * Chữ có dấu được viết bằng mã \u để không phụ thuộc cách gõ dấu của trình soạn thảo:
- *   \u0110 = Đ, \u0111 = đ, \u1EC1 = ề, \u1EC7 = ệ, \u01B0 = ư, \u1EDD = ờ
- */
 class TextUtilTest {
 
     @Test
@@ -19,11 +14,8 @@ class TextUtilTest {
 
     @Test
     fun ignoresVietnameseAccents() {
-        // "Điều kiện" tìm bằng "dieu" khớp ở vị trí 0
         assertEquals(listOf(0), TextUtil.findAll("\u0110i\u1EC1u ki\u1EC7n", "dieu"))
-        // "Điều kiện" tìm bằng "kien" khớp ở vị trí 5
         assertEquals(listOf(5), TextUtil.findAll("\u0110i\u1EC1u ki\u1EC7n", "kien"))
-        // chiều ngược lại: tìm có dấu, chữ gốc không dấu
         assertEquals(listOf(0), TextUtil.findAll("Dieu", "\u0111i\u1EC1u"))
     }
 
@@ -57,7 +49,6 @@ class TextUtilTest {
         assertEquals(listOf(0, 2), TextUtil.findAll("aaaa", "aa"))
     }
 
-    /** Bản tham chiếu: đúng logic bỏ dấu cũ (chậm, từng ký tự một). */
     private fun referenceFold(c: Char): Char {
         if (c == 'đ' || c == 'Đ') return 'd'
         if (c.code < 128) return c.lowercaseChar()
@@ -75,7 +66,6 @@ class TextUtilTest {
 
     @Test
     fun vietnameseWithAccentsFoldsToPlainLetters() {
-        // "Ắn Đồ" -> "an do"
         assertEquals("an do", TextUtil.fold("\u1EAEn \u0110\u1ED3"))
     }
 }

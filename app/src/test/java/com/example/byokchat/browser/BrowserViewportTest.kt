@@ -21,8 +21,6 @@ class BrowserViewportTest {
         assertTrue(js.contains("maximum-scale"))
         assertTrue(js.contains("user-scalable=yes"))
         assertTrue(BrowserSettings().forceEnableZoom)
-        // Exactly one meta viewport, ours, marked: a page meta
-        // parsed after document-start must not win.
         assertTrue(js.contains("data-tov-viewport"))
         assertTrue(js.contains("m.remove()"))
         assertTrue(js.contains("pinch-zoom"))
@@ -46,22 +44,18 @@ class BrowserViewportTest {
 
     @Test
     fun explicitPopupForegroundsWhenLayoutOrTerminalStateReady() {
-        // Layout reached while still loading.
         assertTrue(BrowserViewport.popupLayoutReady(
             layoutReady = true, loading = true,
             url = "https://example.com", hasError = false,
         ))
-        // Finished load even if progress never crossed 80%.
         assertTrue(BrowserViewport.popupLayoutReady(
             layoutReady = false, loading = false,
             url = "https://example.com", hasError = false,
         ))
-        // Error page is the page the user asked to open.
         assertTrue(BrowserViewport.popupLayoutReady(
             layoutReady = false, loading = false,
             url = "", hasError = true,
         ))
-        // Still loading with no layout: keep waiting (bounded).
         assertFalse(BrowserViewport.popupLayoutReady(
             layoutReady = false, loading = true,
             url = "https://example.com", hasError = false,
@@ -114,8 +108,6 @@ class BrowserViewportTest {
 
     @Test
     fun userDownloadTakesStandardRouteFirstAgentKeepsPageFirst() {
-        // The user's own long-press download: standard route
-        // first, page fetch only as fallback.
         assertEquals(
             listOf(
                 PageDownload.Route.SYSTEM_MANAGER,
@@ -140,7 +132,6 @@ class BrowserViewportTest {
                 systemManagerAvailable = false,
             ),
         )
-        // The agent's download keeps the page context first.
         assertEquals(
             listOf(PageDownload.Route.PAGE, PageDownload.Route.HTTP),
             PageDownload.routeOrder(
@@ -155,7 +146,6 @@ class BrowserViewportTest {
                 systemManagerAvailable = true,
             ),
         )
-        // A silent page fetch gives up quickly, not after 15s.
         assertTrue(PageDownload.FIRST_RESPONSE_MS <= 3_000L)
     }
 

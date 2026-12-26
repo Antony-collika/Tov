@@ -15,15 +15,11 @@ class TypingRhythmTest {
         assertFalse(gate.isSuppressed())
         gate.beginAgentAction()
         assertTrue(gate.isSuppressed())
-        // No expiry: late focus and long typing hesitations stay
-        // suppressed for as long as the agent drives.
         gate.setAgentDriving(true)
         assertTrue(gate.isSuppressed())
-        // The user's own touch clears it at once.
         assertTrue(gate.onUserTouch())
         assertFalse(gate.isSuppressed())
         assertFalse(gate.onUserTouch())
-        // Take over / user driving releases; agent driving re-arms.
         gate.setAgentDriving(true)
         assertTrue(gate.isSuppressed())
         gate.setAgentDriving(false)
@@ -37,7 +33,6 @@ class TypingRhythmTest {
         val second = TypingPlanner.plan(text, Random(99))
         assertEquals(text.length, first.size)
         assertEquals(text, first.joinToString("") { it.text })
-        // Not metronomic, and not identical between runs.
         assertTrue(first.map { it.delayBeforeMs }.distinct().size > 8)
         assertNotEquals(
             first.map { it.delayBeforeMs },
@@ -58,14 +53,11 @@ class TypingRhythmTest {
             TypingPlanner.plan("", Random(7), simulationEnabled = false)
                 .isEmpty(),
         )
-        // On (the default) still releases character by character.
         assertEquals(text.length, TypingPlanner.plan(text, Random(7)).size)
     }
 
     @Test
     fun plannerGapsMatchLogShape() {
-        // Many fills of plain in-word text: median near the log's
-        // 198ms, right-skewed tail from the hesitation mixture.
         val gaps = mutableListOf<Long>()
         for (seed in 1..60) {
             val steps = TypingPlanner.plan("abcdefghij".repeat(20), Random(seed))
@@ -78,7 +70,6 @@ class TypingRhythmTest {
         val over800 = gaps.count { it > 800 }.toDouble() / gaps.size
         assertTrue("over400 $over400", over400 in 0.05..0.30)
         assertTrue("over800 $over800", over800 in 0.01..0.15)
-        // Ordinary gaps never collapse to a paste-like stream.
         assertTrue(sorted[sorted.size / 10] >= 55)
     }
 
@@ -97,8 +88,6 @@ class TypingRhythmTest {
                 kotlin.math.abs(normal[i].delayBeforeMs - 2 * bothDouble[i].delayBeforeMs) <= 1,
             )
         }
-        // Slider steps are whole numbers x1..x20 (22/12/2026);
-        // legacy fractional choices migrate by rounding + clamp.
         assertEquals(1, TypingPlanner.SPEED_MIN)
         assertEquals(20, TypingPlanner.SPEED_MAX)
         assertEquals(1.0, TypingPlanner.normalizeSpeedMultiplier(0.5), 0.0)
@@ -107,7 +96,6 @@ class TypingRhythmTest {
         assertEquals(9.0, TypingPlanner.normalizeSpeedMultiplier(9.0), 0.0)
         assertEquals(20.0, TypingPlanner.normalizeSpeedMultiplier(99.0), 0.0)
         assertEquals(1.0, TypingPlanner.normalizeSpeedMultiplier(Double.NaN), 0.0)
-        // Defaults are x1 for both settings.
         assertEquals(1.0, BrowserSettings().autoTypingGapSpeedMultiplier, 0.0)
         assertEquals(1.0, BrowserSettings().autoTypingHesitationSpeedMultiplier, 0.0)
     }
@@ -130,7 +118,6 @@ class TypingRhythmTest {
         val normal = gaps(1.0, 1.0)
         val hesitationFast = gaps(1.0, 20.0)
         val gapFast = gaps(20.0, 1.0)
-        // Hesitation x20: ordinary median barely moves, long tail collapses.
         assertTrue(
             "median ${median(normal)} vs ${median(hesitationFast)}",
             median(hesitationFast) > median(normal) / 2,
@@ -140,7 +127,6 @@ class TypingRhythmTest {
                 "hesitationFast ${hesitationFast.count { it > 800 }}",
             hesitationFast.count { it > 800 } < normal.count { it > 800 } / 4,
         )
-        // Gap x20: ordinary median collapses, hesitation tail remains.
         assertTrue(
             "median ${median(normal)} vs ${median(gapFast)}",
             median(gapFast) < median(normal) / 3,
@@ -197,7 +183,6 @@ class TypingRhythmTest {
         var formed = 0
         for (seed in 1..30) {
             val steps = TypingPlanner.plan(text, Random(seed))
-            // Replaying the steps rebuilds the exact target text.
             val out = StringBuilder()
             for (step in steps) {
                 when (step.action) {
@@ -213,7 +198,6 @@ class TypingRhythmTest {
             }
             assertEquals(text, out.toString())
         }
-        // Most diacritics form in place, not appearing whole.
         assertTrue("formed $formed", formed > 100)
     }
 

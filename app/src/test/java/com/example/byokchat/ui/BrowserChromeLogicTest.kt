@@ -44,9 +44,6 @@ class BrowserChromeLogicTest {
             ),
             groups[2].pages,
         )
-        // Audit item 5: verification screenshot moved under the
-        // short outside name "Agent efficiency" (with Quick batch
-        // action inside); no standalone Verification item remains.
         assertEquals("Agent efficiency", BrowserSettingsPage.AGENT_EFFICIENCY.title)
         assertEquals(
             BrowserSettingsPage.ROOT,
@@ -55,8 +52,6 @@ class BrowserChromeLogicTest {
         val allTitles = groups.flatMap { it.pages }.map { it.title }
         assertTrue(allTitles.none { it.contains("Verification") })
         assertTrue(allTitles.none { it.contains("Diagnostics") })
-        // Chunk 2: the agent log is a real screen under Agent;
-        // the removed diagnostics logs stay gone.
         assertTrue("Agent log" in allTitles)
         assertTrue("Action checker" !in allTitles)
         assertTrue(
@@ -111,7 +106,6 @@ class BrowserChromeLogicTest {
             "Sites using Normal rules",
             BrowserSettingsPage.SITES_NORMAL_RULES.title,
         )
-        // No Safe Browsing or pop-up log screen anywhere.
         val titles = BrowserSettingsPage.entries.map { it.title }
         assertTrue(titles.none { it.contains("Safe Browsing") })
         assertTrue(titles.none { it.contains("log", ignoreCase = true) && it.contains("Pop") })
@@ -155,10 +149,6 @@ class BrowserChromeLogicTest {
 
     @Test
     fun closedMenuSheetTravelsWholeFootprintClearOfBottomBar() {
-        // Footprint = sheet content + 52dp bottom bar + nav inset,
-        // measured before the bottom padding. Closed offset must be
-        // the whole footprint (+ shadow clearance), never only the
-        // content height, or the sheet top strip hides the bar.
         val footprint = 900 + 156 + 72
         assertEquals(
             footprint + 48,
@@ -169,11 +159,9 @@ class BrowserChromeLogicTest {
             (footprint + 48) / 2,
             BrowserMenuSheet.offsetPx(0.5f, footprint, clearancePx = 48),
         )
-        // Dragging down while open adds to the offset; never negative.
         assertEquals(120, BrowserMenuSheet.offsetPx(1f, footprint, dragYPx = 120f))
         assertEquals(0, BrowserMenuSheet.offsetPx(1f, footprint, dragYPx = -50f))
         assertEquals(52, BrowserMenuSheet.BOTTOM_BAR_DP)
-        // Closed sheet takes no touches; open sheet does.
         assertEquals(false, BrowserMenuSheet.interactive(false))
         assertEquals(true, BrowserMenuSheet.interactive(true))
     }
@@ -182,13 +170,9 @@ class BrowserChromeLogicTest {
     fun menuSheetReleaseClosesOnDistanceOrFlingVelocity() {
         val pos = 96f
         val vel = 400f
-        // Slow drag past the distance threshold closes.
         assertTrue(BrowserMenuSheet.shouldCloseOnRelease(120f, 0f, pos, vel))
-        // A fast downward fling closes even over a short drag.
         assertTrue(BrowserMenuSheet.shouldCloseOnRelease(20f, 900f, pos, vel))
-        // Short slow drag springs back open.
         assertFalse(BrowserMenuSheet.shouldCloseOnRelease(20f, 100f, pos, vel))
-        // Upward velocity never closes by itself.
         assertFalse(BrowserMenuSheet.shouldCloseOnRelease(20f, -900f, pos, vel))
     }
 
@@ -201,7 +185,6 @@ class BrowserChromeLogicTest {
         assertEquals(BrowserSwipe.RIGHT, BrowserGestures.classify(150f, -20f, t))
         assertEquals(BrowserSwipe.DOWN, BrowserGestures.classify(10f, 150f, t))
         assertEquals(BrowserSwipe.UP, BrowserGestures.classify(-10f, -150f, t))
-        // Diagonal drift fires nothing.
         assertNull(BrowserGestures.classify(150f, 140f, t))
         assertNull(BrowserGestures.classify(140f, 150f, t))
     }
@@ -220,21 +203,18 @@ class BrowserChromeLogicTest {
 
     @Test
     fun statusModesFollowRunAndWebState() {
-        // Idle: sleeping, no Stop.
         val sleeping = AgentStatus.mode(
             agentRunActive = false, taskActive = false,
             ownership = BrowserOwnership.Paused, takeoverActive = false,
         )
         assertEquals(AgentStatusMode.SLEEPING, sleeping)
         assertEquals(false, AgentStatus.stopVisible(sleeping))
-        // Run active before any web tool: working, Stop, no lock.
         val working = AgentStatus.mode(
             agentRunActive = true, taskActive = false,
             ownership = BrowserOwnership.Paused, takeoverActive = false,
         )
         assertEquals(AgentStatusMode.WORKING, working)
         assertEquals(true, AgentStatus.stopVisible(working))
-        // First web tool / agent driving: web mode.
         assertEquals(
             AgentStatusMode.WORKING_WEB,
             AgentStatus.mode(true, true, BrowserOwnership.Paused, false),
@@ -247,14 +227,12 @@ class BrowserChromeLogicTest {
             AgentStatusMode.WORKING_WEB,
             AgentStatus.mode(false, true, BrowserOwnership.CheckingChanges, false),
         )
-        // Takeover mid-task: pausing, no Stop (Hand back instead).
         val pausing = AgentStatus.mode(
             agentRunActive = true, taskActive = true,
             ownership = BrowserOwnership.UserDriving, takeoverActive = true,
         )
         assertEquals(AgentStatusMode.PAUSING, pausing)
         assertEquals(false, AgentStatus.stopVisible(pausing))
-        // User driving with no task is just sleeping.
         assertEquals(
             AgentStatusMode.SLEEPING,
             AgentStatus.mode(false, false, BrowserOwnership.UserDriving, false),
@@ -263,14 +241,11 @@ class BrowserChromeLogicTest {
 
     @Test
     fun statusWordsRotateAndWrap() {
-        // Sleeping never rotates on a timer: one fixed phrase per idle
-        // stretch (AgentActivityStatus owns the choice).
         assertEquals("I'm sleeping 😴", AgentStatus.wordAt(AgentStatusMode.SLEEPING, 0))
         assertEquals(
             AgentStatus.wordAt(AgentStatusMode.SLEEPING, 0),
             AgentStatus.wordAt(AgentStatusMode.SLEEPING, 7),
         )
-        // Thinking phrases still rotate and wrap.
         assertEquals(
             AgentStatus.workingWords[1],
             AgentStatus.wordAt(AgentStatusMode.WORKING, 1),
@@ -287,8 +262,6 @@ class BrowserChromeLogicTest {
         for (word in AgentStatus.workingWords + AgentStatus.webWords) {
             assertTrue(word, word.startsWith("I'm ") && word.contains("ing "))
         }
-        // Generic phrases are contextual thinking only: no concrete
-        // page/tool action verbs a real tool call alone may claim.
         val actionVerbs = listOf(
             "clicking", "scrolling", "typing", "tapping", "zooming",
             "reading", "searching", "navigating", "opening", "watching",
@@ -299,13 +272,11 @@ class BrowserChromeLogicTest {
                 assertTrue("$word must not claim $verb", !word.contains(verb))
             }
         }
-        // Generic rotation is every 4 seconds, shared by both screens.
         assertEquals(4000L, AgentStatus.ROTATION_MS)
         assertEquals(0, AgentStatus.tickAt(0))
         assertEquals(0, AgentStatus.tickAt(3999))
         assertEquals(1, AgentStatus.tickAt(4000))
         assertEquals(2, AgentStatus.tickAt(8000))
-        // Negative ticks never crash.
         assertEquals(
             AgentStatus.workingWords.last(),
             AgentStatus.wordAt(AgentStatusMode.WORKING, -1),
@@ -314,10 +285,8 @@ class BrowserChromeLogicTest {
 
     @Test
     fun pullToReloadLockedOnlyWhileAgentBrowses() {
-        // AI driving the web (incl. hand-back check): locked.
         assertFalse(PullToReloadPolicy.enabled(BrowserOwnership.AgentDriving))
         assertFalse(PullToReloadPolicy.enabled(BrowserOwnership.CheckingChanges))
-        // With AI tab while the AI rests, Take over, stopped: free.
         assertTrue(PullToReloadPolicy.enabled(BrowserOwnership.Paused))
         assertTrue(PullToReloadPolicy.enabled(BrowserOwnership.UserDriving))
         assertTrue(PullToReloadPolicy.enabled(BrowserOwnership.Stopped))
@@ -333,7 +302,6 @@ class BrowserChromeLogicTest {
                 loading = false,
             ),
         )
-        // Short pull, not at top, page scrolled, sideways, loading.
         for ((dy, dx, top, scrolled, loading) in listOf(
             listOf(60f, 0f, 1f, 0f, 0f),
             listOf(120f, 0f, 0f, 0f, 0f),

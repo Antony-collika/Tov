@@ -5,9 +5,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Chunk 2: expanded sensitive fields and strict password autofill.
- */
 class PrivacySecurityChunk2Test {
 
     private fun classify(
@@ -111,8 +108,6 @@ class PrivacySecurityChunk2Test {
         assertTrue(js.contains("return 'unknown'"))
     }
 
-    // ---------- Autofill ----------
-
     private fun field(
         selector: String,
         type: String,
@@ -155,7 +150,6 @@ class PrivacySecurityChunk2Test {
         assertEquals(
             AutofillPolicy.Decision.Fill("#user", "#pass"), decision,
         )
-        // Default port 443 is the same origin.
         assertEquals(
             AutofillPolicy.Decision.Fill("#user", "#pass"),
             AutofillPolicy.decide(
@@ -196,7 +190,6 @@ class PrivacySecurityChunk2Test {
                 "https://example.com/login", "example.com", fields,
             ),
         )
-        // An email field is a username candidate.
         val email = listOf(
             field("#mail", "email", order = 0),
             field("#pass", "password", order = 1),
@@ -207,7 +200,6 @@ class PrivacySecurityChunk2Test {
                 "https://example.com/login", "example.com", email,
             ),
         )
-        // Nearest candidate to the password wins.
         val two = listOf(
             field("#far", "email", order = 0),
             field("#near", "text", autocomplete = "username", order = 5),

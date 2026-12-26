@@ -4,14 +4,6 @@ import com.example.byokchat.chat.MAX_TEXT_FILE_BYTES
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/**
- * Test cho "Max text file size" (08/12/2026, Duy): giới hạn file text
- * đính kèm trong chat từng fix cứng 100 KB, giờ user chỉnh được tới
- * 2 MB — nhiều model có context window tới hàng triệu token.
- * SettingsRepository cần Android Context nên không khởi tạo được trong
- * unit test thuần (không có Robolectric) — test ở đây bao phủ logic thuần
- * (mặc định + kẹp) mà setter dùng.
- */
 class MaxTextFileSizeTest {
 
     @Test

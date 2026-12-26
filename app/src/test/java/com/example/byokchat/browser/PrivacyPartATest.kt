@@ -5,10 +5,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Part A rules (24/12/2026): Clear site data categories, the
- * per-site Strict exception, and Normal-rules quick search.
- */
 class PrivacyPartATest {
 
     private fun entry(url: String, title: String = "") =
@@ -62,8 +58,6 @@ class PrivacyPartATest {
                 ClearCategory.HISTORY, selected, sharedCacheBytes = 999,
             ),
         )
-        // Cached files are one shared cache: counted once, however
-        // many sites are selected.
         assertEquals(
             999L,
             SiteDataPolicy.categoryBytes(
@@ -87,7 +81,6 @@ class PrivacyPartATest {
         val left = SiteDataPolicy.historyAfterClearingHosts(
             history, listOf("lazada.vn"),
         )
-        // www/bare pair goes; the subdomain is its own site.
         assertEquals(
             listOf("https://s.lazada.vn/b", "https://github.com/x"),
             left.map { it.url },
@@ -111,8 +104,6 @@ class PrivacyPartATest {
     fun strictSiteToggleAlwaysShowsForARealSite() {
         assertTrue(StrictSiteToggle.visible("example.com"))
         assertFalse(StrictSiteToggle.visible(""))
-        // Flipping only works while Strict is on; in Normal mode
-        // the row shows off and disabled.
         assertTrue(StrictSiteToggle.enabled(PrivacyMode.STRICT))
         assertFalse(StrictSiteToggle.enabled(PrivacyMode.NORMAL))
         assertFalse(
@@ -125,21 +116,18 @@ class PrivacyPartATest {
     @Test
     fun strictSiteToggleFlipsNormalRulesMembership() {
         val normal = setOf("example.com", "other.example")
-        // On the Normal-rules list: switch off.
         assertFalse(StrictSiteToggle.checked(
                 PrivacyMode.STRICT, "www.example.com", normal,
             ))
         assertTrue(StrictSiteToggle.checked(
                 PrivacyMode.STRICT, "news.example", normal,
             ))
-        // Turning Strict on removes the site (www/bare pair).
         assertEquals(
             setOf("other.example"),
             StrictSiteToggle.normalRulesAfter(
                 "www.example.com", strictOn = true, normal,
             ),
         )
-        // Turning Strict off adds the bare host.
         assertEquals(
             setOf("example.com", "other.example", "news.example"),
             StrictSiteToggle.normalRulesAfter(
@@ -153,7 +141,6 @@ class PrivacyPartATest {
         val known = listOf(
             "github.com", "www.lazada.vn", "lazada.vn", "venice.ai",
         )
-        // Already-added sites and duplicates are out; query filters.
         assertEquals(
             listOf("github.com", "venice.ai"),
             NormalRulesSearch.candidates(

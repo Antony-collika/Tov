@@ -12,11 +12,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-/**
- * Test audit log (11/12/2026, web-session MVP, brief §5 layer 8):
- * một dòng JSON cho một event, redact che mật khẩu/token.
- * Dùng thư mục tạm thật trên JVM — không cần Android.
- */
 class BrowserAuditLogTest {
 
     private lateinit var dir: File

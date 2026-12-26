@@ -12,8 +12,6 @@ class BackupCryptoTest {
 
     @Test
     fun `round-trip with a one-character password`() {
-        // Password rule (Duy, 2026-11-17): ANY password, no length
-        // constraint — a 1-character password must work.
         val envelope = encryptBackupFile(plain, "x".toCharArray())
         val back = decryptBackupFile(envelope, "x".toCharArray())
         assertArrayEquals(plain, back)
@@ -40,14 +38,12 @@ class BackupCryptoTest {
             decryptBackupFile(envelope, "wrong".toCharArray())
             fail("expected WrongPasswordOrCorrupt")
         } catch (e: BackupOpenError.WrongPasswordOrCorrupt) {
-            // expected
         }
     }
 
     @Test
     fun `tampered ciphertext fails`() {
         val envelope = encryptBackupFile(plain, "pw".toCharArray())
-        // Flip one base64 character inside the ciphertext value (GCM tag must catch it).
         val marker = "\"ciphertext\": \""
         val at = envelope.indexOf(marker) + marker.length
         val tampered = envelope.substring(0, at) +
@@ -56,7 +52,6 @@ class BackupCryptoTest {
             decryptBackupFile(tampered, "pw".toCharArray())
             fail("expected WrongPasswordOrCorrupt")
         } catch (e: BackupOpenError.WrongPasswordOrCorrupt) {
-            // expected
         }
     }
 
@@ -68,7 +63,6 @@ class BackupCryptoTest {
             decryptBackupFile("hello, this is not JSON", "pw".toCharArray())
             fail("expected NotABackup")
         } catch (e: BackupOpenError.NotABackup) {
-            // expected
         }
     }
 
@@ -81,14 +75,11 @@ class BackupCryptoTest {
             decryptBackupFile(envelope, "pw".toCharArray())
             fail("expected NeedsAppUpdate")
         } catch (e: BackupOpenError.NeedsAppUpdate) {
-            // expected
         }
     }
 
     @Test
     fun `envelope carries the ClipNest-style fields`() {
-        // Fixed salt/nonce so the envelope is reproducible: the fields
-        // (not the ciphertext) are what later versions must keep reading.
         val salt = ByteArray(16) { it.toByte() }
         val nonce = ByteArray(12) { (it + 1).toByte() }
         val envelope = encryptBackupFile(plain, "pw".toCharArray(), salt, nonce)

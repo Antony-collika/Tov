@@ -8,7 +8,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Tests for the tool-picker summary line on the agent settings screen, plus the grouped selection logic (RCP, 17/11/2026). */
 class ToolPickerSheetTest {
 
     private fun tool(uid: String, group: ToolGroup) = Tool(
@@ -32,8 +31,6 @@ class ToolPickerSheetTest {
     @Test
     fun groupsFollowRegistryOrderAndRegistryOrderInside() {
         val grouped = groupTools(tools)
-        // Audit item 8: web_search lives in Internet access
-        // (MEDIA), after Daily tools and Agents in group order.
         assertEquals(
             listOf(ToolGroup.FILES, ToolGroup.DATA, ToolGroup.DAILY, ToolGroup.MEDIA),
             grouped.map { it.first },
@@ -59,7 +56,6 @@ class ToolPickerSheetTest {
         assertEquals(setOf("fs.list", "fs.tree"), toggleGroup(emptySet(), group))
         assertEquals(setOf("fs.list", "fs.tree", "txt.read"), toggleGroup(setOf("fs.list", "txt.read"), group))
         assertEquals(setOf("txt.read"), toggleGroup(setOf("fs.list", "fs.tree", "txt.read"), group))
-        // A group toggle never touches tools outside the group.
         assertEquals(setOf("time.now"), toggleGroup(setOf("time.now"), group) - setOf("fs.list", "fs.tree"))
     }
 
@@ -100,7 +96,6 @@ class ToolPickerSheetTest {
         val grouped = groupTools(listOf(tool("future.tool", ToolGroup.FILES)))
         assertEquals(listOf(ToolGroup.FILES), grouped.map { it.first })
     }
-
 
     private val names = mapOf(
         "web.search" to "web_search",

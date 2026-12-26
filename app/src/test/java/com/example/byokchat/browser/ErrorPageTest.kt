@@ -17,7 +17,6 @@ class ErrorPageTest {
         assertTrue(html.contains("href=\"${ErrorPage.RETRY_URL}\""))
         assertTrue(html.contains("href=\"${ErrorPage.SEARCH_URL}\""))
         assertTrue(html.contains("Search for node.js"))
-        // No raw technical error text on the user's face (B07).
         assertFalse(html.contains("net::ERR"))
         assertFalse(html.contains("ERR_NAME_NOT_RESOLVED"))
     }

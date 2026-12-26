@@ -5,12 +5,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Policy in front of the engine: allowlist, NEVER_BLOCK and the
- * Cloudflare exemption. The blocking decision itself is
- * adblock-rust's and is covered by its own test suite; the pure
- * Kotlin pieces around it live in [AdFilterListsTest].
- */
 class AdBlockTest {
 
     @Test
@@ -54,8 +48,6 @@ class AdBlockTest {
         val script = CosmeticScript.script(setOf("example.com"))
         assertTrue(script.contains("\"example.com\""))
         assertTrue(script.contains("tovCosmetic"))
-        // The audit's jank sources must not come back: no layout
-        // measurement, no attribute watching.
         assertFalse(script.contains("getBoundingClientRect"))
         assertFalse(script.contains("attributes:"))
         assertTrue(script.contains("childList:true"))

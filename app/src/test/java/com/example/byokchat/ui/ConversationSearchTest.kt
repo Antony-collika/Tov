@@ -22,7 +22,7 @@ class ConversationSearchTest {
         val g = buildSearchGroups(convs, msgs, "hello")
         assertEquals(listOf("c2", "c1"), g.map { it.conversationId })
         assertEquals(2, g[0].totalHits)
-        assertEquals("m3", g[0].hits[0].messageId) // newest message first
+        assertEquals("m3", g[0].hits[0].messageId)
     }
 
     @Test fun titleOnlyMatchHasNoHits() {

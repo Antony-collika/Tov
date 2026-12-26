@@ -6,7 +6,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Tests for the agent config markdown file (parse, serialize, sync check). */
 class AgentConfigMdTest {
 
     @Test fun roundTripKeepsEveryField() {
@@ -37,7 +36,6 @@ class AgentConfigMdTest {
         assertNull(parsed.systemPrompt)
         assertNull(parsed.modelProviderId)
         assertNull(parsed.roundCap)
-        // Missing fields leave the base untouched on merge.
         val merged = parsed.mergeInto(testAgent())
         assertEquals("My Reviewer", merged.name)
         assertEquals(testAgent().role, merged.role)
@@ -64,7 +62,6 @@ class AgentConfigMdTest {
         val onlyProvider = AgentConfigMd.parse("## Model\nprovider: gemini\n")
         assertEquals("gemini", onlyProvider.modelProviderId)
         assertNull(onlyProvider.model)
-        // A lone provider does not change the base's model on merge.
         val merged = onlyProvider.mergeInto(testAgent().copy(modelProviderId = "openai", model = "gpt-5"))
         assertEquals("openai", merged.modelProviderId)
         assertEquals("gpt-5", merged.model)

@@ -4,7 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Checks the friendly error sentences: every code has its own sentence and keeps the original detail. */
 class HttpErrorTest {
 
     private fun body(msg: String) = "{\"error\":{\"message\":\"$msg\"}}"

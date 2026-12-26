@@ -14,14 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 
-/**
- * Part B (Duy, 24/12/2026): system Back / opener, tab grid
- * close, shortcuts CRUD + reorder, favicon cache bounds.
- */
-
 class PartBTabShortcutTest {
-
-    // ------------------------------------------------------ Back policy
 
     @Test
     fun `system back walks history first even for a child tab`() {
@@ -101,12 +94,8 @@ class PartBTabShortcutTest {
         )
         assertEquals(listOf("root", "child", "orphan"), kept.map { it.id })
         assertEquals("root", kept[1].openerTabId)
-        // The incognito opener never reaches disk, so its child
-        // is persisted as a root tab.
         assertNull(kept[2].openerTabId)
     }
-
-    // ------------------------------------------------------ tab grid
 
     @Test
     fun `grid close picks opener then neighbour and stays usable`() {
@@ -117,9 +106,6 @@ class PartBTabShortcutTest {
         assertEquals("c", TabGridPolicy.viewedAfterClose(ids, "b"))
         assertEquals("b", TabGridPolicy.viewedAfterClose(ids, "c"))
         assertNull(TabGridPolicy.viewedAfterClose(listOf("a"), "a"))
-        // Closing a background card never moves the viewed tab:
-        // the caller only reassigns when the closed tab was viewed,
-        // and the neighbour rule above covers that case.
     }
 
     @Test
@@ -133,8 +119,6 @@ class PartBTabShortcutTest {
         assertEquals(2, TabGridPolicy.filterTabs(tabs, "  ").size)
         assertTrue(TabGridPolicy.filterTabs(tabs, "zzz").isEmpty())
     }
-
-    // ------------------------------------------------------ shortcuts
 
     @Test
     fun `shortcut add normalizes and rejects search text`() {
@@ -174,7 +158,6 @@ class PartBTabShortcutTest {
         val (edited, editResult) = Shortcuts.edit(list, "s3", "C2", "c2.example")
         assertEquals(ShortcutEditResult.UPDATED, editResult)
         assertEquals("https://c2.example", edited[1].url)
-        // Editing onto another shortcut's URL merges: one entry left.
         val (merged, mergeResult) = Shortcuts.edit(
             edited, "s3", "A again", "a.example",
         )
@@ -205,8 +188,6 @@ class PartBTabShortcutTest {
             FaviconCache.withoutHosts(cache, listOf("a.example")).map { it.host },
         )
     }
-
-    // ------------------------------------------------------ session Back
 
     private class HistoryDriver : BrowserDriver {
         val stack = mutableListOf<String>()
@@ -274,12 +255,9 @@ class PartBTabShortcutTest {
         )
         val child = session.tabs.value.first { it.isActive }
         assertEquals(rootId, child.openerTabId)
-        // One more page in the child: Back walks its history first.
         session.navigate("https://child.example/two", agentDriven = false)
         assertEquals(SystemBackAction.HISTORY_BACK, session.systemBack())
         assertTrue(session.tabs.value.any { it.id == child.id })
-        // History exhausted: the child closes, the opener shows,
-        // and the closed child is reopenable with its opener kept.
         assertEquals(SystemBackAction.CLOSE_TO_OPENER, session.systemBack())
         assertFalse(session.tabs.value.any { it.id == child.id })
         assertEquals(rootId, session.tabs.value.first { it.isActive }.id)

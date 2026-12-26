@@ -6,12 +6,9 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Test logic thuần của playground nhiều folder (handoff §7). */
 class PlaygroundTest {
 
     private val roots = listOf("folder_01", "Reports")
-
-    // ---------- Tách đoạn đường dẫn ----------
 
     @Test
     fun emptyAndDotAreNoSegments() {
@@ -38,8 +35,6 @@ class PlaygroundTest {
         assertThrows(ToolException::class.java) { parsePlaygroundSegments("folder_01/a:b.md") }
         assertThrows(ToolException::class.java) { parsePlaygroundSegments("folder_01/a\u0000b.md") }
     }
-
-    // ---------- Xác định vị trí ----------
 
     @Test
     fun emptyPathIsVirtualRoot() {
@@ -90,8 +85,6 @@ class PlaygroundTest {
         assertTrue(e.message!!.contains("Reports"))
     }
 
-    // ---------- Trùng tên ----------
-
     @Test
     fun nameConflictIsCaseInsensitive() {
         assertTrue(playgroundNameConflict(roots, "folder_01"))
@@ -100,8 +93,6 @@ class PlaygroundTest {
         assertFalse(playgroundNameConflict(roots, "other"))
         assertFalse(playgroundNameConflict(emptyList(), "folder_01"))
     }
-
-    // ---------- Ma trận thao tác (§4.5) ----------
 
     @Test
     fun virtualRootAllowsOnlyReading() {
@@ -146,8 +137,6 @@ class PlaygroundTest {
             assertTrue("expected $op to be allowed inside a folder", isPlaygroundOpAllowed(op, loc))
         }
     }
-
-    // ---------- Allowed write subfolder (§4.6, §7) ----------
 
     @Test
     fun underSubfolderChecksFolderNameFirst() {

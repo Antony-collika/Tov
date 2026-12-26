@@ -4,13 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * BrowserStore pure-logic tests. The store itself needs Android
- * (SharedPreferences) and org.json, which is stubbed in JVM unit tests
- * (no org.json test dependency in this project), so JSON round-trips are
- * not covered here. The list transforms behind the store are factored
- * into pure companion functions and tested directly.
- */
 class BrowserStoreTest {
 
     private fun tab(id: String, mode: TabMode) = PersistedTab(
@@ -24,8 +17,6 @@ class BrowserStoreTest {
 
     private fun historyEntry(url: String, title: String = "", visitedAt: Long = 0L) =
         HistoryEntry(url = url, title = title, visitedAt = visitedAt)
-
-    // ------------------------------------------------------------ tabs
 
     @Test
     fun `persistableTabs drops incognito and keeps user and ai tabs`() {
@@ -53,7 +44,6 @@ class BrowserStoreTest {
         assertEquals(listOf("a", "c"), kept.map { it.id })
         assertEquals(state, kept[0].stateBase64)
         assertEquals(42, kept[0].scrollY)
-        // Oversized state is stripped, tab itself kept.
         assertEquals(null, kept[1].stateBase64)
         assertEquals(0, kept[1].scrollY)
     }
@@ -63,8 +53,6 @@ class BrowserStoreTest {
         assertTrue(BrowserStore.persistableTabs(listOf(tab("x", TabMode.INCOGNITO))).isEmpty())
         assertTrue(BrowserStore.persistableTabs(emptyList()).isEmpty())
     }
-
-    // ---------------------------------------------------------- history
 
     @Test
     fun `mergeHistory prepends a new visit, newest first`() {
@@ -154,14 +142,11 @@ class BrowserStoreTest {
             historyEntry("https://edge.example", visitedAt = 200L),
             historyEntry("https://old.example", visitedAt = 100L),
         )
-        // At-or-after the cutoff goes; strictly older stays.
         assertEquals(
             listOf("https://old.example"),
             BrowserStore.historyAfterClear(entries, 200L).map { it.url },
         )
     }
-
-    // -------------------------------------------------------- bookmarks
 
     @Test
     fun `upsertBookmark prepends a new bookmark`() {
@@ -179,7 +164,6 @@ class BrowserStoreTest {
         )
         val result = BrowserStore.upsertBookmark(existing, "https://a.example", "A new", now = 99L)
         assertEquals(2, result.size)
-        // Position and creation time are kept; only the title changes.
         assertEquals("https://b.example", result[0].url)
         assertEquals("A new", result[1].title)
         assertEquals(10L, result[1].createdAt)
@@ -191,8 +175,6 @@ class BrowserStoreTest {
         val result = BrowserStore.upsertBookmark(existing, "https://a.example", "", now = 99L)
         assertEquals(listOf(existing.first()), result)
     }
-
-    // -------------------------------------------------------- downloads
 
     private fun download(id: String, status: DownloadStatus, downloaded: Long = 0L) =
         DownloadEntry(
@@ -244,8 +226,6 @@ class BrowserStoreTest {
         )
     }
 
-    // ------------------------------------------------------ permissions
-
     @Test
     fun `normalizeHost lowercases, trims, and drops the trailing dot but keeps www`() {
         assertEquals("www.example.com", BrowserStore.normalizeHost("  WWW.Example.COM. "))
@@ -284,7 +264,6 @@ class BrowserStoreTest {
             SitePermissionEntry("example.com", SitePermissionKind.LOCATION, allowed = true, profile = "normal"),
         )
         assertEquals(3, result.size)
-        // The incognito decision is untouched by a normal-profile change.
         val incognito = result.first { it.profile == "incognito" }
         assertEquals(false, incognito.allowed)
     }

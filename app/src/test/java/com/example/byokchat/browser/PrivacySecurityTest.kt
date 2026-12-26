@@ -6,12 +6,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Chunk 1 privacy & security pure rules. */
 class PrivacySecurityTest {
 
     private val day = 24L * 60 * 60 * 1000
-
-    // ------------------------------------------------ strict / whitelist
 
     @Test
     fun `normal mode is never strict`() {
@@ -40,7 +37,6 @@ class PrivacySecurityTest {
                 PrivacyMode.STRICT, "www.bank.example", whitelist,
             ),
         )
-        // Subdomains of a whitelist site stay Strict.
         assertTrue(
             PrivacyPolicy.effectiveStrict(
                 PrivacyMode.STRICT, "login.bank.example", whitelist,
@@ -115,8 +111,6 @@ class PrivacySecurityTest {
         )
     }
 
-    // ------------------------------------------------ tracking params
-
     @Test
     fun `tracking parameters are stripped, others kept in order`() {
         assertEquals(
@@ -135,8 +129,6 @@ class PrivacySecurityTest {
         val clean = "https://example.com/?q=utm_source"
         assertEquals(clean, PrivacyPolicy.stripTrackingParams(clean))
     }
-
-    // ------------------------------------------------ grant expiry
 
     @Test
     fun `always allow expires after 90 days`() {
@@ -170,8 +162,6 @@ class PrivacySecurityTest {
             42L,
             GrantExpiry.effectiveGrantedAt(42L, migration),
         )
-        // A legacy grant is active for 90 days after migration,
-        // then expired and asked about again.
         val hosts = setOf("example.com")
         assertEquals(
             hosts,
@@ -193,7 +183,6 @@ class PrivacySecurityTest {
             setOf("old.example", "new.example"),
             mapOf(
                 "old.example" to now - 100 * day,
-                // Renewed by approving again: fresh 90 days.
                 "new.example" to now - day,
             ),
             migrationAt = 0L,
@@ -202,8 +191,6 @@ class PrivacySecurityTest {
         assertEquals(listOf("new.example"), active.map { it.host })
         assertTrue(active.single().expiresAt > now + 88 * day)
     }
-
-    // ------------------------------------------------ incognito
 
     @Test
     fun `incognito permissions are allow once only`() {
@@ -219,7 +206,6 @@ class PrivacySecurityTest {
                 incognito = false, remember = true,
             ),
         )
-        // A stored decision never applies inside incognito.
         assertNull(
             IncognitoPermissionPolicy.rememberedDecision(true, true),
         )
@@ -231,8 +217,6 @@ class PrivacySecurityTest {
             IncognitoPermissionPolicy.rememberedDecision(false, true),
         )
     }
-
-    // ------------------------------------------------ download warnings
 
     @Test
     fun `executable and app downloads warn`() {
@@ -248,14 +232,12 @@ class PrivacySecurityTest {
                 ),
             )
         }
-        // Extension hidden in the URL, generic file name.
         assertTrue(
             DownloadWarning.needsWarning(
                 "https://example.com/files/app.apk?token=1",
                 "download", "",
             ),
         )
-        // MIME type alone is enough.
         assertTrue(
             DownloadWarning.needsWarning(
                 "https://example.com/download", "download",
@@ -327,8 +309,6 @@ class PrivacySecurityTest {
             ),
         )
     }
-
-    // ------------------------------------------------ safe browsing text
 
     @Test
     fun `safe browsing threat labels are plain`() {

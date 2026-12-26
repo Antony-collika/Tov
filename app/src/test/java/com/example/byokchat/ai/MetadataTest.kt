@@ -8,7 +8,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Test cho Đợt 6 + đợt fix 11/11/2026 (D2–D6): MetadataParams map sang trường riêng từng hãng + luật effort × tools. */
 class MetadataTest {
 
     @Test
@@ -21,9 +20,6 @@ class MetadataTest {
 
     @Test
     fun effortIsKeptForEveryProvider() {
-        // Đợt provider 12/11/2026: KHÔNG ép effort "none" cho hãng nào nữa —
-        // làm theo từng hãng (OpenAI dùng Responses API, suy luận + tool
-        // dùng chung được; Custom gửi nguyên vẹn).
         val medium = MetadataParams()
         val high = MetadataParams(effort = ReasoningEffort.HIGH)
         assertEquals("medium", medium.effortValueFor(ProviderType.OPENAI))
@@ -34,7 +30,6 @@ class MetadataTest {
         assertEquals(ReasoningEffort.HIGH, high.effectiveEffort(ProviderType.CUSTOM))
         assertEquals(ReasoningEffort.HIGH, high.effectiveEffort(ProviderType.CUSTOM))
         assertEquals(ReasoningEffort.HIGH, high.effectiveEffort(ProviderType.GEMINI))
-        // Tóm tắt trên panel hiện effort thật sự áp cho hãng đó.
         assertEquals("gpt-5 · effort high · max 8192", high.summary("gpt-5", 8192, ProviderType.OPENAI))
     }
 

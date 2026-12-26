@@ -76,17 +76,14 @@ class MotionScriptsTest {
         val (plan, error) = MotionScripts.plan(profile, values, Random(7))
         assertNull(error)
         assertNotNull(plan)
-        // Exact translation of the recording, nothing remapped.
         assertEquals(300.0, plan!!.frames.first().x, 0.001)
         assertEquals(722.0, plan.frames.first().y, 0.001)
         assertEquals(222.0, plan.frames.last().y, 0.001)
         assertEquals(profile.durationMs, plan.durationMs)
         assertEquals("down", plan.frames.first().action)
         assertEquals("up", plan.frames.last().action)
-        // Identical every run: a fixed recording has no variation.
         val again = MotionScripts.plan(profile, values, Random(99)).first!!
         assertEquals(plan.frames, again.frames)
-        // Only the start coordinate is a parameter.
         val extra = Json.parseToJsonElement(
             """{"cell":"E20","to_y":300}""",
         ) as JsonObject
@@ -121,7 +118,6 @@ class MotionScriptsTest {
         assertNull(error)
         assertEquals(2, decoded!!.effectiveSegments().size)
         val plan = MotionScripts.plan(decoded, JsonObject(emptyMap())).first!!
-        // Gap preserved: second segment starts 600ms in, actions exact.
         assertEquals(
             listOf("down", "up", "down", "move", "move", "move", "up"),
             plan.frames.map { it.action },
@@ -159,12 +155,10 @@ class MotionScriptsTest {
         assertEquals(MotionScripts.KIND_MOTION, script!!.kind)
         val restored = UserScripts.decode(UserScripts.encode(listOf(script))).single()
         assertEquals(MotionScripts.KIND_MOTION, restored.kind)
-        // Old entries without a tag decode as intent.
         val legacy = UserScripts.decode(
             """[{"id":"a","name":"Old","description":"d","code":"return 1;","sites":["example.com"]}]""",
         ).single()
         assertEquals(MotionScripts.KIND_INTENT, legacy.kind)
-        // A motion draft with broken profile is refused with the cause.
         val broken = draft.copy(code = "{}")
         assertTrue(UserScripts.validateDraft(broken)!!.contains("gesture"))
     }

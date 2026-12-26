@@ -13,7 +13,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Test cho Đợt D: xuất history.md. */
 class HistoryExporterTest {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -26,7 +25,6 @@ class HistoryExporterTest {
             role = role, text = text, createdAt = 1_700_000_000_000,
         ).extra()
 
-    /** Name-resolution tests need a known agent in the store snapshot; there is no seed anymore. */
     private fun installReviewAgent() {
         val dir = File(System.getProperty("java.io.tmpdir"), "tov-agents-${System.nanoTime()}")
         dir.mkdirs()
@@ -51,14 +49,9 @@ class HistoryExporterTest {
         assertTrue(out.contains("session: conv-abc"))
         assertTrue(out.contains("title: \"Test chat\""))
         assertTrue(out.contains("created: 2023-11-14T22:13:20Z"))
-        // Không còn dòng next_turn trong frontmatter (quyết định 12/11/2026):
-        // số lượt tiếp theo suy ra từ các section khi parse.
         assertTrue(!out.contains("next_turn"))
         assertEquals(3, HistoryMdParser.parseMd(out).nextTurn)
         assertTrue(out.contains("## T1 user\n{\"id\":\"m1\"}\nWhat time is it?"))
-        // Đợt E: vòng tool KHÔNG còn section riêng trong .md — tin assistant
-        // có lệnh gọi vẫn có section của nó (kể cả khi text trống), vòng tool
-        // nằm trong history.meta.json.
         assertTrue(out.contains("## T1 assistant\n{\"id\":\"m2\"}"))
         assertTrue(!out.contains("## T1 round"))
         assertTrue(!out.contains("### call"))
@@ -66,7 +59,6 @@ class HistoryExporterTest {
         assertTrue(out.contains("## T1 assistant\n{\"id\":\"m4\"}\nIt is 09:00."))
         assertTrue(out.contains("## T2 user\n{\"id\":\"m5\"}\nThanks"))
         assertTrue(out.contains("## T2 assistant\n{\"id\":\"m6\"}\nYou are welcome."))
-        // Lượt 1 đứng trước lượt 2.
         assertTrue(out.indexOf("## T1") < out.indexOf("## T2"))
 
         val meta = HistoryExporter.renderMeta(conv, rows)
@@ -81,8 +73,6 @@ class HistoryExporterTest {
         assertEquals("current_time", rounds[0].name)
         assertEquals("2026-11-10 09:00", rounds[0].result)
         assertEquals(emptyList<HistoryToolRound>(), parsed.messages.getValue("m4").tool_rounds)
-        // extra_content: chỉ tin assistant có thoughtSignature mới có
-        // {"google": {"thought_signature": ...}}; các tin khác null.
         assertTrue(parsed.messages.getValue("m1").extra_content == null)
         assertTrue(parsed.messages.getValue("m2").extra_content == null)
         val extra = parsed.messages.getValue("m4").extra_content
@@ -95,7 +85,6 @@ class HistoryExporterTest {
 
     @Test
     fun turnSectionAndMetaLinesMatchFullRender() {
-        // Phần append của một lượt phải đúng y như render đủ viết cho lượt đó.
         val conv = ConversationEntity("conv-abcdefgh", "Test chat", 1_700_000_000_000, 1_700_000_000_000)
         val callsJson = json.encodeToString(callsSer, listOf(AiToolCall("call-1", "current_time", "{}")))
         val rows = listOf(
@@ -115,7 +104,6 @@ class HistoryExporterTest {
         assertTrue(lines != null)
         assertEquals(2, lines!!.size)
         assertTrue(fullMeta.endsWith(lines.joinToString("\n") + "\n"))
-        // Lượt chưa xong thì không có gì để append.
         val unfinished = listOf(
             msg("m1", "t1", 1, "user", "Hi"),
             msg("m2", "t2", 2, "user", "And then?"),
@@ -149,7 +137,6 @@ class HistoryExporterTest {
 
     @Test
     fun unfinishedTurnIsNotExported() {
-        // Đợt E: lượt chỉ có tin user (chưa có assistant trả lời) không ghi vào file.
         val conv = ConversationEntity("conv-abcdefgh", "Chat", 1_700_000_000_000, 1_700_000_000_000)
         val rows = listOf(
             msg("m1", "t1", 1, "user", "Hi"),
@@ -159,9 +146,6 @@ class HistoryExporterTest {
         val out = HistoryExporter.renderHistory(conv, rows)
         assertTrue(out.contains("## T1 user"))
         assertTrue(!out.contains("## T2 user"))
-        // Không còn dòng next_turn; lượt chưa xong (T2) không có trong file
-        // nên parser suy ra lượt tiếp theo là 2 từ section T1. Số lượt mới
-        // vẫn tính từ Room khi gửi (TurnNumbers.nextTurnNo), không dùng file.
         assertTrue(!out.contains("next_turn"))
         assertEquals(2, HistoryMdParser.parseMd(out).nextTurn)
         val meta = HistoryExporter.renderMeta(conv, rows)
@@ -171,8 +155,6 @@ class HistoryExporterTest {
 
     @Test
     fun stableTurnNumbersSurviveADeletedTurn() {
-        // Đợt 4: T1 đã xóa, chỉ còn T2 và T5 — số không dồn lại, lượt tiếp
-        // theo suy ra từ các section là 6.
         val conv = ConversationEntity("conv-abcdefgh", "Test chat", 1_700_000_000_000, 1_700_000_000_000)
         val rows = listOf(
             msg("m1", "t1", 1, "user", "Second turn", { copy(turnNo = 2) }),
@@ -204,7 +186,6 @@ class HistoryExporterTest {
         assertTrue(out.contains("## T1 assistant (Review)\n{\"id\":\"m2\"}\nHi, I'm Review."))
         assertTrue(out.contains("## T1 assistant (Review)\n{\"id\":\"m3\"}\nDone — found 5 sources."))
         assertTrue(out.contains("## T1 assistant\n{\"id\":\"m4\"}\nHere is the summary."))
-        // Round-trip: the parser reads the sender name back.
         val parsed = HistoryMdParser.parseMd(out)
         assertEquals(null, parsed.messages[0].sender)
         assertEquals("Review", parsed.messages[1].sender)
@@ -224,8 +205,6 @@ class HistoryExporterTest {
         val out = HistoryExporter.renderHistory(conv, rows)
 
         assertTrue(out.contains("## T2 assistant (Review)\n{\"id\":\"m3\"}\n↩ tìm nhạc xưa\nFound three cheerful songs."))
-        // Round-trip: the parser reads the anchor back, and the greeting
-        // (no anchor) keeps a null taskTitle.
         val parsed = HistoryMdParser.parseMd(out)
         assertEquals("tìm nhạc xưa", parsed.messages[2].taskTitle)
         assertEquals("Found three cheerful songs.", parsed.messages[2].text)
@@ -234,14 +213,12 @@ class HistoryExporterTest {
 
     @Test
     fun historyFileNames() {
-        // Fork khi regenerate (15/11/2026): nhánh 0 = tên gốc, N ≥ 1 = _(NN).
         assertEquals("history.md", HistoryExporter.historyFileName(0))
         assertEquals("history.meta.json", HistoryExporter.metaFileName(0))
         assertEquals("history_(01).md", HistoryExporter.historyFileName(1))
         assertEquals("history.meta_(01).json", HistoryExporter.metaFileName(1))
         assertEquals("history_(12).md", HistoryExporter.historyFileName(12))
         assertEquals("history.meta_(12).json", HistoryExporter.metaFileName(12))
-        // Nhánh âm (dữ liệu lạ) thì về tên gốc, không tạo tên file kỳ quặc.
         assertEquals("history.md", HistoryExporter.historyFileName(-1))
         assertEquals("history.meta.json", HistoryExporter.metaFileName(-1))
     }
@@ -249,15 +226,11 @@ class HistoryExporterTest {
     @Test
     fun historyPathsFollowBranch() {
         val conv = ConversationEntity("conv-abcdefgh", "Test chat", 1_700_000_000_000, 1_700_000_000_000)
-        // Chỉ kiểm tra tên file ở cuối đường dẫn (thư mục session chứa ngày
-        // theo múi giờ máy chạy test nên không hardcode cả đường dẫn).
         assertTrue(HistoryExporter.historyPath(conv).endsWith("/history.md"))
         assertTrue(HistoryExporter.metaPath(conv).endsWith("/history.meta.json"))
         val forked = conv.copy(historyBranch = 1)
         assertTrue(HistoryExporter.historyPath(forked).endsWith("/history_(01).md"))
         assertTrue(HistoryExporter.metaPath(forked).endsWith("/history.meta_(01).json"))
-        // Cùng thư mục session, chỉ khác tên file — không parse nhầm sang
-        // thư mục khác.
         assertEquals(
             HistoryExporter.sessionDir(conv),
             HistoryExporter.sessionDir(forked),
@@ -266,10 +239,6 @@ class HistoryExporterTest {
 
     @Test
     fun forkRendersPrefixOnly() {
-        // Mô phỏng Room sau prepareRegenerateHere cho lượt 2: lượt 1 đã xong,
-        // lượt 2 chỉ còn tin user (đáp án cũ đã xóa). File fork dựng từ Room
-        // phải chỉ chứa lượt 1 — lượt 2 chưa xong nên không có trong file;
-        // lượt mới xong sẽ append vào đó.
         val conv = ConversationEntity("conv-abcdefgh", "Test chat", 1_700_000_000_000, 1_700_000_000_000)
         val rows = listOf(
             msg("m1", "t1", 1, "user", "First question", { copy(turnNo = 1) }),
@@ -289,9 +258,6 @@ class HistoryExporterTest {
 
     @Test
     fun ghostTurnRendersWithMarkerAndUserOnlyGhostIsExported() {
-        // Ghost turn (08/12/2026): a user-written turn inserted after T1.
-        // It shares T1's number (later turns keep theirs) and is exported
-        // even with only a user message — a ghost turn is always done.
         val conv = ConversationEntity("conv-abcdefgh", "Test chat", 1_700_000_000_000, 1_700_000_000_000)
         val rows = listOf(
             msg("m1", "t1", 1, "user", "Hi", { copy(turnNo = 1) }),
@@ -305,7 +271,6 @@ class HistoryExporterTest {
         assertTrue(out.contains("## T1 user\n{\"id\":\"m3\",\"ghost\":true}\nWe agreed on tea."))
         assertTrue(out.contains("## T1 assistant\n{\"id\":\"m4\",\"ghost\":true}\nYes, tea it is."))
         assertTrue(out.contains("## T2 user\n{\"id\":\"m5\"}\nThanks"))
-        // Round-trip: the marker survives a parse.
         val parsed = HistoryMdParser.parseMd(out)
         assertEquals(false, parsed.messages.first { it.id == "m1" }.ghost)
         assertEquals(true, parsed.messages.first { it.id == "m3" }.ghost)

@@ -14,7 +14,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Test cho media player (kế hoạch Đợt 4): luật hàng đợi, giờ phát, câu trả về cho AI, tools.md. */
 class MediaQueueTest {
 
     private val tracks = listOf(
@@ -33,9 +32,9 @@ class MediaQueueTest {
         assertEquals("2/3", q1.label)
         val q2 = q1.next()!!
         assertEquals("c.mp3", q2.current?.name)
-        assertNull(q2.next()) // hết batch thì dừng
+        assertNull(q2.next())
         assertEquals("b.mp3", q2.previous().current?.name)
-        assertEquals("a.mp3", q0.previous().current?.name) // ở bài đầu thì ở lại (phát lại từ đầu)
+        assertEquals("a.mp3", q0.previous().current?.name)
         assertTrue(MediaQueue(emptyList()).isEmpty)
         assertEquals("", MediaQueue(emptyList()).label)
         assertNull(MediaQueue(emptyList()).current)
@@ -68,14 +67,13 @@ class MediaQueueTest {
         assertEquals(ToolGroup.MEDIA, tool.group)
         assertEquals(Risk.READ, tool.risk)
         assertEquals("local_media_play", tool.defaultName)
-        assertEquals(ToolMode.AUTO, tool.defaultMode) // READ -> AUTO: bảo bật là bật
+        assertEquals(ToolMode.AUTO, tool.defaultMode)
         assertTrue(tool.needsWorkspace)
         val props = tool.schema["properties"] as JsonObject
         val paths = props["paths"] as JsonObject
         assertEquals("array", (paths["type"] as JsonPrimitive).content)
         val required = tool.schema["required"] as JsonArray
         assertTrue(required.map { (it as JsonPrimitive).content }.contains("paths"))
-        // youtube.media.play needs no Playground folder (streams from the network).
         val yt = tools[1]
         assertEquals("youtube_media_play", yt.defaultName)
         assertFalse(yt.needsWorkspace)

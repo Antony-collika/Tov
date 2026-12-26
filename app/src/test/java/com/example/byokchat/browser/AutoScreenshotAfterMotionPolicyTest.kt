@@ -22,9 +22,6 @@ class AutoScreenshotAfterMotionPolicyTest {
 
     @Test
     fun quickBatchActionDefaultsOffAndImageSettingsKeepDefaults() {
-        // Audit item 5: Quick batch is opt-in (conservative off);
-        // moving Image in tool result under Agent efficiency
-        // changes no stored value or default.
         val settings = BrowserSettings()
         assertFalse(settings.quickBatchActionEnabled)
         assertTrue(settings.copy(quickBatchActionEnabled = true).quickBatchActionEnabled)

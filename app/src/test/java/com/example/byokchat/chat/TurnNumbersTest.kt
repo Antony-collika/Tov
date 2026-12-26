@@ -4,7 +4,6 @@ import com.example.byokchat.data.MessageEntity
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Test cho Đợt 4: số lượt ổn định (turnNo), không đếm lại theo vị trí. */
 class TurnNumbersTest {
 
     private fun msg(id: String, turnId: String, seq: Long, turnNo: Int) =

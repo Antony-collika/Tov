@@ -20,18 +20,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 
-/**
- * BrowserSession harness tests (11/12/2026, web-session MVP, brief §6/§7/§9):
- * pure session logic with a fake driver — no WebView, no Android Main
- * dispatcher (the session never touches Dispatchers.Main itself; only
- * the real WebViewDriver does). The real WebView is NOT unit-tested.
- *
- * The fake page starts as one button + one text node; tests reshape it
- * per case. A click "does something" once: the first click on the
- * button adds a "Done" text node, so a repeated identical click can be
- * told apart from a click that changed the page.
- */
-
 private class FakeVaultStore : BrowserVaultStore {
     private val map = mutableMapOf<String, String>()
     override fun getString(key: String): String? = map[key]
@@ -73,7 +61,6 @@ private class FakeDriver : BrowserDriver {
     var loadOk = true
     var loadError: String? = null
     var evaluateResult = "null"
-    /** A04 probe hook: script -> result, for settle tests. */
     var probeHook: ((String) -> String)? = null
     var probeCalls = 0
     var scanCalls = 0
@@ -93,7 +80,6 @@ private class FakeDriver : BrowserDriver {
     var screenshotLoadingImages = 0
     var screenshotImageRetakes = 0
     var screenshotHorizontalScroll = 0
-    /** Records overlay-hidden state at capture time (set by tests). */
     var overlayHiddenAtCapture: MutableList<Boolean>? = null
     var overlayHiddenProbe: (() -> Boolean)? = null
     var virtualReleased = false
@@ -113,8 +99,6 @@ private class FakeDriver : BrowserDriver {
     private var doneAdded = false
 
     override fun setMediaAutoplayPolicy(policy: MediaAutoplayPolicy) {
-        // Records "sound allowed" so C1 tests keep their meaning:
-        // agent tab true, user tab false (muted-only).
         autoplayAllowed = policy == MediaAutoplayPolicy.SOUND_ALLOWED
     }
 
@@ -132,7 +116,6 @@ private class FakeDriver : BrowserDriver {
 
     override suspend fun currentUrl(): String = pageUrl
     override suspend fun currentTitle(): String = pageTitle
-    /** Every JS evaluation, for auto-run wiring tests. */
     val evaluated = mutableListOf<String>()
     override suspend fun evaluateJs(script: String, timeoutMs: Long): String {
         evaluated += script
@@ -306,8 +289,6 @@ class BrowserSessionTest {
         fakePolicy.approved += "example.com"
     }
 
-    // ---------- State machine: AgentDriving → UserDriving → CheckingChanges → AgentDriving ----------
-
     @Test
     fun `quick batch defers settle and snapshot to one final check`() = runBlocking {
         val session = newSession()
@@ -323,8 +304,6 @@ class BrowserSessionTest {
         val clicked = session.click(1)
         val scrolled = session.scroll("down", 0)
         val keyed = session.key("Tab")
-        // Actions delivered back to back: no settle probe and no
-        // page snapshot between steps, and each step says so.
         assertEquals(1, fakeDriver.clicks.size)
         assertEquals(1, fakeDriver.scrolls.size)
         assertEquals(listOf("Tab"), fakeDriver.keysPressed)
@@ -337,15 +316,11 @@ class BrowserSessionTest {
         assertTrue(keyed.ok)
 
         val finalPage = session.settleAfterQuickBatch()
-        // Exactly one settle + snapshot for the whole batch, and
-        // it is the full final page (the click's "Done" is in it).
         assertTrue(fakeDriver.probeCalls > 0)
         assertEquals(1, fakeDriver.scanCalls)
         assertTrue(finalPage.ok)
         assertTrue(finalPage.snapshotText.contains("Done"))
 
-        // Normal mode is unchanged: the next action settles and
-        // snapshots again on its own.
         fakeDriver.scanCalls = 0
         val normal = session.click(1)
         assertTrue(normal.ok)
@@ -366,8 +341,6 @@ class BrowserSessionTest {
         assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
         assertEquals(TAKEOVER_SECONDS, session.takeoverSecondsRemaining.value)
 
-        // Acting while the user drives suspends (Duy, 22/12/2026):
-        // no fake tool error, nothing executed until Hand back.
         val pendingClick = async { session.click(1) }
         delay(150)
         assertFalse(pendingClick.isCompleted)
@@ -386,11 +359,6 @@ class BrowserSessionTest {
 
     @Test
     fun `manual navigation while agent drives never takes over`() = runBlocking {
-        // Duy, 12/12/2026: only the Take over / Hand back buttons
-        // switch who drives. Typing an address or pressing
-        // back/forward by hand must not flip ownership (the UI
-        // blocks those with a hint; the session must not flip
-        // either if they are called).
         val session = newSession()
         approveExample(session)
         session.startTask("find the price")
@@ -406,7 +374,6 @@ class BrowserSessionTest {
         session.reload(agentDriven = false)
         assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
 
-        // Only the explicit buttons switch ownership.
         session.takeOver()
         assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
         session.handBack()
@@ -438,13 +405,10 @@ class BrowserSessionTest {
         session.endAgentRun(null, com.example.byokchat.browser.AgentRunEnd.NORMAL)
         assertEquals(BrowserOwnership.Paused, session.ownership.value)
         assertNull(session.taskBrief.value)
-        // Continuity: the chat keeps its AI tab for the next turn.
         assertEquals(2, session.tabs.value.size)
         assertTrue(session.tabs.value.any { it.mode == TabMode.AI_COLLAB })
         assertTrue(session.tabs.value.any { it.url == "https://example.com" })
     }
-
-    // ---------- Takeover timer ----------
 
     @Test
     fun `takeover timer expiry pauses without auto-resume`() = runBlocking {
@@ -456,7 +420,6 @@ class BrowserSessionTest {
         assertEquals(0, session.takeoverSecondsRemaining.value)
         assertTrue(session.takeoverExpired.value)
         assertEquals(BrowserOwnership.Paused, session.ownership.value)
-        // No auto-resume: the agent is still paused after expiry.
         assertEquals(BrowserOwnership.Paused, session.ownership.value)
     }
 
@@ -493,7 +456,6 @@ class BrowserSessionTest {
         val handback = session.handBack()
         assertTrue(handback.summary.contains("nothing to hand back"))
 
-        // New explicit user message = new Main run: AI drives again.
         session.beginAgentRun("main:2", "chat-a")
         assertTrue(session.navigate("https://example.com").ok)
         assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
@@ -503,23 +465,18 @@ class BrowserSessionTest {
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com")
-        // First click changes the page (fake adds "Done").
         val first = session.click(1)
         assertTrue(first.ok)
         assertTrue(first.changed)
         assertEquals(0, session.noChangeRepeatCount.value)
-        // Second identical click: same ref, identical snapshot.
         val second = session.click(1)
         assertTrue(second.ok)
         assertFalse(second.changed)
         assertEquals(1, session.noChangeRepeatCount.value)
-        // A different action resets the counter.
         val third = session.scroll("down")
         assertTrue(third.ok)
         assertEquals(0, session.noChangeRepeatCount.value)
     }
-
-    // ---------- Navigation / refs / locked fields ----------
 
     @Test
     fun `scheme-less url becomes https and other schemes are refused`() = runBlocking {
@@ -568,8 +525,6 @@ class BrowserSessionTest {
         assertTrue(fakeDriver.fills.isEmpty())
     }
 
-    // ---------- Login pause: suspend / resume ----------
-
     @Test
     fun `login field pauses the loop until the user resolves it`() = runBlocking {
         val session = newSession()
@@ -588,16 +543,13 @@ class BrowserSessionTest {
         assertFalse(event!!.hasVaultLogin)
         assertTrue(event!!.usernames.isEmpty())
 
-        // The next acting call suspends while the login is unresolved...
         val job = launch { session.click(3) }
         delay(200)
         assertFalse("click must suspend while login is unresolved", job.isCompleted)
-        // "I'll type it myself" alone must NOT resume the agent.
         session.beginManualLogin()
         delay(200)
         assertFalse("manual typing must keep the gate shut", job.isCompleted)
         assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
-        // ...only Done (Manual resolution) resumes it.
         session.resolveLogin(LoginResolution.Manual)
         withTimeoutOrNull(2000) { job.join() }
         assertTrue("click must resume after login resolution", job.isCompleted)
@@ -618,7 +570,6 @@ class BrowserSessionTest {
             listOf("input#user" to "alice@example.com", "input#pw" to "s3cr3t!"),
             fakeDriver.fills,
         )
-        // A following action runs straight through — no gate was created.
         val clicked = session.click(1)
         assertTrue(clicked.ok)
     }
@@ -740,8 +691,6 @@ class BrowserSessionTest {
             )
         }
 
-    // ---------- Approvals ----------
-
     @Test
     fun `site approval once lets this task through and is remembered for the task`() = runBlocking {
         val session = newSession()
@@ -755,7 +704,6 @@ class BrowserSessionTest {
         withTimeoutOrNull(2000) { job.join() }
         assertTrue(job.isCompleted)
         assertTrue(fakeDriver.loads.contains("https://newsite.example"))
-        // Second navigation to the same host asks nothing.
         val again = session.navigate("https://newsite.example/page")
         assertTrue(again.ok)
         assertNull(session.pendingSiteApproval.value)
@@ -783,7 +731,6 @@ class BrowserSessionTest {
             reason = null,
             code = "document.title",
         )
-        // Timeout is its own outcome, never a user denial.
         assertEquals(
             com.example.byokchat.tools.ApprovalOutcome.TimedOut(200L), outcome,
         )
@@ -815,18 +762,14 @@ class BrowserSessionTest {
         assertTrue(result.startsWith("Blocked:"))
     }
 
-    // ---------- Tabs ----------
-
     @Test
     fun `new tab switch and close keep one tab alive`() = runBlocking {
         val session = newSession()
         approveExample(session)
         val created = session.newTab("https://example.com")
         assertTrue(created.ok)
-        // User tab + agent AI-collab tab.
         assertEquals(2, session.tabs.value.size)
         val secondId = session.tabs.value.first { it.isAgentActive }.id
-        // The agent cannot switch into the user's tab.
         val refused = session.switchTab(session.tabs.value.first { it.mode != TabMode.AI_COLLAB }.id)
         assertFalse(refused.ok)
         val closed = session.closeTab(secondId)
@@ -840,16 +783,13 @@ class BrowserSessionTest {
     fun `user screenshot captures the visible tab without starting an agent task`() = runBlocking {
         val session = newSession()
         approveExample(session)
-        // User browsing their own tab.
         session.navigate("https://example.com", agentDriven = false)
         val tabsBefore = session.tabs.value.map { it.id to it.mode }
         val bytes = session.screenshotForUser()
         assertEquals(3, bytes.size)
-        // No tab jump, no new AI tab, no ownership change (B01).
         assertEquals(tabsBefore, session.tabs.value.map { it.id to it.mode })
         assertNull(session.taskBrief.value)
         assertTrue(session.tabs.value.none { it.mode == TabMode.AI_COLLAB })
-        // Brief text likewise comes from the user's tab directly.
         assertEquals("Welcome to the example page.", session.pageTextForUser())
         assertEquals(tabsBefore, session.tabs.value.map { it.id to it.mode })
     }
@@ -857,11 +797,9 @@ class BrowserSessionTest {
     @Test
     fun `agent screenshot on a blank tab fails with the real cause`() = runBlocking {
         val session = newSession()
-        // No AI tab at all: explicit boundary, private tab not captured.
         val boundary = runCatching { session.screenshotForAgent() }.exceptionOrNull()
         assertNotNull(boundary)
         assertTrue(boundary!!.message!!.contains("No AI tab is open"))
-        // Blank AI tab: says blank with the next step.
         session.newTab(null)
         val error = runCatching { session.screenshotForAgent() }.exceptionOrNull()
         assertNotNull(error)
@@ -885,10 +823,6 @@ class BrowserSessionTest {
 
     @Test
     fun `screenshot state line names loading images and sideways scroll only when present`() = runBlocking {
-        // Duy, 17/12/2026: readiness is viewport images still
-        // loading (never whiteness), bounded retakes, then the
-        // specific cause rides with the image. A clean capture
-        // says neither.
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com")
@@ -911,11 +845,6 @@ class BrowserSessionTest {
 
     @Test
     fun `repeated screenshot while virtual hosted never takes pixelcopy path`() = runBlocking {
-        // Device defect 15/12/2026: after the first virtual
-        // screenshot the WebView sits in the Presentation window
-        // and looked shown, so the next screenshot PixelCopied the
-        // main app window (chat). Virtual hosting must stay on the
-        // virtual path every time.
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com")
@@ -935,31 +864,23 @@ class BrowserSessionTest {
 
     @Test
     fun `page overlays hidden during pixelcopy and restored after`() = runBlocking {
-        // Duy, 17/12/2026: narration card over the page was baked
-        // into PixelCopy screenshots. Overlays hide for the visible
-        // capture only, return after success and failure alike, and
-        // virtual capture never hides them.
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com")
         val seen = mutableListOf<Boolean>()
         fakeDriver.overlayHiddenAtCapture = seen
         fakeDriver.overlayHiddenProbe = { session.pageOverlaysHiddenForScreenshot.value }
-        // Hidden tab: virtual, overlays untouched.
         session.screenshotForAgent()
         assertEquals(listOf(false), seen)
         assertFalse(session.pageOverlaysHiddenForScreenshot.value)
-        // Visible tab: PixelCopy with overlays hidden, restored after.
         fakeDriver.presentationValue = BrowserPresentation.FULL
         session.screenshotForAgent()
         assertEquals(listOf(false, true), seen)
         assertFalse(session.pageOverlaysHiddenForScreenshot.value)
-        // Failure: still restored.
         fakeDriver.screenshotError = IllegalStateException("PixelCopy failed.")
         runCatching { session.screenshotForAgent() }
         assertEquals(listOf(false, true, true), seen)
         assertFalse(session.pageOverlaysHiddenForScreenshot.value)
-        // User screenshot: same hiding.
         fakeDriver.screenshotError = null
         session.screenshotForUser()
         assertEquals(listOf(false, true, true, true), seen)
@@ -992,7 +913,6 @@ class BrowserSessionTest {
         session.reclaimViewedWebView()
         assertTrue(fakeDriver.virtualReleased)
         assertFalse(session.isViewedWebViewVirtualHosted())
-        // activeWebView (BrowserScreen entry) reclaims too.
         fakeDriver.virtualReleased = false
         fakeDriver.virtualHostedValue = true
         session.activeWebView()
@@ -1009,8 +929,6 @@ class BrowserSessionTest {
         assertTrue(fakeDriver.virtualReleased)
     }
 
-    // ---------- C1: media plays on AI-collab tabs ----------
-
     @Test
     fun `agent tab loads with media autoplay allowed so its Play click can play`() = runBlocking {
         val session = newSession()
@@ -1020,8 +938,6 @@ class BrowserSessionTest {
         )
         val snap = session.navigate("https://example.com/watch")
         assertTrue(snap.ok)
-        // The rule was relaxed BEFORE the page loaded, on the agent's
-        // AI-collab tab — this is what lets the video start.
         assertEquals(listOf(true), fakeDriver.mediaAutoplayAtLoad)
         val clicked = session.click(1)
         assertTrue(clicked.ok)
@@ -1033,22 +949,17 @@ class BrowserSessionTest {
     fun `user tab keeps the normal media rule and mode switch applies at once`() = runBlocking {
         val session = newSession()
         approveExample(session)
-        // The starting tab is the user's own: normal browser rule.
         val snap = session.navigate("https://example.com", agentDriven = false)
         assertTrue(snap.ok)
         assertEquals(listOf(false), fakeDriver.mediaAutoplayAtLoad)
         assertFalse(fakeDriver.autoplayAllowed)
 
-        // Switching the tab to AI-collab relaxes the rule immediately,
-        // before the next load; switching back restores it.
         val tabId = session.tabs.value.first { it.isActive }.id
         session.setTabMode(tabId, TabMode.AI_COLLAB)
         assertTrue(fakeDriver.autoplayAllowed)
         session.setTabMode(tabId, TabMode.USER)
         assertFalse(fakeDriver.autoplayAllowed)
     }
-
-    // ---------- C4: real tap at a relative point ----------
 
     @Test
     fun `point tap lands and never changes who drives`() = runBlocking {
@@ -1059,7 +970,6 @@ class BrowserSessionTest {
         val snap = session.clickPoint(500, 250)
         assertTrue(snap.ok)
         assertEquals(listOf(500 to 250), fakeDriver.taps)
-        // The finger touch is the agent acting, not the user taking over.
         assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
         assertEquals("Play", session.tapTargetAt(500, 250).label)
     }
@@ -1080,8 +990,6 @@ class BrowserSessionTest {
         assertTrue(notShown.error!!.contains("No element at that point"))
         assertTrue(fakeDriver.taps.isEmpty())
     }
-
-    // ---------- Pure helpers ----------
 
     @Test
     fun `maskUsername shows first letter and domain only`() {
@@ -1104,13 +1012,10 @@ class BrowserSessionTest {
         assertEquals("null", unquoteJsResult(""))
     }
 
-    // ---------- Settle wait + state line (Duy, 12/12/2026) ----------
-
     @Test
     fun `click waits for settle and reports loaded state and no navigation`() = runBlocking {
         val session = newSession()
         approveExample(session)
-        // Probe: page loaded, DOM quiet, tab on screen.
         fakeDriver.evaluateResult =
             "\"{\\\"ready\\\":\\\"complete\\\",\\\"quietMs\\\":5000,\\\"w\\\":412,\\\"h\\\":915}\""
         session.startTask("search")
@@ -1130,7 +1035,6 @@ class BrowserSessionTest {
     fun `settle timeout returns still-loading state instead of blocking`() = runBlocking {
         val session = newSession(settleTimeoutMs = 300L)
         approveExample(session)
-        // Probe: page never finishes loading, tab not on screen.
         fakeDriver.evaluateResult =
             "\"{\\\"ready\\\":\\\"loading\\\",\\\"quietMs\\\":0,\\\"w\\\":0,\\\"h\\\":0}\""
         session.startTask("search")
@@ -1149,7 +1053,6 @@ class BrowserSessionTest {
 
     @Test
     fun `unreadable probe is unknown not settled`() = runBlocking {
-        // A04: probe null used to settle instantly and claim loaded.
         val session = newSession(settleTimeoutMs = 2_000L, settleUnknownMs = 300L)
         approveExample(session)
         fakeDriver.evaluateResult = "null"
@@ -1166,8 +1069,6 @@ class BrowserSessionTest {
 
     @Test
     fun `quiet is measured from the action not before it`() = runBlocking {
-        // A04: page quiet for 5s BEFORE the click must not settle
-        // the click instantly; its async result needs the window.
         val session = newSession(settleQuietMs = 400L)
         approveExample(session)
         fakeDriver.evaluateResult = probeJson("complete", 5000)
@@ -1182,8 +1083,6 @@ class BrowserSessionTest {
 
     @Test
     fun `fill and scroll wait for late content without url change`() = runBlocking {
-        // A04: fill/scroll used to scan immediately; late DOM
-        // content (autocomplete, lazy load) was missed.
         val session = newSession(settleTimeoutMs = 3_000L)
         approveExample(session)
         fakeDriver.pageElements = listOf(usernameEl())
@@ -1230,12 +1129,11 @@ class BrowserSessionTest {
         val scrolled = session.scroll("down")
         assertTrue(scrolled.ok)
         assertTrue(fakeDriver.probeCalls > 1)
-        assertEquals(listOf("down" to 0), fakeDriver.scrolls) // 0 = one screen, driver viewport
+        assertEquals(listOf("down" to 0), fakeDriver.scrolls)
     }
 
     @Test
     fun `hung probe and hung scan return with the cause`() = runBlocking {
-        // A04: evaluateJs/scan had no bound, voiding the settle cap.
         val session = newSession(settleTimeoutMs = 600L, settleUnknownMs = 200L)
         approveExample(session)
         fakeDriver.hangProbe = true
@@ -1259,8 +1157,6 @@ class BrowserSessionTest {
 
     @Test
     fun `empty snapshot carries its reason`() = runBlocking {
-        // Loaded page, zero-size viewport, nothing seen: not ready,
-        // never ok/loaded as if the page were truly empty.
         val session = newSession(settleTimeoutMs = 300L)
         approveExample(session)
         fakeDriver.pageElements = emptyList()
@@ -1277,8 +1173,6 @@ class BrowserSessionTest {
         assertFalse(snap.stateLine.contains("state: loaded"))
     }
 
-    // ---------- Stopped lifecycle (12/12/2026) ----------
-
     @Test
     fun `new run restarts a stopped session, same run stays blocked`() = runBlocking {
         val session = newSession()
@@ -1290,16 +1184,13 @@ class BrowserSessionTest {
         assertEquals(BrowserOwnership.Paused, session.ownership.value)
         assertNull(session.taskBrief.value)
 
-        // Same run retrying after Stop: refused, with cause + escape.
         session.beginAgentRun("run-1")
         val refused = session.navigate("https://example.com")
         assertFalse(refused.ok)
         assertTrue(refused.error!!.contains("Do not retry"))
         assertTrue(refused.error!!.contains("new task"))
-        // State line tells the agent-side truth, never borrows a tab.
         assertTrue(refused.stateLine.contains("browsing task stopped"))
 
-        // A new run is not locked by the earlier Stop and browses at once.
         session.beginAgentRun("run-2")
         assertTrue(session.navigate("https://example.com").ok)
         assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
@@ -1321,8 +1212,6 @@ class BrowserSessionTest {
     fun `error snapshot does not borrow the user tab`() = runBlocking {
         val session = newSession()
         approveExample(session)
-        // Only the user's own tab exists; agent is blocked by Stop
-        // pressed before any run.
         session.stop()
         val refused = session.readPage()
         assertFalse(refused.ok)
@@ -1346,8 +1235,6 @@ class BrowserSessionTest {
         assertTrue(badClose.error!!.contains("No AI tab with id nope"))
         assertTrue(badClose.error!!.contains("web_tab action 'list'"))
     }
-
-    // ---------- Unified run lifecycle (12/12/2026) ----------
 
     @Test
     fun `every run end closes the browser task and hands tabs to the user`() = runBlocking {
@@ -1396,27 +1283,21 @@ class BrowserSessionTest {
         assertEquals(BrowserOwnership.Paused, session.ownership.value)
     }
 
-    // ---------- Audit batch 1: safety + driving (13/12/2026) ----------
-
     @Test
     fun `closing the last AI tab never reads the user tab next to it`() = runBlocking {
         val session = newSession()
         approveExample(session)
-        // User's own private tab first, then the agent's tab.
         session.navigate("https://example.com/private", agentDriven = false)
         session.beginAgentRun("run-1", "chat-a")
         val created = session.newTab("https://example.com")
         assertTrue(created.ok)
         val aiTabId = session.tabs.value.first { it.mode == TabMode.AI_COLLAB }.id
         val closed = session.closeTab(aiTabId)
-        // A13: close succeeds, result names the real situation and
-        // carries no user-tab content.
         assertTrue(closed.ok)
         assertTrue(closed.note!!.contains("last AI tab"))
         assertFalse(closed.url.contains("private"))
         assertFalse(closed.snapshotText.contains("Welcome"))
         assertTrue(session.agentTabs().isEmpty())
-        // Model-facing state never borrows the user tab either.
         assertEquals("", session.currentUrlNow())
         assertTrue(session.currentRefs().isEmpty())
         val stopped = session.stopLoading()
@@ -1434,7 +1315,6 @@ class BrowserSessionTest {
         val countAfterTurn1 = session.tabs.value.size
         session.endAgentRun("run-1", AgentRunEnd.NORMAL)
 
-        // Turn 2 in the same chat continues on the same tab/page.
         session.beginAgentRun("run-2", "chat-a")
         val reread = session.readPage()
         assertTrue(reread.ok)
@@ -1443,7 +1323,6 @@ class BrowserSessionTest {
         assertEquals("https://example.com/page1", reread.url)
         session.endAgentRun("run-2", AgentRunEnd.NORMAL)
 
-        // A different chat does not inherit or even see chat A's tab.
         session.beginAgentRun("run-3", "chat-b")
         session.navigate("https://example.com/other")
         assertEquals(1, session.agentTabs().size)
@@ -1494,7 +1373,6 @@ class BrowserSessionTest {
             second = session.requestScriptApproval("second", true, null, "document.body.innerText")
         }
         delay(150)
-        // Only the first dialog is showing; the second waits its turn.
         assertEquals("document.title", session.pendingScriptApproval.value?.code)
         session.resolveScriptApproval(true)
         delay(200)
@@ -1538,7 +1416,6 @@ class BrowserSessionTest {
         session.startTask("sign in")
         session.navigate("https://example.com/login")
         assertNotNull(session.passwordBoxes.value.values.firstOrNull { it.agentWaiting })
-        // Waiting signal for the chat banner.
         delay(150)
         assertTrue(session.waitingForUser.value?.message?.contains("sign in") == true)
         val started = System.currentTimeMillis()
@@ -1587,13 +1464,10 @@ class BrowserSessionTest {
         session.resolveJsDialog(true)
         assertEquals(listOf("first-ok"), answered)
         assertEquals("second", session.jsDialogAsk.value?.message)
-        // No answer: auto-dismissed after the timeout, never hangs.
         delay(500)
         assertNull(session.jsDialogAsk.value)
         assertEquals(listOf("first-ok", "second-cancel"), answered)
     }
-
-    // ---------- Batch 3: origin rule + settle gate + glance ----------
 
     @Test
     fun `AI tab opened in one chat is readable from another chat`() = runBlocking {
@@ -1603,8 +1477,6 @@ class BrowserSessionTest {
         session.startTask("browse")
         session.navigate("https://example.com")
         session.endAgentRun("run-1", AgentRunEnd.NORMAL)
-        // A later task from a different chat continues on the same
-        // AI tab (origin rule), it is not invisible or replaced.
         session.beginAgentRun("run-2", "chat-b")
         val read = session.readPage()
         assertTrue(read.ok)
@@ -1624,7 +1496,6 @@ class BrowserSessionTest {
         assertTrue(read.error!!.contains("web_url (action 'current_tab' or 'new_tab')"))
         assertEquals(tabsBefore, session.tabs.value.size)
         assertTrue(session.agentTabs().isEmpty())
-        // list_tabs is a glance: no AI tabs, no private tab leaked.
         val list = session.listTabs()
         assertTrue(list.includeTabs)
         assertTrue(list.tabs.none { it.mode == TabMode.AI_COLLAB })
@@ -1689,22 +1560,16 @@ class BrowserSessionTest {
         session.navigate("https://example.com/private", agentDriven = false)
         val userTabId = session.viewedTabId.value
         session.beginAgentRun("main:1", "chat-a")
-        // First agent action creates a NEW AI tab: it becomes the
-        // viewed tab so Duy sees what the AI opened (16/12/2026).
         session.navigate("https://example.com/agent")
         val agentId = session.agentTabId.value
         assertTrue(agentId != userTabId)
         assertEquals(agentId, session.viewedTabId.value)
-        // Duy goes back to his own tab; the agent continuing on
-        // its existing tab (or switching to it) must not yank the
-        // viewed tab away from him.
         session.switchTabByUser(userTabId!!)
         assertEquals(agentId, session.agentTabId.value)
         session.navigate("https://example.com/agent-2")
         assertEquals(userTabId, session.viewedTabId.value)
         session.switchTab(agentId!!)
         assertEquals(userTabId, session.viewedTabId.value)
-        // But an explicit new agent tab is shown again.
         val created = session.newTab("https://example.com/agent-3")
         assertTrue(created.ok)
         assertEquals(session.agentTabId.value, session.viewedTabId.value)
@@ -1747,8 +1612,6 @@ class BrowserSessionTest {
         assertTrue((second.note ?: "").contains("click delivered"))
         assertTrue((second.note ?: "").contains("the page did not change"))
         assertTrue((second.note ?: "").contains("tapped ref 1"))
-        // No hard-coded refusal: repeated-failure guidance is in
-        // the tool description, not a circuit breaker here.
         val third = session.click(1)
         assertTrue(third.ok)
         assertNull(third.error)
@@ -1811,14 +1674,10 @@ class BrowserSessionTest {
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com")
-        // No screenshot yet: specific-cause error, no recapture.
         val noShot = runCatching { session.zoomForAgent(0, 3) }.exceptionOrNull()
         assertTrue((noShot?.message ?: "").contains("web_screenshot first"))
         session.screenshotForAgent()
         assertEquals("zoom", session.zoomForAgent(0, 3).captureMethod)
-        // Exactly one last image per session (Duy, 20/12/2026):
-        // scroll and turn end do not discard it; only a new
-        // screenshot replaces it.
         session.scroll("down", 600)
         assertEquals("zoom", session.zoomForAgent(0, 3).captureMethod)
         session.endAgentRun("main:1", AgentRunEnd.NORMAL)
@@ -1870,8 +1729,6 @@ class BrowserSessionTest {
         assertFalse(reread.includeTabs)
     }
 
-    // ---------- Auto-run saved scripts ----------
-
     private fun autoRunStore(timing: AutoRunTiming): InMemoryUserScriptStore =
         InMemoryUserScriptStore(
             listOf(
@@ -1907,7 +1764,6 @@ class BrowserSessionTest {
             tabId,
             DriverEvent.Finished("https://example.com/", "Example"),
         )
-        // The fire is launched on the session scope; wait for it.
         val deadline = System.currentTimeMillis() + 5_000
         while (fakeDriver.evaluated.none {
                 it.contains("floating-ad-wrapper-")
@@ -1918,10 +1774,8 @@ class BrowserSessionTest {
         assertTrue(
             fakeDriver.evaluated.any { it.contains("floating-ad-wrapper-") },
         )
-        // No approval dialog of any kind was raised.
         assertNull(session.pendingUserScriptApproval.value)
         assertNull(session.pendingScriptApproval.value)
-        // A second Finished for the same page does not re-fire.
         val fired = fakeDriver.evaluated.count {
             it.contains("floating-ad-wrapper-")
         }
@@ -1952,7 +1806,6 @@ class BrowserSessionTest {
         assertTrue(
             session.earlyAutoRunRegistrations(TabMode.INCOGNITO).isEmpty(),
         )
-        // After-load timing registers nothing at document start.
         val afterLoad = newSession(
             userScriptStore = autoRunStore(AutoRunTiming.AFTER_LOAD),
         )

@@ -8,8 +8,6 @@ import org.junit.Test
 
 class AdFilterListsTest {
 
-    // ---------------------------------------------------------- catalogue
-
     @Test
     fun catalogueHasThreeGroupsWithUniqueIdsAndHttpsUrls() {
         val ids = AdFilterLists.CATALOGUE.map { it.id }
@@ -31,9 +29,6 @@ class AdFilterListsTest {
 
     @Test
     fun migrationKeepsExactlyTheElevenOldListsOn() {
-        // A user from before the catalogue has no stored choices:
-        // exactly the eleven shipped lists stay on, nothing else
-        // turns on — not even the phone-language list.
         val onByDefault = AdFilterLists.CATALOGUE.filter {
             FilterListPolicy.isEnabled(it, stored = null)
         }
@@ -48,7 +43,6 @@ class AdFilterListsTest {
             ),
             onByDefault.map { it.id }.toSet(),
         )
-        // A stored choice always wins over the default.
         val easylist = AdFilterLists.byId("easylist")!!
         assertFalse(FilterListPolicy.isEnabled(easylist, stored = false))
         val abpvn = AdFilterLists.byId("lang-vi-abpvn")!!
@@ -69,7 +63,6 @@ class AdFilterListsTest {
         )) {
             assertTrue("missing language $code", code in codes)
         }
-        // Suggested follows the phone language, never auto-on.
         assertTrue(FilterListPolicy.isSuggested(abpvn, "vi"))
         assertFalse(FilterListPolicy.isSuggested(abpvn, "en"))
     }
@@ -203,7 +196,6 @@ class AdFilterListsTest {
         assertTrue(AdFilterLists.isUpdateDue(0L, 1_000_000L))
         assertFalse(AdFilterLists.isUpdateDue(1_000_000L, 1_000_000L + day))
         assertTrue(AdFilterLists.isUpdateDue(1_000_000L, 1_000_000L + 3 * day))
-        // Clock moved backwards: no refresh loop.
         assertFalse(AdFilterLists.isUpdateDue(2_000_000L, 1_000_000L))
     }
 
@@ -219,8 +211,6 @@ class AdFilterListsTest {
         assertFalse(AdFilterLists.looksLikeFilterList("||ads.example.com^"))
         assertFalse(AdFilterLists.looksLikeFilterList(""))
     }
-
-    // ---------------------------------------------------------- host table
 
     @Test
     fun hostTableKeepsOnlyUnconditionalHostRules() {
@@ -283,8 +273,6 @@ class AdFilterListsTest {
         assertFalse(HostFastTable.isBlocked("", table))
     }
 
-    // ---------------------------------------------------------- decision cache
-
     @Test
     fun decisionCacheIsBoundedAndClearable() {
         val cache = DecisionCache(capacity = 3)
@@ -294,14 +282,11 @@ class AdFilterListsTest {
         assertEquals(true, cache.get("a"))
         cache.put("d", false)
         assertEquals(3, cache.size())
-        // "b" was least recently used after "a" was read.
         assertNull(cache.get("b"))
         cache.clear()
         assertEquals(0, cache.size())
         assertNull(cache.get("a"))
     }
-
-    // ---------------------------------------------------------- request types
 
     @Test
     fun requestTypePrefersSecFetchDest() {
@@ -371,8 +356,6 @@ class AdFilterListsTest {
         )
     }
 
-    // ---------------------------------------------------------- cosmetic bridge
-
     @Test
     fun bridgeTokensAreValidatedAndCapped() {
         val tokens = CosmeticBridge.validateTokens(
@@ -394,13 +377,10 @@ class AdFilterListsTest {
 
     @Test
     fun hideCssNeverTargetsPageRoot() {
-        // A root-only selector would white out the whole page;
-        // descendant rules under body stay legitimate.
         val css = CosmeticBridge.buildHideCss(
             listOf("body", "html", ":root", "*", "body.dark", "body .ad", ".ad"),
         )
         assertEquals("body .ad,\n.ad{display:none!important}", css)
-        // Procedural actions guard the root in-page as well.
         val script = CosmeticScript.script(emptySet())
         assertTrue(script.contains("el===document.body"))
         assertTrue(script.contains("target.parentElement!==document.body"))

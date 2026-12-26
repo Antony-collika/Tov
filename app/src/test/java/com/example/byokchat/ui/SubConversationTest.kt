@@ -6,19 +6,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Session conversation (17/11/2026, mockup v2): tapping a sub's avatar
- * in ANY turn opens the same screen — the whole Main↔sub exchange of
- * the session, in time order. The brief and the report live inside the
- * conversation as messages. The messages the sub sent to the user are
- * NOT in this timeline: they live on the main chat screen.
- *
- * Inbox model (20/11/2026): every conversation screen is that
- * character's inbox — each bubble carries its real speaker, so a
- * peer's brief (Bob→Danny) shows under Bob, not Main. Main's inbox
- * holds only exchanges involving Main, with the recipient on Main's
- * briefs ("Main tới Bob").
- */
 class SubConversationTest {
 
     private fun run(
@@ -39,16 +26,12 @@ class SubConversationTest {
 
     @Test
     fun turnsOneAndTenShareOneTimelineInOrder() {
-        // The avatar in turn 1 and the avatar in turn 10 open the same
-        // screen: every run of the session is in it, in time order.
         val items = buildSubConversation(
             runs = listOf(
                 run(id = 1, turnNo = 1, startedAt = 1000, finishedAt = 2000),
                 run(id = 2, turnNo = 10, startedAt = 5000, finishedAt = 6000, brief = "Find a calm song."),
             ),
         )
-        // The sub's messages to the user ("Đang phát … cho cậu đây")
-        // are NOT in this timeline: they live on the main chat screen.
         assertEquals(
             listOf(
                 "Find cheerful morning music." to "main",
@@ -75,8 +58,6 @@ class SubConversationTest {
         val items = buildSubConversation(
             runs = listOf(run(id = 1, turnNo = 1, startedAt = 1000, finishedAt = 2000, outbox = listOf("Rõ ạ, em tìm ngay đây.", "Báo cáo: đã tìm xong."), report = report)),
         )
-        // Outbox lines appear once, as their own bubbles; the report
-        // bubble carries only the report body, no header, no outbox list.
         assertEquals(
             listOf(
                 "Find cheerful morning music." to "main",
@@ -102,8 +83,6 @@ class SubConversationTest {
 
     @Test
     fun runsBeforeTheTableExistedShowNothing() {
-        // No sub_runs record and no message source anymore: the screen
-        // is empty for runs from before the table existed (18/11/2026).
         val items = buildSubConversation(runs = emptyList())
         assertEquals(emptyList<Pair<String, String>>(), items.map { it.text to it.senderId })
     }
@@ -132,9 +111,6 @@ class SubConversationTest {
 
     @Test
     fun peerBriefShowsItsRealSenderNotMain() {
-        // The 19/11/2026 device bug: in Danny's screen Bob's delegate
-        // brief showed as Main's message, and in Bob's screen Danny's
-        // wake showed as Main's. A brief now carries its starter.
         val items = buildSubConversation(
             runs = listOf(
                 run(
@@ -167,9 +143,6 @@ class SubConversationTest {
 
     @Test
     fun mainInboxShowsOnlyMainExchangesWithRecipient() {
-        // Main's inbox: Main's briefs (with who they are to) plus each
-        // sub's messages to Main and reports. A peer's brief is neither
-        // Main's words nor addressed to Main, so it stays out.
         val items = buildMainConversation(
             runs = listOf(
                 run(
@@ -196,12 +169,7 @@ class SubConversationTest {
                 ),
             ),
         )
-        // No peer brief appears: neither Bob's brief to Danny nor
-        // Danny's wake message to Bob.
         assertTrue(items.none { it.text == "Make a table from the news." || it.text.startsWith("Message from Danny:") })
-        // Main's brief carries its recipient; the subs' messages and
-        // reports carry their own names — including Danny's report from
-        // the run Bob started, which is Danny reporting to Main.
         assertEquals(
             listOf(
                 Triple("Find sports news.", "main", "Bob"),
@@ -217,9 +185,6 @@ class SubConversationTest {
 
     @Test
     fun runWithoutOriginReadsAsMain() {
-        // Old rows (and old backups) have no origin: the default is
-        // Main, which is right — before peer mode every run was
-        // Main-delegated.
         val row = SubRunEntity(
             id = 1, conversationId = "conv-1", turnNo = 1, agent = "monica", agentName = "Monica",
             title = "Find music", brief = "Find cheerful morning music.", status = "done", rounds = 2, tokens = 100,

@@ -11,21 +11,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Work grouping (28/11/2026 revision, Duy — supersedes the 19/11/2026
- * one-pill-per-speaker-per-turn rule): one segment per burst of
- * consecutive tool/reasoning rows by one speaker; a text row (any
- * sender) breaks the burst, so work renders under its own speaker's
- * Avatar + Name at the place it happened. Plain text messages never
- * become steps, and tool-result rows attach by call id.
- */
 class WorkSegmentsTest {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val callsSer = ListSerializer(AiToolCall.serializer())
 
-    // Call ids must stay unique across rows (as in the DB), or results
-    // would attach to the wrong step.
     private var nextCall = 0
     private fun calls(vararg names: String): String =
         json.encodeToString(callsSer, names.map { n -> AiToolCall("c${nextCall++}", n, "{}") })
@@ -71,8 +61,6 @@ class WorkSegmentsTest {
         )
         val segments = groupWorkSegments(rows, results(rows[1]))
         assertEquals(1, segments.size)
-        // Start = the first call row; last activity = the latest row or
-        // result (the second call, still running, is the newest row).
         assertEquals(100, segments[0].startedAt)
         assertEquals(200, segments[0].lastActivityAt)
     }
@@ -123,9 +111,6 @@ class WorkSegmentsTest {
             row("a3", "t1", 3, toolCallsJson = calls("web_fetch")),
         )
         val segments = groupWorkSegments(rows, results())
-        // 28/11/2026 revision: a text message between two rounds splits
-        // the burst — each burst renders under its own Avatar + Name,
-        // at the place it happened.
         assertEquals(2, segments.size)
         assertEquals("a1", segments[0].anchorId)
         assertEquals(listOf("web_search"), segments[0].toolSteps.map { it.call.name })
@@ -134,10 +119,6 @@ class WorkSegmentsTest {
     }
 
     @Test fun interleavedSubsFormOneSegmentPerBurst() {
-        // 28/11/2026 revision: two subs working in parallel in one Main
-        // turn — their rounds interleave, and each burst is its own
-        // segment, so each burst renders under its own Avatar + Name
-        // at the place it happened instead of merging into one.
         val rows = listOf(
             row("u1", "t1", 1, role = "user", text = "xem tin bóng đá, mở nhạc du dương"),
             row("a1", "t1", 2, toolCallsJson = calls("delegate_to_subagent")),
@@ -175,8 +156,6 @@ class WorkSegmentsTest {
         )
         val segments = groupWorkSegments(rows, results())
         val hosts = segmentHosts(segments, rows)
-        // Main's burst attaches to Main's next text; Monica's burst has
-        // no following text of her own, so it stays standalone.
         assertEquals("a2", hosts["a1"])
         assertEquals(null, hosts["m1"])
     }
@@ -204,8 +183,6 @@ class WorkSegmentsTest {
             row("s1", "t1", 7, text = "Mình đã phát nhạc rồi nhé!", sender = "monica"),
         )
         val segments = groupWorkSegments(rows, results(rows[4]))
-        // Main's delegate row is its own segment; Monica's two tool rows
-        // merge into one segment under her sender.
         assertEquals(2, segments.size)
         assertEquals(null, segments[0].sender)
         assertEquals("monica", segments[1].sender)
@@ -214,7 +191,6 @@ class WorkSegmentsTest {
             listOf("youtube_search", "youtube_media_play", "youtube_media_play"),
             segments[1].toolSteps.map { it.call.name },
         )
-        // The first call's result attaches; the later calls have none yet.
         assertEquals("Đang phát: Morning Coffee", segments[1].toolSteps[0].result?.text)
         assertEquals(null, segments[1].toolSteps[1].result)
     }
@@ -262,8 +238,6 @@ class WorkSegmentsTest {
         assertEquals(emptyList<WorkSegment>(), groupWorkSegments(emptyList(), results()))
     }
 
-    // File cards (29/11/2026, Duy; hardened 07/12/2026): only a write
-    // that really succeeded gets a card.
     @Test fun successfulWriteResultCountsForCard() {
         val ok = row("r1", "t1", 1, role = "tool", toolCallId = "c0", text = "Wrote 'weather.txt' (3 lines).")
         assertTrue(isSuccessfulWriteResult(ok))
@@ -279,17 +253,11 @@ class WorkSegmentsTest {
     }
 
     @Test fun interruptedWriteHasNoCard() {
-        // The user stopped the turn before the tool answered: the marker
-        // is not an error, but it proves no write completed.
         val stopped = row("r1", "t1", 1, role = "tool", toolCallId = "c0", text = ModelFacingText.INTERRUPTED)
         assertFalse(isSuccessfulWriteResult(stopped))
     }
 
     @Test fun blockedWriteRefusalHasNoCard() {
-        // Bob failing the same wrong-path write over and over: the
-        // blocker switches the tool off and the next call returns a
-        // refusal — isError=false, but the tool never ran, so no file
-        // was written.
         val blocker = ToolErrorBlocker(2)
         repeat(2) { blocker.record("txt.write", true) }
         val refusal = blocker.refusalFor("txt.write", "write_file")!!
@@ -297,8 +265,6 @@ class WorkSegmentsTest {
         assertFalse(isSuccessfulWriteResult(refused))
     }
     @Test fun deniedWriteHasNoCardAndIsNotAnError() {
-        // Audit item 2: denial carries isError=false (work card
-        // never shows FAILED) but the write never ran, so no card.
         for (text in listOf(
             "User denied.",
             "User denied. Reason: \"Wrong folder\"",

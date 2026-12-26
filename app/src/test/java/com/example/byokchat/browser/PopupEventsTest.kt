@@ -19,7 +19,6 @@ class PopupEventsTest {
             listOf("popup: opened in background tab [tab_id=abc123] https://ads.example/x"),
             queue.drainLines(),
         )
-        // Reported once: the next result carries no popup line.
         assertTrue(queue.drainLines().isEmpty())
     }
 

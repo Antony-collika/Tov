@@ -8,7 +8,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** "Allow all in this round": covers later and already-waiting requests of one agent in one run, never deletes, never other agents or runs. */
 class ConfirmationBrokerTest {
     private fun req(
         risk: Risk,
@@ -24,7 +23,6 @@ class ConfirmationBrokerTest {
         yield()
         b.allowAllInRound(first)
         assertTrue(answer.await().isApproved)
-        // a later write request in the same round is allowed without asking
         assertTrue(b.ask(req(Risk.WRITE)).isApproved)
         assertTrue(b.pending.value.isEmpty())
     }
@@ -60,9 +58,6 @@ class ConfirmationBrokerTest {
     }
 
     @Test fun otherRoundsAreNotCovered() = runBlocking {
-        // Main calling Bob twice in one turn is two rounds: Allow-all in
-        // the first run must not cover the second run, which may ask for
-        // very different permissions.
         val b = ConfirmationBroker()
         val first = req(Risk.WRITE, agent = "Bob", round = "sub:bob:111")
         val a1 = async { b.ask(first) }

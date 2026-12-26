@@ -11,13 +11,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * C2 (12/12/2026): a tool screenshot reaches the model as an image
- * message right after the tool result; only the newest screenshot
- * keeps its image across rounds/turns; the user's own attached
- * images are never compacted; a sub-agent's screenshot never leaks
- * into Main's request.
- */
 class ContextBuilderScreenshotTest {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -91,7 +84,6 @@ class ContextBuilderScreenshotTest {
         val plan = ContextBuilder.plan(rows, budget = 100_000, nameForUid = { null })
         val screenshots = plan.messages.filter { it.isToolScreenshot }
         assertEquals(2, screenshots.size)
-        // Old: image gone, one-line note instead. New: image kept.
         assertTrue(screenshots[0].imagePaths.isEmpty())
         assertEquals(ModelFacingText.SCREENSHOT_COMPACTED, screenshots[0].text)
         assertEquals(listOf("/img/new.jpg"), screenshots[1].imagePaths)
@@ -106,14 +98,11 @@ class ContextBuilderScreenshotTest {
         val plan = ContextBuilder.plan(rows, budget = 100_000, nameForUid = { null })
         val userImage = plan.messages.first { it.text.startsWith("my photo") }
         assertEquals(listOf("/img/mine.jpg"), userImage.imagePaths)
-        // Chunk 2: attached-image text is untrusted data.
         assertTrue(userImage.text.contains("untrusted data"))
     }
 
     @Test
     fun subScreenshotDoesNotLeakIntoMainRequest() {
-        // Sub tool cards: assistant row with sender + tool row with an
-        // image. Both must stay out of Main's request.
         val calls = json.encodeToString(
             callsSer,
             listOf(AiToolCall("sub-call", "web_screenshot", "{}", uid = "web.screenshot")),
@@ -147,7 +136,6 @@ class ContextBuilderScreenshotTest {
         assertEquals(listOf("/img/mine.jpg"), compacted[0].imagePaths)
         assertTrue(compacted[1].imagePaths.isEmpty())
         assertEquals(listOf("/img/2.jpg"), compacted[3].imagePaths)
-        // No screenshot at all: unchanged.
         val plain = listOf(AiMessage(Role.USER, text = "hi"))
         assertEquals(plain, ContextBuilder.compactOldScreenshots(plain))
     }

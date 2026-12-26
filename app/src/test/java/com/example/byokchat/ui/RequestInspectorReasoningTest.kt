@@ -9,12 +9,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/**
- * Preview phải thể hiện đúng lần gửi tiếp theo sẽ gửi (quyết định Duy
- * 12/11/2026): suy luận chỉ được coi là "sẽ gửi" khi hãng thật sự gửi lại
- * nó — cùng luật với code gửi (ResponsesProvider cho OpenAI, OpenAiProvider
- * cho Custom).
- */
 class RequestInspectorReasoningTest {
     private val reasoningReplay = """[{"type":"reasoning","id":"rs_1","encrypted_content":"abc"},{"type":"message","content":[{"type":"output_text","text":"hi"}]}]"""
     private val toolCallReplay = """[{"type":"reasoning","id":"rs_1"},{"type":"function_call","call_id":"call_1","name":"get_time","arguments":"{}"}]"""

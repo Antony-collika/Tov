@@ -6,7 +6,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Fake backend cho vault: map trong bộ nhớ, chạy được trên JVM thuần. */
 private class FakeBrowserVaultStore : BrowserVaultStore {
     private val map = mutableMapOf<String, String>()
     override fun getString(key: String): String? = map[key]
@@ -21,13 +20,6 @@ private class FakeBrowserVaultStore : BrowserVaultStore {
     override fun keys(): Set<String> = map.keys.toSet()
 }
 
-/**
- * Test vault (11/12/2026, web-session MVP, brief §5 layer 1 + §9):
- * round-trip qua fake backend, exact-host matching, mật khẩu không
- * bao giờ lộ trong toString/log. Backend mã hóa thật
- * (EncryptedSharedPreferences) không chạy được trên JVM nên không
- * test ở đây — chỉ test logic qua interface.
- */
 class BrowserVaultTest {
 
     private fun vault() = BrowserVault(FakeBrowserVaultStore())
@@ -120,7 +112,6 @@ class BrowserVaultTest {
     fun `suffix host never matches the saved host`() {
         val v = vault()
         v.saveLogin("example.com", "alice", "pw")
-        // Tên miền giả mạo chỉ khác hậu tố — không được khớp.
         assertTrue(v.getLogins("evil-example.com").isEmpty())
         assertTrue(v.getLogins("notexample.com").isEmpty())
         assertTrue(v.getLogins("example.com.evil.com").isEmpty())

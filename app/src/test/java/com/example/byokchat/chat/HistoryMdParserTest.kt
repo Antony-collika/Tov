@@ -10,13 +10,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
-/** Test cho Đợt E phần C: parser history.md sidecar + history.meta.json. */
 class HistoryMdParserTest {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val callsSer = ListSerializer(AiToolCall.serializer())
 
-    // Nội dung mẫu đúng format sidecar (theo workspace/user/files/history.md + history.meta.json).
     private val sampleMd = """
         ---
         session: 591577e3
@@ -135,7 +133,6 @@ class HistoryMdParserTest {
         assertEquals(2, meta.version)
         assertEquals("abc", meta.session)
         assertEquals(listOf("m1", "m2"), meta.messages.keys.toList())
-        // Dòng sau thắng: m1 lấy attachments/createdAt của dòng sau.
         assertEquals(listOf("a.png"), meta.messages.getValue("m1").attachments)
         assertEquals(101L, meta.messages.getValue("m1").createdAt)
         assertEquals(200L, meta.messages.getValue("m2").createdAt)
@@ -189,8 +186,6 @@ class HistoryMdParserTest {
 
     @Test
     fun parsesGhostMarker() {
-        // Ghost turn (08/12/2026): the marker lives in the {"id":...} line.
-        // Two sections may share a turn number (the ghost re-uses its anchor's).
         val md = """
             ---
             session: 591577e3

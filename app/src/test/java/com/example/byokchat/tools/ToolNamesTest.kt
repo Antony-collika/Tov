@@ -8,17 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 
-/**
- * API names the model sees (11/12/2026): every registered tool's name
- * must match the providers' function-name rule ^[a-zA-Z0-9_-]+$ — a
- * dotted name (web.navigate) made the whole request fail with a
- * provider 400 on the web agent's first turn. The list below mirrors
- * ToolRegistry.all (ToolRegistry.kt) so the test covers the same tools
- * the app actually offers; keep it in sync when a tool group is added.
- */
 class ToolNamesTest {
-
-    // ---------- Minimal fakes for the web tools ----------
 
     private class FakeVaultStore : BrowserVaultStore {
         private val map = mutableMapOf<String, String>()
@@ -77,7 +67,6 @@ class ToolNamesTest {
         return BrowserAuditLog(dir)
     }
 
-    /** Same assembly + offer order as ToolRegistry.all — no registry object needed. */
     private fun allTools(): List<Tool> {
         val web = WebTools.build(
             FakeGateway(),
@@ -92,12 +81,8 @@ class ToolNamesTest {
         )
     }
 
-    // ---------- Tests ----------
-
     @Test
     fun everyRegisteredToolNameMatchesProviderPattern() {
-        // Fails on the old dotted web names (web.navigate) and passes
-        // on the underscored ones (web_navigate).
         val pattern = Regex("^[a-zA-Z0-9_-]+$")
         val bad = allTools().filterNot { pattern.matches(it.defaultName) }
         assertTrue(
@@ -117,11 +102,6 @@ class ToolNamesTest {
 
     @Test
     fun groupLabelsAndOfferOrder() {
-        // Audit item 8: Media -> Internet access, Web -> Web
-        // browser, Agents before Internet access, quick web tools
-        // immediately before the Web browser family. Picker order
-        // (ToolGroup.entries + registry order inside a group) and
-        // model request order (registry order) are the same list.
         assertEquals("Internet access", ToolGroup.MEDIA.label)
         assertEquals("Web browser", ToolGroup.WEB.label)
         val tools = allTools()
@@ -142,7 +122,6 @@ class ToolNamesTest {
         val agentsLast = tools.indexOfLast { it.group == ToolGroup.AGENTS }
         val internetFirst = tools.indexOfFirst { it.group == ToolGroup.MEDIA }
         assertTrue(agentsLast < internetFirst)
-        // Saved selections are by uid: no uid changed.
         assertTrue(tools.any { it.uid == "web.search" && it.defaultName == "web_search" })
         assertTrue(tools.any { it.uid == "web.fetch" && it.defaultName == "fetch_url" })
     }
@@ -151,7 +130,6 @@ class ToolNamesTest {
     fun quickWebDescriptionsStateBoundary() {
         val tools = allTools()
         val search = tools.first { it.uid == "web.search" }
-        // Audit item 6: "Use web fetch" -> fetch_url.
         assertTrue(search.defaultDescription.contains("Use fetch_url"))
         assertFalse(search.defaultDescription.contains("Use web fetch"))
         for (uid in listOf("web.search", "web.fetch")) {

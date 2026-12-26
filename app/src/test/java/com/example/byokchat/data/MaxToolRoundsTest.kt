@@ -4,13 +4,6 @@ import com.example.byokchat.chat.ChatEngine
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/**
- * Test cho Max tool rounds của Main (16/11/2026): trước đây fix cứng 12
- * ở ChatEngine, giờ chỉnh được ở Manage tools (1–50, mặc định 12).
- * SettingsRepository cần Android Context nên không khởi tạo được trong
- * unit test thuần (không có Robolectric) — test ở đây bao phủ logic thuần
- * (mặc định + kẹp) mà setter dùng, và mặc định khớp với hằng số của engine.
- */
 class MaxToolRoundsTest {
 
     @Test

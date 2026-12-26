@@ -3,7 +3,6 @@ package com.example.byokchat.ui
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Test logic thuần chọn tên file mẫu chưa trùng ("Create template" — quyết định 13/11/2026). */
 class TemplateNameTest {
 
     @Test
