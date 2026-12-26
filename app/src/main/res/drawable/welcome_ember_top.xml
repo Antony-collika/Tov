@@ -1,7 +1,3 @@
-<!-- Ember Welcome art. Source: fire_edit.xml (Duy's picked flame).
-     Fire block scaled x0.72, bottom at 369; waves translated up 178
-     (orange crest 701 -> 523) with bottoms extended to 800; no element
-     added or removed. Greeting outlines from welcome_forest_top.xml. -->
 <vector xmlns:aapt="http://schemas.android.com/aapt" xmlns:android="http://schemas.android.com/apk/res/android" android:width="400dp" android:height="800dp" android:viewportWidth="400" android:viewportHeight="800">
     <group android:name="lower_atmosphere" android:translateX="201.44" android:translateY="375.48" android:scaleX="138.96" android:scaleY="103.68">
         <path android:pathData="M-1,-1H1V1H-1Z">

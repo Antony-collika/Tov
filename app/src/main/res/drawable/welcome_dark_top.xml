@@ -6,11 +6,6 @@
     android:viewportWidth="400"
     android:viewportHeight="800">
 
-    <!-- Dark Welcome top art: ONLY the "Hi, Welcome" greeting, baked in
-         (Dark onBackground #F0F1F2, Roboto 28sp outlines, baseline y=421).
-         The moon/stars/clouds moved into welcome_dark (static background);
-         the far-city silhouette was removed. This art still slides up
-         with the keyboard (artBottom 369, D 52). -->
     <path android:pathData="M 149.82 421 H 147.62 V 413.33 H 139.26 V 421 H 137.07 V 404.41 H 139.26 V 411.54 H 147.62 V 404.41 H 149.82 Z" android:fillColor="#F0F1F2" android:fillType="evenOdd" />
     <path android:pathData="M 155.66 421 H 153.56 V 408.67 H 155.66 Z M 153.38 405.4 Q 153.38 404.89 153.7 404.54 Q 154.01 404.18 154.63 404.18 Q 155.24 404.18 155.56 404.54 Q 155.88 404.89 155.88 405.4 Q 155.88 405.92 155.56 406.26 Q 155.24 406.6 154.63 406.6 Q 154.01 406.6 153.7 406.26 Q 153.38 405.92 153.38 405.4 Z" android:fillColor="#F0F1F2" android:fillType="evenOdd" />
     <path android:pathData="M 158.97 424.3 157.77 423.48 Q 158.84 421.99 158.89 420.41 V 418.5 H 160.95 V 420.16 Q 160.95 421.31 160.39 422.46 Q 159.82 423.61 158.97 424.3 Z" android:fillColor="#F0F1F2" android:fillType="evenOdd" />

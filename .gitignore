@@ -1,8 +1,5 @@
-# Generated native libraries (tools/build-native.sh, CI)
 /app/src/main/jniLibs/
-# Rust build output
 /rust/adblock-jni/target/
-# Gradle / Android build output
 /build/
 /app/build/
 .gradle/

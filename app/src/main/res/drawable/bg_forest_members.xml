@@ -4,7 +4,6 @@
     android:width="400dp" android:height="800dp"
     android:viewportWidth="400" android:viewportHeight="800">
 
-    <!-- Dark header transitions to a pale, readable member-list area. -->
     <path android:pathData="M0,0H400V800H0Z">
         <aapt:attr name="android:fillColor">
             <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="0" android:endY="800">

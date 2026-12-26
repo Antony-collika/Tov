@@ -1,16 +1,3 @@
-//! JNI bridge between Tov (Kotlin) and Brave's adblock-rust engine.
-//!
-//! Written for Tov; the filtering engine itself is the `adblock`
-//! crate (MPL-2.0, see THIRD_PARTY_NOTICES.md at the repo root).
-//!
-//! Kotlin side: `com.example.byokchat.browser.AdBlockNative`.
-//! An engine is referenced by an opaque `jlong` handle (a boxed
-//! `SharedEngine`). Every export is panic-safe: a Rust panic is
-//! caught and reported as "no decision" (0 / empty), never allowed
-//! to unwind into the JVM. The Kotlin layer treats that as
-//! fail-open, so a native fault degrades to no blocking instead of
-//! a crash.
-
 use std::collections::HashSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::RwLock;
@@ -23,10 +10,6 @@ use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jint, jlong};
 use jni::JNIEnv;
 
-/// The engine behind a handle. Queries take the read lock, so many
-/// `shouldInterceptRequest` threads can check in parallel; nothing
-/// here ever needs the write lock after construction (a rule update
-/// builds a fresh engine and swaps the handle on the Kotlin side).
 struct SharedEngine {
     engine: RwLock<Engine>,
 }
@@ -39,26 +22,18 @@ impl SharedEngine {
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Engine> {
-        // A poisoned lock only means some earlier call panicked
-        // while holding it; the engine data is still usable.
         self.engine.read().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-/// Leak a boxed engine and return its handle (0 is never valid).
 fn into_handle(engine: Engine) -> jlong {
     Box::into_raw(Box::new(SharedEngine::new(engine))) as jlong
 }
 
-/// Borrow the engine behind a handle. The caller (Kotlin) owns the
-/// handle and must not free it while calls are in flight; the
-/// Kotlin engine slot frees a superseded engine only once no call
-/// is using it.
 fn from_handle<'a>(handle: jlong) -> Option<&'a SharedEngine> {
     if handle == 0 {
         None
     } else {
-        // SAFETY: handles only ever come from into_handle above.
         Some(unsafe { &*(handle as *const SharedEngine) })
     }
 }
@@ -81,8 +56,6 @@ fn read_string_array(env: &mut JNIEnv, array: &JObjectArray) -> Vec<String> {
     out
 }
 
-/// Build a Java String[]; an empty array stands in for failure so
-/// the Kotlin side never has to null-check the bridge.
 fn write_string_array<'local>(env: &mut JNIEnv<'local>, values: &[String]) -> JObjectArray<'local> {
     let empty = |env: &mut JNIEnv<'local>| {
         env.new_object_array(0, "java/lang/String", jni::objects::JObject::null())
@@ -107,14 +80,10 @@ fn write_string_array<'local>(env: &mut JNIEnv<'local>, values: &[String]) -> JO
     array
 }
 
-/// Run `body`, turning any panic into `fallback`.
 fn guarded<T>(fallback: T, body: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(fallback)
 }
 
-/// Build an engine from whole filter-list texts.
-/// `mode`: 0 = all rules, 1 = cosmetic only, 2 = network only.
-/// Returns a handle, or 0 when there is nothing to build from.
 #[no_mangle]
 pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeBuild<'local>(
     mut env: JNIEnv<'local>,
@@ -146,10 +115,6 @@ pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeBui
     })
 }
 
-/// Reload an engine serialized by `nativeSerialize`.
-/// Returns a handle, or 0 when the bytes are not a valid engine
-/// (corrupt, truncated, or from an incompatible crate version);
-/// the caller then rebuilds from the list texts.
 #[no_mangle]
 pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeDeserialize<'local>(
     mut env: JNIEnv<'local>,
@@ -169,7 +134,6 @@ pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeDes
     })
 }
 
-/// Serialize an engine for fast reload. Empty array on failure.
 #[no_mangle]
 pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeSerialize<'local>(
     mut env: JNIEnv<'local>,
@@ -194,8 +158,6 @@ pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeSer
     )
 }
 
-/// Free an engine handle. The caller guarantees no call is in
-/// flight on it; freeing the same handle twice is a caller bug.
 #[no_mangle]
 pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeFree<'local>(
     _env: JNIEnv<'local>,
@@ -204,22 +166,15 @@ pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeFre
 ) {
     guarded((), || {
         if handle != 0 {
-            // SAFETY: handles only ever come from into_handle, and
-            // the caller guarantees no call is in flight.
             drop(unsafe { Box::from_raw(handle as *mut SharedEngine) });
         }
     })
 }
 
-// Bit flags returned by nativeCheck.
 const CHECK_MATCHED: jint = 1;
 const CHECK_IMPORTANT: jint = 2;
 const CHECK_EXCEPTION: jint = 4;
 
-/// Check one network request. Returns a bitmask of CHECK_* flags,
-/// or -1 when the request could not be judged at all (bad URL, no
-/// engine). Blocking decision on the Kotlin side:
-/// important, or matched without an exception.
 #[no_mangle]
 pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeCheck<'local>(
     mut env: JNIEnv<'local>,
@@ -240,8 +195,6 @@ pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeChe
             _ => return -1,
         };
         let source_url = read_string(&mut env, &source_url).unwrap_or_default();
-        // An unknown source still parses: fall back to the request
-        // URL itself, which reads as first-party.
         let source_url = if source_url.is_empty() {
             url.clone()
         } else {
@@ -272,14 +225,6 @@ pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeChe
     })
 }
 
-/// Cosmetic resources for one page URL, as a 4-element String[]:
-/// [0] "1" when a $generichide exception applies, else "0";
-/// [1] hide selectors, one per line;
-/// [2] procedural/action filters, one JSON object per line;
-/// [3] generic-rule exceptions, one selector per line (pass back
-///     to nativeHiddenSelectors).
-/// Scriptlets are deliberately not exposed: Tov does not inject
-/// list-provided JavaScript into pages.
 #[no_mangle]
 pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeUrlCosmetic<'local>(
     mut env: JNIEnv<'local>,
@@ -320,8 +265,6 @@ pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeUrl
     })
 }
 
-/// Generic hide selectors matching the classes/ids actually present
-/// in the page, honouring the exceptions from nativeUrlCosmetic.
 #[no_mangle]
 pub extern "system" fn Java_com_example_byokchat_browser_AdBlockNative_nativeHiddenSelectors<'local>(
     mut env: JNIEnv<'local>,

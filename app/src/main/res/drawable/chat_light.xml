@@ -6,7 +6,6 @@
     android:viewportWidth="400"
     android:viewportHeight="800">
 
-    <!-- Quiet upper area keeps long chat messages readable. -->
     <path android:pathData="M0,0H400V800H0Z">
     <aapt:attr name="android:fillColor">
       <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="400" android:endY="800">
@@ -40,6 +39,5 @@
       </gradient>
     </aapt:attr>
     </path>
-    <!-- Same Ocean wave geometry, misty silver-blue palette. -->
     <path android:pathData="M0,750C96,723 177,748 245,734C307,722 358,738 400,714V800H0Z" android:fillColor="#F5E1A4" android:fillAlpha="0.65" />
 </vector>

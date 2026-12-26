@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Build the adblock-rust JNI library for the shipped ABI (arm64-v8a only) and drop
-# the .so files where Gradle packages them (app/src/main/jniLibs).
-# Used by CI; also runnable locally with Rust + cargo-ndk + an NDK.
-# Fails loudly when any ABI is missing: a release APK without the
-# native engine would silently stop blocking ads.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -29,7 +24,6 @@ for abi in "${ABIS[@]}"; do
     targets+=(-t "$abi")
 done
 
-# minSdk 26 matches the app; cargo-ndk takes the platform level.
 (cd rust/adblock-jni && cargo ndk "${targets[@]}" --platform 26 -o "$OUT" \
     build --release)
 

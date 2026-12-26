@@ -6,7 +6,6 @@
     android:viewportWidth="724"
     android:viewportHeight="1568">
 
-    <!-- Portrait background, traced to the proportions of the reference. -->
     <path android:pathData="M0,0 H724 V1568 H0 Z">
         <aapt:attr name="android:fillColor">
             <gradient android:type="linear"
@@ -20,7 +19,6 @@
         </aapt:attr>
     </path>
 
-    <!-- Upper ribbon, rising toward the upper-right corner. -->
     <path android:pathData="M0,324 C108,319 177,351 270,337 C446,317 543,137 724,65 L724,562 C582,592 473,533 354,457 C234,387 121,383 0,409 Z">
         <aapt:attr name="android:fillColor">
             <gradient android:type="linear"
@@ -64,7 +62,6 @@
         android:strokeColor="#72FFFFFF"
         android:strokeWidth="2" />
 
-    <!-- The pale curl beneath the upper ribbon. -->
     <path android:pathData="M0,324 C112,316 204,353 302,413 C439,492 570,553 724,472 L724,560 C586,591 490,538 365,460 C244,405 126,379 0,408 Z">
         <aapt:attr name="android:fillColor">
             <gradient android:type="linear"
@@ -93,7 +90,6 @@
         android:strokeColor="#C7FFFFFF"
         android:strokeWidth="1.7" />
 
-    <!-- Open central field and its broad, soft light. -->
     <path android:pathData="M0,408 C126,379 244,405 365,460 C490,538 586,591 724,560 L724,1568 H0 Z">
         <aapt:attr name="android:fillColor">
             <gradient android:type="linear"
@@ -131,7 +127,6 @@
         </aapt:attr>
     </path>
 
-    <!-- Upper sheet and the subtle diagonal fold at the top. -->
     <path android:pathData="M0,0 H724 V65 C636,101 599,147 536,201 C456,270 364,325 270,337 C177,351 108,319 0,324 Z">
         <aapt:attr name="android:fillColor">
             <gradient android:type="linear"
@@ -193,7 +188,6 @@
         </aapt:attr>
     </path>
 
-    <!-- Very soft diagonal sweep across the lower central field. -->
     <path android:pathData="M174,1021 C252,1018 299,969 338,918 C431,800 567,758 724,686 L724,1568 H0 V1027 C60,1007 117,1002 174,1021 Z">
         <aapt:attr name="android:fillColor">
             <gradient android:type="linear"
@@ -219,7 +213,6 @@
     <path android:pathData="M279,1067 C366,1094 462,1014 538,951 C604,901 668,872 724,859 L724,841 C646,885 585,913 523,964 C438,1034 362,1087 279,1067 Z"
         android:fillColor="#14FFFFFF" />
 
-    <!-- Broad lower ribbon, with a fine illuminated upper edge. -->
     <path android:pathData="M0,1027 C127,966 229,1062 367,1103 C479,1144 600,1115 724,1094 L724,1568 H0 Z">
         <aapt:attr name="android:fillColor">
             <gradient android:type="linear"
@@ -237,7 +230,6 @@
         android:strokeColor="#D9FFFFFF"
         android:strokeWidth="1.8" />
 
-    <!-- Lower light yellow sheet. -->
     <path android:pathData="M0,1144 C112,1080 170,1088 257,1110 C421,1158 583,1161 724,1094 L724,1568 H0 Z">
         <aapt:attr name="android:fillColor">
             <gradient android:type="linear"
@@ -266,7 +258,6 @@
         android:strokeColor="#8CFFFFFF"
         android:strokeWidth="1.5" />
 
-    <!-- The final rising fold and the rounded foreground sheet. -->
     <path android:pathData="M0,1442 C109,1369 211,1376 291,1348 C405,1309 450,1220 531,1160 C588,1117 658,1108 724,1094 L724,1568 H0 Z">
         <aapt:attr name="android:fillColor">
             <gradient android:type="linear"
