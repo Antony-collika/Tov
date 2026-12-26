@@ -588,7 +588,9 @@ object UserScripts {
                 approvalRevoked =
                     (o["approvalRevoked"] as? JsonPrimitive)?.booleanOrNull ?: false,
             ).let { script ->
-                if (script.approvedHash.isBlank() && !script.approvalRevoked) {
+                if (!o.containsKey("approvedHash") &&
+                    !script.approvalRevoked
+                ) {
                     ScriptApproval.approvedCopy(
                         script,
                         script.createdAt.takeIf { it > 0 }

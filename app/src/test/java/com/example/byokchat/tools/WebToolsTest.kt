@@ -1881,19 +1881,22 @@ class WebToolsTest {
         com.example.byokchat.browser.InMemoryUserScriptStore {
         val store = com.example.byokchat.browser.InMemoryUserScriptStore()
         store.upsert(
-            com.example.byokchat.browser.UserScript(
-                id = "seek-1",
-                name = "YouTube seek",
-                description = "Seek the YouTube video to an exact second.",
-                code = "var v = document.querySelector('video'); " +
-                    "v.currentTime = args.seconds; return v.currentTime;",
-                params = listOf(
-                    com.example.byokchat.browser.UserScriptParam(
-                        "seconds", "number", required = true,
+            com.example.byokchat.browser.ScriptApproval.approvedCopy(
+                com.example.byokchat.browser.UserScript(
+                    id = "seek-1",
+                    name = "YouTube seek",
+                    description = "Seek the YouTube video to an exact second.",
+                    code = "var v = document.querySelector('video'); " +
+                        "v.currentTime = args.seconds; return v.currentTime;",
+                    params = listOf(
+                        com.example.byokchat.browser.UserScriptParam(
+                            "seconds", "number", required = true,
+                        ),
                     ),
+                    sites = listOf("youtube.com"),
+                    enabled = enabled,
                 ),
-                sites = listOf("youtube.com"),
-                enabled = enabled,
+                System.currentTimeMillis(),
             ),
         )
         return store
@@ -1971,10 +1974,14 @@ class WebToolsTest {
     fun runSavedScriptStillHitsTheStaticCheckpoint() = runBlocking {
         val store = com.example.byokchat.browser.InMemoryUserScriptStore()
         store.upsert(
-            com.example.byokchat.browser.UserScript(
-                id = "bad-1", name = "Cookie reader", description = "Reads cookies.",
-                code = "return document.cookie;",
-                sites = listOf("example.com"),
+            com.example.byokchat.browser.ScriptApproval.approvedCopy(
+                com.example.byokchat.browser.UserScript(
+                    id = "bad-1", name = "Cookie reader",
+                    description = "Reads cookies.",
+                    code = "return document.cookie;",
+                    sites = listOf("example.com"),
+                ),
+                System.currentTimeMillis(),
             ),
         )
         val gateway = FakeGateway(url = "https://example.com/")
@@ -2012,12 +2019,19 @@ class WebToolsTest {
             },
         )!!
         store.upsert(
-            com.example.byokchat.browser.UserScript(
-                id = "m1", name = "Swipe up", description = "Recorded swipe up.",
-                code = com.example.byokchat.browser.MotionScripts.encode(profile),
-                params = com.example.byokchat.browser.MotionScripts.defaultParams("swipe"),
-                sites = listOf("youtube.com"),
-                kind = com.example.byokchat.browser.MotionScripts.KIND_MOTION,
+            com.example.byokchat.browser.ScriptApproval.approvedCopy(
+                com.example.byokchat.browser.UserScript(
+                    id = "m1", name = "Swipe up",
+                    description = "Recorded swipe up.",
+                    code = com.example.byokchat.browser.MotionScripts
+                        .encode(profile),
+                    params = com.example.byokchat.browser.MotionScripts
+                        .defaultParams("swipe"),
+                    sites = listOf("youtube.com"),
+                    kind = com.example.byokchat.browser.MotionScripts
+                        .KIND_MOTION,
+                ),
+                System.currentTimeMillis(),
             ),
         )
         val catalog = WebTools.userScriptCatalog(store)

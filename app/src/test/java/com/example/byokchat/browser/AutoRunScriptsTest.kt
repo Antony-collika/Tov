@@ -17,9 +17,16 @@ import org.junit.Test
  */
 class AutoRunScriptsTest {
 
+    private companion object {
+        const val NOW = 1_800_000_000_000L
+    }
+
     private val checkpoint: (String, String) -> String? = { code, origin ->
         (ScriptCheckpoint.check(code, origin) as? CheckpointResult.Blocked)?.reason
     }
+
+    private fun UserScript.approved() =
+        ScriptApproval.approvedCopy(this, NOW)
 
     private fun bagScript() = UserScript(
         id = "bag-1",
@@ -34,15 +41,17 @@ class AutoRunScriptsTest {
             "{ childList: true, subtree: true });\n" +
             "return 'watching';",
         sites = listOf("voz.vn"),
-        createdAt = 1L,
-    )
+        createdAt = NOW,
+    ).approved()
 
     private fun decisions(
         scripts: List<UserScript>,
         url: String,
         timing: AutoRunTiming? = null,
         allowlist: Set<String> = emptySet(),
-    ) = AutoRunScripts.decisions(scripts, url, timing, allowlist, checkpoint)
+    ) = AutoRunScripts.decisions(
+        scripts, url, timing, allowlist, checkpoint, NOW,
+    )
 
     // ----------------------------------------------------- default off
 
@@ -119,7 +128,9 @@ class AutoRunScriptsTest {
 
     @Test
     fun `site scope decides, subdomains only with the tick, lookalikes excluded`() {
-        val script = bagScript().copy(autoRun = true, includeSubdomains = true)
+        val script = bagScript().copy(
+            autoRun = true, includeSubdomains = true,
+        ).approved()
         fun runs(url: String) =
             decisions(listOf(script), url).singleOrNull()?.run == true
         assertTrue(runs("https://voz.vn/thread/1"))
@@ -135,7 +146,7 @@ class AutoRunScriptsTest {
     fun `all sites scope runs anywhere real`() {
         val script = bagScript().copy(
             autoRun = true, sites = emptyList(), allSites = true,
-        )
+        ).approved()
         val decision = decisions(
             listOf(script), "https://anything.example/page",
         ).single()
@@ -189,7 +200,7 @@ class AutoRunScriptsTest {
         assertTrue(decision.skipReason!!.contains("Cloudflare"))
         val allSites = bagScript().copy(
             autoRun = true, sites = emptyList(), allSites = true,
-        )
+        ).approved()
         val hostDecision = decisions(
             listOf(allSites), "https://challenges.cloudflare.com/cdn-cgi/",
         ).single()
@@ -200,7 +211,7 @@ class AutoRunScriptsTest {
     fun `all-sites script respects the ad-blocking allowlist, named site overrides`() {
         val allSites = bagScript().copy(
             autoRun = true, sites = emptyList(), allSites = true,
-        )
+        ).approved()
         val skipped = decisions(
             listOf(allSites), "https://voz.vn/",
             allowlist = setOf("voz.vn"),
@@ -221,7 +232,7 @@ class AutoRunScriptsTest {
     fun `all-sites script stays off sign-in and payment sites`() {
         val allSites = bagScript().copy(
             autoRun = true, sites = emptyList(), allSites = true,
-        )
+        ).approved()
         val decision = decisions(
             listOf(allSites), "https://accounts.google.com/signin",
         ).single()
@@ -234,7 +245,7 @@ class AutoRunScriptsTest {
         val script = bagScript().copy(
             autoRun = true,
             code = "return document.querySelector('input[type=\"password\"]').value;",
-        )
+        ).approved()
         val decision = decisions(listOf(script), "https://voz.vn/login").single()
         assertFalse(decision.run)
         assertTrue(decision.skipReason!!.contains("password"))
@@ -277,14 +288,33 @@ class AutoRunScriptsTest {
     }
 
     @Test
-    fun `no re-approval - an enabled script simply runs`() {
-        // There is no approval input to the decision at all: the
-        // user enabled auto-run in the store, and that is the
-        // whole gate beyond scope, timing and the fences.
+    fun `approved enabled script simply runs`() {
         val script = bagScript().copy(autoRun = true)
         val decision = decisions(listOf(script), "https://voz.vn/").single()
         assertTrue(decision.run)
         assertNull(decision.skipReason)
+    }
+
+    @Test
+    fun `unapproved expired and revoked scripts never auto-run`() {
+        val url = "https://voz.vn/"
+        val unapproved = bagScript().copy(
+            autoRun = true, approvedHash = "", approvedAt = 0L,
+        )
+        assertTrue(decisions(listOf(unapproved), url).isEmpty())
+        val expired = ScriptApproval.approvedCopy(
+            bagScript().copy(autoRun = true),
+            NOW - ScriptApproval.TTL_MS,
+        )
+        assertTrue(decisions(listOf(expired), url).isEmpty())
+        val revoked = ScriptApproval.revokedCopy(
+            bagScript().copy(autoRun = true),
+        ).copy(enabled = true, autoRun = true)
+        assertTrue(decisions(listOf(revoked), url).isEmpty())
+        val changed = bagScript().copy(
+            autoRun = true, code = "return 2;",
+        )
+        assertTrue(decisions(listOf(changed), url).isEmpty())
     }
 
     // ------------------------------------------------- early variants

@@ -206,6 +206,10 @@ class AgentAccessTest {
     @Test
     fun scriptApprovalLifecycle() {
         val now = 2_000L
+        assertEquals(
+            ScriptApprovalState.UNAPPROVED,
+            ScriptApproval.state(script(), now),
+        )
         val approved = ScriptApproval.approvedCopy(script(), now)
         assertEquals(
             ScriptApprovalState.CURRENT,

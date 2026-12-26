@@ -1875,17 +1875,20 @@ class BrowserSessionTest {
     private fun autoRunStore(timing: AutoRunTiming): InMemoryUserScriptStore =
         InMemoryUserScriptStore(
             listOf(
-                UserScript(
-                    id = "bag-1",
-                    name = "Remove floating bag",
-                    description = "Removes the floating bag ad.",
-                    code = "document.querySelectorAll(" +
-                        "'[id^=\"floating-ad-wrapper-\"]')" +
-                        ".forEach(function (el) { el.remove(); });" +
-                        " return 'clean';",
-                    sites = listOf("example.com"),
-                    autoRun = true,
-                    autoRunTiming = timing,
+                ScriptApproval.approvedCopy(
+                    UserScript(
+                        id = "bag-1",
+                        name = "Remove floating bag",
+                        description = "Removes the floating bag ad.",
+                        code = "document.querySelectorAll(" +
+                            "'[id^=\"floating-ad-wrapper-\"]')" +
+                            ".forEach(function (el) { el.remove(); });" +
+                            " return 'clean';",
+                        sites = listOf("example.com"),
+                        autoRun = true,
+                        autoRunTiming = timing,
+                    ),
+                    System.currentTimeMillis(),
                 ),
             ),
         )

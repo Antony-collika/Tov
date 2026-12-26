@@ -229,7 +229,7 @@ object SensitiveActions {
 }
 
 enum class ScriptApprovalState {
-    CURRENT, CHANGED, EXPIRED, REVOKED,
+    CURRENT, UNAPPROVED, CHANGED, EXPIRED, REVOKED,
 }
 
 object ScriptApproval {
@@ -272,14 +272,13 @@ object ScriptApproval {
 
     fun state(script: UserScript, now: Long): ScriptApprovalState {
         if (script.approvalRevoked) return ScriptApprovalState.REVOKED
-        if (script.approvedHash.isNotBlank() &&
-            script.approvedHash != hash(script)
-        ) {
+        if (script.approvedHash.isBlank() || script.approvedAt <= 0) {
+            return ScriptApprovalState.UNAPPROVED
+        }
+        if (script.approvedHash != hash(script)) {
             return ScriptApprovalState.CHANGED
         }
-        val approvedAt = script.approvedAt.takeIf { it > 0 }
-            ?: script.createdAt.takeIf { it > 0 }
-        if (approvedAt != null && now >= approvedAt + TTL_MS) {
+        if (now >= script.approvedAt + TTL_MS) {
             return ScriptApprovalState.EXPIRED
         }
         return ScriptApprovalState.CURRENT
@@ -294,6 +293,7 @@ object ScriptApproval {
     fun statusLabel(state: ScriptApprovalState): String =
         when (state) {
             ScriptApprovalState.CURRENT -> "Approved"
+            ScriptApprovalState.UNAPPROVED -> "Not approved"
             ScriptApprovalState.CHANGED -> "Changed since approval"
             ScriptApprovalState.EXPIRED -> "Approval expired"
             ScriptApprovalState.REVOKED -> "Approval revoked"

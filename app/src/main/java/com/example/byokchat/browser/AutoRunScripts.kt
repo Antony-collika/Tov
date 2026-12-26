@@ -185,8 +185,8 @@ object AutoRunScripts {
      * enabled for auto-run, still enabled in the store, inside
      * their site scope, and (when [timing] is given) set to that
      * timing are considered; everything else is silently not an
-     * auto-run candidate. No approval state is consulted — there
-     * is none to consult, by design.
+     * auto-run candidate. Approval must be current: unapproved,
+     * changed, expired and revoked scripts never auto-run.
      */
     fun decisions(
         scripts: List<UserScript>,
@@ -194,10 +194,11 @@ object AutoRunScripts {
         timing: AutoRunTiming?,
         adBlockAllowlist: Set<String>,
         check: (code: String, origin: String) -> String?,
+        now: Long = System.currentTimeMillis(),
     ): List<Decision> {
         val host = AddressInput.hostOf(url)
         return scripts
-            .filter { it.autoRun && it.enabled && ScriptApproval.isCurrent(it, System.currentTimeMillis()) }
+            .filter { it.autoRun && it.enabled && ScriptApproval.isCurrent(it, now) }
             .filter { timing == null || it.autoRunTiming == timing }
             .filter { UserScripts.matchesScope(it, url) }
             .map { script ->
