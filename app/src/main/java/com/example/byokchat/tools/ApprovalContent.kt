@@ -64,6 +64,17 @@ object ApprovalContent {
         append(if (text.isEmpty()) "(empty)" else preview(text))
     }
 
+    fun formFillDetail(
+        host: String,
+        items: List<com.example.byokchat.browser.FillApprovalItem>,
+    ): String = buildString {
+        append("Site: ${host.ifBlank { "this site" }}")
+        items.forEach { item ->
+            append("\n${item.identity.displayLabel}: ")
+            append(if (item.value.isEmpty()) "(empty)" else preview(item.value, 200))
+        }
+    }
+
     private fun labelMatches(el: DistilledElement, words: List<String>): Boolean {
         val label = el.label.lowercase()
         return words.any { it in label }

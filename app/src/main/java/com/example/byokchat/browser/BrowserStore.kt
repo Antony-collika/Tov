@@ -508,6 +508,75 @@ class BrowserStore(context: Context) : UserScriptStore {
         }
     }
 
+    fun uploadGrantHosts(): Set<String> =
+        activeGrantHosts(GrantKind.UPLOAD, synchronized(lock) {
+            readStringList(KEY_UPLOAD_GRANT_HOSTS).toSet()
+        })
+
+    fun setUploadGrantHost(host: String, enabled: Boolean) {
+        val variants = HostFamily.variants(host.trim())
+        if (variants.isEmpty()) return
+        synchronized(lock) {
+            val current = readStringList(KEY_UPLOAD_GRANT_HOSTS).toMutableSet()
+            if (enabled) current.addAll(variants) else current.removeAll(variants)
+            writeStringList(KEY_UPLOAD_GRANT_HOSTS, current.toList())
+            if (enabled) {
+                recordGrant(GrantKind.UPLOAD, variants)
+            } else {
+                removeGrant(GrantKind.UPLOAD, variants)
+            }
+        }
+    }
+
+    fun uploadGrantSubdomainRoots(): Set<String> =
+        activeGrantHosts(GrantKind.UPLOAD_SUBDOMAINS, synchronized(lock) {
+            readStringList(KEY_UPLOAD_GRANT_SUBDOMAINS).toSet()
+        })
+
+    fun setUploadGrantSubdomains(host: String, enabled: Boolean) {
+        val root = HostFamily.bare(host.trim())
+        if (root.isBlank()) return
+        synchronized(lock) {
+            val current = readStringList(KEY_UPLOAD_GRANT_SUBDOMAINS).toMutableSet()
+            if (enabled) current.add(root) else current.remove(root)
+            writeStringList(KEY_UPLOAD_GRANT_SUBDOMAINS, current.toList())
+            if (enabled) {
+                recordGrant(GrantKind.UPLOAD_SUBDOMAINS, listOf(root))
+            } else {
+                removeGrant(GrantKind.UPLOAD_SUBDOMAINS, listOf(root))
+            }
+        }
+    }
+
+    fun fieldFillingRules(): List<FieldFillingRule> = synchronized(lock) {
+        FieldFillingRules.decode(prefs.getString(KEY_FIELD_FILLING_RULES, null))
+    }
+
+    fun saveFieldFillingRule(rule: FieldFillingRule) {
+        synchronized(lock) {
+            val next = FieldFillingRules.upsert(
+                FieldFillingRules.decode(
+                    prefs.getString(KEY_FIELD_FILLING_RULES, null),
+                ),
+                rule,
+            )
+            prefs.edit()
+                .putString(KEY_FIELD_FILLING_RULES, FieldFillingRules.encode(next))
+                .apply()
+        }
+    }
+
+    fun deleteFieldFillingRule(id: String) {
+        synchronized(lock) {
+            val next = FieldFillingRules.decode(
+                prefs.getString(KEY_FIELD_FILLING_RULES, null),
+            ).filterNot { it.id == id }
+            prefs.edit()
+                .putString(KEY_FIELD_FILLING_RULES, FieldFillingRules.encode(next))
+                .apply()
+        }
+    }
+
     // ------------------------------------------------- pop-up allowlist
 
     /** Sites always allowed to open pop-ups (www/bare pair stored). */
@@ -1219,6 +1288,9 @@ class BrowserStore(context: Context) : UserScriptStore {
         private const val KEY_SEND_GRANT_HOSTS = "v1_send_grant_hosts"
         private const val KEY_SEND_GRANT_SUBDOMAINS = "v1_send_grant_subdomains"
         private const val KEY_POPUP_ALLOW_HOSTS = "v1_popup_allow_hosts"
+        private const val KEY_UPLOAD_GRANT_HOSTS = "v1_upload_grant_hosts"
+        private const val KEY_UPLOAD_GRANT_SUBDOMAINS = "v1_upload_grant_subdomains"
+        private const val KEY_FIELD_FILLING_RULES = "v1_field_filling_rules"
         private const val KEY_STRICT_WHITELIST = "v1_strict_whitelist_hosts"
         private const val KEY_GRANT_TIMESTAMPS = "v1_grant_timestamps"
         private const val KEY_GRANT_MIGRATION_AT = "v1_grant_migration_at"

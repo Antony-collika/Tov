@@ -195,6 +195,8 @@ enum class GrantKind(val key: String) {
     SEND_SUBDOMAINS("send_subdomains"),
     DOWNLOAD("download"),
     DOWNLOAD_SUBDOMAINS("download_subdomains"),
+    UPLOAD("upload"),
+    UPLOAD_SUBDOMAINS("upload_subdomains"),
     POPUP("popup"),
 }
 

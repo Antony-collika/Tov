@@ -197,7 +197,7 @@ object AutoRunScripts {
     ): List<Decision> {
         val host = AddressInput.hostOf(url)
         return scripts
-            .filter { it.autoRun && it.enabled }
+            .filter { it.autoRun && it.enabled && ScriptApproval.isCurrent(it, System.currentTimeMillis()) }
             .filter { timing == null || it.autoRunTiming == timing }
             .filter { UserScripts.matchesScope(it, url) }
             .map { script ->
@@ -339,12 +339,82 @@ object AutoRunScripts {
     window.__tovPendingGuardRunId = runKey;
     ${ScriptLifetime.installGuardJsForCurrentPage(scopeLevel)}
     if ($reportStarted) report("started", "");
+    ${SensitiveFieldClassifier.jsFunction("__tovSensitive")}
+    function lockedValue(el) {
+      return el.isContentEditable ? (el.innerText || el.textContent || "") :
+        (el.value == null ? "" : String(el.value));
+    }
+    function lockedHash(text) {
+      var h = 2166136261;
+      for (var i = 0; i < text.length; i++) {
+        h ^= text.charCodeAt(i); h = Math.imul(h, 16777619);
+      }
+      return String(h >>> 0);
+    }
+    function lockedFields() {
+      var out = [];
+      var all = document.querySelectorAll(
+        "input,textarea,select,[contenteditable]");
+      for (var i = 0; i < all.length; i++) {
+        try { if (__tovSensitive(all[i]) !== null) out.push(all[i]); }
+        catch (e) {}
+      }
+      return out;
+    }
+    function lockedEntry(el) {
+      var v = lockedValue(el);
+      return {
+        tag: (el.tagName || "").toLowerCase(),
+        type: (el.getAttribute("type") || "").toLowerCase(),
+        name: el.getAttribute("name") || "", id: el.id || "",
+        ac: (el.getAttribute("autocomplete") || "").toLowerCase(),
+        hash: lockedHash(v + "\u0000" + (!!el.checked)), len: v.length
+      };
+    }
+    var lockedBefore = lockedFields().map(lockedEntry);
+    function checkLocked() {
+      var now = lockedFields();
+      var changed = 0;
+      for (var i = 0; i < now.length; i++) {
+        var entry = lockedEntry(now[i]);
+        var old = null;
+        for (var j = 0; j < lockedBefore.length; j++) {
+          var b = lockedBefore[j];
+          if (b.tag === entry.tag && b.type === entry.type &&
+              b.name === entry.name && b.id === entry.id &&
+              b.ac === entry.ac) { old = b; break; }
+        }
+        if ((!old && entry.len > 0) || (old && old.hash !== entry.hash)) {
+          try {
+            if (now[i].isContentEditable) now[i].textContent = "";
+            else {
+              var win = now[i].ownerDocument.defaultView;
+              var proto = now[i].tagName === "TEXTAREA" ?
+                win.HTMLTextAreaElement.prototype :
+                now[i].tagName === "SELECT" ?
+                win.HTMLSelectElement.prototype :
+                win.HTMLInputElement.prototype;
+              Object.getOwnPropertyDescriptor(proto, "value")
+                .set.call(now[i], "");
+              if (now[i].type === "checkbox" ||
+                  now[i].type === "radio") now[i].checked = false;
+            }
+            now[i].dispatchEvent(new Event("input", {bubbles: true}));
+            now[i].dispatchEvent(new Event("change", {bubbles: true}));
+          } catch (e) {}
+          changed++;
+        }
+      }
+      if (changed > 0) report("locked_changed", String(changed));
+      return changed;
+    }
     var result;
     window.__tovAutoRunOwner = runKey;
     try {
       result = (${wrappedCode(script)});
     } catch (e) {
       seal();
+      checkLocked();
       report("error", messageOf(e));
       return "started";
     }
@@ -364,9 +434,10 @@ object AutoRunScripts {
       if (guard) guard.sealed = true;
     }
     if (result && typeof result.then === "function") {
-      result.then(function () { report("done", ""); },
-        function (e) { report("error", messageOf(e)); });
+      result.then(function () { checkLocked(); report("done", ""); },
+        function (e) { checkLocked(); report("error", messageOf(e)); });
     } else {
+      checkLocked();
       report("done", "");
     }
     return "started";
@@ -387,7 +458,8 @@ object AutoRunScripts {
         val token = str("token")?.takeIf { it.isNotBlank() } ?: return null
         val id = str("id")?.takeIf { it.isNotBlank() } ?: return null
         val outcome = str("outcome")?.takeIf {
-            it == "started" || it == "done" || it == "error"
+            it == "started" || it == "done" || it == "error" ||
+            it == "locked_changed"
         } ?: return null
         return Report(
             token = token,

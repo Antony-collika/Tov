@@ -252,10 +252,13 @@ data class SensitiveApprovalRequest(
     val result: CompletableDeferred<ApprovalOutcome> = CompletableDeferred(),
     /** Ordinary-field fill on this host: the dialog may offer Always allow. */
     val fillHost: String? = null,
-    /** Send/submit on this host: the dialog may offer Always allow. */
     val sendHost: String? = null,
+    val uploadHost: String? = null,
+    val fillForm: Boolean = false,
+    val alwaysAskLabel: String? = null,
     @Volatile var approvedAlways: Boolean = false,
     @Volatile var includeSubdomains: Boolean = false,
+    @Volatile var alwaysAsk: Boolean = false,
 )
 
 /** The agent is paused waiting for the user (login / approval / page dialog). Shown in chat too, not only in Browser. */
@@ -700,6 +703,7 @@ class BrowserSession(
 
     private val _pendingSensitiveApproval = MutableStateFlow<SensitiveApprovalRequest?>(null)
     val pendingSensitiveApproval: StateFlow<SensitiveApprovalRequest?> = _pendingSensitiveApproval.asStateFlow()
+    @Volatile private var uploadOnceApproved: Pair<String, String>? = null
 
     private val _pendingUserScriptApproval = MutableStateFlow<UserScriptApprovalRequest?>(null)
     val pendingUserScriptApproval: StateFlow<UserScriptApprovalRequest?> =
@@ -1523,6 +1527,31 @@ class BrowserSession(
         )
     }
 
+    fun hasFillGrant(host: String): Boolean {
+        val norm = normalizeBrowserHost(host)
+        return norm.isNotBlank() && HostFamily.matches(
+            norm,
+            store?.fillGrantHosts() ?: emptySet(),
+            store?.fillGrantSubdomainRoots() ?: emptySet(),
+        )
+    }
+
+    fun fieldFillingRules(): List<FieldFillingRule> =
+        store?.fieldFillingRules() ?: emptyList()
+
+    fun saveFieldFillingRule(rule: FieldFillingRule) {
+        store?.saveFieldFillingRule(rule)
+    }
+
+    fun deleteFieldFillingRule(id: String) {
+        store?.deleteFieldFillingRule(id)
+    }
+
+    suspend fun focusedField(): FieldIdentity? {
+        val tab = agentTab() ?: return null
+        return runCatching { driverFor(tab).focusedField() }.getOrNull()
+    }
+
     /**
      * Start deferring after-action work for one quick web_batch.
      * Captures the event baseline on the current AI tab when one
@@ -1678,6 +1707,16 @@ class BrowserSession(
                     isPassword = probe.sensitiveKind == "password",
                     isLocked = probe.locked,
                     sensitiveKind = probe.sensitiveKind,
+                    placeholder = probe.identity.placeholder
+                        .ifBlank { entry.element.placeholder },
+                    fieldName = probe.identity.name
+                        .ifBlank { entry.element.fieldName },
+                    fieldId = probe.identity.id
+                        .ifBlank { entry.element.fieldId },
+                    ariaLabel = probe.identity.ariaLabel
+                        .ifBlank { entry.element.ariaLabel },
+                    autocomplete = probe.identity.autocomplete
+                        .ifBlank { entry.element.autocomplete },
                 ),
             ),
         )
@@ -1753,6 +1792,8 @@ class BrowserSession(
         val scripts = scriptStore?.list().orEmpty()
             .filter {
                 it.autoRun && it.enabled &&
+                    ScriptApproval.state(it, System.currentTimeMillis()) ==
+                    ScriptApprovalState.CURRENT &&
                     it.autoRunTiming == AutoRunTiming.EARLY &&
                     AutoRunScripts.blocker(it) == null
             }
@@ -2000,13 +2041,66 @@ class BrowserSession(
      * the all-sites fences. A page guessing the bridge name
      * cannot forge an entry.
      */
+    private fun revokeScriptApproval(scriptId: String?, reason: String) {
+        if (scriptId.isNullOrBlank()) return
+        val script = scriptStore?.list()?.firstOrNull { it.id == scriptId }
+            ?: return
+        scriptStore?.upsert(ScriptApproval.revokedCopy(script))
+        refreshAutoRunScripts(stopCurrentRuns = true)
+        auditLog.log(
+            sessionId, "script_approval_revoked",
+            mapOf("name" to script.name, "reason" to reason),
+        )
+    }
+
+    private suspend fun lockedSnapshot(driver: BrowserDriver): String? =
+        runCatching {
+            unquoteJsResult(driver.evaluateJs(LockedFieldGuard.snapshotJs(), 3_000))
+        }.getOrNull()
+
+    private suspend fun finishLockedGuard(
+        driver: BrowserDriver,
+        before: String?,
+        savedScriptId: String?,
+    ): String? {
+        if (before == null) return null
+        val changed = runCatching {
+            unquoteJsResult(
+                driver.evaluateJs(LockedFieldGuard.clearChangedJs(before), 3_000),
+            ).toIntOrNull() ?: 0
+        }.getOrDefault(0)
+        if (changed <= 0) return null
+        revokeScriptApproval(savedScriptId, "locked field changed")
+        _notice.value = BrowserNotice(
+            "A script changed a locked field. The field was cleared" +
+                if (savedScriptId.isNullOrBlank()) {
+                    "."
+                } else {
+                    " and the script approval was revoked."
+                },
+        )
+        auditLog.log(
+            sessionId, "script_locked_field_changed",
+            mapOf("fields" to changed.toString()),
+        )
+        return "Warning: the script changed $changed locked field(s). " +
+            "The field was cleared" +
+            if (savedScriptId.isNullOrBlank()) {
+                "."
+            } else {
+                " and the script approval was revoked."
+            }
+    }
+
     private fun onAutoRunReport(tab: TabState, json: String, originHost: String) {
         if (tab.mode == TabMode.INCOGNITO) return
         val report = AutoRunScripts.parseReport(json) ?: return
         if (report.token != autoRunToken) return
         val script = scriptStore?.list()
             ?.firstOrNull { it.id == report.scriptId } ?: return
-        if (!script.autoRun || !script.enabled) return
+        if (report.outcome != "locked_changed" &&
+            (!script.autoRun || !script.enabled)
+        ) return
         if (originHost.isBlank()) return
         if (!UserScripts.matchesScope(script, "https://$originHost/")) return
         if (script.allSites) {
@@ -2016,6 +2110,13 @@ class BrowserSession(
         if (CloudflareChallenge.isChallengeHost(originHost)) return
         if (report.outcome == "started") {
             tab.autoRunRanIds += script.id
+        }
+        if (report.outcome == "locked_changed") {
+            revokeScriptApproval(script.id, "locked field changed")
+            _notice.value = BrowserNotice(
+                "A script changed a locked field. The field was cleared " +
+                    "and the script approval was revoked.",
+            )
         }
         auditAutoRun(
             "auto_run.${report.outcome}", script, originHost,
@@ -3493,6 +3594,7 @@ class BrowserSession(
             GrantKind.FILL -> st.fillGrantHosts()
             GrantKind.SEND -> st.sendGrantHosts()
             GrantKind.DOWNLOAD -> st.downloadGrantHosts()
+            GrantKind.UPLOAD -> st.uploadGrantHosts()
             else -> hosts
         }
         return st.grantEntries(kind, stored)
@@ -3522,6 +3624,18 @@ class BrowserSession(
         store?.setSendGrantHost(host, false)
         store?.setSendGrantSubdomains(host, false)
     }
+
+    fun uploadGrants(): Pair<Set<String>, Set<String>> =
+        (store?.uploadGrantHosts() ?: emptySet()) to
+            (store?.uploadGrantSubdomainRoots() ?: emptySet())
+
+    fun revokeUploadGrant(host: String) {
+        store?.setUploadGrantHost(host, false)
+        store?.setUploadGrantSubdomains(host, false)
+    }
+
+    fun uploadGrantEntries(): List<TimedGrant> =
+        mergedGrantEntries(GrantKind.UPLOAD, uploadGrants().first)
 
     private fun beginDownload(tab: TabState, event: DriverEvent.Download, fileName: String, chosenFolder: DownloadFolder? = null, ownerOverride: DownloadOwner? = null) {
         val entry = DownloadEntry(
@@ -5403,6 +5517,7 @@ class BrowserSession(
         if (plan == null) return "Motion \"${script.name}\" was not run: $planError"
         ensureTabLive(tab, agentDriven = true, timeoutMs = settleTimeoutMs)
         signalActionExecuted()
+        val lockedBefore = lockedSnapshot(driverFor(tab))
         val scopeLevel = lifetimeLevel ?: browserSettings().scriptScope
         val startUrl = lifetimeStartUrl ?: tab.url
         return try {
@@ -5422,19 +5537,31 @@ class BrowserSession(
                 if (cause == null) replay.await()
                 cause
             }
+            val lockedWarning = finishLockedGuard(
+                driverFor(tab), lockedBefore, script.id,
+            )
             if (stoppedCause != null) {
-                return "Motion \"${script.name}\" stopped: $stoppedCause."
+                return "Motion \"${script.name}\" stopped: $stoppedCause." +
+                    (lockedWarning?.let { "\n$it" } ?: "")
             }
             val settle = settleForRead(tab)
             auditLog.log(sessionId, "motion_run", mapOf("name" to script.name, "gesture" to plan.gesture))
             "Motion \"${script.name}\" (${plan.gesture}) done." +
-                if (settle != null && !settle.settled) {
+                (if (settle != null && !settle.settled) {
                     "\n[readiness: ${settle.reason}; page may still be changing]"
-                } else ""
+                } else "") +
+                (lockedWarning?.let { "\n$it" } ?: "")
         } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                finishLockedGuard(driverFor(tab), lockedBefore, script.id)
+            }
             throw e
         } catch (e: Exception) {
-            "Motion \"${script.name}\" failed: ${e.message ?: e.javaClass.simpleName}"
+            val lockedWarning = finishLockedGuard(
+                driverFor(tab), lockedBefore, script.id,
+            )
+            "Motion \"${script.name}\" failed: ${e.message ?: e.javaClass.simpleName}" +
+                (lockedWarning?.let { "\n$it" } ?: "")
         }
     }
 
@@ -6646,51 +6773,53 @@ class BrowserSession(
         }
     }
 
-    /** Sensitive-action checkpoint: always asks the user, even in Tool Auto. */
     suspend fun requestSensitiveApproval(
         actionLabel: String,
         detail: String = "",
     ): ApprovalOutcome =
         requestApproval(actionLabel, fillHost = null, detail = detail)
 
-    /**
-     * Fill permission (Duy, 20/12/2026): an ordinary field asks
-     * once per site with an Always allow choice, like first site
-     * entry; the grant is revocable in Browser settings. Personal
-     * and unrecognised fields ([allowAlways] false) ask every
-     * time, and locked password/OTP/payment fields never reach
-     * here. A fill grant never covers submitting — the submit
-     * checkpoint stays separate.
-     */
     suspend fun requestFillApproval(
         host: String,
         actionLabel: String,
-        allowAlways: Boolean,
         detail: String = "",
+        items: List<FillApprovalItem> = emptyList(),
+        formApproval: Boolean = false,
     ): ApprovalOutcome {
         val norm = normalizeBrowserHost(host)
-        if (allowAlways && norm.isNotBlank() && HostFamily.matches(
-                norm,
-                store?.fillGrantHosts() ?: emptySet(),
-                store?.fillGrantSubdomainRoots() ?: emptySet(),
+        val rules = fieldFillingRules()
+        val granted = hasFillGrant(norm)
+        val results = items.map {
+            FieldFillingRules.decide(it.identity, rules, granted)
+        }
+        results.firstOrNull { it.decision == FillGateDecision.LOCKED }?.let {
+            return ApprovalOutcome.SystemDenied(
+                "That field is locked, so it cannot be filled.",
             )
+        }
+        results.firstOrNull { it.decision == FillGateDecision.NEVER }?.let {
+            return ApprovalOutcome.SystemDenied(
+                "Your field filling rule says never fill " +
+                    "\"${it.rule?.label ?: "this field"}\".",
+            )
+        }
+        if (items.isNotEmpty() &&
+            results.all { it.decision == FillGateDecision.ALLOW }
         ) {
             return ApprovalOutcome.Approved
         }
+        val alwaysAskLabel = items.zip(results)
+            .firstOrNull { it.second.decision == FillGateDecision.ASK }
+            ?.first?.identity?.displayLabel
         return requestApproval(
             actionLabel,
-            fillHost = if (allowAlways && norm.isNotBlank()) norm else null,
+            fillHost = norm.ifBlank { null },
             detail = detail,
+            fillForm = formApproval,
+            alwaysAskLabel = alwaysAskLabel,
         )
     }
 
-    /**
-     * Send/submit permission (Duy, 21/12/2026): first send or submit
-     * on a site asks Allow once / Always allow on this site / Don't
-     * allow, like fill; the grant is revocable in Browser settings.
-     * Truly sensitive actions never reach here — they ask every time
-     * through [requestSensitiveApproval].
-     */
     suspend fun requestSendApproval(
         host: String,
         actionLabel: String,
@@ -6713,24 +6842,54 @@ class BrowserSession(
         )
     }
 
+    suspend fun requestUploadApproval(
+        host: String,
+        fileName: String,
+    ): ApprovalOutcome {
+        val norm = normalizeBrowserHost(host)
+        if (norm.isNotBlank() && HostFamily.matches(
+                norm,
+                store?.uploadGrantHosts() ?: emptySet(),
+                store?.uploadGrantSubdomainRoots() ?: emptySet(),
+            )
+        ) {
+            uploadOnceApproved = norm to fileName
+            return ApprovalOutcome.Approved
+        }
+        val outcome = requestApproval(
+            "Upload \"$fileName\" to ${norm.ifBlank { "this site" }}",
+            fillHost = null,
+            uploadHost = norm.ifBlank { null },
+            detail = "Site: ${norm.ifBlank { "this site" }}\n" +
+                "File: $fileName\n" +
+                "Only this playground file is uploaded.",
+        )
+        if (outcome.isApproved) uploadOnceApproved = norm to fileName
+        return outcome
+    }
+
     private suspend fun requestApproval(
         actionLabel: String,
         fillHost: String?,
         sendHost: String? = null,
+        uploadHost: String? = null,
         detail: String = "",
+        fillForm: Boolean = false,
+        alwaysAskLabel: String? = null,
     ): ApprovalOutcome {
-        // A08: queued with its own label; approving one action never
-        // approves a different action waiting behind it.
         val generation = taskGeneration
         val deadline = System.currentTimeMillis() + approvalTimeoutMs
         var approvedAlways = false
         var includeSubdomains = false
+        var alwaysAsk = false
         val outcome = withTimeoutOrNull(approvalTimeoutMs) {
             approvalMutex.withLock {
                 if (generation != taskGeneration) return@withLock ApprovalOutcome.Cancelled
                 val req = SensitiveApprovalRequest(
                     actionLabel, detail = detail,
                     fillHost = fillHost, sendHost = sendHost,
+                    uploadHost = uploadHost, fillForm = fillForm,
+                    alwaysAskLabel = alwaysAskLabel,
                 )
                 _pendingSensitiveApproval.value = req
                 auditLog.log(sessionId, "sensitive_approval_requested", mapOf("label" to actionLabel))
@@ -6740,6 +6899,7 @@ class BrowserSession(
                 } finally {
                     approvedAlways = req.approvedAlways
                     includeSubdomains = req.includeSubdomains
+                    alwaysAsk = req.alwaysAsk
                     if (_pendingSensitiveApproval.value == req) _pendingSensitiveApproval.value = null
                 }
             }
@@ -6760,6 +6920,28 @@ class BrowserSession(
                 mapOf("host" to sendHost, "subdomains" to includeSubdomains.toString()),
             )
         }
+        if (outcome?.isApproved == true && approvedAlways && uploadHost != null) {
+            store?.setUploadGrantHost(uploadHost, true)
+            if (includeSubdomains) store?.setUploadGrantSubdomains(uploadHost, true)
+            auditLog.log(
+                sessionId, "upload_grant_saved",
+                mapOf("host" to uploadHost, "subdomains" to includeSubdomains.toString()),
+            )
+        }
+        if (alwaysAsk && alwaysAskLabel != null) {
+            store?.saveFieldFillingRule(
+                FieldFillingRule(
+                    id = UUID.randomUUID().toString(),
+                    label = alwaysAskLabel,
+                    action = FieldRuleAction.ASK_EVERY_TIME,
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+            auditLog.log(
+                sessionId, "field_rule_saved",
+                mapOf("label" to alwaysAskLabel),
+            )
+        }
         val answered = outcome ?: ApprovalOutcome.TimedOut(approvalTimeoutMs)
         auditLog.log(sessionId, "sensitive_approval_answered", mapOf("approved" to answered.isApproved.toString()))
         return answered
@@ -6770,10 +6952,12 @@ class BrowserSession(
         approvedAlways: Boolean = false,
         includeSubdomains: Boolean = false,
         denialReason: String? = null,
+        alwaysAsk: Boolean = false,
     ) {
         _pendingSensitiveApproval.value?.let { req ->
             req.approvedAlways = approved && approvedAlways
             req.includeSubdomains = includeSubdomains
+            req.alwaysAsk = alwaysAsk
             req.result.complete(
                 if (approved) ApprovalOutcome.Approved
                 else ApprovalOutcome.Denied(denialReason),
@@ -7290,6 +7474,37 @@ class BrowserSession(
             ?: throw BrowserActionError(
                 "ref $ref is stale or not found on the current page. Re-read the page to get fresh references.",
             )
+
+    private fun identityOf(
+        element: com.example.byokchat.tools.DistilledElement,
+    ): FieldIdentity = FieldIdentity(
+        label = element.label,
+        placeholder = element.placeholder,
+        name = element.fieldName,
+        id = element.fieldId,
+        autocomplete = element.autocomplete,
+        ariaLabel = element.ariaLabel,
+        type = element.type,
+        lockedKind = element.sensitiveKind,
+        formKey = element.formKey,
+        selector = element.selector,
+    )
+
+    private fun neverFillError(
+        element: com.example.byokchat.tools.DistilledElement,
+    ): BrowserActionError? {
+        val result = FieldFillingRules.decide(
+            identityOf(element), fieldFillingRules(), siteGranted = true,
+        )
+        return if (result.decision == FillGateDecision.NEVER) {
+            BrowserActionError(
+                "Your field filling rule says never fill " +
+                    "\"${result.rule?.label ?: element.label}\".",
+            )
+        } else {
+            null
+        }
+    }
 
     private fun lockedRefError(): BrowserActionError =
         BrowserActionError(
@@ -7961,6 +8176,11 @@ class BrowserSession(
         ) { tab ->
             val entry = resolveRef(tab, ref)
             if (entry.element.isLocked) throw lockedRefError()
+            if (entry.element.type.lowercase() in
+                setOf("checkbox", "radio", "range", "select", "date")
+            ) {
+                neverFillError(entry.element)?.let { throw it }
+            }
             label = entry.element.label
             driverFor(tab).clickElement(entry.element.selector)
         }
@@ -8036,6 +8256,7 @@ class BrowserSession(
         ) { tab ->
             val entry = resolveRef(tab, ref)
             if (entry.element.isLocked) throw lockedRefError()
+            neverFillError(entry.element)?.let { throw it }
             label = entry.element.label
             sensitive = entry.element.isLocked
             // The filled TEXT is deliberately not in the audit detail:
@@ -8055,6 +8276,7 @@ class BrowserSession(
         ) { tab ->
             val entry = resolveRef(tab, ref)
             if (entry.element.isLocked) throw lockedRefError()
+            neverFillError(entry.element)?.let { throw it }
             label = entry.element.label
             driverFor(tab).selectOptions(entry.element.selector, values)
         }
@@ -8068,6 +8290,15 @@ class BrowserSession(
      * opened for an AI tab.
      */
     suspend fun uploadFromPlayground(path: String): BrowserSnapshot {
+        val uploadHost = hostOf(agentTab()?.url.orEmpty())
+        val uploadName = path.substringAfterLast('/').ifBlank { path }
+        if (uploadHost.isNotBlank() &&
+            uploadOnceApproved != uploadHost to uploadName
+        ) {
+            val outcome = requestUploadApproval(uploadHost, uploadName)
+            outcome.resultText()?.let { return errorSnapshot(it) }
+        }
+        uploadOnceApproved = null
         var fileName = ""
         return act(
             "upload", null,
@@ -9178,6 +9409,14 @@ class BrowserSession(
                 "Call a motion-tagged entry from motion()."
             !script.enabled -> false to
                 "Motion \"${script.name}\" is disabled, so it was not run."
+            ScriptApproval.state(script, System.currentTimeMillis()) !=
+                ScriptApprovalState.CURRENT -> false to
+                "Motion \"${script.name}\" was not run: " +
+                ScriptApproval.statusLabel(
+                    ScriptApproval.state(
+                        script, System.currentTimeMillis(),
+                    ),
+                ).lowercase() + "."
             !UserScripts.matchesScope(script, tab.url) -> false to
                 "Motion \"${script.name}\" is outside its approved scope " +
                 "(${script.scopeSummary()}) on this page."
@@ -9205,6 +9444,7 @@ class BrowserSession(
         continuationSites: List<String> = emptyList(),
         continuationAllSites: Boolean = false,
         continuationIncludeSubdomains: Boolean = false,
+        savedScriptId: String? = null,
     ): String {
         awaitAgentDriving()?.let { return "Could not run the script: $it" }
         ensureAgentTask(createTabIfMissing = false)
@@ -9223,6 +9463,7 @@ class BrowserSession(
         ensureTabLive(tab, agentDriven = true, timeoutMs = settleTimeoutMs)
         signalActionExecuted()
         val driver = driverFor(tab)
+        val lockedBefore = lockedSnapshot(driver)
         val deadlineMs = System.currentTimeMillis() + ACTION_TIMEOUT_MS
         // Lifetime scope ceiling (user setting): Current page stops
         // on leaving this page, Current tab only on tab close.
@@ -9426,15 +9667,23 @@ class BrowserSession(
             if (outcome == null || outcome == timeoutText()) stopGuard()
             outcome ?: timeoutText()
         } catch (e: TimeoutCancellationException) {
-            withContext(NonCancellable) { stopGuard() }
-            return timeoutText()
+            val lockedWarning = withContext(NonCancellable) {
+                stopGuard()
+                finishLockedGuard(driver, lockedBefore, savedScriptId)
+            }
+            return timeoutText() + (lockedWarning?.let { "\n$it" } ?: "")
         } catch (e: CancellationException) {
-            // Stop agent cancels the tool: leftover loops stop too.
-            withContext(NonCancellable) { stopGuard() }
+            withContext(NonCancellable) {
+                stopGuard()
+                finishLockedGuard(driver, lockedBefore, savedScriptId)
+            }
             throw e
         } catch (e: Exception) {
             stopGuard()
-            return "Could not run the script: ${e.message ?: e.javaClass.simpleName}"
+            val lockedWarning =
+                finishLockedGuard(driver, lockedBefore, savedScriptId)
+            return "Could not run the script: ${e.message ?: e.javaClass.simpleName}" +
+                (lockedWarning?.let { "\n$it" } ?: "")
         }
         // The script may have triggered loading; settle before the
         // fresh snapshot the tool layer reads next.
@@ -9444,9 +9693,11 @@ class BrowserSession(
             "script_run",
             mapOf("result_chars" to text.length.toString(), "checkpoint" to "allowed"),
         )
-        return if (settle != null && !settle.settled) {
+        val lockedWarning = finishLockedGuard(driver, lockedBefore, savedScriptId)
+        val base = if (settle != null && !settle.settled) {
             text + "\n[readiness: ${settle.reason}; page may still be changing]"
         } else text
+        return base + (lockedWarning?.let { "\n$it" } ?: "")
     }
 
     suspend fun currentUrl(): String {

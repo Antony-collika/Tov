@@ -94,6 +94,10 @@ data class DistilledElement(
     val formAction: String = "",
     val formKey: String = "",
     val nearbyAmount: String = "",
+    val placeholder: String = "",
+    val fieldName: String = "",
+    val fieldId: String = "",
+    val ariaLabel: String = "",
 )
 
 /**
@@ -899,7 +903,11 @@ object WebDomDistiller {
               autocomplete: (el.getAttribute('autocomplete') || '').toLowerCase(),
               formAction: fctx.action,
               formKey: fctx.key ? (selPrefix + fctx.key) : '',
-              nearbyAmount: fctx.amount
+              nearbyAmount: fctx.amount,
+              placeholder: clean(el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || ''),
+              fieldName: clean(el.getAttribute('name') || ''),
+              fieldId: clean(el.id || ''),
+              ariaLabel: clean(el.getAttribute('aria-label') || '')
             });
           }
           // Identical selector paths (duplicate cards beyond the

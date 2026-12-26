@@ -15,8 +15,14 @@ import com.example.byokchat.browser.GrayActionChecker
 import com.example.byokchat.browser.GrayActionClassifier
 import com.example.byokchat.browser.WebConventionTable
 import com.example.byokchat.browser.AutoScreenshotAfterMotionPolicy
-import com.example.byokchat.browser.FillFieldClassifier
-import com.example.byokchat.browser.FillFieldKind
+import com.example.byokchat.browser.FieldFillingRule
+import com.example.byokchat.browser.FieldFillingRules
+import com.example.byokchat.browser.FieldIdentity
+import com.example.byokchat.browser.FillApprovalItem
+import com.example.byokchat.browser.FillGateDecision
+import com.example.byokchat.browser.FormFillApproval
+import com.example.byokchat.browser.KeyGate
+import com.example.byokchat.browser.ScriptApproval
 import com.example.byokchat.browser.InMemoryUserScriptStore
 import com.example.byokchat.browser.CellGrid
 import com.example.byokchat.browser.TapTarget
@@ -212,19 +218,26 @@ interface BrowserSessionGateway {
     ): ApprovalOutcome =
         ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
 
-    /**
-     * Fill permission for one field on [host]. Ordinary fields may
-     * be always-allowed per site ([allowAlways]); personal and
-     * unrecognised fields ask every time. Default refuses
-     * (fail-closed) so test fakes keep compiling.
-     */
     suspend fun requestFillApproval(
         host: String,
         actionLabel: String,
-        allowAlways: Boolean,
         detail: String = "",
+        items: List<FillApprovalItem> = emptyList(),
+        formApproval: Boolean = false,
     ): ApprovalOutcome =
         ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
+
+    suspend fun requestUploadApproval(
+        host: String,
+        fileName: String,
+    ): ApprovalOutcome =
+        ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
+
+    fun fieldFillingRules(): List<FieldFillingRule> = emptyList()
+
+    fun hasFillGrant(host: String): Boolean = false
+
+    suspend fun focusedField(): FieldIdentity? = null
 
     /**
      * Send/submit permission for [host]: first time per site asks
@@ -385,6 +398,7 @@ interface BrowserSessionGateway {
         continuationSites: List<String> = emptyList(),
         continuationAllSites: Boolean = false,
         continuationIncludeSubdomains: Boolean = false,
+        savedScriptId: String? = null,
     ): String
     /** Replay a recorded motion entry. Default refuses for test fakes. */
     suspend fun runMotion(
@@ -832,7 +846,7 @@ object WebTools {
                 schema {
                     str("path", "Playground path of the file to upload", required = true)
                 },
-            ) { _, a -> renderSnapshotForModel(session.upload(a.reqStr("path"))) },
+            ) { _, a -> executeUpload(session, a.reqStr("path")) },
             webTool(
                 "web.select", Risk.READ,
                 "Choose one or more options in a dropdown by its reference number. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
@@ -1484,53 +1498,111 @@ object WebTools {
         )
     }
 
-    /**
-     * HARD BLOCK (brief §2): resolve the ref first; a locked
-     * (password/OTP/payment) field is never filled — readable error,
-     * nothing happens. The harness's fill must enforce the same block
-     * (defense in depth); this check keeps the model from even trying.
-     */
+    internal fun identityOf(element: DistilledElement): FieldIdentity =
+        FieldIdentity(
+            label = element.label,
+            placeholder = element.placeholder,
+            name = element.fieldName,
+            id = element.fieldId,
+            autocomplete = element.autocomplete,
+            ariaLabel = element.ariaLabel,
+            type = element.type,
+            lockedKind = element.sensitiveKind,
+            formKey = element.formKey,
+            selector = element.selector,
+        )
+
+    private fun hostOf(session: BrowserSessionGateway): String =
+        runCatching { URI(session.currentUrl()).host?.lowercase() }
+            .getOrNull().orEmpty()
+
+    internal suspend fun fillGate(
+        session: BrowserSessionGateway,
+        items: List<FillApprovalItem>,
+        formApproval: Boolean = false,
+        preApproved: List<FormFillApproval> = emptyList(),
+    ): String? {
+        if (items.isEmpty()) return null
+        val host = hostOf(session)
+        val rules = session.fieldFillingRules()
+        val granted = session.hasFillGrant(host)
+        val results = items.map {
+            FieldFillingRules.decide(it.identity, rules, granted)
+        }
+        items.zip(results).firstOrNull {
+            it.second.decision == FillGateDecision.LOCKED
+        }?.let { (item, _) ->
+            return webError(
+                "That field is locked " +
+                    "(${lockedLabel(item.identity.lockedKind ?: "password")}). " +
+                    "Password, one-time-code, payment and identity fields " +
+                    "cannot be filled.",
+            )
+        }
+        results.firstOrNull { it.decision == FillGateDecision.NEVER }
+            ?.let {
+                return ApprovalText.systemDenied(
+                    "Your field filling rule says never fill " +
+                        "\"${it.rule?.label ?: "this field"}\".",
+                )
+            }
+        if (preApproved.any { approval ->
+                items.all { approval.covers(host, it) }
+            }
+        ) {
+            return null
+        }
+        if (results.all { it.decision == FillGateDecision.ALLOW }) {
+            return null
+        }
+        val actionLabel = if (formApproval || items.size > 1) {
+            "Fill this form on ${host.ifBlank { "this site" }}"
+        } else {
+            "Fill field \"${items.single().identity.displayLabel}\" " +
+                "on ${host.ifBlank { "this site" }}"
+        }
+        val detail = if (items.size > 1) {
+            ApprovalContent.formFillDetail(host, items)
+        } else {
+            ApprovalContent.fillDetail(
+                host, items.single().identity.displayLabel,
+                items.single().value,
+            )
+        }
+        return session.requestFillApproval(
+            host, actionLabel, detail, items,
+            formApproval = formApproval || items.size > 1,
+        ).resultText()
+    }
+
     internal suspend fun executeFill(
         session: BrowserSessionGateway,
         ref: Int,
         text: String,
+        preApproved: List<FormFillApproval> = emptyList(),
     ): String {
         val fresh = session.freshRef(ref)
         if (fresh != null && !fresh.exists) return staleRefMessage(ref)
         val entry = fresh?.entry
             ?: session.currentRefs().firstOrNull { it.ref == ref }
             ?: return staleRefMessage(ref)
-        val kind = FillFieldClassifier.classify(
-            entry.element.type, entry.element.label,
-            entry.element.isLocked, entry.element.sensitiveKind,
-            entry.element.autocomplete,
-        )
-        if (kind == FillFieldKind.LOCKED) {
-            return webError(
-                "That field is locked " +
-                    "(${lockedLabel(entry.element.sensitiveKind ?: "password")}). " +
-                    "Password, one-time-code and payment fields cannot be filled.",
-            )
-        }
-        // Fill permission (Duy, 20/12/2026): ordinary fields ask
-        // once per site with Always allow; personal and
-        // unrecognised fields ask every time. Submitting stays a
-        // separate checkpoint — a fill grant never covers it.
-        val host = runCatching { URI(session.currentUrl()).host?.lowercase() }
-            .getOrNull().orEmpty()
-        val label = entry.element.label.ifBlank { describeElement(entry.element) }
-        val actionLabel = when (kind) {
-            FillFieldKind.ORDINARY ->
-                "Fill field \"$label\" on ${host.ifBlank { "this site" }}"
-            FillFieldKind.PERSONAL ->
-                "Fill personal field \"$label\" on ${host.ifBlank { "this site" }}"
-            else -> "Fill field \"$label\" (type ${entry.element.type})"
-        }
-        session.requestFillApproval(
-            host, actionLabel, allowAlways = kind == FillFieldKind.ORDINARY,
-            detail = ApprovalContent.fillDetail(host, label, text),
-        ).resultText()?.let { return it }
+        fillGate(
+            session,
+            listOf(FillApprovalItem(identityOf(entry.element), text)),
+            preApproved = preApproved,
+        )?.let { return it }
         return renderSnapshotForModel(session.fill(ref, text))
+    }
+
+    internal suspend fun executeUpload(
+        session: BrowserSessionGateway,
+        path: String,
+    ): String {
+        val host = hostOf(session)
+        val fileName = path.substringAfterLast('/').ifBlank { path }
+        session.requestUploadApproval(host, fileName)
+            .resultText()?.let { return it }
+        return renderSnapshotForModel(session.upload(path))
     }
 
     // ---------- Sensitive-action checkpoint (click / select / Enter) ----------
@@ -1777,6 +1849,43 @@ object WebTools {
             )
         }
         if (ref != null) {
+            val fresh = session.freshRef(ref)
+            if (fresh != null && !fresh.exists) return staleRefMessage(ref)
+            val entry = fresh?.entry
+                ?: session.currentRefs().firstOrNull { it.ref == ref }
+            if (entry != null) {
+                if (entry.element.isLocked) {
+                    return webError(
+                        "That field is locked (password, one-time code, " +
+                            "payment or identity). Locked fields cannot " +
+                            "be tapped — ask the user to type it.",
+                    )
+                }
+                val valueEntry = if (
+                    entry.element.type.lowercase() in VALUE_CLICK_TYPES
+                ) {
+                    entry
+                } else {
+                    session.currentRefs().firstOrNull { other ->
+                        other.element.type.lowercase() in
+                            setOf("checkbox", "radio") &&
+                            other.element.label.isNotBlank() &&
+                            other.element.label == entry.element.label &&
+                            (entry.element.formKey.isBlank() ||
+                                other.element.formKey == entry.element.formKey)
+                    }
+                }
+                if (valueEntry != null) {
+                    fillGate(
+                        session,
+                        listOf(
+                            FillApprovalItem(
+                                identityOf(valueEntry.element), "toggle",
+                            ),
+                        ),
+                    )?.let { return it }
+                }
+            }
             sensitiveCheckpoint(session, ref, checker = checker)
                 ?.let { return it }
             return renderSnapshotForModel(session.click(ref))
@@ -1805,6 +1914,12 @@ object WebTools {
                     "Locked fields cannot be tapped — ask the user to type it.",
             )
         }
+        if (target.type.lowercase() in VALUE_CLICK_TYPES) {
+            fillGate(
+                session,
+                listOf(FillApprovalItem(target.identity, "toggle")),
+            )?.let { return it }
+        }
         approvalCheckpoint(
             session, tapActionContext(session, "click", target),
             target.label.ifBlank { cellEcho ?: "Tap on the page" },
@@ -1822,7 +1937,22 @@ object WebTools {
         ref: Int,
         values: List<String>,
         checker: ActionCheckerDeps? = null,
+        preApproved: List<FormFillApproval> = emptyList(),
     ): String {
+        val fresh = session.freshRef(ref)
+        if (fresh != null && !fresh.exists) return staleRefMessage(ref)
+        val entry = fresh?.entry
+            ?: session.currentRefs().firstOrNull { it.ref == ref }
+            ?: return staleRefMessage(ref)
+        fillGate(
+            session,
+            listOf(
+                FillApprovalItem(
+                    identityOf(entry.element), values.joinToString(", "),
+                ),
+            ),
+            preApproved = preApproved,
+        )?.let { return it }
         sensitiveCheckpoint(
             session, ref,
             extraLine = "Choice: " + ApprovalContent.maskSensitiveText(
@@ -1844,6 +1974,38 @@ object WebTools {
         keys: String,
         checker: ActionCheckerDeps? = null,
     ): String {
+        val focused = runCatching { session.focusedField() }.getOrNull()
+        if (focused?.isLocked == true && !KeyGate.isEscape(keys)) {
+            return webError(
+                "That field is locked (password, one-time code, " +
+                    "payment or identity), so keys were not sent. " +
+                    "Ask the user to type it.",
+            )
+        }
+        if (KeyGate.changesValue(keys)) {
+            val identity = focused ?: FieldIdentity(type = "unknown")
+            val focusedType = identity.type.lowercase()
+            if (keys.trim() == " " &&
+                focusedType in setOf("button", "submit", "a", "link")
+            ) {
+                val (host, path) = pageHostAndPath(session)
+                approvalCheckpoint(
+                    session,
+                    ActionContext(
+                        host = host, action = "click",
+                        label = identity.displayLabel,
+                        type = focusedType, pagePath = path,
+                    ),
+                    identity.displayLabel,
+                    checker = checker,
+                )?.let { return it }
+            } else {
+                fillGate(
+                    session,
+                    listOf(FillApprovalItem(identity, "key: $keys")),
+                )?.let { return it }
+            }
+        }
         if (keys.trim().equals("Enter", ignoreCase = true)) {
             val (host, path) = pageHostAndPath(session)
             val actionLabel = "Press Enter to submit on ${host.ifBlank { "this site" }}"
@@ -2106,10 +2268,25 @@ object WebTools {
         val target = try { session.tapTargetAt(start.centreX, start.centreY) }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { return webError("Could not drag from $from: ${e.message ?: e.javaClass.simpleName}") }
-        if (target.locked) return webError("That drag starts on a locked field (password, one-time code or payment), so it was not performed.")
+        if (target.locked) return webError("That drag starts on a locked field (password, one-time code, payment or identity), so it was not performed.")
+        val destination = try { session.tapTargetAt(end.centreX, end.centreY) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { return webError("Could not check the drag destination: ${e.message ?: e.javaClass.simpleName}") }
+        if (destination.locked) return webError("That drag ends on a locked field (password, one-time code, payment or identity), so it was not performed.")
+        val dragItems = listOf(target, destination)
+            .filter { it.type.lowercase() in VALUE_CLICK_TYPES }
+            .map { FillApprovalItem(it.identity, "drag") }
+        if (dragItems.isNotEmpty()) {
+            fillGate(session, dragItems)?.let { return it }
+        }
         approvalCheckpoint(
             session, tapActionContext(session, "click", target),
             target.label.ifBlank { "Drag from $from to $to" },
+            checker = checker, grayAsks = false,
+        )?.let { return it }
+        approvalCheckpoint(
+            session, tapActionContext(session, "click", destination),
+            destination.label.ifBlank { "Drag from $from to $to" },
             checker = checker, grayAsks = false,
         )?.let { return it }
         return renderSnapshotForModel(session.dragPoint(start.centreX, start.centreY, end.centreX, end.centreY, "from ${from.uppercase().replace(" ", "")} to ${to.uppercase().replace(" ", "")}"))
@@ -2132,7 +2309,13 @@ object WebTools {
         val target = try { session.tapTargetAt(start.centreX, start.centreY) }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { return webError("Could not swipe from $from: ${e.message ?: e.javaClass.simpleName}") }
-        if (target.locked) return webError("That swipe starts on a locked field (password, one-time code or payment), so it was not performed.")
+        if (target.locked) return webError("That swipe starts on a locked field (password, one-time code, payment or identity), so it was not performed.")
+        if (target.type.lowercase() in VALUE_CLICK_TYPES) {
+            fillGate(
+                session,
+                listOf(FillApprovalItem(target.identity, "swipe")),
+            )?.let { return it }
+        }
         approvalCheckpoint(
             session, tapActionContext(session, "click", target),
             target.label.ifBlank { "Swipe $dir from $from" },
@@ -2280,6 +2463,10 @@ object WebTools {
     // ---------- web.batch: sequential actions, one tool round ----------
 
     /** Actions web.batch may sequence; everything else keeps its own call. */
+    internal val VALUE_CLICK_TYPES = setOf(
+        "checkbox", "radio", "range", "date", "select",
+    )
+
     internal val BATCH_ACTIONS = listOf(
         "navigate", "back", "forward", "reload", "stop", "read_page",
         "find", "get_text", "click", "fill", "select", "scroll",
@@ -2421,17 +2608,28 @@ object WebTools {
             val lines = mutableListOf<String>()
             var lastResult = ""
             var lastAction = ""
+            val formApprovals = mutableMapOf<String, FormFillApproval>()
             for ((index, step) in steps.withIndex()) {
                 val action = step.str("action")?.trim()?.lowercase().orEmpty()
                 lastAction = action
                 val isLast = index == steps.lastIndex
                 val result = try {
-                    if (!quick && isLast) {
+                    val refusal = if (action == "fill" || action == "select") {
+                        preapproveBatchForm(
+                            session, steps, index, formApprovals,
+                        )
+                    } else {
+                        null
+                    }
+                    val preApproved = formApprovals.values.toList()
+                    if (refusal != null) {
+                        refusal
+                    } else if (!quick && isLast) {
                         session.withFullFinalBatchSnapshot {
-                            runBatchStep(session, step, checker)
+                            runBatchStep(session, step, checker, preApproved)
                         }
                     } else {
-                        runBatchStep(session, step, checker)
+                        runBatchStep(session, step, checker, preApproved)
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -2701,10 +2899,65 @@ object WebTools {
         }
     }
 
+    internal suspend fun preapproveBatchForm(
+        session: BrowserSessionGateway,
+        steps: List<JsonObject>,
+        fromIndex: Int,
+        approvals: MutableMap<String, FormFillApproval>,
+    ): String? {
+        val refs = session.currentRefs().associateBy { it.ref }
+        fun itemOf(step: JsonObject): FillApprovalItem? {
+            val action = step.str("action")?.trim()?.lowercase()
+            val ref = step.int("ref") ?: return null
+            val entry = refs[ref] ?: return null
+            val value = when (action) {
+                "fill" -> step.str("text") ?: return null
+                "select" -> step.strList("values")
+                    ?.joinToString(", ") ?: return null
+                else -> return null
+            }
+            return FillApprovalItem(identityOf(entry.element), value)
+        }
+        val first = itemOf(steps[fromIndex]) ?: return null
+        val formKey = first.identity.formKey
+        val items = mutableListOf<FillApprovalItem>()
+        for (index in fromIndex..steps.lastIndex) {
+            val step = steps[index]
+            val action = step.str("action")?.trim()?.lowercase()
+            if (action in setOf(
+                    "navigate", "back", "forward", "reload",
+                )
+            ) {
+                break
+            }
+            if (action == "key" &&
+                step.str("keys")?.trim()
+                    .equals("Enter", ignoreCase = true)
+            ) {
+                break
+            }
+            if (action != "fill" && action != "select") continue
+            val item = itemOf(step) ?: continue
+            if (item.identity.formKey != formKey) continue
+            items += item
+        }
+        if (items.size <= 1) return null
+        val host = hostOf(session)
+        val existing = approvals[formKey]
+        if (existing != null && items.all { existing.covers(host, it) }) {
+            return null
+        }
+        fillGate(session, items, formApproval = true)
+            ?.let { return it }
+        approvals[formKey] = FormFillApproval(host, formKey, items)
+        return null
+    }
+
     private suspend fun runBatchStep(
         session: BrowserSessionGateway,
         step: JsonObject,
         checker: ActionCheckerDeps? = null,
+        preApproved: List<FormFillApproval> = emptyList(),
     ): String = when (step.str("action")?.trim()?.lowercase()) {
         "navigate" -> executeNavigate(session, step.str("url"))
         "back" -> renderSnapshotForModel(session.back())
@@ -2720,8 +2973,8 @@ object WebTools {
             session, step.int("ref"), cell = step.str("cell"),
             checker = checker,
         )
-        "fill" -> executeFill(session, step.int("ref")!!, step.reqStr("text"))
-        "select" -> executeSelect(session, step.int("ref")!!, step.strList("values")!!, checker)
+        "fill" -> executeFill(session, step.int("ref")!!, step.reqStr("text"), preApproved)
+        "select" -> executeSelect(session, step.int("ref")!!, step.strList("values")!!, checker, preApproved)
         "scroll" -> executeScroll(
             session, step.str("direction"), step.int("amount"), step.int("target_y"),
         )
@@ -3002,6 +3255,17 @@ object WebTools {
             append("\"${script.name}\" — ${script.description}")
             append(" Sites: ${script.scopeSummary()}.")
             if (!script.enabled) append(" Disabled.")
+            val approvalState = ScriptApproval.state(
+                script, System.currentTimeMillis(),
+            )
+            if (approvalState !=
+                com.example.byokchat.browser.ScriptApprovalState.CURRENT
+            ) {
+                append(
+                    " " + ScriptApproval.statusLabel(approvalState) +
+                        "; it cannot run until the user reapproves it.",
+                )
+            }
             if (script.autoRun && script.enabled) {
                 append(
                     " Auto-run is on: it runs by itself on matching page " +
@@ -3256,7 +3520,7 @@ object WebTools {
                     "script was not saved.",
             )
         }
-        val script = UserScript(
+        val script = ScriptApproval.approvedCopy(UserScript(
             id = java.util.UUID.randomUUID().toString(),
             name = draft.name,
             description = draft.description,
@@ -3268,7 +3532,7 @@ object WebTools {
                 decision.includeSubdomains,
             enabled = true,
             createdAt = System.currentTimeMillis(),
-        )
+        ), System.currentTimeMillis())
         store.upsert(script)
         audit.log(
             auditSessionId(), "user_script.created",
@@ -3326,6 +3590,27 @@ object WebTools {
             return webError(
                 "Saved ${script.kind} \"${script.name}\" is disabled, so it was not run. " +
                     "The user can enable it in Browser settings, under Saved scripts. " +
+                    "Use the normal web tools meanwhile.",
+            )
+        }
+        val approvalState = ScriptApproval.state(
+            script, System.currentTimeMillis(),
+        )
+        if (approvalState !=
+            com.example.byokchat.browser.ScriptApprovalState.CURRENT
+        ) {
+            audit.log(
+                auditSessionId(), "user_script.approval_not_current",
+                mapOf(
+                    "name" to script.name,
+                    "state" to approvalState.name,
+                ),
+            )
+            return webError(
+                "Saved script \"${script.name}\" was not run: " +
+                    ScriptApproval.statusLabel(approvalState).lowercase() +
+                    ". The user can reapprove it in Browser settings, " +
+                    "under Agent access, then Scripts. " +
                     "Use the normal web tools meanwhile.",
             )
         }
@@ -3420,7 +3705,7 @@ object WebTools {
         )
         val result = try {
             withTimeout(SCRIPT_TIMEOUT_MS) {
-                session.runScriptApproved(wrapped, script.sites, script.allSites, script.includeSubdomains)
+                session.runScriptApproved(wrapped, script.sites, script.allSites, script.includeSubdomains, script.id)
             }
         } catch (e: TimeoutCancellationException) {
             return webError(

@@ -36,6 +36,9 @@ enum class BrowserSettingsPage(val title: String) {
     AGENT_FILL_SITES("Sites the agent may fill"),
     AGENT_SEND_SITES("Sites the agent may send or submit on"),
     AGENT_DOWNLOAD_SITES("Sites the agent may download from"),
+    AGENT_UPLOAD_SITES("Sites the agent may upload to"),
+    AGENT_FIELD_RULES("Field filling rules"),
+    AGENT_SENSITIVE_ACTIONS("Sensitive actions"),
     AGENT_DOWNLOADS("Agent downloads"),
     SAVED_SCRIPTS("Saved scripts"),
     TYPING("Typing"),
@@ -83,10 +86,8 @@ object BrowserSettingsHierarchy {
             listOf(
                 BrowserSettingsPage.AGENT_PERMISSIONS,
                 BrowserSettingsPage.AGENT_DOWNLOADS,
-                BrowserSettingsPage.SAVED_SCRIPTS,
                 BrowserSettingsPage.TYPING,
                 BrowserSettingsPage.AGENT_EFFICIENCY,
-                BrowserSettingsPage.AGENT_ACTION_CHECKER,
                 BrowserSettingsPage.AGENT_LOG,
             ),
         ),
@@ -98,6 +99,11 @@ object BrowserSettingsHierarchy {
         BrowserSettingsPage.AGENT_FILL_SITES,
         BrowserSettingsPage.AGENT_SEND_SITES,
         BrowserSettingsPage.AGENT_DOWNLOAD_SITES,
+        BrowserSettingsPage.AGENT_UPLOAD_SITES,
+        BrowserSettingsPage.AGENT_FIELD_RULES,
+        BrowserSettingsPage.AGENT_SENSITIVE_ACTIONS,
+        BrowserSettingsPage.SAVED_SCRIPTS,
+        BrowserSettingsPage.AGENT_ACTION_CHECKER,
     )
 
     /** Sub-screens under Privacy and security. */

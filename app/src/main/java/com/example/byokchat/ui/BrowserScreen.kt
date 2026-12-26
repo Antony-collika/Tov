@@ -6707,6 +6707,15 @@ fun BrowserScreen(
         val sendGrants = remember(libraryTick) { session.sendGrants() }
         val sendGrantHosts = sendGrants.first
             .map { it.removePrefix("www.") }.toSortedSet()
+        val uploadGrants = remember(libraryTick) { session.uploadGrants() }
+        val uploadGrantHosts = uploadGrants.first
+            .map { it.removePrefix("www.") }.toSortedSet()
+        val uploadExpiry = remember(libraryTick) {
+            expiryLabels(session.uploadGrantEntries())
+        }
+        val fieldFillingRules = remember(libraryTick) {
+            session.fieldFillingRules()
+        }
         var homeDraft by remember { mutableStateOf(draft.homePage) }
 
         Surface(
@@ -8228,6 +8237,24 @@ fun BrowserScreen(
                                                     "${sendGrantHosts.size}"
                                                 BrowserSettingsPage.AGENT_DOWNLOAD_SITES ->
                                                     "${grantHosts.size}"
+                                                BrowserSettingsPage.AGENT_UPLOAD_SITES ->
+                                                    "${uploadGrantHosts.size}"
+                                                BrowserSettingsPage.AGENT_FIELD_RULES ->
+                                                    "${fieldFillingRules.size}"
+                                                BrowserSettingsPage.AGENT_SENSITIVE_ACTIONS ->
+                                                    "Always ask"
+                                                BrowserSettingsPage.SAVED_SCRIPTS ->
+                                                    when (savedScriptCount) {
+                                                        0 -> "None yet"
+                                                        1 -> "1 saved"
+                                                        else -> "$savedScriptCount saved"
+                                                    }
+                                                BrowserSettingsPage.AGENT_ACTION_CHECKER ->
+                                                    if (draft.actionCheckerEnabled) {
+                                                        "On"
+                                                    } else {
+                                                        "Off"
+                                                    }
                                                 else -> ""
                                             },
                                         ) { settingsPage = page }
@@ -8301,12 +8328,12 @@ fun BrowserScreen(
                         }
                         BrowserSettingsPage.AGENT_FILL_SITES -> {
                             AgentSiteListCard(
-                                footnote = "Ordinary fields on these sites fill without asking. " +
-                                    "Personal fields still ask every time; password, " +
-                                    "one-time-code and payment fields stay locked; " +
-                                    "submitting still asks separately.",
+                                footnote = "Fields on these sites fill without asking, " +
+                                    "unless a field filling rule says ask or never. " +
+                                    "Password, one-time-code, payment and identity " +
+                                    "fields stay locked; submitting asks separately.",
                                 emptyText = "No fill sites approved yet. The agent asks before " +
-                                    "filling, with an Always allow choice.",
+                                    "filling.",
                                 hosts = fillGrantHosts,
                                 subdomainHosts = fillGrants.second,
                                 onRemove = { host ->
@@ -8347,6 +8374,47 @@ fun BrowserScreen(
                                 expiryByHost = downloadExpiry,
                             )
                         }
+                        BrowserSettingsPage.AGENT_UPLOAD_SITES -> {
+                            AgentSiteListCard(
+                                footnote = "The agent may upload playground files to " +
+                                    "these sites without asking. Always allow " +
+                                    "lasts 90 days, then you are asked again.",
+                                emptyText = "No upload sites approved yet. The agent asks before " +
+                                    "uploading.",
+                                hosts = uploadGrantHosts,
+                                subdomainHosts = uploadGrants.second,
+                                onRemove = { host ->
+                                    session.revokeUploadGrant(host)
+                                    libraryTick++
+                                },
+                                expiryByHost = uploadExpiry,
+                            )
+                        }
+                        BrowserSettingsPage.AGENT_FIELD_RULES -> {
+                            FieldFillingRulesCard(
+                                rules = fieldFillingRules,
+                                onAdd = { label, action ->
+                                    session.saveFieldFillingRule(
+                                        com.example.byokchat.browser.FieldFillingRule(
+                                            id = java.util.UUID.randomUUID()
+                                                .toString(),
+                                            label = label,
+                                            action = action,
+                                            createdAt = System
+                                                .currentTimeMillis(),
+                                        ),
+                                    )
+                                    libraryTick++
+                                },
+                                onDelete = { id ->
+                                    session.deleteFieldFillingRule(id)
+                                    libraryTick++
+                                },
+                            )
+                        }
+                        BrowserSettingsPage.AGENT_SENSITIVE_ACTIONS -> {
+                            SensitiveActionsCard()
+                        }
                         BrowserSettingsPage.AGENT_DOWNLOADS -> {
                             BrowserSettingsCard {
                                 // The same single agent-folder setting
@@ -8375,9 +8443,9 @@ fun BrowserScreen(
                                     "Open",
                                 ) { showUserScriptsSheet = true }
                                 BrowserSettingsFootnote(
-                                    "The agent runs an enabled script without asking " +
-                                        "again, only on its sites. Tap a script to " +
-                                        "modify it; Enabled lives inside each script.",
+                                    "Approval covers the exact code, sites and " +
+                                        "parameters. Tap a script to modify, " +
+                                        "revoke or reapprove it.",
                                 )
                             }
                             SectionTitle("AI written script scope")
@@ -8518,22 +8586,9 @@ fun BrowserScreen(
                             BrowserSettingsCard {
                                 BrowserToggleRow(
                                     title = "Check unclear actions with AI",
-                                    description = "When a send, submit or " +
-                                        "button cannot be classified from " +
-                                        "its label and context (unknown " +
-                                        "label, icon with no text, " +
-                                        "unfamiliar language), an AI " +
-                                        "checker judges it from a short " +
-                                        "summary: site, label and context " +
-                                        "only, never a password, code, " +
-                                        "card value, cookie or clipboard " +
-                                        "content. It can say ordinary, " +
-                                        "ask you, or block. It never grants " +
-                                        "rights: a new site still asks you " +
-                                        "before sending, and payment, " +
-                                        "delete and other sensitive " +
-                                        "actions always ask. Off: every " +
-                                        "unclear action asks you directly.",
+                                    description = "Unclear actions are judged " +
+                                        "ordinary, ask, or block. The checker " +
+                                        "never grants rights.",
                                     checked = draft.actionCheckerEnabled,
                                 ) { enabled ->
                                     saveSettings(

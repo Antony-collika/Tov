@@ -387,26 +387,26 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
 
     pendingSensitive?.let { req ->
         var includeSubdomains by remember(req) { mutableStateOf(false) }
-        // Don't allow opens the optional reason box (audit item 2);
-        // Cancel there returns to this approval.
+        var alwaysAsk by remember(req) { mutableStateOf(false) }
         var denying by remember(req) { mutableStateOf(false) }
+        val grantHost = req.fillHost ?: req.sendHost ?: req.uploadHost
         if (denying) {
             DenialReasonDialog(
                 onSend = { reason ->
-                    session.resolveSensitiveApproval(false, denialReason = reason)
+                    session.resolveSensitiveApproval(
+                        false, denialReason = reason, alwaysAsk = alwaysAsk,
+                    )
                 },
                 onCancel = { denying = false },
             )
         } else AlertDialog(
-            onDismissRequest = { /* must choose a button */ },
+            onDismissRequest = { },
             properties = AgentPromptDialogProperties,
             title = { Text("Allow this step?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(req.actionLabel)
                     if (req.detail.isNotBlank()) {
-                        // The content behind the action: recipient,
-                        // amount, text to fill/send, consequence.
                         Text(
                             req.detail,
                             style = MaterialTheme.typography.bodyMedium,
@@ -416,24 +416,34 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                                 .verticalScroll(rememberScrollState()),
                         )
                     }
-                    if (req.fillHost != null || req.sendHost != null) {
+                    if (grantHost != null) {
                         Text(
-                            if (req.fillHost != null) {
-                                "Always allow lasts 90 days and covers ordinary fields on ${req.fillHost} only. " +
-                                    "Password, one-time-code and payment fields stay locked, " +
-                                    "personal fields still ask, and submitting still asks " +
-                                    "separately. You can undo it in Browser settings."
-                            } else {
-                                "Always allow lasts 90 days and covers sending and submitting on ${req.sendHost} only. " +
-                                    "Payment, delete and other sensitive actions still ask " +
-                                    "every time. You can undo it in Browser settings."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
+                            "Site approval lasts 90 days. Locked fields " +
+                                "stay locked; submitting asks separately.",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (req.alwaysAskLabel != null) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable { alwaysAsk = !alwaysAsk },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = alwaysAsk,
+                                    onCheckedChange = { alwaysAsk = it },
+                                )
+                                Text(
+                                    "Always ask for fields like this",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
                         Row(
                             Modifier.fillMaxWidth()
-                                .clickable { includeSubdomains = !includeSubdomains },
+                                .clickable {
+                                    includeSubdomains = !includeSubdomains
+                                },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Checkbox(
@@ -449,20 +459,60 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                             Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Button(
-                                onClick = { session.resolveSensitiveApproval(true) },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) { Text("Allow once") }
-                            Button(
-                                onClick = {
-                                    session.resolveSensitiveApproval(
-                                        approved = true,
-                                        approvedAlways = true,
-                                        includeSubdomains = includeSubdomains,
+                            if (req.fillForm) {
+                                Button(
+                                    onClick = {
+                                        session.resolveSensitiveApproval(
+                                            true, alwaysAsk = alwaysAsk,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("Allow all in this form") }
+                                Button(
+                                    onClick = {
+                                        session.resolveSensitiveApproval(
+                                            approved = true,
+                                            approvedAlways = true,
+                                            includeSubdomains =
+                                                includeSubdomains,
+                                            alwaysAsk = alwaysAsk,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("Allow on this site") }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        session.resolveSensitiveApproval(
+                                            approved = true,
+                                            approvedAlways = true,
+                                            includeSubdomains =
+                                                includeSubdomains,
+                                            alwaysAsk = alwaysAsk,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        when {
+                                            req.fillHost != null ->
+                                                "Allow filling on this site"
+                                            req.uploadHost != null ->
+                                                "Allow uploading to this site"
+                                            else ->
+                                                "Allow sending on this site"
+                                        },
                                     )
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) { Text("Always allow on this site") }
+                                }
+                                Button(
+                                    onClick = {
+                                        session.resolveSensitiveApproval(
+                                            true, alwaysAsk = alwaysAsk,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("Allow once") }
+                            }
                             TextButton(
                                 onClick = { denying = true },
                                 modifier = Modifier.fillMaxWidth(),
@@ -472,14 +522,14 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                 }
             },
             confirmButton = {
-                if (req.fillHost == null && req.sendHost == null) {
+                if (grantHost == null) {
                     Button(onClick = { session.resolveSensitiveApproval(true) }) {
                         Text("Allow")
                     }
                 }
             },
             dismissButton = {
-                if (req.fillHost == null && req.sendHost == null) {
+                if (grantHost == null) {
                     TextButton(onClick = { denying = true }) {
                         Text("Don't allow")
                     }

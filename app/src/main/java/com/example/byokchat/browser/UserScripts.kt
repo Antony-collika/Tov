@@ -74,6 +74,9 @@ data class UserScript(
     val autoRun: Boolean = false,
     /** When auto-run fires; early by default so removed ads never flash. */
     val autoRunTiming: AutoRunTiming = AutoRunTiming.EARLY,
+    val approvedHash: String = "",
+    val approvedAt: Long = 0L,
+    val approvalRevoked: Boolean = false,
 ) {
     /** Plain scope summary for the user and for the model catalog. */
     fun scopeSummary(): String = when {
@@ -308,7 +311,7 @@ object UserScripts {
         autoRunTiming: AutoRunTiming = AutoRunTiming.EARLY,
     ): Pair<UserScript?, String?> {
         validateDraft(draft, existingNames, forUser = true)?.let { return null to it }
-        return UserScript(
+        return ScriptApproval.approvedCopy(UserScript(
             id = id,
             name = draft.name.trim(),
             description = draft.description.trim(),
@@ -325,7 +328,7 @@ object UserScripts {
             // with the code and scope in front of them.
             autoRun = autoRun,
             autoRunTiming = autoRunTiming,
-        ) to null
+        ), createdAt) to null
     }
 
     /**
@@ -516,6 +519,9 @@ object UserScripts {
                 put("kind", script.kind)
                 put("autoRun", script.autoRun)
                 put("autoRunTiming", script.autoRunTiming.name)
+                put("approvedHash", script.approvedHash)
+                put("approvedAt", script.approvedAt)
+                put("approvalRevoked", script.approvalRevoked)
             })
         }
     }.toString()
@@ -576,7 +582,22 @@ object UserScripts {
                 // field: they decode with auto-run OFF, never on.
                 autoRun = (o["autoRun"] as? JsonPrimitive)?.booleanOrNull ?: false,
                 autoRunTiming = AutoRunTiming.fromName(o.str("autoRunTiming")),
-            )
+                approvedHash = o.str("approvedHash") ?: "",
+                approvedAt = (o["approvedAt"] as? JsonPrimitive)?.contentOrNull
+                    ?.toLongOrNull() ?: 0L,
+                approvalRevoked =
+                    (o["approvalRevoked"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            ).let { script ->
+                if (script.approvedHash.isBlank() && !script.approvalRevoked) {
+                    ScriptApproval.approvedCopy(
+                        script,
+                        script.createdAt.takeIf { it > 0 }
+                            ?: System.currentTimeMillis(),
+                    )
+                } else {
+                    script
+                }
+            }
         }
     }
 

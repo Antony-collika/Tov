@@ -93,10 +93,25 @@ class BrowserSessionGatewayAdapter(
     override suspend fun requestFillApproval(
         host: String,
         actionLabel: String,
-        allowAlways: Boolean,
         detail: String,
+        items: List<FillApprovalItem>,
+        formApproval: Boolean,
     ): ApprovalOutcome =
-        session.requestFillApproval(host, actionLabel, allowAlways, detail)
+        session.requestFillApproval(host, actionLabel, detail, items, formApproval)
+
+    override suspend fun requestUploadApproval(
+        host: String,
+        fileName: String,
+    ): ApprovalOutcome = session.requestUploadApproval(host, fileName)
+
+    override fun fieldFillingRules(): List<FieldFillingRule> =
+        session.fieldFillingRules()
+
+    override fun hasFillGrant(host: String): Boolean =
+        session.hasFillGrant(host)
+
+    override suspend fun focusedField(): FieldIdentity? =
+        session.focusedField()
 
     override suspend fun requestSendApproval(
         host: String,
@@ -269,9 +284,10 @@ class BrowserSessionGatewayAdapter(
         continuationSites: List<String>,
         continuationAllSites: Boolean,
         continuationIncludeSubdomains: Boolean,
+        savedScriptId: String?,
     ): String = session.runScriptApproved(
         code, continuationSites, continuationAllSites,
-        continuationIncludeSubdomains,
+        continuationIncludeSubdomains, savedScriptId,
     )
 
     override suspend fun runMotion(

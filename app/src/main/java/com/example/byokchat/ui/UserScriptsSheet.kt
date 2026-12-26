@@ -47,6 +47,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.byokchat.browser.AutoRunScripts
 import com.example.byokchat.browser.AutoRunTiming
 import com.example.byokchat.browser.MotionScripts
+import com.example.byokchat.browser.ScriptApproval
+import com.example.byokchat.browser.ScriptApprovalState
 import com.example.byokchat.browser.UserScript
 import com.example.byokchat.browser.UserScriptDraft
 import com.example.byokchat.browser.UserScriptStore
@@ -218,9 +220,48 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                                         color = MaterialTheme.colorScheme
                                             .onSurfaceVariant,
                                     )
+                                    Text(
+                                        ScriptApproval.statusLabel(
+                                            ScriptApproval.state(
+                                                script,
+                                                System.currentTimeMillis(),
+                                            ),
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                    )
                                 }
                                 TextButton(onClick = { deleting = script }) {
                                     Text("Delete")
+                                }
+                            }
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                val approvalState = ScriptApproval.state(
+                                    script, System.currentTimeMillis(),
+                                )
+                                if (approvalState ==
+                                    ScriptApprovalState.CURRENT
+                                ) {
+                                    TextButton(onClick = {
+                                        store.upsert(
+                                            ScriptApproval.revokedCopy(script),
+                                        )
+                                        tick++
+                                    }) { Text("Revoke approval") }
+                                } else {
+                                    TextButton(onClick = {
+                                        store.upsert(
+                                            ScriptApproval.approvedCopy(
+                                                script.copy(enabled = true),
+                                                System.currentTimeMillis(),
+                                            ),
+                                        )
+                                        tick++
+                                    }) { Text("Reapprove") }
                                 }
                             }
                         }
@@ -250,8 +291,7 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                                 } else if (blocked != null) {
                                     blocked
                                 } else {
-                                    store.upsert(
-                                        editing.copy(
+                                    val updated = editing.copy(
                                             kind = draft.kind,
                                             name = draft.name.trim(),
                                             description = draft.description.trim(),
@@ -266,7 +306,18 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                                             enabled = enabled,
                                             autoRun = autoRun,
                                             autoRunTiming = autoRunTiming,
-                                        ),
+                                        )
+                                    store.upsert(
+                                        if (ScriptApproval.hash(updated) !=
+                                            ScriptApproval.hash(editing)
+                                        ) {
+                                            ScriptApproval.approvedCopy(
+                                                updated,
+                                                System.currentTimeMillis(),
+                                            )
+                                        } else {
+                                            updated
+                                        },
                                     )
                                     editingId = null
                                     tick++

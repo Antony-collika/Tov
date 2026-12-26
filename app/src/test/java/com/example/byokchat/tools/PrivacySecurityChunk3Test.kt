@@ -554,6 +554,7 @@ class PrivacySecurityChunk3Test {
             continuationSites: List<String>,
             continuationAllSites: Boolean,
             continuationIncludeSubdomains: Boolean,
+        savedScriptId: String?,
         ) = "42"
         override fun currentUrl() = url
         override fun currentTitle() = "Example"

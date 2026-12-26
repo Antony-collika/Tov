@@ -62,6 +62,7 @@ class WebToolsTest {
         var clickErrorRef: Int? = null
         val fillCalls = mutableListOf<Pair<Int, String>>()
         val scriptCalls = mutableListOf<String>()
+        val scriptSavedIds = mutableListOf<String?>()
         val motionCalls = mutableListOf<String>()
         val approvalCalls = mutableListOf<ApprovalCall>()
         val userScriptCalls =
@@ -160,15 +161,46 @@ class WebToolsTest {
         }
 
         val fillApprovalDetails = mutableListOf<String>()
+        val fillApprovalItems =
+            mutableListOf<List<com.example.byokchat.browser.FillApprovalItem>>()
+        var fieldRules: List<com.example.byokchat.browser.FieldFillingRule> =
+            emptyList()
+        var fillGranted: Boolean = false
+        var focused: com.example.byokchat.browser.FieldIdentity? = null
+        val uploadApprovalCalls = mutableListOf<Pair<String, String>>()
+        var uploadApprovalAnswer: ApprovalOutcome = ApprovalOutcome.Approved
+        val uploadCalls = mutableListOf<String>()
+
         override suspend fun requestFillApproval(
             host: String,
             actionLabel: String,
-            allowAlways: Boolean,
             detail: String,
+            items: List<com.example.byokchat.browser.FillApprovalItem>,
+            formApproval: Boolean,
         ): ApprovalOutcome {
-            fillApprovalCalls += Triple(host, actionLabel, allowAlways)
+            fillApprovalCalls += Triple(host, actionLabel, formApproval)
             fillApprovalDetails += detail
+            fillApprovalItems += items
             return fillApprovalAnswer
+        }
+
+        override suspend fun requestUploadApproval(
+            host: String,
+            fileName: String,
+        ): ApprovalOutcome {
+            uploadApprovalCalls += host to fileName
+            return uploadApprovalAnswer
+        }
+
+        override fun fieldFillingRules() = fieldRules
+
+        override fun hasFillGrant(host: String): Boolean = fillGranted
+
+        override suspend fun focusedField() = focused
+
+        override suspend fun upload(path: String): Snapshot {
+            uploadCalls += path
+            return snap(changed = true)
         }
 
         val sendApprovalDetails = mutableListOf<String>()
@@ -278,7 +310,9 @@ class WebToolsTest {
         continuationSites: List<String>,
         continuationAllSites: Boolean,
         continuationIncludeSubdomains: Boolean,
+        savedScriptId: String?,
     ): String {
+            scriptSavedIds += savedScriptId
             scriptCalls += code
             return scriptResult
         }
@@ -314,11 +348,14 @@ class WebToolsTest {
         isLocked: Boolean = false,
         sensitiveKind: String? = null,
         type: String = "text",
+        formKey: String = "",
+        autocomplete: String = "",
     ) = RefEntry(
         ref,
         DistilledElement(
-            selector = "input", role = role, label = label, type = type,
+            selector = "input-$ref", role = role, label = label, type = type,
             isLocked = isLocked, sensitiveKind = sensitiveKind,
+            formKey = formKey, autocomplete = autocomplete,
         ),
     )
 
@@ -472,24 +509,127 @@ class WebToolsTest {
     }
 
     @Test
-    fun fillOrdinaryFieldAsksWithAlwaysAllow() = runBlocking {
+    fun fillOrdinaryFieldAsksForSiteGrant() = runBlocking {
         val gateway = FakeGateway(refs = listOf(refEntry(1, label = "Search")))
         val result = WebTools.executeFill(gateway, 1, "lofi")
         assertEquals(1, gateway.fillApprovalCalls.size)
         assertEquals("example.com", gateway.fillApprovalCalls[0].first)
-        assertTrue(gateway.fillApprovalCalls[0].third)
+        assertFalse(gateway.fillApprovalCalls[0].third)
         assertEquals(listOf(1 to "lofi"), gateway.fillCalls)
         assertTrue(result.startsWith("ok=true"))
     }
 
     @Test
-    fun fillPersonalFieldAsksWithoutAlwaysAllow() = runBlocking {
+    fun fillPersonalFieldUsesSiteGrant() = runBlocking {
         val gateway = FakeGateway(
             refs = listOf(refEntry(1, label = "Email", type = "email")),
         )
+        gateway.fillGranted = true
+        val result = WebTools.executeFill(gateway, 1, "a@example.com")
+        assertTrue(gateway.fillApprovalCalls.isEmpty())
+        assertEquals(listOf(1 to "a@example.com"), gateway.fillCalls)
+        assertTrue(result.startsWith("ok=true"))
+    }
+
+    @Test
+    fun fillNeverRuleBeatsSiteGrant() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(refEntry(1, label = "Email", type = "email")),
+        )
+        gateway.fillGranted = true
+        gateway.fieldRules = listOf(
+            com.example.byokchat.browser.FieldFillingRule(
+                "r1", "Email",
+                com.example.byokchat.browser.FieldRuleAction.NEVER_FILL,
+            ),
+        )
+        val result = WebTools.executeFill(gateway, 1, "a@example.com")
+        assertTrue(result.contains("never fill"))
+        assertTrue(gateway.fillCalls.isEmpty())
+        assertTrue(gateway.fillApprovalCalls.isEmpty())
+    }
+
+    @Test
+    fun fillAskRuleBeatsSiteGrant() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(refEntry(1, label = "Email", type = "email")),
+        )
+        gateway.fillGranted = true
+        gateway.fieldRules = listOf(
+            com.example.byokchat.browser.FieldFillingRule(
+                "r1", "Email",
+                com.example.byokchat.browser.FieldRuleAction.ASK_EVERY_TIME,
+            ),
+        )
         WebTools.executeFill(gateway, 1, "a@example.com")
         assertEquals(1, gateway.fillApprovalCalls.size)
-        assertFalse(gateway.fillApprovalCalls[0].third)
+    }
+
+    @Test
+    fun batchFormFillAsksOnceForWholeForm() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(
+                refEntry(1, label = "Email", type = "email", formKey = "f1"),
+                refEntry(2, label = "Name", formKey = "f1"),
+                refEntry(3, label = "Country", type = "select", formKey = "f1"),
+            ),
+        )
+        val result = WebTools.executeBatch(
+            gateway,
+            batchArgs(
+                "{\"actions\":[{\"action\":\"fill\",\"ref\":1," +
+                    "\"text\":\"a@example.com\"},{\"action\":\"fill\"," +
+                    "\"ref\":2,\"text\":\"Ada\"},{\"action\":\"select\"," +
+                    "\"ref\":3,\"values\":[\"VN\"]}]}",
+            ),
+        )
+        assertEquals(1, gateway.fillApprovalCalls.size)
+        assertTrue(gateway.fillApprovalCalls[0].third)
+        assertEquals(3, gateway.fillApprovalItems[0].size)
+        assertTrue(gateway.fillApprovalDetails[0].contains("Email"))
+        assertTrue(gateway.fillApprovalDetails[0].contains("Name"))
+        assertTrue(result.startsWith("ok=true"))
+    }
+
+    @Test
+    fun keyOnLockedFocusedFieldRefusedExceptEscape() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.focused = com.example.byokchat.browser.FieldIdentity(
+            label = "Password", type = "password", lockedKind = "password",
+        )
+        val refused = WebTools.executeKey(gateway, "a")
+        assertTrue(refused.contains("locked"))
+        assertTrue(gateway.keyCalls.isEmpty())
+        WebTools.executeKey(gateway, "Escape")
+        assertEquals(listOf("Escape"), gateway.keyCalls)
+    }
+
+    @Test
+    fun selectGoesThroughFillGate() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(refEntry(1, label = "Country", type = "select")),
+        )
+        gateway.fieldRules = listOf(
+            com.example.byokchat.browser.FieldFillingRule(
+                "r1", "Country",
+                com.example.byokchat.browser.FieldRuleAction.NEVER_FILL,
+            ),
+        )
+        val result = WebTools.executeSelect(gateway, 1, listOf("VN"))
+        assertTrue(result.contains("never fill"))
+    }
+
+    @Test
+    fun uploadAsksForSiteApproval() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.uploadApprovalAnswer = ApprovalOutcome.Denied()
+        val result = WebTools.executeUpload(gateway, "folder_01/report.pdf")
+        assertEquals("User denied.", result)
+        assertEquals(
+            listOf("example.com" to "report.pdf"),
+            gateway.uploadApprovalCalls,
+        )
+        assertTrue(gateway.uploadCalls.isEmpty())
     }
 
     @Test

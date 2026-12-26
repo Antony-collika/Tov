@@ -350,28 +350,6 @@ class BrowserCoreTest {
     }
 
     @Test
-    fun fillFieldClassification() {
-        // Ordinary: search and plain text fill without asking.
-        assertEquals(FillFieldKind.ORDINARY,
-            FillFieldClassifier.classify("search", "Search", false, null))
-        assertEquals(FillFieldKind.ORDINARY,
-            FillFieldClassifier.classify("text", "Keyword", false, null))
-        // Personal data fills freely; submit carries the checkpoint.
-        assertEquals(FillFieldKind.PERSONAL,
-            FillFieldClassifier.classify("email", "Email", false, null))
-        assertEquals(FillFieldKind.PERSONAL,
-            FillFieldClassifier.classify("text", "Số điện thoại", false, null))
-        // Locked stays hard-blocked.
-        assertEquals(FillFieldKind.LOCKED,
-            FillFieldClassifier.classify("password", "Password", true, "password"))
-        assertEquals(FillFieldKind.LOCKED,
-            FillFieldClassifier.classify("text", "Code", true, "otp"))
-        // Unrecognised type asks instead of guessing.
-        assertEquals(FillFieldKind.UNKNOWN,
-            FillFieldClassifier.classify("weird-widget", "Thing", false, null))
-    }
-
-    @Test
     fun mediaTapRelativePointVariesInsideElement() {
         // Element centred in a 392x708 visual viewport: tap point
         // varies inside its inner region, never exact centre fixed.

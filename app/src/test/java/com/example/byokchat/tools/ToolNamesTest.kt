@@ -57,6 +57,7 @@ class ToolNamesTest {
         continuationSites: List<String>,
         continuationAllSites: Boolean,
         continuationIncludeSubdomains: Boolean,
+        savedScriptId: String?,
     ) = ""
         override fun currentUrl() = "https://example.com"
         override fun currentTitle() = "Example"

@@ -388,6 +388,8 @@ interface BrowserDriver {
      */
     suspend fun probeRefElement(selector: String): RefElementProbe? = null
 
+    suspend fun focusedField(): FieldIdentity? = null
+
     /**
      * C2: viewport screenshot with sensitive fields masked, or a
      * thrown [IllegalStateException] whose message names the real
@@ -3504,6 +3506,17 @@ class WebViewDriver(
             nearbyAmount = result.optString("nearbyAmount", ""),
             sameFormFieldKinds = kinds,
             inForm = result.optBoolean("inForm", false),
+            identity = FieldIdentity(
+                label = result.optString("label", ""),
+                placeholder = result.optString("placeholder", ""),
+                name = result.optString("fieldName", ""),
+                id = result.optString("fieldId", ""),
+                autocomplete = result.optString("autocomplete", ""),
+                ariaLabel = result.optString("ariaLabel", ""),
+                type = result.optString("type", ""),
+                lockedKind = result.optString("sensitiveKind", "")
+                    .takeIf { it.isNotBlank() && it != "null" },
+            ),
         )
     }
 
@@ -3522,7 +3535,11 @@ class WebViewDriver(
             "label=(el.innerText||el.textContent||'');" +
             "label=label.replace(/\\s+/g,' ').trim().slice(0,200);" +
             "return JSON.stringify({exists:true,label:label,type:type," +
-            "locked:kind!==null,sensitiveKind:kind});})()"
+            "locked:kind!==null,sensitiveKind:kind," +
+            "placeholder:el.getAttribute('placeholder')||''," +
+            "fieldName:el.getAttribute('name')||'',fieldId:el.id||''," +
+            "ariaLabel:el.getAttribute('aria-label')||''," +
+            "autocomplete:(el.getAttribute('autocomplete')||'').toLowerCase()});})()"
         val result = try {
             org.json.JSONObject(unquoteJsResult(evaluateJs(js)))
         } catch (e: CancellationException) {
@@ -3539,6 +3556,58 @@ class WebViewDriver(
             type = result.optString("type", ""),
             locked = result.optBoolean("locked", false),
             sensitiveKind = result.optString("sensitiveKind", "")
+                .takeIf { it.isNotBlank() && it != "null" },
+            identity = FieldIdentity(
+                label = result.optString("label", ""),
+                placeholder = result.optString("placeholder", ""),
+                name = result.optString("fieldName", ""),
+                id = result.optString("fieldId", ""),
+                autocomplete = result.optString("autocomplete", ""),
+                ariaLabel = result.optString("ariaLabel", ""),
+                type = result.optString("type", ""),
+                lockedKind = result.optString("sensitiveKind", "")
+                    .takeIf { it.isNotBlank() && it != "null" },
+                selector = selector,
+            ),
+        )
+    }
+
+    override suspend fun focusedField(): FieldIdentity? {
+        val js = "(function(){" +
+            SensitiveFieldClassifier.jsFunction("__tovSensitive") +
+            "var el=document.activeElement;" +
+            "for(var i=0;i<8&&el;i++){" +
+            "if(el.shadowRoot&&el.shadowRoot.activeElement)" +
+            "{el=el.shadowRoot.activeElement;continue;}" +
+            "if(el.tagName==='IFRAME'){try{" +
+            "if(el.contentDocument&&el.contentDocument.activeElement)" +
+            "{el=el.contentDocument.activeElement;continue;}" +
+            "}catch(e){return JSON.stringify({unknown:true});}}" +
+            "break;}" +
+            "if(!el||el===document.body)return JSON.stringify({none:true});" +
+            "var tag=(el.tagName||'').toLowerCase();" +
+            "var type=el.isContentEditable?'contenteditable':" +
+            "tag==='input'?(el.getAttribute('type')||'text').toLowerCase():tag;" +
+            "return JSON.stringify({label:__tovFieldLabel(el)," +
+            "placeholder:el.getAttribute('placeholder')||''," +
+            "fieldName:el.getAttribute('name')||'',fieldId:el.id||''," +
+            "ariaLabel:el.getAttribute('aria-label')||''," +
+            "autocomplete:(el.getAttribute('autocomplete')||'').toLowerCase()," +
+            "type:type,sensitiveKind:__tovSensitive(el)});})()"
+        val result = org.json.JSONObject(unquoteJsResult(evaluateJs(js, 3_000)))
+        if (result.optBoolean("none", false)) return null
+        if (result.optBoolean("unknown", false)) {
+            return FieldIdentity(type = "unknown")
+        }
+        return FieldIdentity(
+            label = result.optString("label", ""),
+            placeholder = result.optString("placeholder", ""),
+            name = result.optString("fieldName", ""),
+            id = result.optString("fieldId", ""),
+            autocomplete = result.optString("autocomplete", ""),
+            ariaLabel = result.optString("ariaLabel", ""),
+            type = result.optString("type", ""),
+            lockedKind = result.optString("sensitiveKind", "")
                 .takeIf { it.isNotBlank() && it != "null" },
         )
     }
@@ -3609,6 +3678,8 @@ class WebViewDriver(
             "direct" -> return directFill()
             "disabled" ->
                 throw IllegalStateException("That field is disabled, so it cannot be filled.")
+            "locked" ->
+                throw IllegalStateException("That field is locked, so it cannot be filled.")
             "not-found" ->
                 throw IllegalStateException("Field not found on the page.")
             "ok" -> Unit
@@ -3815,6 +3886,8 @@ class WebViewDriver(
         "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
             "if(!el) return JSON.stringify({state:'not-found'});" +
             "if(el.disabled) return JSON.stringify({state:'disabled'});" +
+            SensitiveFieldClassifier.jsFunction("__tovSensitive") +
+            "if(__tovSensitive(el)!==null) return JSON.stringify({state:'locked'});" +
             "try {" +
             "var inputType = el.tagName==='INPUT' ? (el.type||'text').toLowerCase() : '';" +
             "var textLike = el.isContentEditable || el.tagName==='TEXTAREA' ||" +
@@ -3886,9 +3959,14 @@ class WebViewDriver(
         "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
             "if(!el) return 'not-found';" +
             "if(el.disabled) return 'disabled';" +
+            SensitiveFieldClassifier.jsFunction("__tovSensitive") +
+            "if(__tovSensitive(el)!==null) return 'error:locked field';" +
             "try {" +
             "el.scrollIntoView({block:'center'}); if(el.focus) el.focus();" +
             "if(el.isContentEditable){el.textContent=${jsString(value)};}" +
+            "else if(el.type==='checkbox'||el.type==='radio'){" +
+            "var want=${jsString(value)}.toLowerCase();" +
+            "el.checked=['true','checked','yes','on','1'].indexOf(want)>=0;}" +
             "else{var win=el.ownerDocument.defaultView;" +
             "var proto = el.tagName==='TEXTAREA' ? win.HTMLTextAreaElement.prototype" +
             " : (el.tagName==='SELECT' ? win.HTMLSelectElement.prototype" +
@@ -3898,6 +3976,7 @@ class WebViewDriver(
             "el.dispatchEvent(new Event('input',{bubbles:true}));" +
             "el.dispatchEvent(new Event('change',{bubbles:true}));" +
             "var v = el.isContentEditable ? (el.textContent||'')" +
+            " : (el.type==='checkbox'||el.type==='radio') ? String(!!el.checked)" +
             " : (el.value==null?'':String(el.value));" +
             "return JSON.stringify({s:'ok',v:v});" +
             "} catch(e) { return 'error:'+(e.message||e); }})()"
@@ -4061,6 +4140,8 @@ class WebViewDriver(
             "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
                 "if(!el || !el.options) return 'not-found';" +
                 "if(el.disabled) return 'disabled';" +
+                SensitiveFieldClassifier.jsFunction("__tovSensitive") +
+                "if(__tovSensitive(el)!==null) return 'locked';" +
                 "var want=$valuesJson;" +
                 "var valid=[]; for(var i=0;i<el.options.length;i++){" +
                 "valid.push(el.options[i].text||el.options[i].value);}" +
@@ -4078,6 +4159,7 @@ class WebViewDriver(
         val r = unquoteJsResult(result)
         when {
             r == "ok" -> Unit
+            r == "locked" -> throw IllegalStateException("That field is locked, so it cannot be changed.")
             r == "disabled" -> throw IllegalStateException("That dropdown is disabled, so it cannot be changed.")
             r.startsWith("invalid:") -> {
                 val parts = r.removePrefix("invalid:").split("|", limit = 2)
@@ -4318,6 +4400,16 @@ class WebViewDriver(
 
     override suspend fun pressKeys(keys: String) {
         beginAgentInput()
+        if (!KeyGate.isEscape(keys)) {
+            val focused = runCatching { focusedField() }.getOrNull()
+            if (focused?.isLocked == true) {
+                throw IllegalStateException(
+                    "That field is locked (password, one-time code, " +
+                        "payment or identity), so keys were not sent. " +
+                        "Ask the user to type it.",
+                )
+            }
+        }
         // Enter = Send (Duy, 22/12/2026): in a composer it must
         // submit the form or click the composer's Send button —
         // never merely insert a newline while reporting success
@@ -5697,6 +5789,11 @@ class WebViewDriver(
           }
           if (!el) return JSON.stringify({ label: '', locked: false });
           var hit = interactive || el;
+          var control = hit;
+          if (hit.tagName === 'LABEL') {
+            control = hit.control ||
+              hit.querySelector('input,select,textarea,[contenteditable]') || hit;
+          }
           ${SensitiveFieldClassifier.jsFunction("__tovSensitive")}
           var label = hit.getAttribute('aria-label') || hit.getAttribute('title') || '';
           if (!label && hit.tagName === 'INPUT') {
@@ -5712,7 +5809,7 @@ class WebViewDriver(
           // Chunk 3 action-safety context: role/type, form
           // destination (host + path only), money nearby, and
           // same-form field kinds. No field value leaves here.
-          var form = hit.form || (hit.closest ? hit.closest('form') : null);
+          var form = control.form || (control.closest ? control.closest('form') : null);
           var formAction = '';
           if (form) {
             try {
@@ -5742,18 +5839,23 @@ class WebViewDriver(
             scopeText = ((form || hit).innerText || '').slice(0, 2000);
           } catch (e) {}
           var amountMatch = scopeText.match(/(?:[$\u20ac\u00a3\u00a5]|USD|EUR|GBP|VND|VN\u0110|\u0111)\s?[\d][\d.,]*|[\d][\d.,]*\s?(?:[$\u20ac\u00a3\u00a5]|USD|EUR|GBP|VND|VN\u0110|\u0111)\b/i);
-          var hitType = hit.tagName === 'INPUT'
-            ? (hit.getAttribute('type') || 'text').toLowerCase()
-            : hit.tagName.toLowerCase();
-          var hitRole = (hit.getAttribute('role') || '').toLowerCase();
+          var hitType = control.tagName === 'INPUT'
+            ? (control.getAttribute('type') || 'text').toLowerCase()
+            : control.tagName.toLowerCase();
+          var hitRole = (control.getAttribute('role') || '').toLowerCase();
           if (!hitRole) {
-            hitRole = hit.tagName === 'A' ? 'link'
-              : (hit.tagName === 'BUTTON' || hitType === 'submit' ||
+            hitRole = control.tagName === 'A' ? 'link'
+              : (control.tagName === 'BUTTON' || hitType === 'submit' ||
                  hitType === 'button') ? 'button' : '';
           }
-          return JSON.stringify({ label: label, locked: __tovSensitive(hit) !== null,
+          return JSON.stringify({ label: label, locked: __tovSensitive(control) !== null,
+            sensitiveKind: __tovSensitive(control),
+            placeholder: control.getAttribute('placeholder') || '',
+            fieldName: control.getAttribute('name') || '',
+            fieldId: control.id || '',
+            ariaLabel: control.getAttribute('aria-label') || '',
             role: hitRole, type: hitType,
-            autocomplete: (hit.getAttribute('autocomplete') || '').toLowerCase(),
+            autocomplete: (control.getAttribute('autocomplete') || '').toLowerCase(),
             formAction: formAction,
             nearbyAmount: amountMatch ? amountMatch[0].trim().slice(0, 40) : '',
             sameFormFieldKinds: kinds, inForm: !!form });
