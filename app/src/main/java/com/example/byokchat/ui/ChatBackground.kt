@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.systemBars
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,11 +31,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.byokchat.R
@@ -124,29 +124,21 @@ internal fun topArtBottomPxFor(artBottomDrawable: Float, screenWidthPx: Float, s
 }
 
 /**
- * Full (keyboard-closed) window height, including the area under the
- * system bars. `Configuration.screenHeightDp` excludes the system bars
- * on Android < 15, so a background sized from it alone ends short of
- * the window bottom and leaves a pale gap (Duy 04/12/2026: the chat's
- * white area at the bottom — the Box went from fillMaxSize to
- * height(screenHeightDp) in 60191c7). On Android 15+ (apps targeting
- * API 35) the Configuration already includes the bars, so nothing is
- * added there. The value never changes with the keyboard (the IME
- * insets are not system bars), so the background never rescales when
- * the keyboard opens or closes.
+ * Actual size of the window this composition is laid out in, in px.
+ * This is the measured window, not an estimate from
+ * `Configuration.screenHeightDp`: that value's system-bar behaviour
+ * varies by Android version and device, which left the background
+ * short of the bottom edge on some phones. Edge-to-edge layout keeps
+ * this size stable when the keyboard opens; the IME arrives as an
+ * inset instead of resizing the window.
  */
 @Composable
+internal fun actualWindowSizePx(): IntSize = LocalWindowInfo.current.containerSize
+
+@Composable
 internal fun fullWindowHeightDp(): Dp {
-    val config = LocalConfiguration.current
-    return if (Build.VERSION.SDK_INT >= 35) {
-        config.screenHeightDp.dp
-    } else {
-        val density = LocalDensity.current
-        val bars = WindowInsets.systemBars
-        config.screenHeightDp.dp +
-            with(density) { bars.getTop(density).toDp() } +
-            with(density) { bars.getBottom(density).toDp() }
-    }
+    val density = LocalDensity.current
+    return with(density) { actualWindowSizePx().height.toDp() }
 }
 
 /**
