@@ -150,16 +150,16 @@ class BrowserViewportTest {
     }
 
     @Test
-    fun downloadLocationShowsActualPath() {
+    fun downloadLocationShowsRelativePath() {
         assertTrue(DownloadFolder(DownloadFolderKind.DEVICE_DOWNLOADS)
-            .displayPath == "/storage/emulated/0/Download")
+            .relativePath == "Download")
         val chosen = DownloadFolder(
             DownloadFolderKind.CHOSEN_FOLDER,
             "content://com.android.externalstorage.documents/tree/" +
                 "primary%3ADownload%2FTov",
             "Chosen folder",
         )
-        assertTrue(chosen.displayPath == "/storage/emulated/0/Download/Tov")
+        assertTrue(chosen.relativePath == "Download/Tov")
     }
 
     @Test

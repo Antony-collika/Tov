@@ -65,10 +65,9 @@ import java.io.File
 fun DownloadsSheet(
     downloads: List<DownloadEntry>,
     progress: Map<String, DownloadProgress>,
-    folderLabel: String?,
+    folderPath: String?,
     onDismiss: () -> Unit,
     onChooseFolder: () -> Unit,
-    onUseDeviceDownloads: () -> Unit,
     onCancel: (DownloadEntry) -> Unit,
     onRetry: (DownloadEntry) -> Unit,
     onRemove: (DownloadEntry) -> Unit,
@@ -104,7 +103,7 @@ fun DownloadsSheet(
             Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
                 Text("Save downloads to", style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    folderLabel ?: "Not chosen yet — the first download will ask",
+                    folderPath ?: "Not chosen yet",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -112,11 +111,8 @@ fun DownloadsSheet(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    TextButton(onClick = onUseDeviceDownloads) {
-                        Text("Downloads folder")
-                    }
                     TextButton(onClick = onChooseFolder) {
-                        Text("Choose folder…")
+                        Text("Choose folder")
                     }
                 }
             }

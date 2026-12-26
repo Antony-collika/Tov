@@ -2,9 +2,11 @@ package com.example.byokchat.browser
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
@@ -30,25 +32,114 @@ data class DownloadFolder(
     val treeUri: String = "",
     val label: String = "Downloads",
 ) {
-    val displayPath: String
+    val relativePath: String
         get() = when (kind) {
-            DownloadFolderKind.DEVICE_DOWNLOADS -> "/storage/emulated/0/Download"
+            DownloadFolderKind.DEVICE_DOWNLOADS -> "Download"
             DownloadFolderKind.CHOSEN_FOLDER -> {
-                val decoded = runCatching {
-                    URLDecoder.decode(treeUri, "UTF-8")
-                }.getOrDefault(treeUri)
-                val docId = decoded.substringAfter("/tree/", "")
-                    .substringBefore("/document/")
+                val path = DownloadFolders.treeDocumentId(treeUri)
+                    .substringAfter(':', "").trim('/')
                 when {
-                    docId.startsWith("primary:") ->
-                        "/storage/emulated/0/" + docId.removePrefix("primary:")
-                    docId.contains(":") ->
-                        "/storage/" + docId.substringBefore(":") + "/" +
-                            docId.substringAfter(":")
-                    label.isNotBlank() && label != "Chosen folder" -> label
-                    else -> decoded.substringAfterLast('/').ifBlank { label }
-                }.trimEnd('/').ifBlank { "/storage/emulated/0" }
+                    path.isNotBlank() -> path
+                    label.isNotBlank() -> label
+                    else -> "Chosen folder"
+                }
             }
+        }
+}
+
+sealed interface DownloadFolderPick {
+    data class Accepted(val folder: DownloadFolder) : DownloadFolderPick
+    data class Rejected(val message: String) : DownloadFolderPick
+}
+
+object DownloadFolders {
+
+    fun treeDocumentId(treeUri: String): String {
+        val decoded = runCatching {
+            URLDecoder.decode(treeUri, "UTF-8")
+        }.getOrDefault(treeUri)
+        return decoded.substringAfter("/tree/", "")
+            .substringBefore("/document/")
+    }
+
+    fun isDeviceDownloadsDocumentId(documentId: String): Boolean =
+        documentId.trimEnd('/').equals("primary:Download", ignoreCase = true)
+
+    fun normalized(folder: DownloadFolder): DownloadFolder =
+        if (folder.kind == DownloadFolderKind.CHOSEN_FOLDER &&
+            isDeviceDownloadsDocumentId(treeDocumentId(folder.treeUri))
+        ) {
+            DownloadFolder(DownloadFolderKind.DEVICE_DOWNLOADS)
+        } else {
+            folder
+        }
+
+    fun acceptTreeUri(context: Context, uri: Uri): DownloadFolderPick {
+        val documentId = runCatching {
+            DocumentsContract.getTreeDocumentId(uri)
+        }.getOrNull().orEmpty()
+        if (isDeviceDownloadsDocumentId(documentId)) {
+            return DownloadFolderPick.Accepted(
+                DownloadFolder(DownloadFolderKind.DEVICE_DOWNLOADS),
+            )
+        }
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        try {
+            context.contentResolver.takePersistableUriPermission(uri, flags)
+        } catch (e: SecurityException) {
+            return DownloadFolderPick.Rejected(
+                "Tov could not keep permission for that folder. " +
+                    "Pick another folder.",
+            )
+        }
+        val persisted = runCatching {
+            context.contentResolver.persistedUriPermissions.any {
+                it.uri == uri && it.isWritePermission
+            }
+        }.getOrDefault(false)
+        val tree = runCatching {
+            DocumentFile.fromTreeUri(context, uri)
+        }.getOrNull()
+        if (!persisted || tree == null || !tree.exists() ||
+            !tree.isDirectory || !tree.canWrite()
+        ) {
+            runCatching {
+                context.contentResolver.releasePersistableUriPermission(uri, flags)
+            }
+            return DownloadFolderPick.Rejected(
+                "Tov cannot write to that folder. Pick another folder.",
+            )
+        }
+        val label = tree.name?.takeIf { it.isNotBlank() } ?: "Chosen folder"
+        return DownloadFolderPick.Accepted(
+            normalized(
+                DownloadFolder(
+                    DownloadFolderKind.CHOSEN_FOLDER, uri.toString(), label,
+                ),
+            ),
+        )
+    }
+}
+
+object DownloadOwnership {
+
+    fun owner(
+        tabMode: TabMode,
+        tabId: String,
+        agentTabId: String?,
+        ownership: BrowserOwnership,
+        userGesture: Boolean,
+    ): DownloadOwner =
+        if (!userGesture &&
+            tabMode == TabMode.AI_COLLAB &&
+            tabId == agentTabId &&
+            (ownership == BrowserOwnership.AgentDriving ||
+                ownership == BrowserOwnership.CheckingChanges)
+        ) {
+            DownloadOwner.AGENT
+        } else {
+            DownloadOwner.USER
         }
 }
 
@@ -602,14 +693,14 @@ object DownloadWriter {
             )
         if (!tree.canWrite()) {
             throw IllegalStateException(
-                "Tov no longer has permission to write to \"${folder.label}\". " +
+                "Tov no longer has permission to write to \"${folder.relativePath}\". " +
                     "Pick the folder again in Browser settings.",
             )
         }
         val existing = tree.listFiles().mapNotNull { it.name }.toSet()
         val unique = DownloadNames.uniqueName(fileName, existing)
         val doc = tree.createFile(mime, unique)
-            ?: throw IllegalStateException("Could not create \"$unique\" in \"${folder.label}\".")
+            ?: throw IllegalStateException("Could not create \"$unique\" in \"${folder.relativePath}\".")
         val out = context.contentResolver.openOutputStream(doc.uri, "w")
             ?: throw IllegalStateException("Could not open \"$unique\" for writing.")
         return DownloadTarget(

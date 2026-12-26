@@ -60,9 +60,14 @@ fun BrowserSession.resolveDownloadWarning(approved: Boolean) {
 
 fun BrowserSession.resolveDownloadPrompt(choice: DownloadPromptChoice?) {
     val req = _downloadPrompt.value ?: return
-    if (choice != null) store?.setDownloadFolder(choice.folder, DownloadOwner.USER)
+    val normalized = choice?.copy(
+        folder = DownloadFolders.normalized(choice.folder),
+    )
+    if (normalized != null) {
+        store?.setDownloadFolder(normalized.folder, DownloadOwner.USER)
+    }
     _downloadPrompt.value = null
-    req.result.complete(choice)
+    req.result.complete(normalized)
 }
 
 fun BrowserSession.downloadFolder(owner: DownloadOwner = DownloadOwner.USER): DownloadFolder? =
@@ -163,9 +168,10 @@ fun BrowserSession.clearFinishedDownloads() {
 
 fun BrowserSession.resolveDownloadFolderAsk(folder: DownloadFolder?) {
     val ask = _downloadFolderAsk.value ?: return
-    if (folder != null) store?.setDownloadFolder(folder, ask.owner)
+    val normalized = folder?.let { DownloadFolders.normalized(it) }
+    if (normalized != null) store?.setDownloadFolder(normalized, ask.owner)
     _downloadFolderAsk.value = null
-    ask.result.complete(folder)
+    ask.result.complete(normalized)
 }
 
 internal suspend fun BrowserSession.ensureDownloadFolder(
@@ -205,10 +211,17 @@ internal fun BrowserSession.startDownload(tab: TabState, event: DriverEvent.Down
     val warning = DownloadWarning.warningText(
         event.url, fileName, event.mimeType, pageUrl = tab.url,
     )
-    if (tab.mode == TabMode.AI_COLLAB && !userGesture) {
+    val owner = DownloadOwnership.owner(
+        tabMode = tab.mode,
+        tabId = tab.id,
+        agentTabId = agentTabId.value,
+        ownership = ownership.value,
+        userGesture = userGesture,
+    )
+    if (owner == DownloadOwner.AGENT) {
         scope.launch {
             if (requestDownloadApproval(tab, event, fileName, warning)) {
-                beginDownload(tab, event, fileName)
+                beginDownload(tab, event, fileName, owner = owner)
             } else {
                 val host = downloadHost(tab, event)
                 val cause = "The user did not approve downloading \"$fileName\" " +
@@ -242,7 +255,7 @@ internal fun BrowserSession.startDownload(tab: TabState, event: DriverEvent.Down
                     tab, event,
                     DownloadNames.safeFileName(choice.fileName, event.mimeType),
                     choice.folder,
-                    ownerOverride = if (userGesture) DownloadOwner.USER else null,
+                    owner = owner,
                 )
             }
         }
@@ -333,7 +346,7 @@ fun BrowserSession.revokeDownloadGrant(host: String) {
 fun BrowserSession.downloadGrantEntries(): List<TimedGrant> =
     mergedGrantEntries(GrantKind.DOWNLOAD, downloadGrants().first)
 
-internal fun BrowserSession.beginDownload(tab: TabState, event: DriverEvent.Download, fileName: String, chosenFolder: DownloadFolder? = null, ownerOverride: DownloadOwner? = null) {
+internal fun BrowserSession.beginDownload(tab: TabState, event: DriverEvent.Download, fileName: String, chosenFolder: DownloadFolder? = null, owner: DownloadOwner) {
     val entry = DownloadEntry(
         id = UUID.randomUUID().toString().take(8),
         url = if (tab.mode == TabMode.INCOGNITO) "" else event.url,
@@ -342,9 +355,7 @@ internal fun BrowserSession.beginDownload(tab: TabState, event: DriverEvent.Down
         createdAt = System.currentTimeMillis(),
         totalBytes = event.contentLength,
         mimeType = event.mimeType,
-        owner = ownerOverride
-            ?: if (tab.mode == TabMode.AI_COLLAB) DownloadOwner.AGENT
-            else DownloadOwner.USER,
+        owner = owner,
     )
     upsertDownloadRecord(entry)
     launchDownload(tab, event, entry, chosenFolder)
@@ -595,7 +606,7 @@ internal suspend fun BrowserSession.runDownload(
                                 } catch (e: java.io.IOException) {
                                     throw IllegalStateException(
                                         "Could not write the file to " +
-                                            "\"${folder.label}\": " +
+                                            "\"${folder.relativePath}\": " +
                                             (e.message ?: "storage error"),
                                     )
                                 }
@@ -817,13 +828,13 @@ internal suspend fun BrowserSession.runDownload(
         )
         upsertDownloadRecord(done)
         _notice.value = BrowserNotice(
-            "Downloaded ${done.fileName} to ${folder.label}.",
+            "Downloaded ${done.fileName} to ${folder.relativePath}.",
             actionLabel = "Open", downloadId = done.id,
         )
         if (done.owner == DownloadOwner.AGENT) synchronized(downloadLines) {
             downloadLines.addLast(
                 "download: done id=${done.id} file=\"${done.fileName}\" " +
-                    "bytes=$written folder=\"${folder.label}\" " +
+                    "bytes=$written folder=\"${folder.relativePath}\" " +
                     "(read it with web_read_download)",
             )
         }
@@ -1083,7 +1094,7 @@ internal suspend fun BrowserSession.downloadInPagePush(
                     } catch (e: java.io.IOException) {
                         throw IllegalStateException(
                             "Could not write the file to " +
-                                "\"${folder.label}\": " +
+                                "\"${folder.relativePath}\": " +
                                 (e.message ?: "storage error"),
                         )
                     }
@@ -1413,7 +1424,7 @@ internal suspend fun BrowserSession.downloadInPage(
                     out.write(bytes)
                 } catch (e: java.io.IOException) {
                     throw IllegalStateException(
-                        "Could not write the file to \"${folder.label}\": " +
+                        "Could not write the file to \"${folder.relativePath}\": " +
                             (e.message ?: "storage error"),
                     )
                 }
@@ -1658,7 +1669,7 @@ internal fun BrowserSession.downloadHttp(
                             } catch (e: java.io.IOException) {
                                 throw IllegalStateException(
                                     "Could not write the file to " +
-                                        "\"${folder.label}\": " +
+                                        "\"${folder.relativePath}\": " +
                                         (e.message ?: "storage error"),
                                 )
                             }

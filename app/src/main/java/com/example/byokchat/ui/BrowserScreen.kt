@@ -217,10 +217,8 @@ import com.example.byokchat.browser.BrowserOwnership
 import com.example.byokchat.browser.BrowserScreenTransition
 import com.example.byokchat.browser.BrowserSettings
 import com.example.byokchat.ui.theme.TovShapes
-import com.example.byokchat.browser.DownloadFolder
 import com.example.byokchat.browser.ElementPickerText
 import com.example.byokchat.browser.PickedElement
-import com.example.byokchat.browser.DownloadFolderKind
 import com.example.byokchat.browser.DownloadOwner
 import com.example.byokchat.browser.cancelDownload
 import com.example.byokchat.browser.clearFinishedDownloads
@@ -229,7 +227,6 @@ import com.example.byokchat.browser.downloadFromLongPress
 import com.example.byokchat.browser.downloadGrantEntries
 import com.example.byokchat.browser.downloadGrants
 import com.example.byokchat.browser.removeDownloadRecord
-import com.example.byokchat.browser.resolveDownloadFolderAsk
 import com.example.byokchat.browser.resolveDownloadPrompt
 import com.example.byokchat.browser.retryDownload
 import com.example.byokchat.browser.revokeDownloadGrant
@@ -727,8 +724,7 @@ private fun BrowserToggleRow(
 @Composable
 private fun DownloadFolderSettingsRow(
     title: String,
-    folderLabel: String?,
-    onUseDeviceDownloads: () -> Unit,
+    folderPath: String?,
     onChooseFolder: () -> Unit,
 ) {
     Row(
@@ -745,14 +741,12 @@ private fun DownloadFolderSettingsRow(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                (folderLabel ?: "Not chosen yet — the first download will ask") +
-                    ". Files already downloaded stay where they are.",
+                folderPath ?: "Not chosen yet",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        TextButton(onClick = onUseDeviceDownloads) { Text("Downloads") }
-        TextButton(onClick = onChooseFolder) { Text("Change…") }
+        TextButton(onClick = onChooseFolder) { Text("Choose folder") }
     }
 }
 
@@ -1699,78 +1693,46 @@ fun BrowserScreen(
         }
     }
 
-    var folderPickForAsk by remember { mutableStateOf(false) }
     var promptFolder by remember { mutableStateOf<com.example.byokchat.browser.DownloadFolder?>(null) }
     var folderPickOwner by remember { mutableStateOf(DownloadOwner.USER) }
     var downloadFolderTick by remember { mutableStateOf(0) }
     val downloadFolderLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
-        val forAsk = folderPickForAsk
-        folderPickForAsk = false
         if (uri == null) {
-            if (!forAsk) toast(context, "Download folder unchanged.")
+            toast(context, "Download folder unchanged.")
         } else {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
+            when (val pick = com.example.byokchat.browser.DownloadFolders
+                .acceptTreeUri(context, uri)) {
+                is com.example.byokchat.browser.DownloadFolderPick.Rejected ->
+                    toast(context, pick.message)
+                is com.example.byokchat.browser.DownloadFolderPick.Accepted -> {
+                    val folder = pick.folder
+                    if (session.downloadPrompt.value != null) {
+                        promptFolder = folder
+                    } else {
+                        session.setDownloadFolder(folder, folderPickOwner)
+                        toast(
+                            context,
+                            if (folderPickOwner == DownloadOwner.AGENT) {
+                                "Agent downloads will save to ${folder.relativePath}."
+                            } else {
+                                "Your downloads will save to ${folder.relativePath}."
+                            },
+                        )
+                    }
+                    downloadFolderTick++
+                    libraryTick++
+                }
             }
-            val label = runCatching {
-                androidx.documentfile.provider.DocumentFile
-                    .fromTreeUri(context, uri)?.name
-            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Chosen folder"
-            val folder = DownloadFolder(
-                DownloadFolderKind.CHOSEN_FOLDER, uri.toString(), label,
-            )
-            if (session.downloadPrompt.value != null) {
-                promptFolder = folder
-            } else if (forAsk) {
-                session.resolveDownloadFolderAsk(folder)
-            } else {
-                session.setDownloadFolder(folder, folderPickOwner)
-                toast(
-                    context,
-                    if (folderPickOwner == DownloadOwner.AGENT) {
-                        "Agent downloads will save to $label."
-                    } else "Your downloads will save to $label.",
-                )
-            }
-            downloadFolderTick++
-            libraryTick++
         }
     }
-    fun chooseDownloadFolder(
-        forAsk: Boolean,
-        owner: DownloadOwner = DownloadOwner.USER,
-    ) {
-        folderPickForAsk = forAsk
+    fun chooseDownloadFolder(owner: DownloadOwner = DownloadOwner.USER) {
         folderPickOwner = owner
         runCatching { downloadFolderLauncher.launch(null) }
             .onFailure {
-                folderPickForAsk = false
                 toast(context, "Could not open the folder picker.")
             }
-    }
-    fun useDeviceDownloads(
-        forAsk: Boolean,
-        owner: DownloadOwner = DownloadOwner.USER,
-    ) {
-        val folder = DownloadFolder(DownloadFolderKind.DEVICE_DOWNLOADS)
-        if (forAsk) session.resolveDownloadFolderAsk(folder)
-        else {
-            session.setDownloadFolder(folder, owner)
-            toast(
-                context,
-                if (owner == DownloadOwner.AGENT) {
-                    "Agent downloads will save to Downloads."
-                } else "Your downloads will save to Downloads.",
-            )
-        }
-        downloadFolderTick++
-        libraryTick++
     }
 
     LaunchedEffect(webView, agentDriving, selecting, capturing) {
@@ -5464,7 +5426,7 @@ fun BrowserScreen(
                 HorizontalDivider()
                 Row(
                     Modifier.fillMaxWidth()
-                        .clickable { chooseDownloadFolder(forAsk = false) }
+                        .clickable { chooseDownloadFolder() }
                         .padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -5473,13 +5435,13 @@ fun BrowserScreen(
                             "Download location",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Text(selectedFolder.displayPath)
+                        Text(selectedFolder.relativePath)
                     }
-                    IconButton(onClick = { chooseDownloadFolder(forAsk = false) }) {
+                    IconButton(onClick = { chooseDownloadFolder() }) {
                         Icon(Icons.Default.Folder, contentDescription = "Choose folder")
                     }
                     IconButton(onClick = {
-                        toast(context, "Saved to ${selectedFolder.displayPath}")
+                        toast(context, "Saved to ${selectedFolder.relativePath}")
                     }) {
                         Icon(Icons.Default.Info, contentDescription = "Location info")
                     }
@@ -5511,10 +5473,9 @@ fun BrowserScreen(
         DownloadsSheet(
             downloads = downloads,
             progress = downloadProgress,
-            folderLabel = currentFolder?.label,
+            folderPath = currentFolder?.relativePath,
             onDismiss = { showDownloadsSheet = false },
-            onChooseFolder = { chooseDownloadFolder(forAsk = false) },
-            onUseDeviceDownloads = { useDeviceDownloads(forAsk = false) },
+            onChooseFolder = { chooseDownloadFolder() },
             onCancel = { entry ->
                 if (!session.cancelDownload(entry.id)) {
                     toast(context, "That download is no longer running.")
@@ -6202,7 +6163,7 @@ fun BrowserScreen(
                                                 BrowserSettingsPage.PRIVACY ->
                                                     draft.privacyMode.label
                                                 BrowserSettingsPage.DOWNLOADS ->
-                                                    settingsFolder?.label ?: ""
+                                                    settingsFolder?.relativePath ?: ""
                                                 BrowserSettingsPage.HOMEPAGE ->
                                                     draft.homePage
                                                 BrowserSettingsPage.TABS ->
@@ -6212,7 +6173,7 @@ fun BrowserScreen(
                                                 BrowserSettingsPage.USER_AGENT ->
                                                     draft.userAgent.label
                                                 BrowserSettingsPage.AGENT_DOWNLOADS ->
-                                                    agentSettingsFolder?.label ?: ""
+                                                    agentSettingsFolder?.relativePath ?: ""
                                                 BrowserSettingsPage.SAVED_SCRIPTS ->
                                                     when (savedScriptCount) {
                                                         0 -> "None yet"
@@ -7551,23 +7512,17 @@ fun BrowserScreen(
                             BrowserSettingsCard {
                                 DownloadFolderSettingsRow(
                                     title = "Save your downloads to",
-                                    folderLabel = settingsFolder?.label,
-                                    onUseDeviceDownloads = {
-                                        useDeviceDownloads(forAsk = false, owner = DownloadOwner.USER)
-                                    },
+                                    folderPath = settingsFolder?.relativePath,
                                     onChooseFolder = {
-                                        chooseDownloadFolder(forAsk = false, owner = DownloadOwner.USER)
+                                        chooseDownloadFolder(owner = DownloadOwner.USER)
                                     },
                                 )
                                 SettingsRowDivider()
                                 DownloadFolderSettingsRow(
                                     title = "Save agent downloads to",
-                                    folderLabel = agentSettingsFolder?.label,
-                                    onUseDeviceDownloads = {
-                                        useDeviceDownloads(forAsk = false, owner = DownloadOwner.AGENT)
-                                    },
+                                    folderPath = agentSettingsFolder?.relativePath,
                                     onChooseFolder = {
-                                        chooseDownloadFolder(forAsk = false, owner = DownloadOwner.AGENT)
+                                        chooseDownloadFolder(owner = DownloadOwner.AGENT)
                                     },
                                 )
                             }
@@ -7849,12 +7804,9 @@ fun BrowserScreen(
                             BrowserSettingsCard {
                                 DownloadFolderSettingsRow(
                                     title = "Save agent downloads to",
-                                    folderLabel = agentSettingsFolder?.label,
-                                    onUseDeviceDownloads = {
-                                        useDeviceDownloads(forAsk = false, owner = DownloadOwner.AGENT)
-                                    },
+                                    folderPath = agentSettingsFolder?.relativePath,
                                     onChooseFolder = {
-                                        chooseDownloadFolder(forAsk = false, owner = DownloadOwner.AGENT)
+                                        chooseDownloadFolder(owner = DownloadOwner.AGENT)
                                     },
                                 )
                             }

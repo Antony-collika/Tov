@@ -17,6 +17,70 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 class DownloadsTest {
 
     @Test
+    fun `only the driving agent tab downloads as agent`() {
+        fun owner(
+            tabMode: TabMode = TabMode.AI_COLLAB,
+            tabId: String = "agent-tab",
+            agentTabId: String? = "agent-tab",
+            ownership: BrowserOwnership = BrowserOwnership.AgentDriving,
+            userGesture: Boolean = false,
+        ) = DownloadOwnership.owner(
+            tabMode, tabId, agentTabId, ownership, userGesture,
+        )
+        assertEquals(DownloadOwner.AGENT, owner())
+        assertEquals(
+            DownloadOwner.AGENT,
+            owner(ownership = BrowserOwnership.CheckingChanges),
+        )
+        assertEquals(
+            DownloadOwner.USER,
+            owner(ownership = BrowserOwnership.UserDriving),
+        )
+        assertEquals(
+            DownloadOwner.USER,
+            owner(ownership = BrowserOwnership.Paused),
+        )
+        assertEquals(
+            DownloadOwner.USER,
+            owner(ownership = BrowserOwnership.Stopped),
+        )
+        assertEquals(DownloadOwner.USER, owner(userGesture = true))
+        assertEquals(DownloadOwner.USER, owner(tabId = "other-ai-tab"))
+        assertEquals(DownloadOwner.USER, owner(agentTabId = null))
+        assertEquals(DownloadOwner.USER, owner(tabMode = TabMode.USER))
+        assertEquals(DownloadOwner.USER, owner(tabMode = TabMode.INCOGNITO))
+    }
+
+    @Test
+    fun `chosen device Download folder normalizes to device downloads`() {
+        val tree = "content://com.android.externalstorage.documents/tree/"
+        val root = DownloadFolder(
+            DownloadFolderKind.CHOSEN_FOLDER,
+            tree + "primary%3ADownload",
+            "Download",
+        )
+        assertEquals(
+            DownloadFolder(DownloadFolderKind.DEVICE_DOWNLOADS),
+            DownloadFolders.normalized(root),
+        )
+        assertEquals("Download", DownloadFolders.normalized(root).relativePath)
+        val subfolder = DownloadFolder(
+            DownloadFolderKind.CHOSEN_FOLDER,
+            tree + "primary%3ADownload%2FTov",
+            "Tov",
+        )
+        assertEquals(subfolder, DownloadFolders.normalized(subfolder))
+        assertEquals("Download/Tov", subfolder.relativePath)
+        val elsewhere = DownloadFolder(
+            DownloadFolderKind.CHOSEN_FOLDER,
+            tree + "primary%3ADocuments%2FReports",
+            "Reports",
+        )
+        assertEquals(elsewhere, DownloadFolders.normalized(elsewhere))
+        assertEquals("Documents/Reports", elsewhere.relativePath)
+    }
+
+    @Test
     fun `safe file name strips path and illegal characters`() {
         assertEquals("report.pdf", DownloadNames.safeFileName("../report.pdf", ""))
         assertEquals("c.txt", DownloadNames.safeFileName("a/b\\c.txt", ""))

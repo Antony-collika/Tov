@@ -175,21 +175,24 @@ class BrowserStore(context: Context) : UserScriptStore {
                 ?: return null
             val parsed = runCatching { DownloadFolderKind.valueOf(kind) }.getOrNull()
                 ?: return null
-            DownloadFolder(
-                kind = parsed,
-                treeUri = prefs.getString(prefix + KEY_DOWNLOAD_FOLDER_URI, "") ?: "",
-                label = prefs.getString(prefix + KEY_DOWNLOAD_FOLDER_LABEL, "Downloads")
-                    ?: "Downloads",
+            DownloadFolders.normalized(
+                DownloadFolder(
+                    kind = parsed,
+                    treeUri = prefs.getString(prefix + KEY_DOWNLOAD_FOLDER_URI, "") ?: "",
+                    label = prefs.getString(prefix + KEY_DOWNLOAD_FOLDER_LABEL, "Downloads")
+                        ?: "Downloads",
+                ),
             )
         }
 
     fun setDownloadFolder(folder: DownloadFolder, owner: DownloadOwner = DownloadOwner.USER) {
         synchronized(lock) {
+            val normalized = DownloadFolders.normalized(folder)
             val prefix = if (owner == DownloadOwner.AGENT) "agent_" else ""
             prefs.edit()
-                .putString(prefix + KEY_DOWNLOAD_FOLDER_KIND, folder.kind.name)
-                .putString(prefix + KEY_DOWNLOAD_FOLDER_URI, folder.treeUri)
-                .putString(prefix + KEY_DOWNLOAD_FOLDER_LABEL, folder.label)
+                .putString(prefix + KEY_DOWNLOAD_FOLDER_KIND, normalized.kind.name)
+                .putString(prefix + KEY_DOWNLOAD_FOLDER_URI, normalized.treeUri)
+                .putString(prefix + KEY_DOWNLOAD_FOLDER_LABEL, normalized.label)
                 .apply()
         }
     }

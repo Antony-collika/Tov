@@ -40,8 +40,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.example.byokchat.browser.AddressInput
-import com.example.byokchat.browser.DownloadFolder
-import com.example.byokchat.browser.DownloadFolderKind
+import com.example.byokchat.browser.DownloadFolderPick
+import com.example.byokchat.browser.DownloadFolders
 import com.example.byokchat.browser.DownloadOwner
 import com.example.byokchat.browser.resolveDownloadApproval
 import com.example.byokchat.browser.resolveDownloadFolderAsk
@@ -135,22 +135,13 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
+            when (val pick = DownloadFolders.acceptTreeUri(context, uri)) {
+                is DownloadFolderPick.Rejected -> Toast.makeText(
+                    context, pick.message, Toast.LENGTH_LONG,
+                ).show()
+                is DownloadFolderPick.Accepted ->
+                    session.resolveDownloadFolderAsk(pick.folder)
             }
-            val label = runCatching {
-                androidx.documentfile.provider.DocumentFile
-                    .fromTreeUri(context, uri)?.name
-            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Chosen folder"
-            session.resolveDownloadFolderAsk(
-                DownloadFolder(
-                    DownloadFolderKind.CHOSEN_FOLDER, uri.toString(), label,
-                ),
-            )
         }
     }
 
@@ -674,44 +665,25 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                 )
             },
             text = {
-                Text(
-                    "\"${ask.fileName}\" is ready to download. Choose a folder once; " +
-                        if (ask.owner == DownloadOwner.AGENT) {
-                            "every later agent download uses it. Your own downloads " +
-                                "keep their separate folder. "
-                        } else {
-                            "every later download of yours uses it. The agent's " +
-                                "downloads keep their separate folder. "
-                        } +
-                        "You can change it in Browser settings.",
-                )
+                Text("\"${ask.fileName}\" is ready to download.")
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        session.resolveDownloadFolderAsk(
-                            DownloadFolder(DownloadFolderKind.DEVICE_DOWNLOADS),
-                        )
+                        runCatching { downloadFolderLauncher.launch(null) }
+                            .onFailure {
+                                Toast.makeText(
+                                    context,
+                                    "Could not open the folder picker.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
                     },
-                ) { Text("Downloads folder") }
+                ) { Text("Choose folder") }
             },
             dismissButton = {
-                Row {
-                    TextButton(
-                        onClick = {
-                            runCatching { downloadFolderLauncher.launch(null) }
-                                .onFailure {
-                                    Toast.makeText(
-                                        context,
-                                        "Could not open the folder picker.",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                }
-                        },
-                    ) { Text("Choose folder…") }
-                    TextButton(onClick = { session.resolveDownloadFolderAsk(null) }) {
-                        Text("Cancel download")
-                    }
+                TextButton(onClick = { session.resolveDownloadFolderAsk(null) }) {
+                    Text("Cancel download")
                 }
             },
         )
