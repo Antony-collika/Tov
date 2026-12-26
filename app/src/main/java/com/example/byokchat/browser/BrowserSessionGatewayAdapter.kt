@@ -67,11 +67,6 @@ class BrowserSessionGatewayAdapter(
     ): ApprovalOutcome =
         session.requestFillApproval(host, actionLabel, detail, items, formApproval)
 
-    override suspend fun requestUploadApproval(
-        host: String,
-        fileName: String,
-    ): ApprovalOutcome = session.requestUploadApproval(host, fileName)
-
     override fun fieldFillingRules(): List<FieldFillingRule> =
         session.fieldFillingRules()
 
@@ -129,8 +124,8 @@ class BrowserSessionGatewayAdapter(
     override suspend fun fill(ref: Int, text: String): Snapshot =
         toSnapshot(session.fill(ref, text))
 
-    override suspend fun upload(path: String): Snapshot =
-        toSnapshot(session.uploadFromPlayground(path))
+    override suspend fun upload(path: String, ref: Int?): Snapshot =
+        toSnapshot(session.uploadFromPlayground(path, ref))
 
     override suspend fun select(ref: Int, values: List<String>): Snapshot =
         toSnapshot(session.select(ref, values))

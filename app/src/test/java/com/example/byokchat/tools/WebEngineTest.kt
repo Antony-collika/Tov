@@ -728,4 +728,33 @@ class WebEngineTest {
             assertTrue("fixture missing $marker", html.contains(marker))
         }
     }
+
+    @Test
+    fun fileInputLineShowsRefLabelAcceptAndHiddenState() {
+        val line = SnapshotBuilder.renderLine(
+            9,
+            DistilledElement(
+                selector = "input-9", role = "file", label = "HTTPS upload",
+                type = "file", accept = "image/*", multiple = true,
+                hidden = true,
+            ),
+        )
+        assertEquals(
+            "- file \"HTTPS upload\" [ref=9] [accept=image/*] " +
+                "[multiple] [hidden input]",
+            line,
+        )
+    }
+
+    @Test
+    fun distillerSurfacesHiddenFileInputsWithLabels() {
+        val js = WebDomDistiller.DISTILLER_JS
+        assertTrue(js.contains("if (t === 'file') return 'file';"))
+        assertTrue(js.contains("var isFile = el.tagName === 'INPUT'"))
+        assertTrue(js.contains("if (!isFile && !isVisible(el)"))
+        assertTrue(js.contains("accept: isFile"))
+        assertTrue(js.contains("multiple: isFile"))
+        assertTrue(js.contains("hidden: isFile"))
+        assertTrue(js.contains("el.type !== 'file'"))
+    }
 }

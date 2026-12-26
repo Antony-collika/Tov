@@ -43,6 +43,9 @@ data class DistilledElement(
     val fieldName: String = "",
     val fieldId: String = "",
     val ariaLabel: String = "",
+    val accept: String = "",
+    val multiple: Boolean = false,
+    val hidden: Boolean = false,
 )
 
 fun mediaBucketSeconds(seconds: Double?): Int? {
@@ -483,6 +486,7 @@ object WebDomDistiller {
               if (t === 'checkbox') return 'checkbox';
               if (t === 'radio') return 'radio';
               if (t === 'range') return 'slider';
+              if (t === 'file') return 'file';
               if (t === 'submit' || t === 'button') return 'button';
               return 'textbox';
             }
@@ -502,7 +506,9 @@ object WebDomDistiller {
               l = parts.join(' ');
             }
             if (!l && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) {
-              l = el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || '';
+              if ((el.getAttribute('type') || '').toLowerCase() !== 'file') {
+                l = el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || '';
+              }
               if (!l && el.id) {
                 var root = el.getRootNode ? el.getRootNode() : document;
                 var lab = root.querySelector ? root.querySelector('label[for="' + el.id + '"]') : null;
@@ -575,7 +581,7 @@ object WebDomDistiller {
                   st.value = fullV.slice(0, 120);
                   st.valueLength = fullV.length;
                 }
-              } else if (el.tagName === 'INPUT' && el.type !== 'checkbox' && el.type !== 'radio' && el.value) {
+              } else if (el.tagName === 'INPUT' && el.type !== 'checkbox' && el.type !== 'radio' && el.type !== 'file' && el.value) {
                 var fullInput = cleanFull(el.value);
                 st.value = fullInput.slice(0, 120);
                 st.valueLength = fullInput.length;
@@ -650,7 +656,9 @@ object WebDomDistiller {
             var selPrefix = nodes[i].prefix;
             if (el.closest('script,style,svg,noscript,template')) continue;
             var media = mediaStateOf(el);
-            if (!isVisible(el) && !(media && media.state === 'playing')) {
+            var isFile = el.tagName === 'INPUT' &&
+              (el.getAttribute('type') || '').toLowerCase() === 'file';
+            if (!isFile && !isVisible(el) && !(media && media.state === 'playing')) {
               var tagB = el.tagName.toLowerCase();
               var roleB = roleOf(el);
               var actionable = (tagB === 'a' && el.getAttribute('href')) || tagB === 'button' ||
@@ -679,8 +687,18 @@ object WebDomDistiller {
               rawLabel = el.value || '';
             }
             var label = clean(rawLabel);
+            if (isFile && !label) {
+              label = clean(cardContext(cardOf(el)).heading || '');
+            }
+            if (isFile && !label) {
+              label = clean(el.getAttribute('name') || el.id || '');
+            }
+            if (isFile && !label) {
+              var accLabel = clean(el.getAttribute('accept') || '');
+              label = accLabel ? ('File upload (' + accLabel + ')') : 'File upload';
+            }
             var long = sens ? null : longText(rawLabel);
-            if (!label && role !== 'textbox' && role !== 'checkbox' && role !== 'radio' && role !== 'img' && role !== 'canvas' && role !== 'iframe' && !media) continue;
+            if (!label && role !== 'textbox' && role !== 'checkbox' && role !== 'radio' && role !== 'file' && role !== 'img' && role !== 'canvas' && role !== 'iframe' && !media) continue;
             var r = el.getBoundingClientRect();
             var fst = fieldState(el, sens);
             var fctx = formContextOf(el);
@@ -711,7 +729,10 @@ object WebDomDistiller {
               placeholder: clean(el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || ''),
               fieldName: clean(el.getAttribute('name') || ''),
               fieldId: clean(el.id || ''),
-              ariaLabel: clean(el.getAttribute('aria-label') || '')
+              ariaLabel: clean(el.getAttribute('aria-label') || ''),
+              accept: isFile ? cleanFull(el.getAttribute('accept') || '').slice(0, 500) : '',
+              multiple: isFile ? !!el.multiple : false,
+              hidden: isFile ? !isRendered(el) : false
             });
           }
           var selCounts = {};
@@ -887,7 +908,7 @@ object FindMatcher {
 
     fun isActionable(element: DistilledElement): Boolean =
         !element.disabled && element.role.lowercase() in setOf(
-            "link", "button", "textbox", "checkbox", "radio", "combobox", "option",
+            "link", "button", "textbox", "checkbox", "radio", "combobox", "option", "file",
         )
 
     private fun score(element: DistilledElement, query: String): Int {
@@ -1171,6 +1192,12 @@ object SnapshotBuilder {
                 el.checked?.let { append(if (it) " [checked]" else " [unchecked]") }
                 el.selected?.let { if (it) append(" [selected]") }
                 if (el.disabled) append(" [disabled]")
+                if (el.type == "file") {
+                    if (el.accept.isNotBlank()) append(" [accept=${el.accept}]")
+                    if (el.multiple) append(" [multiple]")
+                    if (el.hidden) append(" [hidden input]")
+                    if (el.valuePresent) append(" [file chosen]")
+                }
                 el.href?.takeIf { it.isNotBlank() }?.let { href ->
                     if (href.length <= 120) {
                         append(" [href=$href]")

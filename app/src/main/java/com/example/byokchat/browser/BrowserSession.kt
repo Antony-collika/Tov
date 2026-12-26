@@ -442,7 +442,10 @@ class BrowserSession(
 
     private val _pendingSensitiveApproval = MutableStateFlow<SensitiveApprovalRequest?>(null)
     val pendingSensitiveApproval: StateFlow<SensitiveApprovalRequest?> = _pendingSensitiveApproval.asStateFlow()
-    @Volatile private var uploadOnceApproved: Pair<String, String>? = null
+    @Volatile private var pendingUploadTabId: String? = null
+    @Volatile private var pendingUploadSelector: String? = null
+    @Volatile private var pendingUploadUrl: String = ""
+    private var pendingUploadReadJob: Job? = null
 
     private val _pendingUserScriptApproval = MutableStateFlow<UserScriptApprovalRequest?>(null)
     val pendingUserScriptApproval: StateFlow<UserScriptApprovalRequest?> =
@@ -1775,10 +1778,15 @@ class BrowserSession(
                     ask.tabId = tab.id
                     if (tab.mode == TabMode.AI_COLLAB) {
                         ask.result(null)
+                        capturePendingUpload(tab, ask)
                         appendNotice(
-                            "The page asked for a file. Upload with web_upload " +
-                                "using a path inside your playground; files outside " +
-                                "the playground cannot be uploaded.",
+                            "The page asked for a file. Call web_upload with a " +
+                                "path inside your playground: with no ref it " +
+                                "attaches to the upload input just clicked when " +
+                                "that input could be identified; on a page with " +
+                                "several file inputs, pass the ref of the file " +
+                                "input you want. Files outside the playground " +
+                                "cannot be uploaded.",
                         )
                     } else {
                         enqueueFileChooserAsk(ask)
@@ -2283,6 +2291,7 @@ class BrowserSession(
         val tab = tabsMap[tabId] ?: return
         when (event) {
             is DriverEvent.Started -> {
+                clearPendingUpload(tabId)
                 passwordController.onNavigationStarted(tabId, event.url)
                 backgroundMedia?.onTabNavigated(tabId)
                 tab.loading = true; tab.progress = 0; tab.error = null
@@ -2336,6 +2345,7 @@ class BrowserSession(
             }
             is DriverEvent.HistoryChanged -> {
                 if (event.url.isNotBlank() && event.url != tab.url) {
+                    clearPendingUpload(tabId)
                     tab.redirects.record(event.url)
                     tab.url = event.url
                     recordHistory(tab)
@@ -4370,6 +4380,7 @@ class BrowserSession(
     }
 
     private fun setAgentTab(tab: TabState?) {
+        if (tab?.id != pendingUploadTabId) clearPendingUpload()
         agentTabIdInternal = tab?.takeIf { isAgentVisible(it) }?.id
         tab?.lastUsedAt = System.currentTimeMillis()
         updateTabsFlow()
@@ -4399,6 +4410,56 @@ class BrowserSession(
         agentTabs().map { Triple(it.id, it.url, it.title) },
         agentTab()?.id,
     )
+
+    private fun rememberPendingUpload(tab: TabState, selector: String) {
+        pendingUploadTabId = tab.id
+        pendingUploadSelector = selector
+        pendingUploadUrl = tab.url
+    }
+
+    private fun clearPendingUpload(tabId: String? = null) {
+        if (tabId != null && pendingUploadTabId != tabId) return
+        pendingUploadTabId = null
+        pendingUploadSelector = null
+        pendingUploadUrl = ""
+    }
+
+    private suspend fun installFilePickHook(tab: TabState) {
+        runCatching {
+            driverFor(tab).evaluateJs(UploadTargeting.PICK_HOOK_JS, 3_000)
+        }
+    }
+
+    private fun uploadInputInfo(entry: RefEntry): UploadInputInfo =
+        UploadInputInfo(
+            ref = entry.ref,
+            selector = entry.element.selector,
+            label = entry.element.label,
+            accept = entry.element.accept,
+            multiple = entry.element.multiple,
+            disabled = entry.element.disabled,
+            hidden = entry.element.hidden,
+        )
+
+    private fun capturePendingUpload(tab: TabState, ask: FileChooserAsk) {
+        pendingUploadReadJob = scope.launch {
+            val picked = runCatching {
+                unquoteJsResult(
+                    driverFor(tab).evaluateJs(UploadTargeting.READ_PENDING_JS, 3_000),
+                )
+            }.getOrDefault("")
+            val inputs = tab.lastEntries
+                .filter { it.element.type == "file" }
+                .map { uploadInputInfo(it) }
+            val selector = when {
+                inputs.any { it.selector == picked } -> picked
+                else -> UploadTargeting.uniqueChooserMatch(
+                    inputs, ask.acceptTypes, ask.allowMultiple,
+                )?.selector ?: picked
+            }
+            if (selector.isNotBlank()) rememberPendingUpload(tab, selector)
+        }
+    }
 
     private fun appendNotice(text: String) {
         agentTabNotice = listOfNotNull(agentTabNotice, text).joinToString("\n")
@@ -5733,9 +5794,10 @@ class BrowserSession(
         )
     }
 
-    suspend fun requestUploadApproval(
+    private suspend fun requestUploadApproval(
         host: String,
         fileName: String,
+        targetLabel: String,
     ): ApprovalOutcome {
         val norm = normalizeBrowserHost(host)
         if (norm.isNotBlank() && HostFamily.matches(
@@ -5744,19 +5806,17 @@ class BrowserSession(
                 store?.uploadGrantSubdomainRoots() ?: emptySet(),
             )
         ) {
-            uploadOnceApproved = norm to fileName
             return ApprovalOutcome.Approved
         }
-        val outcome = requestApproval(
+        return requestApproval(
             "Upload \"$fileName\" to ${norm.ifBlank { "this site" }}",
             fillHost = null,
             uploadHost = norm.ifBlank { null },
             detail = "Site: ${norm.ifBlank { "this site" }}\n" +
                 "File: $fileName\n" +
+                "Upload input: $targetLabel\n" +
                 "Only this playground file is uploaded.",
         )
-        if (outcome.isApproved) uploadOnceApproved = norm to fileName
-        return outcome
     }
 
     private suspend fun requestApproval(
@@ -6945,7 +7005,11 @@ class BrowserSession(
                 neverFillError(entry.element)?.let { throw it }
             }
             label = entry.element.label
+            installFilePickHook(tab)
             driverFor(tab).clickElement(entry.element.selector)
+            if (entry.element.type == "file") {
+                rememberPendingUpload(tab, entry.element.selector)
+            }
         }
     }
 
@@ -6965,6 +7029,7 @@ class BrowserSession(
                 else "tapped $target."
             },
         ) { tab ->
+            installFilePickHook(tab)
             driverFor(tab).tapRelativePoint(x, y)
         }
     }
@@ -7004,6 +7069,13 @@ class BrowserSession(
         ) { tab ->
             val entry = resolveRef(tab, ref)
             if (entry.element.isLocked) throw lockedRefError()
+            if (entry.element.type == "file") {
+                throw BrowserActionError(
+                    "That is a file upload input, so text cannot be typed " +
+                        "into it. Use web_upload with a playground path " +
+                        "and ref=$ref.",
+                )
+            }
             neverFillError(entry.element)?.let { throw it }
             label = entry.element.label
             sensitive = entry.element.isLocked
@@ -7020,85 +7092,304 @@ class BrowserSession(
         ) { tab ->
             val entry = resolveRef(tab, ref)
             if (entry.element.isLocked) throw lockedRefError()
+            if (entry.element.type == "file") {
+                throw BrowserActionError(
+                    "That is a file upload input, not a dropdown. Use " +
+                        "web_upload with a playground path and ref=$ref.",
+                )
+            }
             neverFillError(entry.element)?.let { throw it }
             label = entry.element.label
             driverFor(tab).selectOptions(entry.element.selector, values)
         }
     }
 
-    suspend fun uploadFromPlayground(path: String): BrowserSnapshot {
-        val uploadHost = hostOf(agentTab()?.url.orEmpty())
-        val uploadName = path.substringAfterLast('/').ifBlank { path }
-        if (uploadHost.isNotBlank() &&
-            uploadOnceApproved != uploadHost to uploadName
-        ) {
-            val outcome = requestUploadApproval(uploadHost, uploadName)
-            outcome.resultText()?.let { return errorSnapshot(it) }
+    private data class UploadProbe(
+        val exists: Boolean,
+        val isFile: Boolean,
+        val disabled: Boolean,
+        val accept: String,
+        val multiple: Boolean,
+        val hidden: Boolean,
+        val label: String,
+    )
+
+    private suspend fun probeUploadInput(
+        tab: TabState,
+        selector: String,
+    ): UploadProbe? {
+        val json = try {
+            org.json.JSONObject(
+                unquoteJsResult(
+                    driverFor(tab).evaluateJs(
+                        UploadTargeting.probeJs(selector), 5_000,
+                    ),
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return null
         }
-        uploadOnceApproved = null
-        var fileName = ""
-        return act(
-            "upload", null,
-            auditDetail = { mapOf("path" to path, "file" to fileName) },
-            actionParams = "path=$path",
-            targetNote = { "uploaded \"$fileName\" from the playground." },
-        ) { tab ->
-            val fs = playgroundFs ?: throw IllegalStateException(
-                "Uploads are not available in this browser session.",
+        return UploadProbe(
+            exists = json.optBoolean("exists"),
+            isFile = json.optBoolean("isFile"),
+            disabled = json.optBoolean("disabled"),
+            accept = json.optString("accept"),
+            multiple = json.optBoolean("multiple"),
+            hidden = json.optBoolean("hidden"),
+            label = json.optString("label"),
+        )
+    }
+
+    suspend fun uploadFromPlayground(
+        path: String,
+        ref: Int? = null,
+    ): BrowserSnapshot {
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
+        ensureAgentTask(createTabIfMissing = false)
+        if (!awaitLoginGateIfNeeded()) return errorSnapshot(loginTimeoutMessage())
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
+        val tab = agentTab() ?: return noAiTabSnapshot()
+        withTimeoutOrNull(3_000) { pendingUploadReadJob?.join() }
+        val fs = playgroundFs ?: return errorSnapshot(
+            "Uploads are not available in this browser session.",
+        )
+        val ctx = appContext ?: return errorSnapshot(
+            "Uploads are not available in this browser session.",
+        )
+        val doc = try {
+            fs.requireFile(path)
+        } catch (e: Exception) {
+            return errorSnapshot(
+                "Could not upload '$path': " +
+                    "${e.message ?: "not found in the playground"} " +
+                    "Give a path inside a granted playground folder.",
             )
-            val ctx = appContext ?: throw IllegalStateException(
-                "Uploads are not available in this browser session.",
+        }
+        val fileName = doc.name?.takeIf { it.isNotBlank() }
+            ?: path.substringAfterLast('/')
+        val size = doc.length()
+        if (size > MAX_UPLOAD_BYTES) {
+            return errorSnapshot(
+                "Could not upload \"$fileName\": it is " +
+                    "${size / (1024 * 1024)} MB, over the " +
+                    "${MAX_UPLOAD_BYTES / (1024 * 1024)} MB upload limit.",
             )
-            val doc = try {
-                fs.requireFile(path)
-            } catch (e: Exception) {
-                throw IllegalStateException(
-                    "Could not upload '$path': ${e.message ?: "not found in the playground"} " +
-                        "Give a path inside a granted playground folder.",
-                )
+        }
+        val mime = UploadTargeting.mimeForFile(fileName, doc.type)
+        val scanned = try {
+            scanEntries()
+        } catch (e: BrowserActionError) {
+            return errorSnapshot(
+                e.message ?: "Could not read the page to find its file inputs.",
+            )
+        } ?: return noAiTabSnapshot()
+        val fileInputs = scanned.allEntries
+            .filter { it.element.type == "file" }
+            .map { uploadInputInfo(it) }
+        val inputsSuffix = if (fileInputs.isEmpty()) {
+            " This page has no file input; open the page's upload " +
+                "control first, then upload."
+        } else {
+            " File inputs on this page:\n" + UploadTargeting.listing(fileInputs)
+        }
+        val pendingSelector = pendingUploadSelector?.takeIf {
+            pendingUploadTabId == tab.id && sameUrl(pendingUploadUrl, tab.url)
+        }
+        if (pendingSelector == null) clearPendingUpload()
+        val chosen: UploadInputInfo = when {
+            ref != null -> {
+                val entry = scanned.allEntries.firstOrNull { it.ref == ref }
+                    ?: return errorSnapshot(
+                        "ref $ref is stale or not found on the current " +
+                            "page. Re-read the page to get fresh " +
+                            "references." + inputsSuffix,
+                    )
+                if (entry.element.type != "file") {
+                    return errorSnapshot(
+                        "ref $ref is ${entry.element.role} " +
+                            "\"${entry.element.label}\", not a file " +
+                            "upload input, so no file was attached." +
+                            inputsSuffix,
+                    )
+                }
+                uploadInputInfo(entry)
             }
-            fileName = doc.name?.takeIf { it.isNotBlank() }
-                ?: path.substringAfterLast('/')
-            val size = doc.length()
-            if (size > MAX_UPLOAD_BYTES) {
-                throw IllegalStateException(
-                    "Could not upload \"$fileName\": it is ${size / (1024 * 1024)} MB, " +
-                        "over the ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB upload limit.",
+            pendingSelector != null ->
+                fileInputs.firstOrNull { it.selector == pendingSelector }
+                    ?: UploadInputInfo(
+                        ref = null,
+                        selector = pendingSelector,
+                        label = "",
+                        accept = "",
+                        multiple = false,
+                        disabled = false,
+                        hidden = false,
+                    )
+            fileInputs.size == 1 -> fileInputs.single()
+            fileInputs.isEmpty() -> return errorSnapshot(
+                "Could not upload \"$fileName\": this page has no file " +
+                    "input. Open the page's upload control first, " +
+                    "then upload.",
+            )
+            else -> return errorSnapshot(
+                "Could not upload \"$fileName\": this page has " +
+                    "${fileInputs.size} file inputs and none was " +
+                    "chosen, so no file was attached. Pass ref for " +
+                    "the input you want, or click that input's upload " +
+                    "button first and then upload with no ref.\n" +
+                    UploadTargeting.listing(fileInputs),
+            )
+        }
+        val probe = probeUploadInput(tab, chosen.selector)
+        if (probe == null || !probe.exists) {
+            if (ref == null) clearPendingUpload()
+            return errorSnapshot(
+                "Could not upload \"$fileName\": the chosen file " +
+                    "input ${UploadTargeting.describe(chosen)} is no " +
+                    "longer on the page. Re-read the page and pass " +
+                    "the ref of a current file input." + inputsSuffix,
+            )
+        }
+        if (!probe.isFile) {
+            return errorSnapshot(
+                "Could not upload \"$fileName\": " +
+                    "${UploadTargeting.describe(chosen)} is no longer " +
+                    "a file input on the page, so no file was " +
+                    "attached." + inputsSuffix,
+            )
+        }
+        val target = chosen.copy(
+            label = chosen.label.ifBlank { probe.label }
+                .ifBlank { "File upload" },
+            accept = probe.accept,
+            multiple = probe.multiple,
+            disabled = probe.disabled,
+            hidden = probe.hidden,
+        )
+        if (target.disabled) {
+            return errorSnapshot(
+                "Could not upload \"$fileName\": the file input " +
+                    "${UploadTargeting.describe(target)} is disabled, " +
+                    "so it cannot take a file. Something else on " +
+                    "the page must be done first, or choose another " +
+                    "file input." + inputsSuffix,
+            )
+        }
+        if (!UploadTargeting.acceptMatches(target.accept, fileName, mime)) {
+            return errorSnapshot(
+                "Could not upload \"$fileName\" ($mime): the file " +
+                    "input ${UploadTargeting.describe(target)} only " +
+                    "accepts ${target.accept}. Choose a file of an " +
+                    "accepted type, or pass the ref of a different " +
+                    "file input." + inputsSuffix,
+            )
+        }
+        val outcome = requestUploadApproval(
+            hostOf(tab.url), fileName, target.label,
+        )
+        outcome.resultText()?.let { return errorSnapshot(it) }
+        var attachedHidden = target.hidden
+        var attachedMultiple = target.multiple
+        val snapshot = act(
+            "upload", target.ref,
+            auditDetail = {
+                mapOf(
+                    "path" to path,
+                    "file" to fileName,
+                    "input" to target.label,
+                    "ref" to (target.ref?.toString() ?: "clicked"),
                 )
-            }
-            val bytes = ctx.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }
+            },
+            actionParams = "path=$path,ref=${target.ref ?: ""}",
+            targetNote = {
+                buildString {
+                    append(
+                        "uploaded \"$fileName\" to the file input " +
+                            "${UploadTargeting.describe(target)}.",
+                    )
+                    if (attachedHidden) {
+                        append(
+                            " The input itself is hidden behind the " +
+                                "page's upload button, which is " +
+                                "normal for upload controls.",
+                        )
+                    }
+                    if (attachedMultiple) {
+                        append(
+                            " That input accepts multiple files; " +
+                                "the one file was attached.",
+                        )
+                    }
+                }
+            },
+        ) { actTab ->
+            val bytes = ctx.contentResolver.openInputStream(doc.uri)
+                ?.use { it.readBytes() }
                 ?: throw IllegalStateException(
-                    "Could not upload \"$fileName\": the playground file could not be opened.",
+                    "Could not upload \"$fileName\": the playground " +
+                        "file could not be opened.",
                 )
             if (bytes.size > MAX_UPLOAD_BYTES) {
                 throw IllegalStateException(
                     "Could not upload \"$fileName\": it is over the " +
-                        "${MAX_UPLOAD_BYTES / (1024 * 1024)} MB upload limit.",
+                        "${MAX_UPLOAD_BYTES / (1024 * 1024)} MB " +
+                        "upload limit.",
                 )
             }
-            val mime = doc.type ?: "application/octet-stream"
             val base64 = java.util.Base64.getEncoder().encodeToString(bytes)
-            val script = "(function(){var input=document.querySelector('input[type=file]');" +
-                "if(!input) return 'no-input';" +
-                "var bin=atob(${jsString(base64)});var arr=new Uint8Array(bin.length);" +
-                "for(var i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);" +
-                "var file=new File([arr],${jsString(fileName)},{type:${jsString(mime)}});" +
-                "var dt=new DataTransfer();dt.items.add(file);input.files=dt.files;" +
-                "input.dispatchEvent(new Event('input',{bubbles:true}));" +
-                "input.dispatchEvent(new Event('change',{bubbles:true}));" +
-                "return 'ok:'+input.files.length;})()"
-            val result = unquoteJsResult(driverFor(tab).evaluateJs(script, 30_000))
+            val result = unquoteJsResult(
+                driverFor(actTab).evaluateJs(
+                    UploadTargeting.attachJs(
+                        target.selector, fileName, mime, base64,
+                    ),
+                    30_000,
+                ),
+            )
             when {
-                result == "no-input" -> throw IllegalStateException(
-                    "Could not upload \"$fileName\": this page has no file input. " +
-                        "Open the page's upload control first, then upload.",
+                result.startsWith("ok:") -> {
+                    val parts = result.split(":")
+                    attachedHidden = parts.getOrNull(2) == "1"
+                    attachedMultiple = parts.getOrNull(3) == "1"
+                    if (parts.getOrNull(1)?.toIntOrNull() != 1) {
+                        throw IllegalStateException(
+                            "Could not upload \"$fileName\": the page " +
+                                "did not keep the file in " +
+                                "${UploadTargeting.describe(target)}.",
+                        )
+                    }
+                }
+                result == "not-found" -> throw IllegalStateException(
+                    "Could not upload \"$fileName\": the file input " +
+                        "${UploadTargeting.describe(target)} is no " +
+                        "longer on the page. Re-read the page and " +
+                        "pass the ref of a current file input.",
                 )
-                result.startsWith("ok:") -> Unit
+                result == "not-file" -> throw IllegalStateException(
+                    "Could not upload \"$fileName\": " +
+                        "${UploadTargeting.describe(target)} is no " +
+                        "longer a file input on the page.",
+                )
+                result == "disabled" -> throw IllegalStateException(
+                    "Could not upload \"$fileName\": the file input " +
+                        "${UploadTargeting.describe(target)} is " +
+                        "disabled, so it cannot take a file.",
+                )
+                result.startsWith("error:") -> throw IllegalStateException(
+                    "Could not upload \"$fileName\" to " +
+                        "${UploadTargeting.describe(target)}: the " +
+                        "page refused the file " +
+                        "(${result.removePrefix("error:")}).",
+                )
                 else -> throw IllegalStateException(
-                    "Could not upload \"$fileName\": the page did not accept the file.",
+                    "Could not upload \"$fileName\": the page did " +
+                        "not accept the file.",
                 )
             }
         }
+        if (snapshot.ok) clearPendingUpload()
+        return snapshot
     }
 
     suspend fun scroll(direction: String, amount: Int = 0): BrowserSnapshot {
@@ -7137,6 +7428,7 @@ class BrowserSession(
             "key", null, auditDetail = { mapOf("keys" to keys) },
             actionParams = "keys=$keys",
         ) { tab ->
+            installFilePickHook(tab)
             driverFor(tab).pressKeys(keys)
         }
 
@@ -7634,6 +7926,7 @@ class BrowserSession(
         val wasActive = id == viewedTabIdInternal
         val ids = tabsMap.keys.toList()
         tabsMap.remove(id)
+        clearPendingUpload(id)
         passwordController.removeTab(id)
         tabUnderGates.remove(id)
         backgroundMedia?.onTabClosed(id)

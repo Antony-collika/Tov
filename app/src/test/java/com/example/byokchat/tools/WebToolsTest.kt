@@ -164,9 +164,7 @@ class WebToolsTest {
             emptyList()
         var fillGranted: Boolean = false
         var focused: com.example.byokchat.browser.FieldIdentity? = null
-        val uploadApprovalCalls = mutableListOf<Pair<String, String>>()
-        var uploadApprovalAnswer: ApprovalOutcome = ApprovalOutcome.Approved
-        val uploadCalls = mutableListOf<String>()
+        val uploadCalls = mutableListOf<Pair<String, Int?>>()
 
         override suspend fun requestFillApproval(
             host: String,
@@ -181,22 +179,14 @@ class WebToolsTest {
             return fillApprovalAnswer
         }
 
-        override suspend fun requestUploadApproval(
-            host: String,
-            fileName: String,
-        ): ApprovalOutcome {
-            uploadApprovalCalls += host to fileName
-            return uploadApprovalAnswer
-        }
-
         override fun fieldFillingRules() = fieldRules
 
         override fun hasFillGrant(host: String): Boolean = fillGranted
 
         override suspend fun focusedField() = focused
 
-        override suspend fun upload(path: String): Snapshot {
-            uploadCalls += path
+        override suspend fun upload(path: String, ref: Int?): Snapshot {
+            uploadCalls += path to ref
             return snap(changed = true)
         }
 
@@ -594,16 +584,28 @@ class WebToolsTest {
     }
 
     @Test
-    fun uploadAsksForSiteApproval() = runBlocking {
+    fun uploadPassesPathAndRefToSession() = runBlocking {
         val gateway = FakeGateway()
-        gateway.uploadApprovalAnswer = ApprovalOutcome.Denied()
-        val result = WebTools.executeUpload(gateway, "folder_01/report.pdf")
-        assertEquals("User denied.", result)
+        WebTools.executeUpload(gateway, "folder_01/report.pdf", 7)
+        WebTools.executeUpload(gateway, "folder_01/photo.png")
         assertEquals(
-            listOf("example.com" to "report.pdf"),
-            gateway.uploadApprovalCalls,
+            listOf("folder_01/report.pdf" to 7, "folder_01/photo.png" to null),
+            gateway.uploadCalls,
         )
-        assertTrue(gateway.uploadCalls.isEmpty())
+    }
+
+    @Test
+    fun fillOnFileInputPointsToUpload() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(
+                refEntry(3, role = "file", label = "HTTPS upload", type = "file"),
+            ),
+        )
+        val result = WebTools.executeFill(gateway, 3, "hello")
+        assertTrue(result.contains("web_upload"))
+        assertTrue(result.contains("ref=3"))
+        assertTrue(gateway.fillCalls.isEmpty())
+        assertTrue(gateway.fillApprovalCalls.isEmpty())
     }
 
     @Test

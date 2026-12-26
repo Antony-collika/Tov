@@ -139,12 +139,6 @@ interface BrowserSessionGateway {
     ): ApprovalOutcome =
         ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
 
-    suspend fun requestUploadApproval(
-        host: String,
-        fileName: String,
-    ): ApprovalOutcome =
-        ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
-
     fun fieldFillingRules(): List<FieldFillingRule> = emptyList()
 
     fun hasFillGrant(host: String): Boolean = false
@@ -177,7 +171,7 @@ interface BrowserSessionGateway {
 
     suspend fun tapTargetAt(x: Int, y: Int): TapTarget = TapTarget("", false)
     suspend fun fill(ref: Int, text: String): Snapshot
-    suspend fun upload(path: String): Snapshot = Snapshot(
+    suspend fun upload(path: String, ref: Int? = null): Snapshot = Snapshot(
         ok = false, url = currentUrl(), title = currentTitle(),
         error = "Uploads are not available in this browser session.",
     )
@@ -564,15 +558,32 @@ object WebTools {
             },
             webTool(
                 "web.upload", Risk.WRITE,
-                "Upload a file from your playground to the page's file input. " +
-                    "Give a path inside a granted playground folder, for example " +
-                    "\"folder_01/report.pdf\". Only playground files can be uploaded; " +
-                    "files elsewhere on the device cannot. Open the page's upload " +
-                    "control first if the file input is not on the page yet.",
+                "Attach one file from your playground to a file input on " +
+                    "the page. Give a path inside a granted playground " +
+                    "folder, for example \"folder_01/report.pdf\"; only " +
+                    "playground files can be uploaded, files elsewhere " +
+                    "on the device cannot. File inputs appear in the " +
+                    "snapshot as file elements with a ref, their label " +
+                    "and any accepted types. On a page with several " +
+                    "file inputs, pass the ref of the input you want; " +
+                    "with no ref, the file goes to the upload input " +
+                    "you just clicked, or to the page's only file " +
+                    "input, and if neither applies the result lists " +
+                    "the inputs so you can retry with a ref. Open the " +
+                    "page's upload control first if no file input is " +
+                    "on the page yet. One file is attached per call, " +
+                    "even when the input accepts multiple files.",
                 schema {
                     str("path", "Playground path of the file to upload", required = true)
+                    int(
+                        "ref",
+                        "Reference number of the file input to attach " +
+                            "to. Needed when the page has several file " +
+                            "inputs and you have not just clicked the " +
+                            "one you want.",
+                    )
                 },
-            ) { _, a -> executeUpload(session, a.reqStr("path")) },
+            ) { _, a -> executeUpload(session, a.reqStr("path"), a.int("ref")) },
             webTool(
                 "web.select", Risk.READ,
                 "Choose one or more options in a dropdown by its reference number. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
@@ -1225,6 +1236,13 @@ object WebTools {
         val entry = fresh?.entry
             ?: session.currentRefs().firstOrNull { it.ref == ref }
             ?: return staleRefMessage(ref)
+        if (entry.element.type == "file") {
+            return webError(
+                "That is a file upload input, so text cannot be typed " +
+                    "into it. Use web_upload with a playground path " +
+                    "and ref=$ref.",
+            )
+        }
         fillGate(
             session,
             listOf(FillApprovalItem(identityOf(entry.element), text)),
@@ -1236,13 +1254,8 @@ object WebTools {
     internal suspend fun executeUpload(
         session: BrowserSessionGateway,
         path: String,
-    ): String {
-        val host = hostOf(session)
-        val fileName = path.substringAfterLast('/').ifBlank { path }
-        session.requestUploadApproval(host, fileName)
-            .resultText()?.let { return it }
-        return renderSnapshotForModel(session.upload(path))
-    }
+        ref: Int? = null,
+    ): String = renderSnapshotForModel(session.upload(path, ref))
 
     private fun pageHostAndPath(session: BrowserSessionGateway): Pair<String, String> {
         val uri = runCatching { URI(session.currentUrl()) }.getOrNull()
@@ -1532,6 +1545,12 @@ object WebTools {
         val entry = fresh?.entry
             ?: session.currentRefs().firstOrNull { it.ref == ref }
             ?: return staleRefMessage(ref)
+        if (entry.element.type == "file") {
+            return webError(
+                "That is a file upload input, not a dropdown. Use " +
+                    "web_upload with a playground path and ref=$ref.",
+            )
+        }
         fillGate(
             session,
             listOf(
