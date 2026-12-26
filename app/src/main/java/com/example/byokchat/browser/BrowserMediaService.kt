@@ -19,17 +19,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.launch
 
-/**
- * Foreground service (mediaPlayback) that keeps web media playing
- * with the screen off / while multitasking, and shows the controls.
- *
- * The controller is [BrowserBackgroundMedia] on the browser session;
- * this service only holds the foreground lifecycle + notification and
- * forwards button presses. It is started when media is first seen
- * playing (normally while the app is on screen, which Android
- * requires) and stopped by the controller when playback ends, the tab
- * closes, or the user turns background playback off.
- */
 class BrowserMediaService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -65,7 +54,6 @@ class BrowserMediaService : Service() {
             return START_NOT_STICKY
         }
         val state = media.state.value
-        // Must go foreground promptly after startForegroundService.
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,

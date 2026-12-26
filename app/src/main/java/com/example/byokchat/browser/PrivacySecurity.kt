@@ -5,16 +5,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/**
- * Privacy mode and the pure rules behind Chunk 1 privacy &
- * security (23/12/2026): Normal / Strict with a per-site
- * whitelist, tracking-parameter stripping, HTTP upgrade, the
- * 90-day expiry of every "Always allow" grant, incognito
- * allow-once permissions, and download warnings. Kept
- * Android-free so every rule is unit-tested; the driver, store,
- * session and settings UI only apply these decisions.
- */
-
 enum class PrivacyMode(val label: String) {
     NORMAL("Normal"),
     STRICT("Strict"),
@@ -28,12 +18,6 @@ enum class PrivacyMode(val label: String) {
 
 object PrivacyPolicy {
 
-    /**
-     * Strict applies to [host] only in Strict mode and only when
-     * the site is not on the whitelist. A whitelist site runs
-     * with Normal rules. The whitelist matches the www + bare
-     * pair, never subdomains.
-     */
     fun effectiveStrict(
         mode: PrivacyMode,
         host: String,
@@ -45,7 +29,6 @@ object PrivacyPolicy {
         return whitelist.none { HostFamily.bare(it) == bare }
     }
 
-    /** Query parameters that exist only to track the click. */
     private val TRACKING_PARAMS = setOf(
         "fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid",
         "mc_cid", "mc_eid", "igshid", "yclid", "twclid", "ttclid",
@@ -60,11 +43,6 @@ object PrivacyPolicy {
         return n.startsWith("utm_") || n in TRACKING_PARAMS
     }
 
-    /**
-     * [url] with tracking parameters removed. Order and encoding
-     * of the remaining parameters are kept exactly; a URL with no
-     * tracking parameters comes back unchanged.
-     */
     fun stripTrackingParams(url: String): String {
         val qStart = url.indexOf('?')
         if (qStart < 0) return url
@@ -94,12 +72,6 @@ object PrivacyPolicy {
     fun isHttps(url: String): Boolean =
         url.trim().lowercase().startsWith("https://")
 
-    /**
-     * The HTTPS version of an HTTP [url], or null when upgrading
-     * is not possible or not sensible: already HTTPS, not HTTP,
-     * localhost, an IP address, or a .local name. Those stay
-     * HTTP and the caller warns instead.
-     */
     fun httpsUpgrade(url: String): String? {
         val trimmed = url.trim()
         if (!isHttp(trimmed)) return null
@@ -114,18 +86,12 @@ object PrivacyPolicy {
 
     fun isIpLiteral(host: String): Boolean {
         val h = host.trim().trim('[', ']')
-        if (h.contains(':')) return true // IPv6 literal
+        if (h.contains(':')) return true
         val parts = h.split('.')
         return parts.size == 4 &&
             parts.all { it.toIntOrNull()?.let { n -> n in 0..255 } == true }
     }
 
-    /**
-     * The URL a navigation should actually load under [mode]:
-     * Strict strips tracking parameters and upgrades HTTP to
-     * HTTPS where possible; Normal and whitelist sites load the
-     * URL exactly as given.
-     */
     fun navigationUrl(
         url: String,
         mode: PrivacyMode,
@@ -138,7 +104,6 @@ object PrivacyPolicy {
         return httpsUpgrade(stripped) ?: stripped
     }
 
-    /** True when [url] stays on plain HTTP under Strict rules. */
     fun staysHttpInStrict(
         url: String,
         mode: PrivacyMode,
@@ -147,7 +112,6 @@ object PrivacyPolicy {
         isHttp(url) &&
             effectiveStrict(mode, AddressInput.hostOf(url), whitelist)
 
-    /** Sec-GPC header for a main-frame load, Strict sites only. */
     fun gpcHeaders(
         url: String,
         mode: PrivacyMode,
@@ -159,12 +123,6 @@ object PrivacyPolicy {
             emptyMap()
         }
 
-    /**
-     * Document-start script exposing navigator.globalPrivacyControl
-     * on Strict sites. The whitelist is baked in and re-checked
-     * against the page's own hostname, so a whitelist site never
-     * sees the signal. Registered only in Strict mode.
-     */
     fun gpcScript(whitelist: Set<String>): String {
         val hosts = whitelist.map { HostFamily.bare(it) }
             .filter { it.isNotBlank() }.sorted()
@@ -185,7 +143,6 @@ object PrivacyPolicy {
     }
 }
 
-/** Every kind of "Always allow" grant that expires after 90 days. */
 enum class GrantKind(val key: String) {
     AGENT_USE("agent_use"),
     AGENT_USE_SUBDOMAINS("agent_use_subdomains"),
@@ -200,7 +157,6 @@ enum class GrantKind(val key: String) {
     POPUP("popup"),
 }
 
-/** One remembered grant with the time it was (last) approved. */
 data class TimedGrant(
     val host: String,
     val grantedAt: Long,
@@ -217,27 +173,15 @@ object GrantExpiry {
 
     fun expiresAt(grantedAt: Long): Long = grantedAt + TTL_MS
 
-    /** Expired at or after grantedAt + 90 days: ask again. */
     fun isExpired(grantedAt: Long, now: Long): Boolean =
         now >= expiresAt(grantedAt)
 
-    /** Still active, but 7 days or less remain. */
     fun isExpiringSoon(grantedAt: Long, now: Long): Boolean =
         !isExpired(grantedAt, now) && expiresAt(grantedAt) - now <= EXPIRING_SOON_MS
 
-    /**
-     * When a grant counts as approved: its stored time, or the
-     * migration time for grants saved before expiry existed
-     * (their 90 days run from the first run of this version).
-     */
     fun effectiveGrantedAt(storedGrantedAt: Long?, migrationAt: Long): Long =
         storedGrantedAt?.takeIf { it > 0 } ?: migrationAt
 
-    /**
-     * The grants still in force at [now]. [grantedAtByHost] holds
-     * stored approval times; hosts without one are legacy grants
-     * counted from [migrationAt].
-     */
     fun activeGrants(
         hosts: Set<String>,
         grantedAtByHost: Map<String, Long>,
@@ -265,7 +209,6 @@ object GrantExpiry {
     private val dateFormat: DateTimeFormatter =
         DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)
 
-    /** "Expires 23 Mar 2027" — plus "soon" inside the last 7 days. */
     fun expiryLabel(grantedAt: Long, now: Long): String {
         val date = Instant.ofEpochMilli(expiresAt(grantedAt))
             .atZone(ZoneId.systemDefault()).toLocalDate()
@@ -278,12 +221,6 @@ object GrantExpiry {
     }
 }
 
-/**
- * Incognito site permissions (camera, microphone, location) are
- * allow-once only: the dialog never offers Always allow, a
- * decision is never stored, and a decision stored by an older
- * version never applies inside incognito.
- */
 object IncognitoPermissionPolicy {
 
     fun offerAlwaysAllow(incognito: Boolean): Boolean = !incognito
@@ -291,12 +228,10 @@ object IncognitoPermissionPolicy {
     fun shouldRemember(incognito: Boolean, remember: Boolean): Boolean =
         remember && !incognito
 
-    /** Stored decision that may apply, or null to ask. */
     fun rememberedDecision(incognito: Boolean, stored: Boolean?): Boolean? =
         if (incognito) null else stored
 }
 
-/** Why a download needs a warning before it starts. */
 enum class DownloadWarningReason(val message: String) {
     EXECUTABLE(
         "This file can run as a program or install an app. " +
@@ -334,12 +269,6 @@ object DownloadWarning {
         "application/x-java-archive",
     )
 
-    /**
-     * Every warning that applies to one download. [pageUrl] is
-     * the page the download came from (empty for a retry from
-     * the downloads list); an HTTPS page downloading over HTTP
-     * is a downgrade, reported instead of plain HTTP.
-     */
     fun classify(
         url: String,
         fileName: String,
@@ -376,7 +305,6 @@ object DownloadWarning {
         pageUrl: String = "",
     ): Boolean = classify(url, fileName, mimeType, pageUrl).isNotEmpty()
 
-    /** Warning text for the confirmation box, or null when safe. */
     fun warningText(
         url: String,
         fileName: String,
@@ -388,7 +316,6 @@ object DownloadWarning {
         return reasons.joinToString("\n") { it.message }
     }
 
-    /** Lowercase extension of a file name or URL path, no dot. */
     fun extensionOf(nameOrUrl: String): String {
         val path = nameOrUrl.substringBefore('?').substringBefore('#')
             .substringAfterLast('/')
@@ -399,9 +326,7 @@ object DownloadWarning {
     }
 }
 
-/** Plain words for a Safe Browsing threat type. */
 object SafeBrowsingText {
-    // Values of SafeBrowsingResponse.SAFE_BROWSING_THREAT_*.
     fun threatLabel(threatType: Int): String = when (threatType) {
         1 -> "malware"
         2 -> "phishing"
@@ -417,16 +342,6 @@ object SafeBrowsingText {
     }
 }
 
-/**
- * Sensitive-field classification (chunk 2): which editable fields
- * are locked — value never shown to the model, never filled by it,
- * covered in screenshots. Covers password, one-time code, payment
- * (card number / CVV / expiry in an ordinary text field, by
- * autocomplete cc-* or by label/name) and identity documents
- * (national id, CCCD/CMND, passport), including a contenteditable
- * whose label says so. In-page JS is generated from this
- * same rule table.
- */
 object SensitiveFieldClassifier {
 
     fun fold(text: String): String {
@@ -611,28 +526,16 @@ object SensitiveFieldClassifier {
     """.trimIndent()
 }
 
-/** One field of a possible sign-in form, as the scan reports it. */
 data class AutofillFieldInfo(
     val selector: String,
     val type: String = "",
     val autocomplete: String = "",
     val label: String = "",
     val hidden: Boolean = false,
-    /** Form identity (selector of the form), blank when formless. */
     val formKey: String = "",
-    /** Document order among the reported fields. */
     val order: Int = 0,
 )
 
-/**
- * Saved-login autofill policy (chunk 2): fill only on the exact
- * HTTPS origin the login was saved for, port included; never guess
- * the username field is the first text box — only an autocomplete
- * username/email field or a type=email field near the password;
- * anything unusual (HTTP, a different origin, more than one
- * password form, hidden sign-in fields) asks the user instead of
- * filling. Pure, so every rule is unit-tested.
- */
 object AutofillPolicy {
 
     sealed interface Decision {
@@ -641,14 +544,11 @@ object AutofillPolicy {
             val passwordSelector: String,
         ) : Decision
 
-        /** Do not fill; show [reason] and let the user decide/type. */
         data class Ask(val reason: String) : Decision
 
-        /** No sign-in password field on the page. */
         data object NoForm : Decision
     }
 
-    /** host[:port] of an HTTPS URL, default port dropped; null otherwise. */
     fun httpsOriginHost(url: String): String? {
         val uri = try {
             java.net.URI(url.trim())
@@ -662,7 +562,6 @@ object AutofillPolicy {
         return if (port == -1 || port == 443) host else "$host:$port"
     }
 
-    /** Saved host with a default :443 dropped, for exact comparison. */
     fun normalizeSavedHost(savedHost: String): String {
         var host = savedHost.trim().lowercase()
         host = host.removePrefix("https://").removePrefix("http://")
@@ -730,8 +629,6 @@ object AutofillPolicy {
                     field.formKey == password.formKey)
         }
         if (candidates.isEmpty()) {
-            // Password only: the username is never guessed from the
-            // first text box on the page.
             return Decision.Fill(null, password.selector)
         }
         val nearest = candidates.minByOrNull {
@@ -761,11 +658,6 @@ object AutofillPolicy {
             field.type.lowercase() == "email"
 }
 
-/**
- * One kind of data the Clear site data popup can clear. Each is
- * its own checkbox with its own size — never lumped into one
- * sentence (Duy, 24/12/2026).
- */
 enum class ClearCategory(val label: String) {
     COOKIES("Cookies"),
     SITE_DATA("Site data"),
@@ -773,7 +665,6 @@ enum class ClearCategory(val label: String) {
     HISTORY("History"),
 }
 
-/** One site row on the Clear site data screen. */
 data class SiteDataSite(
     val host: String,
     val visits: Int = 0,
@@ -782,15 +673,11 @@ data class SiteDataSite(
     val historyBytes: Long = 0L,
     val isCurrentSite: Boolean = false,
 ) {
-    /** Measured size, cached files excluded (shared, see below). */
     val totalBytes: Long get() = cookiesBytes + siteDataBytes + historyBytes
 
     fun bytesFor(category: ClearCategory): Long = when (category) {
         ClearCategory.COOKIES -> cookiesBytes
         ClearCategory.SITE_DATA -> siteDataBytes
-        // Cached files live in one shared WebView cache; Android
-        // gives no per-site size or per-site clear, so the popup
-        // shows the whole cache size once, labelled for all sites.
         ClearCategory.CACHED_FILES -> 0L
         ClearCategory.HISTORY -> historyBytes
     }
@@ -798,13 +685,6 @@ data class SiteDataSite(
 
 object SiteDataPolicy {
 
-    /**
-     * Sites for Clear site data: every history host (with visit
-     * count and the size its history entries take), plus hosts
-     * known only from [extraHosts] (current site, permissions,
-     * Normal-rules sites). Sorted by size, then host. Measured
-     * cookie/site-data sizes are merged in by the caller.
-     */
     fun sites(
         history: List<HistoryEntry>,
         extraHosts: Collection<String> = emptyList(),
@@ -841,18 +721,12 @@ object SiteDataPolicy {
             )
     }
 
-    /** Quick search over site hosts, case-insensitive. */
     fun search(sites: List<SiteDataSite>, query: String): List<SiteDataSite> {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return sites
         return sites.filter { q in it.host.lowercase() }
     }
 
-    /**
-     * Size of one category for the selected sites. Cached files
-     * are the shared cache total, counted once however many
-     * sites are selected.
-     */
     fun categoryBytes(
         category: ClearCategory,
         selected: List<SiteDataSite>,
@@ -863,7 +737,6 @@ object SiteDataPolicy {
         selected.sumOf { it.bytesFor(category) }
     }
 
-    /** History left after clearing [hosts] (www/bare pair). */
     fun historyAfterClearingHosts(
         history: List<HistoryEntry>,
         hosts: Collection<String>,
@@ -875,27 +748,14 @@ object SiteDataPolicy {
     }
 }
 
-/**
- * The per-site Strict exception in the overflow menu (FOR THIS
- * SITE). The row always shows for a real site so the user can
- * see whether this site follows Strict or Normal rules. While
- * Strict is on for the whole browser, the switch is on when
- * this site uses Strict rules and off when it is on the
- * Normal-rules list; flipping it adds/removes the site and
- * reloads the page. In Normal mode the switch is off and
- * disabled: every site uses Normal rules until Strict is
- * turned on in Settings.
- */
 object StrictSiteToggle {
 
     fun visible(host: String): Boolean =
         HostFamily.bare(host).isNotBlank()
 
-    /** Flipping only means something while Strict is on. */
     fun enabled(mode: PrivacyMode): Boolean =
         mode == PrivacyMode.STRICT
 
-    /** Switch position: true = Strict rules for this site. */
     fun checked(
         mode: PrivacyMode,
         host: String,
@@ -906,10 +766,6 @@ object StrictSiteToggle {
         return normalRulesHosts.none { HostFamily.bare(it) == bare }
     }
 
-    /**
-     * Normal-rules membership after flipping the switch to
-     * [strictOn]: Strict on removes the site, Strict off adds it.
-     */
     fun normalRulesAfter(
         host: String,
         strictOn: Boolean,
@@ -926,11 +782,6 @@ object StrictSiteToggle {
     }
 }
 
-/**
- * Sites using Normal rules: quick search over sites the browser
- * already knows (history, current site, permissions). Tapping a
- * result adds it at once — there is no hand-typed site field.
- */
 object NormalRulesSearch {
 
     fun candidates(

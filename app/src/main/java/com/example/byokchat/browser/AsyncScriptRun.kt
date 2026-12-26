@@ -5,9 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
-/** Helpers shared by saved intent scripts that survive a page load. */
 object SavedScriptRun {
-    /** Host + path of a URL, capped — enough to recognise the page. */
     fun shortUrl(url: String): String {
         val host = AddressInput.hostOf(url).removePrefix("www.")
         val path = url.substringAfter("://", "")
@@ -41,15 +39,6 @@ object SavedScriptRun {
     }
 }
 
-/**
- * Running a script that may `await`: evaluateJavascript returns at
- * once and cannot hand back a Promise result, so the code runs
- * inside a harness that stores its outcome in a slot the app polls
- * (bounded by the caller's deadline). Progress reported by a
- * recorded script rides along, so a page load that destroys the
- * slot still names the step reached — and the app can continue the
- * recorded script from the next step on the new page.
- */
 object AsyncScriptRun {
 
     data class Progress(
@@ -63,19 +52,9 @@ object AsyncScriptRun {
         data class Running(val progress: Progress?) : Poll
         data class Done(val value: String, val progress: Progress?) : Poll
         data class Failed(val error: String, val progress: Progress?) : Poll
-        /** No slot: the document was replaced (page load) or the slot was cleared. */
         data object Missing : Poll
     }
 
-    /**
-     * Wrap [code] (an expression, e.g. a saved script's async call)
-     * so its sync or async outcome lands in the slot. Returns the
-     * literal "started" when the harness parsed and ran; anything
-     * else means the code was not an expression and the caller
-     * should fall back to evaluating it directly, as before.
-     * A continuation segment first sets [startAtJs] with this run's
-     * id; any other run starts recorded steps from the beginning.
-     */
     fun harnessJs(code: String, runId: String): String = """
 (function () {
   function stringify(v) {
@@ -113,7 +92,6 @@ object AsyncScriptRun {
 })()
 """.trimIndent()
 
-    /** Mark the next harness run [runId] as continuing after [completedSteps]. */
     fun startAtJs(completedSteps: Int, runId: String): String =
         "window.__tovRecordedStartAt = $completedSteps;" +
             "window.__tovRecordedContinueFor = ${JsonPrimitive(runId)}; 'ok'"
@@ -125,7 +103,6 @@ object AsyncScriptRun {
             "return JSON.stringify({state:s.state,value:s.value,error:s.error," +
             "progress:window.__tovRecordedProgress||null});})()"
 
-    /** Parse a poll result (already unquoted). Malformed = Missing. */
     fun parsePoll(json: String): Poll {
         val o = runCatching { Json.parseToJsonElement(json) as? JsonObject }
             .getOrNull() ?: return Poll.Missing
@@ -153,11 +130,6 @@ object AsyncScriptRun {
     }
 }
 
-/**
- * Intent script -> motion step bridge: `await motion("Swipe up", {...})`
- * queues a request in the page; the session polls, replays the
- * recorded movement as real touches, then resolves the promise.
- */
 object MotionBridge {
     data class Request(val name: String, val paramsJson: String)
 

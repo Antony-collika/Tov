@@ -1,44 +1,7 @@
 package com.example.byokchat.browser
 
-/**
- * Light horizontal-overflow guard (Duy, 17/12/2026).
- *
- * The old containment that clamped wider-than-layout elements to
- * 100vw was removed with the Orbit-style ad core, and after that
- * one oversized element (chip strip, banner, embed) could make
- * the whole page wider than the screen. The page then sat
- * scrolled sideways — body text cut at the left edge, a white
- * gap at the right, the sticky header still looking right.
- *
- * This is the light version, deliberately unlike the old
- * whole-page scanner that caused scroll jank:
- *
- * - A page that fits the viewport is never touched: the cheap
- *   check is document scrollWidth vs innerWidth, and the element
- *   scan runs only while the document actually overflows.
- * - Checks are event/idle driven (load, resize, throttled DOM
- *   mutations through requestIdleCallback), never continuous,
- *   and the scan is capped in elements and clamps per run.
- * - Only elements wider than the viewport are clamped, to
- *   max-width:100vw. Elements inside a horizontally scrollable
- *   or clipped ancestor, transformed elements/ancestors
- *   (off-canvas drawers, carousels), elements parked fully
- *   off-canvas, and fixed/absolute overlays are left alone.
- * - If the document still overflows after clamping, the root
- *   gets overflow-x:clip (not hidden, so position:sticky keeps
- *   working) so the page cannot sit shifted sideways; the clip
- *   is removed again once the document fits. A sideways scroll
- *   left behind by a resolved overflow is reset to 0; a scroll
- *   the user made on a still-overflowing page is never yanked.
- *
- * Desktop-site tabs do not install it (the driver removes it):
- * a desktop layout is wider than the screen on purpose.
- * Cloudflare challenge pages are exempt, like every other
- * injected layer: a challenge page is left exactly as served.
- */
 object HorizontalOverflowGuard {
 
-    /** Document-start / live-page install script (idempotent). */
     val INSTALL_JS: String = """
         (function(){
           try{
@@ -222,10 +185,6 @@ object HorizontalOverflowGuard {
         })();
     """.trimIndent()
 
-    /**
-     * Remove the guard from the live page (desktop site turned
-     * on): stop observing, drop the root clip, and undo clamps.
-     */
     val REMOVE_JS: String = """
         (function(){
           try{

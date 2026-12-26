@@ -26,40 +26,6 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-/**
- * Background playback for web media (Duy 12/12/2026): music/video in a
- * tab keeps playing with the screen off or while multitasking, with
- * notification + lock-screen controls, like Brave/Firefox.
- *
- * How it works (event-based, audit 16/12/2026 — no polling):
- *  - The page-side [MEDIA_SIGNAL_JS] reports play/pause/ended the
- *    moment they happen; only that tab is probed (metadata /
- *    position) and the decision reconciled. Control actions probe
- *    the target tab only; tab close / navigation clears its state.
- *    Lock-screen position needs no updates: PlaybackState carries
- *    position + speed and the system extrapolates.
- *  - While the target plays, a mediaPlayback foreground service holds
- *    the process, a partial wake lock keeps audio decoding with the
- *    screen off, and a fake-visibility script tells the page it is
- *    still on screen so sites like YouTube do not pause themselves.
- *  - A framework [MediaSession] mirrors the page media so the
- *    notification and lock screen show real state; their buttons call
- *    back into the page (play/pause/seek by JS, next/previous as media
- *    key events Chromium routes to the page's own media session).
- *  - Pause releases the wake lock; stop/ended/tab-closed/setting-off
- *    stops the service. Nothing is kept awake without playback.
- *  - Limit: a WebView without the web-message bridge cannot send
- *    the signal, so background playback does not arm there (the
- *    old 2-second poll of every tab was the only fallback, and
- *    removing it is the point of this change).
- *  - Incognito tabs never leak their title/host into the
- *    notification: it shows only the app name.
- *
- * Ownership is untouched: background playback never takes or hands
- * back the driving seat.
- */
-
-/** One tab's media as the probe found it. */
 data class PageMedia(
     val tabId: String,
     val playing: Boolean,
@@ -70,11 +36,9 @@ data class PageMedia(
     val hasMetadata: Boolean,
     val incognito: Boolean,
     val host: String,
-    /** Why the last play() was rejected (e.g. NotAllowedError); null when fine. */
     val playError: String? = null,
 )
 
-/** What the notification / lock screen should show right now. */
 data class BackgroundMediaState(
     val tabId: String,
     val playing: Boolean,
@@ -89,20 +53,12 @@ data class BackgroundMediaState(
 
 enum class MediaControl { PLAY, PAUSE, NEXT, PREVIOUS, STOP }
 
-/** Pure decision: given the probe results, what should run? */
 internal data class BackgroundMediaDecision(
     val target: PageMedia?,
     val runService: Boolean,
     val holdWakeLock: Boolean,
 )
 
-/**
- * Pick the tab to control: a playing tab wins (the current target
- * first, so control does not hop between two playing tabs); otherwise
- * the current target stays while its media is paused-but-started, so
- * the notification Play button can resume it. A dismissed (stopped by
- * the user) paused target is dropped.
- */
 internal fun decideBackgroundMedia(
     enabled: Boolean,
     probed: List<PageMedia>,
@@ -121,18 +77,15 @@ internal fun decideBackgroundMedia(
     )
 }
 
-/** Notification title/text: incognito shows only the app name. */
 internal fun notificationText(state: BackgroundMediaState, appName: String): Pair<String, String> =
     if (state.incognito) {
         appName to "Playing in a private tab"
     } else if (!state.playing && state.playError != null) {
-        // A rejected play() must surface, not fail silently.
         state.title.ifBlank { appName } to "Could not resume playback (${state.playError})"
     } else {
         state.title.ifBlank { appName } to state.artist
     }
 
-/** Parse the probe JS result (already unquoted). Null = no started media. */
 internal fun parsePageMediaProbe(
     json: String,
     tabId: String,
@@ -157,7 +110,6 @@ internal fun parsePageMediaProbe(
     )
 }
 
-/** Probe: find the started media element worth controlling, remember it for control calls. */
 internal const val MEDIA_PROBE_JS = """
 (function(){
   var els=[].slice.call(document.querySelectorAll('video,audio'));
@@ -185,12 +137,6 @@ internal const val MEDIA_PROBE_JS = """
 })()
 """
 
-/**
- * Fake visibility: while on, the page is told it is still visible and
- * focused, so it does not pause itself when the screen goes off.
- * Flag-controlled so turning it off restores the real answers without
- * reloading the page.
- */
 internal fun fakeVisibilityJs(on: Boolean): String = """
 (function(on){
   if(!window.__tovFakeVis){
@@ -217,12 +163,9 @@ internal fun fakeVisibilityJs(on: Boolean): String = """
 })($on)
 """.trimIndent()
 
-/** Play/pause/seek the probed element; falls back to the first started media element. */
 internal fun mediaControlJs(control: MediaControl, seekSec: Double? = null): String {
     val action = when (control) {
         MediaControl.PLAY ->
-            // Notification/lock-screen Play is a real user gesture:
-            // the muted-autoplay guard must let sound through.
             "if(window.__tovMutedAutoplay)window.__tovMutedAutoplay.gestured=true;" +
                 "window.__tovBgPlayError=null;" +
                 "var p=el.play();" +
@@ -230,7 +173,7 @@ internal fun mediaControlJs(control: MediaControl, seekSec: Double? = null): Str
                 "window.__tovBgPlayError=String((e&&e.name)||e||'play rejected');" +
                 "});}"
         MediaControl.PAUSE, MediaControl.STOP -> "el.pause();"
-        MediaControl.NEXT, MediaControl.PREVIOUS -> "" // media keys, not JS
+        MediaControl.NEXT, MediaControl.PREVIOUS -> ""
     }
     val seek = if (seekSec != null) "el.currentTime=${seekSec};" else ""
     return """
@@ -248,13 +191,6 @@ internal fun mediaControlJs(control: MediaControl, seekSec: Double? = null): Str
 """.trimIndent()
 }
 
-/**
- * Page-side media signal: capture-phase listeners report playback
- * starting/stopping (and metadata arriving) the moment it happens,
- * so keep-visible arms immediately and only that tab is probed.
- * The payload is only an enum word — no title, URL or page data
- * crosses the bridge.
- */
 internal const val MEDIA_SIGNAL_JS = """
 (function(){
   if(window.__tovMediaSignal) return;
@@ -271,14 +207,6 @@ internal const val MEDIA_SIGNAL_JS = """
 })()
 """
 
-/**
- * Owns the event-driven reconciliation, wake lock, media session
- * and service lifecycle. [BrowserSession] supplies the tab access
- * callbacks so this class never reaches into tab internals.
- * [probeTab] probes ONE tab; [probeAllTabs] is used only for the
- * one-off reconciliation when the setting is switched on while
- * media may already be playing — never on a timer.
- */
 class BrowserBackgroundMedia(
     private val context: Context,
     private val isEnabled: () -> Boolean,
@@ -292,30 +220,19 @@ class BrowserBackgroundMedia(
     private val _state = MutableStateFlow<BackgroundMediaState?>(null)
     val state: StateFlow<BackgroundMediaState?> = _state.asStateFlow()
 
-    /** Last probed media per tab; updated only by that tab's events. */
     private val knownMedia = mutableMapOf<String, PageMedia>()
     private var dismissedTabId: String? = null
     private var fakeVisibilityTabId: String? = null
-    /** Tabs armed immediately on a page playing signal, before the probe confirms them. */
     private val provisionalArmedTabIds = mutableSetOf<String>()
-    /** Serializes probe+apply so a slow pause probe cannot overwrite a play. */
     private val reconcileMutex = Mutex()
     private var serviceRunning = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var mediaSession: MediaSession? = null
 
-    /** Why the foreground service could not start, when it could not. */
     @Volatile
     var serviceError: String? = null
         private set
 
-    /**
-     * A page reported playback starting/stopping (or metadata
-     * arriving). The session arms keep-visible synchronously for
-     * [playing]; here we remember the provisional arm (so a probe
-     * that picks another/no target clears it) and probe only this
-     * tab to reconcile.
-     */
     fun onPlaybackSignal(tabId: String, playing: Boolean) {
         if (playing) provisionalArmedTabIds += tabId
         scope.launch {
@@ -324,11 +241,6 @@ class BrowserBackgroundMedia(
         }
     }
 
-    /**
-     * One-off reconciliation of every tab: the setting was just
-     * switched on and media may already be playing (signals were
-     * ignored while it was off). Event-triggered, never periodic.
-     */
     fun refreshAll() {
         scope.launch {
             runCatching {
@@ -349,21 +261,16 @@ class BrowserBackgroundMedia(
         }
     }
 
-    /** Tabs with media playing (or provisionally armed): never discard. */
     fun playingTabIds(): Set<String> =
         knownMedia.values.filter { it.playing }.map { it.tabId }.toSet() +
             provisionalArmedTabIds +
             listOfNotNull(_state.value?.takeIf { it.playing }?.tabId)
 
-    /** Tab closed / renderer gone / profile swapped: forget its media at once. */
     fun onTabClosed(tabId: String) {
         scope.launch {
             runCatching {
                 reconcileMutex.withLock {
                     knownMedia.remove(tabId)
-                    // Provisional arm stays until applyDecision
-                    // clears it, so keep-visible never leaks on a
-                    // tab that navigated before its probe ran.
                     if (dismissedTabId == tabId) dismissedTabId = null
                     reconcileLocked()
                 }
@@ -371,12 +278,6 @@ class BrowserBackgroundMedia(
         }
     }
 
-    /**
-     * Tab started a full navigation: the old document's media is
-     * gone. A new page that autoplays signals again and re-arms.
-     * (SPA history changes do not come through here, so in-page
-     * track changes keep playing.)
-     */
     fun onTabNavigated(tabId: String) {
         if (tabId !in knownMedia && tabId != _state.value?.tabId) return
         onTabClosed(tabId)
@@ -397,9 +298,7 @@ class BrowserBackgroundMedia(
         }
     }
 
-    /** Decide from the last probed state of every tab. Caller holds the mutex. */
     private suspend fun reconcileLocked() {
-        // A dismissed tab that plays again is no longer dismissed.
         if (knownMedia[dismissedTabId]?.playing == true) dismissedTabId = null
         val decision = decideBackgroundMedia(
             enabled = isEnabled(),
@@ -410,7 +309,6 @@ class BrowserBackgroundMedia(
         applyDecision(decision)
     }
 
-    /** Delayed one-off probe of the target (play() rejection, track change). */
     private fun scheduleTargetProbe(tabId: String, delayMs: Long) {
         scope.launch {
             delay(delayMs)
@@ -421,11 +319,7 @@ class BrowserBackgroundMedia(
 
     private suspend fun applyDecision(decision: BackgroundMediaDecision) {
         val target = decision.target
-        // Fake visibility follows the playing target only.
         val wantFakeTab = target?.takeIf { it.playing }?.tabId
-        // Clear provisional arms the probe did not confirm (spoofed
-        // signal, another tab won, setting off): keep-visible must
-        // never leak onto a tab that is not the playing target.
         val staleProvisional = provisionalArmedTabIds.filter { it != wantFakeTab }
         provisionalArmedTabIds.clear()
         staleProvisional.forEach { tabId ->
@@ -462,25 +356,17 @@ class BrowserBackgroundMedia(
         if (decision.runService) startService() else stopService()
     }
 
-    /** Notification / lock-screen button. */
     fun onControl(control: MediaControl, seekSec: Double? = null) {
         val tabId = _state.value?.tabId ?: return
         if (control == MediaControl.STOP) dismissedTabId = tabId
         scope.launch {
-            // Resume from the background: engage fake visibility +
-            // window keep-visible BEFORE play(), or Chromium pauses
-            // the media again before the playing signal reconciles.
             if (control == MediaControl.PLAY) {
                 runCatching { setFakeVisibility(tabId, true) }
                 fakeVisibilityTabId = tabId
                 provisionalArmedTabIds += tabId
             }
             runCatching { controlTab(tabId, control, seekSec) }
-            // Reflect the change promptly: probe the target only.
             runCatching { reconcileTab(tabId) }
-            // A rejected play() reports its error asynchronously,
-            // and next/previous swaps the track after a beat; one
-            // delayed target probe surfaces both. Not a poll.
             if (control == MediaControl.PLAY ||
                 control == MediaControl.NEXT ||
                 control == MediaControl.PREVIOUS
@@ -490,7 +376,6 @@ class BrowserBackgroundMedia(
         }
     }
 
-    /** Setting switched off: stop everything now. */
     fun stopAll() {
         scope.launch {
             reconcileMutex.withLock {
@@ -513,10 +398,6 @@ class BrowserBackgroundMedia(
             serviceRunning = true
             serviceError = null
         } catch (e: IllegalStateException) {
-            // Android may refuse a foreground-service start from the
-            // background. Playback continues; the next media event
-            // or control retries, and it succeeds once the app is
-            // foregrounded again.
             serviceError = e.javaClass.simpleName + ": " + (e.message ?: "unknown reason")
             Log.w("Tov", "Could not start background playback service: $serviceError")
         }
@@ -528,7 +409,6 @@ class BrowserBackgroundMedia(
         context.stopService(Intent(context, BrowserMediaService::class.java))
     }
 
-    /** Called by the service when the system destroys it. */
     fun onServiceDestroyed() {
         serviceRunning = false
     }
@@ -560,7 +440,6 @@ class BrowserBackgroundMedia(
         return session
     }
 
-    /** Token for the notification's media style; null before first playback. */
     fun mediaSessionToken(): MediaSession.Token? = mediaSession?.sessionToken
 
     private fun updateMediaSession(state: BackgroundMediaState?) {
@@ -602,7 +481,6 @@ class BrowserBackgroundMedia(
     }
 
     private companion object {
-        /** One delayed target probe after play/next/previous. */
         const val CONTROL_PROBE_DELAY_MS = 700L
     }
 }

@@ -66,159 +66,52 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/**
- * Browser session — the harness for the web-session MVP (wave 2, brief
- * §5/§6/§7/§8, 11/12/2026). Owned as a singleton by [AppContainer];
- * tools call into it, the UI observes its [StateFlow]s.
- *
- * Threading: tool calls arrive on IO; the WebView lives on Main. This
- * class never touches the WebView directly — all page work goes through
- * [BrowserDriver], and the real driver ([WebViewDriver]) does its own
- * `withContext(Dispatchers.Main)` switch. That keeps this class
- * unit-testable with a fake driver (no Android Main dispatcher needed).
- *
- * ── Login pause — how the WHOLE agent loop pauses (brief §5) ──
- * Tools run inside the normal agent loop, so there is no "loop object"
- * to pause. Instead the session owns a [loginGate]:
- *  1. Every scan that finds a password/OTP/payment field calls
- *     [detectLogin]. When the agent loop is running (ownership ==
- *     AgentDriving and a task is active) it creates a
- *     [CompletableDeferred] gate and attaches it to the tab's
- *     password box.
- *  2. The NEXT tool call that would act on the page ([click], [fill],
- *     [select], [key], [scroll], [navigate], [runScriptApproved])
- *     calls [awaitLoginGateIfNeeded] first and SUSPENDS on the gate.
- *     Read-only calls ([readPage], [find], [getText], [screenshot])
- *     are not gated — observing the page is harmless.
- *  3. The UI resolves the gate via [fillPasswordBox] (harness fill,
- *     values never leave this class) or [resolveLogin] (user typed
- *     manually / skipped). The gate completes, the suspended tool call
- *     resumes, and the session re-scans for a fresh snapshot.
- *  4. The gate also completes (as Skipped) when the page stops showing
- *     a login field, when a new task starts, or when [stop] is called —
- *     so a suspended tool call can never wait forever.
- * A login the user already dealt with on this exact page is remembered
- * in [loginResolvedKeys] (host + URL), so the re-scan right after
- * resolving does not immediately re-create the gate.
- *
- * ── Approvals — the same suspend-until-UI pattern (brief §4/§5.5) ──
- * [requestScriptApproval] and [requestSiteApproval] publish a request
- * object on a [StateFlow], then suspend on its [CompletableDeferred]
- * until the UI wave resolves it ([resolveScriptApproval] /
- * [resolveSiteApproval]). Both time out after [approvalTimeoutMs]
- * (default 10 minutes) and answer "no" — the loop never hangs on an
- * unanswered dialog. If a request for the same thing is already
- * pending, the new caller waits on the existing one instead of
- * stacking a second dialog.
- *
- * ── Takeover (brief §7) ──
- * [takeOver] freezes the agent: ownership → UserDriving, the current
- * step index + URL are recorded, and a 10:00 countdown starts. On
- * expiry the state goes to Paused with [takeoverExpired] set — it does
- * NOT auto-resume. [handBack] re-observes (fresh snapshot + URL) and
- * returns a [HandbackState] comparison, then resumes the agent from
- * the recorded step — never from step 1. [stop] terminates the task.
- *
- * ── Same-(action, ref)-with-no-change (brief §6) ──
- * After every action the fresh snapshot text is compared with the
- * previous one for the same (action, ref). Identical text → the
- * snapshot's [BrowserSnapshot.changed] is false and
- * [noChangeRepeatCount] grows; the tools wave reads that to stop and
- * ask the user instead of looping forever.
- *
- * ── What never leaves this class ──
- * Password/OTP/payment VALUES: the snapshot never contains them
- * (distiller only reports `valuePresent`), the audit log never records
- * them ([BrowserAuditLog] redacts secret keys and this class never
- * passes a value as a log detail), and script code is never logged —
- * only its length / checkpoint outcome.
- */
-
-/** How long the user may drive before the session times out (brief §7). */
 const val TAKEOVER_SECONDS = 600
 
-/** Trickle flush for batched page-console audit writes. */
 const val CONSOLE_FLUSH_DELAY_MS = 1_000L
 
-/** How long an approval dialog may wait for the user before answering "no" (brief §4/§5.5). */
 const val APPROVAL_TIMEOUT_MS = 10 * 60 * 1000L
 
-/** Per-action timeout for page actions and script runs (brief §2/§6: script 30s, load 30s). */
 const val ACTION_TIMEOUT_MS = 30_000L
 
-/** Largest playground file the agent may upload in one web_upload. */
 const val MAX_UPLOAD_BYTES = 25L * 1024 * 1024
 
-/** Page-load continuations one saved script run may take (loop guard). */
 const val MAX_SCRIPT_CONTINUATIONS = 10
 
-/**
- * Settle wait (Duy, 12/12/2026): after a navigating action the app
- * waits until the page has loaded and the DOM has been quiet for
- * [SETTLE_QUIET_MS], up to this cap, before returning the result.
- * Past the cap the result still returns, with the state line saying
- * the page is still loading — never an acknowledgement then silence.
- */
 const val SETTLE_TIMEOUT_MS = 10_000L
 const val SETTLE_QUIET_MS = 600L
 const val SETTLE_POLL_MS = 150L
 
-/**
- * A loaded page whose DOM never goes quiet (ads, timers, live
- * counters) is accepted as settled after this long: the load is
- * done, the remaining mutations are background noise, and making
- * every click wait the full cap would be worse than returning.
- */
 const val SETTLE_LOADED_ACCEPT_MS = 3_000L
 
-/** A04: probe unreadable this long = return still-loading, never "settled". */
 const val SETTLE_UNKNOWN_MS = 2_000L
 
-/** A04: one page scan may take at most this long before the result
- *  says the page did not answer, with that cause. */
 const val SCAN_TIMEOUT_MS = 5_000L
 
-/**
- * Blocked-after-Stop error (12/12/2026): cause, who can reopen, and
- * what the model should do — never a bare "has stopped" it can only
- * retry against.
- */
 const val STOPPED_MESSAGE: String =
     "The user stopped this browsing task, so page actions are refused for the " +
         "rest of this run. Only the user can reopen the session, or a new task " +
         "can start one. Do not retry; report that the task was stopped and finish."
 
-/** How long a popup background tab is watched for an ad redirect chain. */
 const val POPUP_WATCH_MS = 60_000L
 
-/** Throttle for persisting a live tab's history state after loads. */
 const val STATE_CAPTURE_MIN_INTERVAL_MS = 5_000L
 const val POPUP_WATCH_POLL_MS = 2_000L
 
-/** Beat for Compose to drop page overlays from the frame before PixelCopy. */
 const val OVERLAY_HIDE_SETTLE_MS = 90L
 
-/** Who is driving the browser right now. Single-driver exclusivity (brief §7). */
 enum class BrowserOwnership {
-    /** The agent loop is driving. */
     AgentDriving,
-    /** The user took over; the agent is fully paused. */
     UserDriving,
-    /** Idle / timed out / task ended — no task is driving, but the agent may start one. */
     Paused,
-    /** Hand-back in progress: re-observing before the agent resumes. */
     CheckingChanges,
-    /** Task terminated; page actions refuse until a new task starts. */
     Stopped,
 }
 
-/** The user's answer to a new-site approval (brief §5 layer 5). */
 enum class SiteApproval { ApprovedOnce, ApprovedAlways, Denied }
 
-/** How the login pause was resolved by the user. */
 enum class LoginResolution { Filled, Skipped, Manual }
 
-/** One tab, as the UI and the model see it. */
 data class TabInfo(
     val id: String,
     val url: String,
@@ -231,26 +124,16 @@ data class TabInfo(
     val canGoForward: Boolean = false,
     val error: String? = null,
     val desktopSite: Boolean = false,
-    /** True for the tab the AI is working in, independent of the viewed tab. */
     val isAgentActive: Boolean = false,
-    /**
-     * WebView released to bound memory; metadata kept and the
-     * page restores on switch/agent use. Never the viewed tab.
-     */
     val discarded: Boolean = false,
-    /** Tab that opened this one; null for a root tab. */
     val openerTabId: String? = null,
-    /** Friendly display name: title, else host, else "New tab". Never a machine id. */
     val name: String = title.ifBlank { AddressInput.hostOf(url).ifBlank { "New tab" } },
 )
 
-/** A sensitive-action approval waiting for the user (pay/order/send/delete...). */
 data class SensitiveApprovalRequest(
     val actionLabel: String,
-    /** Content behind the action for the box; never logged. */
     val detail: String = "",
     val result: CompletableDeferred<ApprovalOutcome> = CompletableDeferred(),
-    /** Ordinary-field fill on this host: the dialog may offer Always allow. */
     val fillHost: String? = null,
     val sendHost: String? = null,
     val uploadHost: String? = null,
@@ -261,92 +144,56 @@ data class SensitiveApprovalRequest(
     @Volatile var alwaysAsk: Boolean = false,
 )
 
-/** The agent is paused waiting for the user (login / approval / page dialog). Shown in chat too, not only in Browser. */
 data class BrowserWaiting(
     val message: String,
     val conversationId: String?,
 )
 
-/** Soul-style download sheet for the user's own downloads:
- * editable name, folder defaulting to the chosen folder or
- * Downloads, then a "Download started" toast. */
 data class DownloadPromptChoice(val fileName: String, val folder: DownloadFolder)
 data class DownloadPromptRequest(
     val fileName: String,
     val totalBytes: Long,
     val defaultFolder: DownloadFolder,
     val result: CompletableDeferred<DownloadPromptChoice?> = CompletableDeferred(),
-    /** Risk warning shown in the sheet before Download, or null. */
     val warning: String? = null,
 )
 
-/** Risk confirmation for a retry from the downloads list. */
 data class DownloadWarningAsk(
     val fileName: String,
     val warning: String,
     val result: CompletableDeferred<Boolean> = CompletableDeferred(),
 )
 
-/**
- * Popup ask card (Soul-style): the new page loads in a
- * background tab, + brings it to the foreground once it has a
- * layout, x ignores it and closes that tab. [tabId] is null
- * only for a non-gesture pop-up the engine blocked before any
- * URL was known.
- */
 data class PopupBlockedCard(
     val host: String,
     val url: String,
     val mode: TabMode,
-    /** Site that opened the pop-up; the always-allow exception
-     *  belongs to this site, not to the destination [host]. */
     val sourceHost: String = host,
     val at: Long = System.currentTimeMillis(),
     val tabId: String? = null,
     val loading: Boolean = false,
     val waitingForeground: Boolean = false,
-    /** Tab the pop-up came from; the opened tab returns there on Back. */
     val openerTabId: String? = null,
 )
 
-/** First-download folder ask (Duy, 13/12/2026): shown in Browser,
- *  bannered in chat; the download waits for the user's choice. */
 data class DownloadFolderAsk(
     val fileName: String,
-    /** Whose folder is being chosen (user's and agent's are separate). */
     val owner: DownloadOwner = DownloadOwner.USER,
     val result: CompletableDeferred<DownloadFolder?> = CompletableDeferred(),
 )
 
-/**
- * Bottom snackbar notice for the UI (download, background tab, ...).
- * The top safezone belongs to agent speech only; notices never
- * compete with it. [actionLabel] carries one real action: open
- * the background tab, view downloads, or open the finished file.
- */
 data class BrowserNotice(
     val message: String,
     val at: Long = System.currentTimeMillis(),
     val actionLabel: String? = null,
     val tabId: String? = null,
     val downloadId: String? = null,
-    /**
-     * Tab-under block: Open loads this URL — in [openTabId] when
-     * the source tab was held, else in a new tab of [openMode];
-     * a non-web URL goes to the external-link ask box instead.
-     */
     val openUrl: String? = null,
     val openTabId: String? = null,
     val openMode: TabMode? = null,
-    /** Source tab of a blocked pop-up opened from the notice. */
     val openerTabId: String? = null,
 )
 
-/**
- * What comes back after every browser action (brief §3): a fresh FULL
- * pruned snapshot, plus `ok` / `url` / `title` / `error` / `changed`,
- * and the full tab inventory when tabs change.
- */
 data class BrowserSnapshot(
     val url: String,
     val title: String,
@@ -354,31 +201,17 @@ data class BrowserSnapshot(
     val changed: Boolean,
     val error: String?,
     val tabs: List<TabInfo>,
-    /**
-     * Real state line for the model (loaded/still loading, tab on
-     * screen, element counts, empty-snapshot reason). Empty only
-     * for UI-only snapshots that never reach the model.
-     */
     val stateLine: String = "",
-    /** What the action actually did (e.g. click navigation), when worth saying. */
     val note: String? = null,
-    /** Tab this snapshot was read from; the gateway refuses non-AI tabs. */
     val tabId: String? = null,
     val effect: BrowserEffect = if (error == null) BrowserEffect.READ else BrowserEffect.REFUSED,
     val presentation: BrowserPresentation = BrowserPresentation.DETACHED,
-    /** Only tab-listing/switching results carry the tab inventory to the model. */
     val includeTabs: Boolean = false,
-    /**
-     * Long blocks behind snapshot excerpts (audit item 4): the
-     * snapshot text carries placeholders; the tool layer holds
-     * these copies behind markers for the agent.
-     */
     val longBlocks: List<SnapshotLongBlock> = emptyList(),
 ) {
     val ok: Boolean get() = error == null
 }
 
-/** A script-approval dialog waiting for the user (brief §4). The UI resolves it via [BrowserSession.resolveScriptApproval]. */
 data class ScriptApprovalRequest(
     val explanation: String,
     val verdictClean: Boolean,
@@ -387,16 +220,13 @@ data class ScriptApprovalRequest(
     val result: CompletableDeferred<ApprovalOutcome> = CompletableDeferred(),
 )
 
-/** A new-site approval dialog waiting for the user (brief §5 layer 5). The UI resolves it via [BrowserSession.resolveSiteApproval]. */
 data class SiteApprovalRequest(
     val host: String,
     val isLookalike: Boolean,
     val result: CompletableDeferred<SiteApproval> = CompletableDeferred(),
-    /** User also opted this site + subdomains into Always allow. */
     @Volatile var includeSubdomains: Boolean = false,
 )
 
-/** An agent-download approval waiting for the user (Duy, 16/12/2026). */
 data class DownloadApprovalRequest(
     val fileName: String,
     val host: String,
@@ -405,11 +235,9 @@ data class DownloadApprovalRequest(
     val tabName: String,
     val result: CompletableDeferred<SiteApproval> = CompletableDeferred(),
     @Volatile var includeSubdomains: Boolean = false,
-    /** Risk warning; when set, the user is asked even if a grant covers the site. */
     val warning: String? = null,
 )
 
-/** What hand-back found (brief §7): the page before takeover vs now, in plain language. */
 data class HandbackState(
     val urlBefore: String,
     val urlAfter: String,
@@ -417,26 +245,22 @@ data class HandbackState(
     val titleAfter: String,
     val samePage: Boolean,
     val loginDetected: Boolean,
-    /** The step the agent resumes from — the step it was on when the user took over, never step 1. */
     val resumedStepIndex: Int,
     val summary: String,
 )
 
-/** The allowlist behind the site gate (brief §5 layer 5). Implemented by [SettingsBrowserHostPolicy] in the app; faked in tests. */
 interface BrowserHostPolicy {
     fun isApproved(host: String): Boolean
     fun setApproved(host: String, approved: Boolean)
     fun approvedHosts(): Set<String>
 }
 
-/** [BrowserHostPolicy] backed by [SettingsRepository]'s approved-host allowlist. */
 class SettingsBrowserHostPolicy(private val settings: SettingsRepository) : BrowserHostPolicy {
     override fun isApproved(host: String): Boolean = settings.isBrowserHostApproved(host)
     override fun setApproved(host: String, approved: Boolean) = settings.setBrowserHostApproved(host, approved)
     override fun approvedHosts(): Set<String> = settings.approvedBrowserHosts.value
 }
 
-/** Mask an account name for display: `alice@gmail.com` → `a***@gmail.com` (brief §5 login flow). Never the password. */
 fun maskUsername(username: String): String {
     val at = username.indexOf('@')
     return when {
@@ -446,9 +270,7 @@ fun maskUsername(username: String): String {
     }
 }
 
-/** Per-tab tracking: refs, last snapshot (for `changed`), and the no-change counter. */
 private class TabState(val id: String, var mode: TabMode = TabMode.USER) {
-    /** Chat that owns this AI-collab tab (continuity across turns); null = unclaimed. */
     var ownerConversationId: String? = null
     var url: String = ""
     var title: String = ""
@@ -459,19 +281,10 @@ private class TabState(val id: String, var mode: TabMode = TabMode.USER) {
     var canGoForward: Boolean = false
     var desktopSite: Boolean = false
     var lastUsedAt: Long = System.currentTimeMillis()
-    /** Restored tab not loaded yet (lazy restore); load on first activation. */
     var pendingRestoreUrl: String? = null
-    /** WebView destroyed to bound memory; restore on switch/agent use. */
     var discarded: Boolean = false
-    /**
-     * Bounded saved state for restore. Incognito state lives
-     * here in memory only and is never persisted; normal-tab
-     * state bytes (never form values) also persist in the store.
-     */
     var savedState: SavedTabState? = null
-    /** A state capture for persistence is already in flight. */
     var stateCaptureInFlight: Boolean = false
-    /** Base64 cache keyed by state-bytes identity (persist is frequent). */
     var lastStateCaptureAt: Long = 0L
     var cachedEncodedFor: ByteArray? = null
     var cachedEncodedState: String? = null
@@ -485,7 +298,6 @@ private class TabState(val id: String, var mode: TabMode = TabMode.USER) {
     }
     val refMap = RefMap()
     var lastEntries: List<RefEntry> = emptyList()
-    /** Sign-in fields from the last scan, hidden ones included. */
     var lastLoginFields: List<LoginFieldInfo> = emptyList()
     var lastSnapshotText: String? = null
     var lastDeliveredSnapshotText: String? = null
@@ -493,31 +305,18 @@ private class TabState(val id: String, var mode: TabMode = TabMode.USER) {
     var noChangeCount: Int = 0
     var failureKey: String? = null
     var failureCount: Int = 0
-    /** Real cause of the counted failures, for the breaker refusal. */
     var failureCause: String? = null
-    /** When a popup opened this tab by itself; null for user/agent-opened tabs. */
     var popupOpenedAtMs: Long? = null
-    /** Tab that opened this popup (window.opener); closing returns there. */
     var openerTabId: String? = null
-    /** First destination already noted on the opener's tab-under gate. */
     var popupDestinationNoted: Boolean = false
-    /** Soul-style ask: loaded in background, card offers foreground. */
     var popupAsk: Boolean = false
-    /** User pressed + : foreground as soon as layout is ready. */
     var foregroundAfterLoad: Boolean = false
-    /** Page has a layout worth showing (progress/finish reached). */
     var layoutReady: Boolean = false
-    /** Renderer-crash auto-reloads since last successful finish (crash-loop guard). */
     var renderGoneReloads: Int = 0
-    /** Redirect chain of the current action / this tab's lifetime (popup tabs). */
     val redirects = RedirectTracker()
-    /** Suspected ad-chain line waiting for the next snapshot's state line. */
     var pendingRedirectLine: String? = null
-    /** Page (URL without #fragment) auto-run last fired for; SPA moves compare against it. */
     var autoRunPage: String? = null
-    /** Auto-run dedupe for the current page: script ids already fired. */
     val autoRunRanIds = mutableSetOf<String>()
-    /** Skip audit dedupe: "scriptId|host|reason" already logged for this host. */
     val autoRunSkipLogged = mutableSetOf<String>()
 }
 
@@ -527,36 +326,21 @@ class BrowserSession(
     private val vault: BrowserVault,
     private val auditLog: BrowserAuditLog,
     private val hostPolicy: BrowserHostPolicy,
-    /** One driver per tab, created lazily. The app passes `{ WebViewDriver(context) }`; tests pass a fake. */
     private val driverFactory: () -> BrowserDriver,
-    /** Persistent browser data (tabs/history/bookmarks/...); null in unit tests. */
     val store: BrowserStore? = null,
-    /** Saved-script store when it is not [store] itself (unit tests). */
     private val userScriptStore: UserScriptStore? = null,
-    /** Creates a driver bound to an incognito profile name (null = normal profile). */
     private val profileDriverFactory: ((String?) -> BrowserDriver)? = null,
     private val appContext: Context? = null,
-    /** AI playground access for agent uploads; null in unit tests. */
     private val playgroundFs: WorkspaceFs? = null,
-    /** Scope for the takeover countdown. Tests pass their own scope and set [autoTickTimer] false. */
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-    /** When false the countdown only moves via [tickTimerOnce] (tests). True on the device. */
     private val autoTickTimer: Boolean = true,
-    /** Approval-dialog timeout (10 minutes on the device; tests pass a short value). */
     private val approvalTimeoutMs: Long = APPROVAL_TIMEOUT_MS,
-    /** Settle-wait cap after navigating actions (tests pass a short value). */
     private val settleTimeoutMs: Long = SETTLE_TIMEOUT_MS,
     private val settleQuietMs: Long = SETTLE_QUIET_MS,
     private val settlePollMs: Long = SETTLE_POLL_MS,
     private val settleLoadedAcceptMs: Long = SETTLE_LOADED_ACCEPT_MS,
-    /** How long an unreadable probe may stay unknown before the
-     *  result returns as still-loading (A04: unknown is not settled). */
     private val settleUnknownMs: Long = SETTLE_UNKNOWN_MS,
 ) {
-    /**
-     * App-facing constructor used by [AppContainer]:
-     * `BrowserSession(context, settings, vault, auditLog)`.
-     */
     constructor(
         context: Context,
         settings: SettingsRepository,
@@ -575,24 +359,14 @@ class BrowserSession(
 
     private var sessionId: String = auditLog.startSession()
 
-    /** The audit log's current session id (one file per browser task); read live — it changes per task. */
     val auditSessionId: String get() = sessionId
 
-    /** Agent log entries for Browser settings, newest first. */
     fun agentLogEntries(limit: Int = 200) = auditLog.readRecent(limit)
 
-    /** Agent log size on disk, for Browser settings. */
     fun agentLogBytes(): Long = auditLog.totalBytes()
 
-    /** Clear the agent log (Browser settings > Agent > Agent log). */
     fun clearAgentLog() = auditLog.clearAll()
 
-    /**
-     * Short diagnostic line each time the blank-browser self-heal
-     * acts (repaint retry, re-attach, unresolved), so the real
-     * trigger can be read from the agent log after the fact
-     * instead of guessed (Duy, 24/12/2026). No URL, no page text.
-     */
     fun logBlankBrowserHeal(action: String, trigger: String) {
         auditLog.log(
             sessionId, "blank_browser_heal",
@@ -609,43 +383,23 @@ class BrowserSession(
     private val _activeTabId = MutableStateFlow<String?>(null)
     val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
 
-    /** Tab the user is looking at in Browser. Kept separate from the AI's tab. */
     val viewedTabId: StateFlow<String?> = _activeTabId.asStateFlow()
     private val _agentTabId = MutableStateFlow<String?>(null)
     val agentTabId: StateFlow<String?> = _agentTabId.asStateFlow()
     private val _agentTapIndicator = MutableStateFlow<AgentTapIndicator?>(null)
     val agentTapIndicator: StateFlow<AgentTapIndicator?> = _agentTapIndicator.asStateFlow()
     private val _pageOverlaysHiddenForScreenshot = MutableStateFlow(false)
-    /**
-     * True only while a PixelCopy capture of the visible tab is in
-     * flight. PixelCopy copies the real composited frame, so app
-     * overlays drawn over the page (agent narration, touch ripple,
-     * address suggestions, loading line) would be baked into the
-     * screenshot and cover the page (Duy, 17/12/2026 — he has the
-     * agent narrate every tool call, so the narration card is up
-     * almost whenever a screenshot is taken). The UI hides those
-     * overlays while this is true and shows them again after;
-     * their state is untouched. Virtual-screen capture of a hidden
-     * tab never sets it.
-     */
     val pageOverlaysHiddenForScreenshot: StateFlow<Boolean> =
         _pageOverlaysHiddenForScreenshot.asStateFlow()
     private var agentTapSeq = 0L
     private val _taskActive = MutableStateFlow(false)
     val taskActive: StateFlow<Boolean> = _taskActive.asStateFlow()
-    /** When the last browser task finished normally; drives the topbar globe check. */
     private val _lastTaskFinishedAt = MutableStateFlow<Long?>(null)
     val lastTaskFinishedAt: StateFlow<Long?> = _lastTaskFinishedAt.asStateFlow()
     private val _takeoverActiveFlow = MutableStateFlow(false)
     val takeoverActiveFlow: StateFlow<Boolean> = _takeoverActiveFlow.asStateFlow()
 
     private val _webViewGeneration = MutableStateFlow(0)
-    /**
-     * Bumped whenever the active tab's WebView is destroyed and
-     * recreated under the same tab id (incognito on/off, renderer
-     * crash) — B05: the UI keyed only on activeTabId kept showing
-     * the destroyed WebView (freeze / blank page).
-     */
     val webViewGeneration: StateFlow<Int> = _webViewGeneration.asStateFlow()
 
     private val _taskBrief = MutableStateFlow<String?>(null)
@@ -654,16 +408,6 @@ class BrowserSession(
     private val _stepIndex = MutableStateFlow(0)
     val stepIndex: StateFlow<Int> = _stepIndex.asStateFlow()
 
-    /**
-     * Quick batch action (audit item 5): while a quick web_batch
-     * runs, each step performs its action (approvals and cheap
-     * checks included) but defers the after-action settle, page
-     * check and snapshot; [settleAfterQuickBatch] runs that once
-     * for the whole batch. The baseline/watch/starting address
-     * let the final snapshot still report what the batch caused
-     * (events, navigation, media) instead of losing it. Only one
-     * agent drives at a time (operation mutex), so plain vars.
-     */
     private class QuickBatchContext(
         val baseline: ActionEventBaseline,
         val clipboardWatch: ClipboardWatch,
@@ -673,11 +417,6 @@ class BrowserSession(
     private var quickBatchActive = false
     private var quickBatchContext: QuickBatchContext? = null
 
-    /**
-     * Normal batch: the last step's snapshot is delivered in
-     * full, not as a delta against a snapshot the model only saw
-     * compacted. Set around that step, consumed by the scan.
-     */
     private var forceFullNextSnapshot = false
 
     private val _noChangeRepeatCount = MutableStateFlow(0)
@@ -709,45 +448,26 @@ class BrowserSession(
     val pendingUserScriptApproval: StateFlow<UserScriptApprovalRequest?> =
         _pendingUserScriptApproval.asStateFlow()
 
-    /**
-     * Motion recording in progress (Duy, 17/12/2026 evening): the
-     * recorder records movement only — one gesture with its hand
-     * profile. Intent scripts are written as code, never recorded.
-     * Null when not recording; stopping hands the snapshot to the
-     * review sheet and nothing is saved until the user saves it.
-     */
     private val _motionRecording = MutableStateFlow<MotionRecording?>(null)
     val motionRecording: StateFlow<MotionRecording?> = _motionRecording.asStateFlow()
 
-    /** Popups to report once in the next tool result (Duy, 12/12/2026). */
     private val popupEvents = PopupEventQueue()
 
-    /**
-     * Page console lines (13/12/2026): ring buffer behind
-     * "Copy/Export page log" in the browser menu. Always recorded
-     * (bounded, batched audit writes); the Browser/Typing log
-     * diagnostics that used to gate it were removed entirely
-     * (Duy, 22/12/2026).
-     */
     private val pageLog = PageLogBuffer()
 
-    /** Cached: media signals must not parse settings JSON. */
     @Volatile
     private var backgroundPlaybackEnabled: Boolean =
         store?.settings()?.backgroundPlayback ?: true
 
-    /** Audit-file writes for console lines, batched (never per line). */
     private val consoleBatcher = PageConsoleBatcher()
     private val consoleFlushLock = Any()
     private var consoleFlushJob: Job? = null
 
-    /** Whole page-log buffer as plain text, for the copy action. */
     fun pageLogText(): String {
         flushConsoleBatch()
         return pageLog.text()
     }
 
-    /** Write any queued console audit entries in one IO burst. */
     private fun flushConsoleBatch() {
         val batch = consoleBatcher.drain()
         if (batch.isEmpty()) return
@@ -757,7 +477,6 @@ class BrowserSession(
         }
     }
 
-    /** One delayed flush for a trickle of lines; coalesced. */
     private fun scheduleConsoleFlush() {
         synchronized(consoleFlushLock) {
             if (consoleFlushJob?.isActive == true) return
@@ -784,8 +503,6 @@ class BrowserSession(
             "source" to PageLogBuffer.cleanSource(source),
             "line" to line.toString(),
         )
-        // Batched file IO off the console callback (Main): a full
-        // batch writes at once, a trickle flushes on the timer.
         val full = consoleBatcher.add(detail)
         if (full != null) {
             val id = sessionId
@@ -801,18 +518,11 @@ class BrowserSession(
     val notice: StateFlow<BrowserNotice?> = _notice.asStateFlow()
 
     private val _externalLink = MutableStateFlow<String?>(null)
-    /**
-     * tel:/mailto:/geo:/intent: link the page tried to open; UI
-     * asks/opens, then clears. Queued: a second intent never
-     * overwrites the box already waiting, duplicates dedupe.
-     */
     val externalLink: StateFlow<String?> = _externalLink.asStateFlow()
     private val externalLinkQueue = ExternalLinkQueue()
 
-    /** One tab-under gate per source tab (see TabUnderGate). */
     private val tabUnderGates = ConcurrentHashMap<String, TabUnderGate>()
 
-    /** Gate settings cache: attempts arrive per navigation, iframe included. */
     @Volatile
     private var cachedGateSettings: BrowserSettings? = null
 
@@ -850,7 +560,6 @@ class BrowserSession(
     val safeBrowsingAsk: StateFlow<SafeBrowsingAsk?> =
         _safeBrowsingAsk.asStateFlow()
 
-    /** UI answer to a Safe Browsing warning. */
     fun resolveSafeBrowsingAsk(proceed: Boolean) {
         val ask = _safeBrowsingAsk.value ?: return
         safeBrowsingQueue.remove(ask)
@@ -858,7 +567,6 @@ class BrowserSession(
         if (proceed) ask.proceed() else ask.backToSafety()
     }
 
-    /** Sites that keep Normal rules while Strict mode is on. */
     fun strictWhitelistHosts(): List<String> =
         (store?.strictWhitelistHosts() ?: emptySet()).sorted()
 
@@ -868,16 +576,9 @@ class BrowserSession(
             .forEach { it.applyPrivacySettings() }
     }
 
-    /** Host of the tab the user is looking at, for settings actions. */
     fun currentSiteHost(): String =
         AddressInput.hostOf(viewedTab()?.url ?: "")
 
-    /**
-     * Every host the browser already knows: history, bookmarks,
-     * the current site, site permissions, pop-up grants and
-     * Normal-rules sites. Quick-search lists pick from these;
-     * nothing is typed by hand.
-     */
     fun knownHosts(): List<String> {
         val hosts = linkedSetOf<String>()
         fun add(host: String) {
@@ -897,12 +598,6 @@ class BrowserSession(
         return hosts.toList()
     }
 
-    /**
-     * Sites for Clear site data, with measured cookie and
-     * site-data sizes merged in. WebStorage reports usage per
-     * origin asynchronously, so the result arrives by callback;
-     * cookie size is the stored cookie text for the site.
-     */
     fun siteDataSites(onResult: (List<SiteDataSite>) -> Unit) {
         val base = SiteDataPolicy.sites(
             history = store?.history().orEmpty(),
@@ -952,12 +647,6 @@ class BrowserSession(
         }.onFailure { onResult(withCookies) }
     }
 
-    /**
-     * Size of the shared WebView cache. Android keeps one cache
-     * for all sites, so cached files clear for every site at
-     * once; the UI says so instead of pretending otherwise.
-     * Call off the main thread.
-     */
     fun sharedCacheBytes(): Long {
         val dir = appContext?.cacheDir ?: return 0L
         return runCatching {
@@ -965,7 +654,6 @@ class BrowserSession(
         }.getOrDefault(0L)
     }
 
-    /** Start the filter-list catalogue (download checks included). */
     fun ensureFilterListsReady() {
         appContext?.let { AdBlockManager.init(it) }
         if (browserSettings().adBlock) {
@@ -976,11 +664,8 @@ class BrowserSession(
     private val _popupBlockedCard = MutableStateFlow<PopupBlockedCard?>(null)
     val popupBlockedCard: StateFlow<PopupBlockedCard?> = _popupBlockedCard.asStateFlow()
 
-    /** Watchers for explicit + / Always allow foreground requests. */
     private val popupForegroundJobs = ConcurrentHashMap<String, Job>()
 
-    /** Incognito pop-up exceptions live in memory only and are
-     *  never persisted or shown in settings. */
     private val incognitoPopupAllowHosts = mutableSetOf<String>()
 
     private fun popupAllowedHostsFor(mode: TabMode): Set<String> =
@@ -990,11 +675,9 @@ class BrowserSession(
     fun isPopupAllowed(host: String, mode: TabMode): Boolean =
         PopupAllowlist.matches(host, popupAllowedHostsFor(mode))
 
-    /** Persisted always-allow pop-up sites, one row per site. */
     fun popupAllowSites(): List<String> =
         PopupAllowlist.displayHosts(store?.popupAllowHosts() ?: emptySet())
 
-    /** Pop-up grants with expiry, one row per site (www/bare merged). */
     fun popupAllowGrantEntries(): List<TimedGrant> {
         val st = store ?: return emptyList()
         val byBare = st.grantEntries(GrantKind.POPUP, st.popupAllowHosts())
@@ -1008,12 +691,6 @@ class BrowserSession(
         store?.setPopupAllowHost(host, false)
     }
 
-    /**
-     * Card gear: always allow pop-ups from the source site
-     * (Chrome/Firefox per-site exception), then open this one
-     * the same way the + button would. Incognito keeps the
-     * exception in memory for this session only.
-     */
     fun alwaysAllowPopupsFromCard() {
         val card = _popupBlockedCard.value ?: return
         val source = card.sourceHost.ifBlank { card.host }
@@ -1025,8 +702,6 @@ class BrowserSession(
             }
         }
         if (card.tabId == null && card.url.isBlank()) {
-            // Blocked before any URL was known: nothing to open
-            // now; the exception covers the next pop-up.
             _popupBlockedCard.value = null
             _notice.value = BrowserNotice(
                 "Pop-ups from ${source.ifBlank { "this site" }} will always be allowed.",
@@ -1036,7 +711,6 @@ class BrowserSession(
         openPopupCard()
     }
 
-    /** Card x: ignore the pop-up; its background tab closes too. */
     fun ignorePopupCard() {
         val card = _popupBlockedCard.value ?: return
         _popupBlockedCard.value = null
@@ -1049,18 +723,10 @@ class BrowserSession(
         scope.launch { closeTabInternal(tabId, agentDriven = false) }
     }
 
-    /**
-     * Card +: open in the foreground — but only once the page
-     * has a layout, so the user never lands on a blank tab that
-     * then jumps. Until then the card stays, showing loading,
-     * and the current tab stays in front (Soul-style).
-     */
     fun openPopupCard() {
         val card = _popupBlockedCard.value ?: return
         val tabId = card.tabId
         if (tabId == null) {
-            // Blocked before any URL was known: only a real URL
-            // can open; never a blank tab.
             if (card.url.isBlank()) return
             _popupBlockedCard.value = null
             scope.launch { openUserTab(card.mode, card.url, card.openerTabId) }
@@ -1085,16 +751,6 @@ class BrowserSession(
             hasError = tab.error != null,
         )
 
-    /**
-     * Explicit foreground request (+, gear Always allow, or a
-     * user-tapped link from an always-allowed site). Returns
-     * true when the tab was foregrounded immediately. Otherwise
-     * a watcher owns the request until layout is ready; it does
-     * not depend on the ask card still existing (always-allowed
-     * pop-ups have no card) or on one more driver event arriving
-     * (a detached background WebView can stall progress), and
-     * after a bounded wait the user's explicit choice wins.
-     */
     private fun requestPopupForeground(tab: TabState): Boolean {
         tab.popupAsk = true
         tab.foregroundAfterLoad = true
@@ -1129,7 +785,6 @@ class BrowserSession(
         return false
     }
 
-    /** Bring an ask-card tab in front and retire the card. */
     private fun foregroundPopupTab(tab: TabState) {
         popupForegroundJobs.remove(tab.id)
         tab.popupAsk = false
@@ -1142,11 +797,7 @@ class BrowserSession(
         _webViewGeneration.value++
     }
 
-    /** Keep the ask card truthful as its background tab loads. */
     private fun refreshPopupCard(tab: TabState) {
-        // Foreground first, card second: always-allowed pop-ups
-        // have no card, and returning early here stranded them
-        // in the background forever.
         if (tab.foregroundAfterLoad && popupReady(tab)) {
             foregroundPopupTab(tab)
             return
@@ -1166,54 +817,34 @@ class BrowserSession(
         req.result.complete(choice)
     }
     private val downloadAskMutex = Mutex()
-    /**
-     * One HTTP client (and connection pool) for every download and
-     * every retry attempt; the HTTP/1.1 fallback is derived from
-     * it and shares the pool. Built lazily so unit tests that never
-     * download never touch OkHttp.
-     */
     private val downloadHttpClient: OkHttpClient by lazy {
         DownloadHttpPolicy.sharedClient()
     }
     private val downloadHttp1Client: OkHttpClient by lazy {
         DownloadHttpPolicy.http1Client(downloadHttpClient)
     }
-    /** Download outcomes to report once in the next agent snapshot. */
     private val downloadLines = ArrayDeque<String>()
 
-    /**
-     * The Downloads list as the UI sees it, newest first, updated
-     * live as downloads progress and finish. The store persists the
-     * same records; this flow is what makes the sheet truthful
-     * without reopening it.
-     */
     private val _downloads = MutableStateFlow<List<DownloadEntry>>(emptyList())
     val downloads: StateFlow<List<DownloadEntry>> = _downloads.asStateFlow()
 
-    /** Live speed/ETA per running download id; never persisted. */
     private val _downloadProgress =
         MutableStateFlow<Map<String, DownloadProgress>>(emptyMap())
     val downloadProgress: StateFlow<Map<String, DownloadProgress>> =
         _downloadProgress.asStateFlow()
 
-    /** Running download jobs and their in-flight HTTP calls, for Cancel. */
     private val downloadJobs = ConcurrentHashMap<String, Job>()
 
-    /** Download id -> source tab id (in memory only; discard protection). */
     private val downloadTabIds = ConcurrentHashMap<String, String>()
 
-    /** Download id -> cookie profile (incognito wipe waits for these). */
     private val downloadCookieProfiles =
         ConcurrentHashMap<String, DownloadCookieProfile>()
 
-    /** Serializes discard passes so two triggers cannot race a restore. */
     private val discardMutex = Mutex()
     private val downloadCalls = ConcurrentHashMap<String, Call>()
     private val _waitingForUser = MutableStateFlow<BrowserWaiting?>(null)
-    /** Non-null while the agent waits for the user; the chat screen shows this as a banner. */
     val waitingForUser: StateFlow<BrowserWaiting?> = _waitingForUser.asStateFlow()
     private val _loginManualTyping = MutableStateFlow(false)
-    /** User chose "I'll type it myself": gate stays shut until they tap Done. */
     val loginManualTyping: StateFlow<Boolean> = _loginManualTyping.asStateFlow()
     private val _fullscreenView = MutableStateFlow<android.view.View?>(null)
     private var fullscreenTabId: String? = null
@@ -1223,12 +854,6 @@ class BrowserSession(
     val findResult: StateFlow<Pair<Int, Int>?> = _findResult.asStateFlow()
 
     private val _selectedTextForAi = MutableStateFlow<String?>(null)
-    /**
-     * Text the user picked with "Send to AI" in the page's own
-     * text-selection toolbar (brief §7). UI-owned: the browser screen
-     * consumes it into the same brief popup the element picker uses.
-     * No model involvement, no checkpoint, no audit entry.
-     */
     val selectedTextForAi: StateFlow<String?> = _selectedTextForAi.asStateFlow()
 
     private val tabsMap = linkedMapOf<String, TabState>()
@@ -1237,9 +862,6 @@ class BrowserSession(
     val incognitoSupported: Boolean get() = IncognitoProfiles.supported()
     private val drivers = mutableMapOf<String, BrowserDriver>()
 
-    // Page dialogs / permission asks queue FIFO (audit A20): a second
-    // ask never overwrites the first, and the head auto-answers "no"
-    // after approvalTimeoutMs so a page can never hang the agent.
     private val jsDialogQueue = ArrayDeque<JsDialogAsk>()
     private val permissionQueue = ArrayDeque<PermissionAsk>()
     private val geolocationQueue = ArrayDeque<GeolocationAsk>()
@@ -1251,50 +873,20 @@ class BrowserSession(
 
     private var stepCounter = 0
 
-    /**
-     * Run identity of the agent run that last called a web tool, and
-     * the run the user pressed Stop on (12/12/2026). Stop ends THAT
-     * run; a later run (new Main turn / new delegation) restarts the
-     * session instead of inheriting a dead Stopped state.
-     */
     private var lastAgentRunKey: String? = null
     private var stoppedForRunKey: String? = null
 
-    /** Chat the current/last agent run belongs to (waiting-banner routing only;
-     *  tab ownership is by origin, not by chat — batch 3). */
     private var currentConversationId: String? = null
-    /** One-shot explanation for the next agent result: run-start glance,
-     *  a tab switch away from the user's private tab, a created AI tab. */
     private var agentTabNotice: String? = null
-    /** User took over and has not handed back: agent stays paused even across runs. */
     private var takeoverActive = false
-    /** A22: one browser task owner (conversation/run) + serialized operations. */
     private var browserOwnerKey: String? = null
     private var browserOwnerRunKey: String? = null
     val operationMutex = Mutex()
-    /** Bumped when a task starts/ends so queued approvals for a dead task never publish. */
     @Volatile private var taskGeneration = 0
-    /** One approval dialog at a time; later requests queue with their own content. */
     private val approvalMutex = Mutex()
 
-    /**
-     * Browser Stop pressed (12/12/2026): the app stops the agent run
-     * that was driving (runKey "sub:<agentId>:<uuid>" or
-     * "main:<turnId>"), so the agent does not burn rounds eating
-     * blocked errors. Set by the app container; null in tests.
-     */
     var onUserStopBrowser: ((String?) -> Unit)? = null
 
-    /**
-     * The agent's page action has just been executed — navigation
-     * load issued, reload/history move started, tap/fill/scroll
-     * dispatched — while the tool still waits for the page to settle
-     * and snapshot (17/12/2026). Wired to the narration gate so the
-     * current round's pop shows at execution, not after the settle.
-     * Never signalled on the screenshot/read paths: there the pop
-     * stays down until the tool finishes, so a capture cannot
-     * contain it. Receives the driving run's conversation id.
-     */
     var onAgentActionExecuted: ((String?) -> Unit)? = null
 
     private fun signalActionExecuted() {
@@ -1307,36 +899,20 @@ class BrowserSession(
     private var timerJob: Job? = null
     private val timerLock = Any()
 
-    /** Hosts the user approved for this task only (ApprovedOnce) — cleared per task (brief §5 layer 5). */
     private val onceApprovedHosts = mutableSetOf<String>()
 
-    /** The login gate (see the class doc): null when no login pause is waiting. */
     private var loginGate: CompletableDeferred<LoginResolution>? = null
 
-    /**
-     * host|path|formKind already dealt with IN THIS app session only.
-     * Never persisted: skipping a login once must not silently
-     * suppress the pause forever (audit A06).
-     */
     private val loginResolvedKeys: MutableSet<String> = mutableSetOf()
 
     init {
-        // The pop-up and redirect log was removed completely
-        // (24/12/2026); delete any copy an older version wrote.
-        // Tab-under blocking itself stays.
         runCatching {
             appContext?.filesDir?.let {
                 File(it, "popup_redirect_log").deleteRecursively()
             }
         }
-        // Address-bar guessing needs the full IANA TLD list (B07).
         appContext?.let { TldList.load(it) }
-        // Old builds persisted login skips forever; purge them so the
-        // pause is never silently suppressed across restarts (A06).
         store?.clearLoginSkipKeys()
-        // A download still marked RUNNING at startup was interrupted
-        // by the process ending; say so instead of "Downloading…"
-        // forever (B03).
         store?.downloads()
             ?.filter { it.status == DownloadStatus.RUNNING }
             ?.forEach { stale ->
@@ -1348,7 +924,6 @@ class BrowserSession(
                 )
             }
         _downloads.value = store?.downloads().orEmpty()
-        // Clean up incognito profiles orphaned by a previous process.
         store?.orphanIncognitoProfiles()?.forEach { name ->
             if (IncognitoProfiles.deleteProfile(name)) store.removeOrphanIncognitoProfile(name)
         }
@@ -1377,8 +952,6 @@ class BrowserSession(
                 }
                 tabsMap[tab.id] = tab
             }
-            // Opener survives restart only when the opener tab
-            // itself was restored; a dangling id makes a root tab.
             tabsMap.values.forEach { tab ->
                 tab.openerTabId = OpenerPolicy.validOpener(
                     tab.openerTabId, tab.id, tabsMap.keys.toSet(),
@@ -1390,14 +963,9 @@ class BrowserSession(
                 .maxByOrNull { it.lastUsedAt }?.id
         }
         updateTabsFlow()
-        // Keyboard state gate follows ownership (Duy, 22/12/2026):
-        // agent driving suppresses the IME for the whole state,
-        // Take over / user driving releases it.
         scope.launch {
             _ownership.collect { syncKeyboardGate() }
         }
-        // One waiting signal for chat + browser: login, approvals and
-        // page dialogs all mean "the agent needs the user" (A07).
         scope.launch {
             combine(
                 combine(
@@ -1491,11 +1059,6 @@ class BrowserSession(
     fun autoScreenshotAfterMotionConfig(): AutoScreenshotAfterMotionConfig =
         AutoScreenshotAfterMotionPolicy.config(browserSettings())
 
-    /**
-     * One page-quiet check for the verification screenshot: loaded,
-     * real viewport, DOM quiet for the usual settle window. An
-     * unreadable probe is not quiet — unknown never counts as settled.
-     */
     suspend fun verificationPageQuiet(): Boolean {
         val tab = agentTab() ?: return false
         val state = probePageState(tab) ?: return false
@@ -1508,16 +1071,9 @@ class BrowserSession(
     fun quickBatchActionEnabled(): Boolean =
         browserSettings().quickBatchActionEnabled
 
-    /** AI action checker switch (Browser settings > Agent). */
     fun actionCheckerEnabled(): Boolean =
         browserSettings().actionCheckerEnabled
 
-    /**
-     * True when [host] already has a send/submit grant (expiry
-     * applied by the store). The gray-action checker reads this
-     * so its "ordinary" verdict never grants rights on a new
-     * site; the user is asked there instead.
-     */
     fun hasSendGrant(host: String): Boolean {
         val norm = normalizeBrowserHost(host)
         return norm.isNotBlank() && HostFamily.matches(
@@ -1552,19 +1108,9 @@ class BrowserSession(
         return runCatching { driverFor(tab).focusedField() }.getOrNull()
     }
 
-    /**
-     * Start deferring after-action work for one quick web_batch.
-     * Captures the event baseline on the current AI tab when one
-     * exists; a batch that first creates/opens its tab simply has
-     * no baseline, and the final snapshot reports the page as it
-     * stands (popup/download lines still drain there).
-     */
     suspend fun beginQuickBatch() {
         if (quickBatchActive) return
         val tab = agentTab()
-        // Capture first, flip the flag last: a failed or
-        // cancelled baseline probe must not leave the session
-        // deferring after-action work for later ordinary tools.
         val context = if (tab == null) {
             null
         } else {
@@ -1579,22 +1125,12 @@ class BrowserSession(
         quickBatchActive = true
     }
 
-    /** Drop quick-batch state without a snapshot (cancellation). */
     fun cancelQuickBatch() {
         quickBatchContext?.clipboardWatch?.stop()
         quickBatchContext = null
         quickBatchActive = false
     }
 
-    /**
-     * The one after-action for a whole quick batch: settle once,
-     * check the final page — including a delayed move to a site
-     * the user has not approved, which asks exactly as a normal
-     * action's after-action would — then return the full final
-     * snapshot. Popup, download, overlay, media and permission
-     * lines accumulated during the batch drain into this
-     * snapshot, so deferring never silently loses them.
-     */
     suspend fun settleAfterQuickBatch(): BrowserSnapshot {
         val context = quickBatchContext
         quickBatchContext = null
@@ -1607,12 +1143,6 @@ class BrowserSession(
             val urlAfter = runCatching { driverFor(tab).currentUrl() }
                 .getOrDefault(tab.url)
             val hostAfter = hostOf(urlAfter)
-            // Ask only for a move to a new host, exactly as a
-            // normal action's after-action does; staying on the
-            // starting host never re-asks. No baseline means the
-            // tab/page was opened during the batch, whose target
-            // was already approved, so an unapproved final host
-            // there is a redirect that still needs its own ask.
             val hostBefore = context?.let { hostOf(it.urlBefore) }
             if (hostAfter.isNotBlank() && hostAfter != hostBefore &&
                 !isHostApproved(hostAfter)
@@ -1666,12 +1196,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Run the last step of a normal batch with its snapshot
-     * forced full (see [forceFullNextSnapshot]). The flag is
-     * always cleared afterwards, even when the step reads text
-     * or fails before any scan.
-     */
     suspend fun <T> withFullFinalBatchSnapshot(
         block: suspend () -> T,
     ): T {
@@ -1683,13 +1207,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Fresh targeted check of one ref during a quick batch (see
-     * the gateway contract). The snapshot entry's selector is
-     * probed as the page is now; label/type/locked come from
-     * that probe, everything else from the snapshot entry. Null
-     * outside a quick batch or when the driver cannot probe.
-     */
     suspend fun freshRef(ref: Int): FreshRef? {
         if (!quickBatchActive) return null
         val tab = agentTab() ?: return FreshRef(exists = false, entry = null)
@@ -1722,12 +1239,6 @@ class BrowserSession(
         )
     }
 
-    /**
-     * Lightweight delivered-step snapshot for a quick batch: the
-     * action happened and its cheap checks passed, but no settle
-     * or page snapshot was taken — that is the batch-end
-     * after-action's job, and the state line says so plainly.
-     */
     private suspend fun quickDeliveredSnapshot(
         tab: TabState,
         url: String,
@@ -1747,44 +1258,24 @@ class BrowserSession(
         note = note,
         tabId = tab.id,
         effect = effect,
-        // Real presentation, probed cheaply — never a guessed
-        // "detached" for a tab the user may be looking at.
         presentation = runCatching { driverFor(tab).presentation() }
             .getOrDefault(BrowserPresentation.DETACHED),
     )
 
-    /** Where saved scripts live: the injected store, else the browser store. */
     private val scriptStore: UserScriptStore? get() = userScriptStore ?: store
 
-    // ---------- Auto-run saved scripts ----------
-    // A script the user switched on for auto-run fires by itself
-    // on matching page loads (see AutoRunScripts): early ones as
-    // document-start registrations on each tab's driver, after-
-    // load ones from the Finished event, and both again when an
-    // in-page (SPA) navigation lands on a new page. No AI round,
-    // no approval dialog — enabling auto-run in Saved scripts
-    // was the approval. Incognito tabs never auto-run.
-
-    /** Token the in-page wrapper reports with; the page cannot read it. */
     private val autoRunToken: String by lazy { UUID.randomUUID().toString() }
 
     private val autoRunCheckpoint: (String, String) -> String? = { code, origin ->
         (ScriptCheckpoint.check(code, origin) as? CheckpointResult.Blocked)?.reason
     }
 
-    /** Registration cache: driverFor re-asserts on every hand-out. */
     @Volatile
     private var autoRunCacheKey: String? = null
 
     @Volatile
     private var autoRunCache: List<AutoRunScripts.EarlyRegistration> = emptyList()
 
-    /**
-     * Early document-start registrations for a tab of [mode].
-     * Incognito gets none. A script whose checkpoint verdict
-     * blocks an origin variant simply has no registration for
-     * that variant; the store UI names the cause.
-     */
     internal fun earlyAutoRunRegistrations(
         mode: TabMode,
     ): List<AutoRunScripts.EarlyRegistration> {
@@ -1835,15 +1326,6 @@ class BrowserSession(
         return registrations
     }
 
-    /**
-     * Re-assert auto-run registrations on every live driver
-     * after the store, the script-scope setting or the ad-block
-     * allowlist changed. With [stopCurrentRuns], runs already
-     * living on open pages whose script is no longer auto-run
-     * eligible (switched off, disabled, deleted, edited into a
-     * blocked shape, or the scope level changed) have their
-     * timers and observers stopped at once, not at next load.
-     */
     fun refreshAutoRunScripts(stopCurrentRuns: Boolean = false) {
         drivers.values.filterIsInstance<WebViewDriver>()
             .forEach { it.applyAutoRunScripts() }
@@ -1858,11 +1340,6 @@ class BrowserSession(
             val page = tab.autoRunPage ?: continue
             val driver = drivers[tab.id] ?: continue
             val host = AddressInput.hostOf(tab.url)
-            // Every script id that ever ran here is in autoRunRanIds;
-            // stop the ones no longer eligible on this page. Ids are
-            // also swept for scripts deleted from the store entirely,
-            // and for all-sites runs on a site just exempted from
-            // ad blocking.
             val toStop = tab.autoRunRanIds.filter { scriptId ->
                 val script = eligible[scriptId]
                 script == null ||
@@ -1882,7 +1359,6 @@ class BrowserSession(
         }
     }
 
-    /** Stop every auto-run run living on open pages (script scope changed). */
     private fun stopAllAutoRunRuns() {
         for (tab in tabsMap.values) {
             if (tab.mode == TabMode.INCOGNITO) continue
@@ -1921,12 +1397,6 @@ class BrowserSession(
         )
     }
 
-    /**
-     * Log why a matching auto-run script will not fire on this
-     * load (allowlist, Cloudflare, protected site, checkpoint),
-     * once per script/host/reason until the host changes — a
-     * redirect chain must not spam the audit log.
-     */
     private fun logAutoRunSkips(
         tab: TabState,
         url: String,
@@ -1954,14 +1424,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Fire matching auto-run scripts on [tab] for [url] by direct
-     * evaluation: after-load timing on Finished, both timings on
-     * an in-page navigation to a new page. Early timing on a
-     * full load is the document-start registration's job, never
-     * this. The wrapper re-checks every fence in the page; the
-     * return word says whether it started.
-     */
     private fun fireAutoRunScripts(
         tab: TabState,
         url: String,
@@ -2012,9 +1474,6 @@ class BrowserSession(
                         "auto_run.started", script, host, trigger,
                     )
                     result.startsWith("skipped:") -> {
-                        // The in-page fence saw what the Kotlin
-                        // side could not (a Cloudflare form that
-                        // appeared, a frame): record the cause.
                         val reason = result.removePrefix("skipped:")
                         if (reason != "already-ran") {
                             auditAutoRun(
@@ -2034,13 +1493,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * One outcome report from an auto-run wrapper. Validated
-     * before it reaches the audit log: token, script still
-     * auto-run enabled, origin inside the script's scope, and
-     * the all-sites fences. A page guessing the bridge name
-     * cannot forge an entry.
-     */
     private fun revokeScriptApproval(scriptId: String?, reason: String) {
         if (scriptId.isNullOrBlank()) return
         val script = scriptStore?.list()?.firstOrNull { it.id == scriptId }
@@ -2129,11 +1581,6 @@ class BrowserSession(
         )
     }
 
-    /**
-     * Background playback controller (screen off / multitasking).
-     * Null in unit tests (no app context). Event-based: a tab's
-     * media signal probes only that tab; never touches ownership.
-     */
     val backgroundMedia: BrowserBackgroundMedia? by lazy {
         appContext?.let { ctx ->
         BrowserBackgroundMedia(
@@ -2143,10 +1590,6 @@ class BrowserSession(
             probeAllTabs = { probeAllPageMedia() },
             controlTab = { tabId, control, seekSec -> controlPageMedia(tabId, control, seekSec) },
             setFakeVisibility = { tabId, on ->
-                // JS fake visibility tells the PAGE it is on screen;
-                // window keep-visible stops Chromium itself pausing
-                // the media when the window goes GONE / the view is
-                // detached. Both follow the playing target only.
                 drivers[tabId]?.setBackgroundPlaybackKeepVisible(on)
                 drivers[tabId]?.evaluateJs(fakeVisibilityJs(on))
                 Unit
@@ -2155,7 +1598,6 @@ class BrowserSession(
         }
     }
 
-    /** Probe ONE tab for started media (its media signal / control). */
     private suspend fun probePageMedia(tabId: String): PageMedia? {
         val tab = tabsMap[tabId] ?: return null
         val driver = drivers[tabId] ?: return null
@@ -2169,22 +1611,9 @@ class BrowserSession(
         )
     }
 
-    /**
-     * Probe every loaded tab once. Only for the setting being
-     * switched on while media may already be playing — the
-     * steady state is per-tab signals, never a periodic sweep.
-     */
     private suspend fun probeAllPageMedia(): List<PageMedia> =
         tabsMap.keys.mapNotNull { probePageMedia(it) }
 
-    /**
-     * Page media just started/stopped (or metadata arrived). On
-     * start, arm keep-visible synchronously — before any
-     * Browser->chat detach can reach Chromium — then let the
-     * controller probe this tab and reconcile (fake visibility,
-     * service, wake lock). On stop, only reconcile: the decision
-     * path disarms, so seek/track changes do not flicker.
-     */
     private fun onMediaPlaybackSignal(tab: TabState, playing: Boolean) {
         if (!backgroundPlaybackEnabled) return
         if (playing) drivers[tab.id]?.setBackgroundPlaybackKeepVisible(true)
@@ -2192,7 +1621,6 @@ class BrowserSession(
         if (!playing) scheduleDiscardPass()
     }
 
-    /** Notification / lock-screen control into the page. */
     private suspend fun controlPageMedia(tabId: String, control: MediaControl, seekSec: Double?) {
         val driver = drivers[tabId] ?: return
         if (control == MediaControl.PAUSE || control == MediaControl.STOP) {
@@ -2217,8 +1645,6 @@ class BrowserSession(
         if (!settings.backgroundPlayback) {
             backgroundMedia?.stopAll()
         } else if (!backgroundWasEnabled) {
-            // Switched on while media may already be playing:
-            // signals were ignored while off, so reconcile once.
             backgroundMedia?.refreshAll()
         }
         drivers.entries.forEach { (tabId, driver) ->
@@ -2251,9 +1677,6 @@ class BrowserSession(
             d.applyAdBlock()
             d.applyPrivacySettings()
         }
-        // Script-scope level is baked into auto-run registrations;
-        // a change re-registers for the next load and stops runs
-        // living under the old level on open pages.
         refreshAutoRunScripts()
         if (settings.scriptScope != scriptScopeWas) stopAllAutoRunRuns()
     }
@@ -2267,8 +1690,6 @@ class BrowserSession(
                     order = index, lastUsedAt = tab.lastUsedAt,
                     desktopSite = tab.desktopSite, isActive = tab.id == viewedTabIdInternal,
                     ownerConversationId = tab.ownerConversationId,
-                    // State bytes persist for normal tabs only;
-                    // incognito state and form values never do.
                     stateBase64 = if (tab.mode == TabMode.INCOGNITO) null
                         else tab.encodedSavedState(),
                     scrollX = if (tab.mode == TabMode.INCOGNITO) 0
@@ -2281,8 +1702,6 @@ class BrowserSession(
         )
     }
 
-    // ---------- Tabs / drivers ----------
-
     private fun newTabId(): String = UUID.randomUUID().toString().take(8)
 
     private fun viewedTab(): TabState? = viewedTabIdInternal?.let { tabsMap[it] }
@@ -2292,9 +1711,6 @@ class BrowserSession(
             val profile = if (tab.mode == TabMode.INCOGNITO) incognitoProfile() else null
             profileDriverFactory?.invoke(profile) ?: driverFactory()
         }.also { driver ->
-            // C1: the media rule follows the tab mode and is set on
-            // every driver hand-out, which always happens before a
-            // load (navigate/reload/restore all go through here).
             driver.setMediaAutoplayPolicy(
                 mediaAutoplayPolicy(tab.mode, browserSettings().videoAutoplay),
             )
@@ -2339,12 +1755,8 @@ class BrowserSession(
                 driver.onCreatePopupTab = { userGesture, agentGesture ->
                     createPopupTab(tab, userGesture, agentGesture)
                 }
-                // Redirect gate (chunk 3): hold a main-frame GET
-                // navigation to an unapproved host in an AI tab
-                // while the agent drives, ask, then load.
                 driver.redirectGate = { url -> shouldHoldRedirect(tab, url) }
                 driver.onRedirectHeld = { url -> onRedirectHeld(tab, url) }
-                // Tab-under gate: one tap, one outside action.
                 driver.tabUnderHandler = { attempt ->
                     onTabUnderAttempt(tab, attempt)
                 }
@@ -2362,8 +1774,6 @@ class BrowserSession(
                 driver.onFileChooserAsk = { ask ->
                     ask.tabId = tab.id
                     if (tab.mode == TabMode.AI_COLLAB) {
-                        // Agent uploads come only from its playground
-                        // (Duy, 20/12/2026): never the system picker.
                         ask.result(null)
                         appendNotice(
                             "The page asked for a file. Upload with web_upload " +
@@ -2381,9 +1791,6 @@ class BrowserSession(
                 driver.onMediaPlaybackSignal = { playing ->
                     onMediaPlaybackSignal(tab, playing)
                 }
-                // Auto-run follows the tab mode: incognito tabs
-                // get no registrations, and a mode change is
-                // re-asserted here before the next load.
                 driver.autoRunProvider = { earlyAutoRunRegistrations(tab.mode) }
                 driver.onAutoRunReport = { json, originHost ->
                     onAutoRunReport(tab, json, originHost)
@@ -2392,23 +1799,6 @@ class BrowserSession(
             }
         }
 
-
-    // ---------- Tab discard / restore (bounded live WebViews) ----------
-    // Only TabDiscardPolicy.MAX_LIVE_WEBVIEWS tabs keep a live
-    // WebView. Least-recently-used inactive tabs are discarded:
-    // bounded state saved (history bytes, scroll, ordinary form
-    // values), WebView destroyed, metadata kept. Switching to a
-    // discarded tab or the agent using it restores it
-    // transparently. Protected tabs (viewed, agent task, media
-    // playing, recording, pending ask, download/upload, virtual
-    // screen, fullscreen, loading, popup watch) are never
-    // discarded, even if protection alone exceeds the limit.
-    // Incognito tabs discard like others but restore inside the
-    // same incognito profile; their state is memory-only, and
-    // the profile is wiped only when no incognito tab remains
-    // (wipeIncognitoIfUnused, unchanged).
-
-    /** Why [tab] must not be discarded now, or null when it may be. */
     private fun tabProtectReason(tab: TabState): TabProtectReason? {
         val driver = drivers[tab.id]
         return when {
@@ -2443,7 +1833,6 @@ class BrowserSession(
         }
     }
 
-    /** Run one discard pass soon (tab opened/switched/closed, task ended…). */
     private fun scheduleDiscardPass() {
         scope.launch {
             discardMutex.withLock { discardTabsOverLimit() }
@@ -2462,14 +1851,11 @@ class BrowserSession(
         }
         for (id in TabDiscardPolicy.selectToDiscard(candidates)) {
             val tab = tabsMap[id] ?: continue
-            // Re-check at the moment of discarding: a tab may
-            // have become viewed/playing/asked since selection.
             if (tabProtectReason(tab) != null) continue
             discardTab(tab)
         }
     }
 
-    /** Save bounded state and destroy [tab]'s WebView, keeping metadata. */
     private suspend fun discardTab(tab: TabState) {
         val driver = drivers[tab.id] ?: return
         val saved = runCatching { driver.saveTabState(includeForm = true) }
@@ -2479,8 +1865,6 @@ class BrowserSession(
             tab.savedState = if (saved.stateBytes == null &&
                 previous?.stateBytes != null && previous.url == saved.url
             ) {
-                // A failed/oversized re-save must not lose the
-                // history state already kept for this page.
                 SavedTabState(
                     previous.stateBytes, saved.scrollX, saved.scrollY,
                     saved.formJson, saved.url,
@@ -2510,17 +1894,6 @@ class BrowserSession(
         persistSession()
     }
 
-    /**
-     * The tab's driver, restoring the page first when the tab
-     * was discarded or not yet loaded after process restart.
-     * Restore is one fresh document load (saved history when
-     * usable, else the current URL with scroll/form reapplied):
-     * auto-run scripts fire once for that load, exactly as on
-     * reload — restore never fires them a second time, and a
-     * failed history restore falls back to one URL load with
-     * the specific cause reported, never a double load.
-     * Callers must not nest this (discardMutex is not reentrant).
-     */
     private suspend fun ensureTabLive(
         tab: TabState,
         agentDriven: Boolean,
@@ -2528,7 +1901,6 @@ class BrowserSession(
     ): BrowserDriver {
         if (!tab.discarded && tab.pendingRestoreUrl == null) return driverFor(tab)
         return discardMutex.withLock {
-            // Another caller may have restored it while we waited.
             if (!tab.discarded && tab.pendingRestoreUrl == null) {
                 return@withLock driverFor(tab)
             }
@@ -2582,8 +1954,6 @@ class BrowserSession(
             } else if (state != null && state.hasStateBytes) {
                 fallbackCause = "the saved history state belonged to a different site"
             }
-            // Fresh load of the current URL, scroll/form reapplied
-            // on finish. One load only.
             if (state != null) driver.applyRestoredScrollAndForm(state)
             val loaded = withTimeoutOrNull(timeoutMs) {
                 runCatching { driver.loadUrl(url) }.getOrNull()
@@ -2612,12 +1982,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Keep a normal tab's bounded history state in the store so
-     * back/forward survives process restart, refreshed after
-     * page loads (throttled) and on switch-away. Incognito
-     * state is never persisted; form values never are either.
-     */
     private fun captureStateForPersistence(tab: TabState, force: Boolean = false) {
         if (tab.mode == TabMode.INCOGNITO || tab.discarded) return
         if (!tab.url.startsWith("http://") && !tab.url.startsWith("https://")) return
@@ -2634,8 +1998,6 @@ class BrowserSession(
             try {
                 val saved = runCatching { driver.saveTabState(includeForm = false) }
                     .getOrNull() ?: return@launch
-                // The tab may have navigated/closed/discarded
-                // while saving; stale state must not overwrite.
                 if (tabsMap[tab.id] !== tab || tab.discarded) return@launch
                 if (AddressInput.hostOf(tab.url) != AddressInput.hostOf(urlAtCapture)) {
                     return@launch
@@ -2646,8 +2008,6 @@ class BrowserSession(
                         ?.takeIf { previous.url == saved.url },
                     scrollX = saved.scrollX,
                     scrollY = saved.scrollY,
-                    // Form values are discard-time, in-memory only;
-                    // a persistence refresh keeps them untouched.
                     formJson = previous?.formJson?.takeIf { previous.url == saved.url },
                     url = saved.url,
                 )
@@ -2664,12 +2024,8 @@ class BrowserSession(
             store?.addOrphanIncognitoProfile(it)
         }
 
-    /** Wipe the incognito profile once no incognito tab remains. Fresh name next session: old cookies are never reused. */
     private fun wipeIncognitoIfUnused() {
         if (tabsMap.values.any { it.mode == TabMode.INCOGNITO }) return
-        // A download from a just-closed incognito tab still
-        // needs the profile's cookies; wipe waits for it and
-        // runs again when that download ends.
         if (downloadCookieProfiles.values.contains(DownloadCookieProfile.INCOGNITO)) {
             return
         }
@@ -2678,8 +2034,6 @@ class BrowserSession(
         if (IncognitoProfiles.deleteProfile(name)) {
             store?.removeOrphanIncognitoProfile(name)
         }
-        // If deletion was refused (profile still loaded), the orphan
-        // record stays and next app start retries; the name is never reused.
     }
 
     private fun profileKey(tab: TabState): String =
@@ -2689,8 +2043,6 @@ class BrowserSession(
         ask.tabId = tab.id
         ask.incognito = tab.mode == TabMode.INCOGNITO
         val host = AddressInput.hostOf(ask.origin)
-        // Incognito camera/microphone is allow-once only: a
-        // stored decision never applies and none is saved.
         val remembered = ask.resources.associateWith { resource ->
             val kind = resourceKind(resource)
             val stored = kind?.let {
@@ -2708,14 +2060,8 @@ class BrowserSession(
         }
         when (PermissionAskPolicy.decide(ask.resources, remembered)) {
             PermissionAskPolicy.Decision.GRANT_ALL -> {
-                // DRM-only asks land here without a dialog (Chrome
-                // grants protected-media-id as part of playback).
-                // Remember it per site so it stays visible and
-                // revocable; never store an incognito host.
                 if (tab.mode != TabMode.INCOGNITO && host.isNotBlank() &&
                     PermissionAskPolicy.RESOURCE_PROTECTED_MEDIA_ID in ask.resources &&
-                    // Only stamp a new or expired grant; re-stamping
-                    // every playback would renew it forever.
                     store?.sitePermission(
                         host, SitePermissionKind.PROTECTED_MEDIA,
                         profileKey(tab),
@@ -2752,13 +2098,9 @@ class BrowserSession(
 
     fun resolvePermissionAsk(remember: Boolean, allowed: Boolean, expected: PermissionAsk? = null) {
         val ask = _permissionAsk.value ?: return
-        // A late system-permission answer for a timed-out ask must
-        // never grant the next queued ask.
         if (expected != null && expected != ask) return
         permissionQueue.remove(ask)
         publishDialogHeads()
-        // The decision belongs to the tab that asked, never to
-        // whichever tab happens to be on screen now.
         val tab = ask.tabId?.let { tabsMap[it] }
         if (tab != null &&
             IncognitoPermissionPolicy.shouldRemember(
@@ -2782,7 +2124,6 @@ class BrowserSession(
         ask.tabId = tab.id
         ask.incognito = tab.mode == TabMode.INCOGNITO
         val host = AddressInput.hostOf(ask.origin)
-        // Incognito location is allow-once only.
         val remembered = IncognitoPermissionPolicy.rememberedDecision(
             ask.incognito,
             store?.sitePermission(host, SitePermissionKind.LOCATION, profileKey(tab)),
@@ -2799,7 +2140,6 @@ class BrowserSession(
         if (expected != null && expected != ask) return
         geolocationQueue.remove(ask)
         publishDialogHeads()
-        // The decision belongs to the tab that asked.
         val tab = ask.tabId?.let { tabsMap[it] }
         if (tab != null &&
             IncognitoPermissionPolicy.shouldRemember(
@@ -2852,12 +2192,6 @@ class BrowserSession(
         publishDialogHeads()
     }
 
-    /**
-     * Publishes each queue's head to its flow and (re)arms one timeout
-     * for the oldest waiting head: after [approvalTimeoutMs] it is
-     * answered "no" (dialog cancelled, permission denied, no file),
-     * so nothing waits forever while the user is in chat (A07/A20).
-     */
     private fun publishDialogHeads() {
         _jsDialogAsk.value = jsDialogQueue.firstOrNull()
         _permissionAsk.value = permissionQueue.firstOrNull()
@@ -2915,18 +2249,12 @@ class BrowserSession(
 
     fun clearNotice() { _notice.value = null }
 
-    /** Answer the waiting external-link box; the next queued link shows. */
     fun clearExternalLink() {
         _externalLink.value = synchronized(externalLinkQueue) {
             externalLinkQueue.popHead()
         }
     }
 
-    /**
-     * Queue an external link for the ask box. A link already
-     * waiting is deduped and a second intent never overwrites
-     * the box on screen.
-     */
     fun enqueueExternalLink(url: String) {
         synchronized(externalLinkQueue) {
             if (externalLinkQueue.enqueue(url)) {
@@ -2935,13 +2263,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Notice Open for a tab-under block: load the held URL in
-     * its source tab, open a blocked pop-up in a new tab of the
-     * source mode, or send a blocked app link to the ask box.
-     * This is the user's explicit choice, so it bypasses the
-     * gate (loadUrl never passes shouldOverrideUrlLoading).
-     */
     fun openNotice(notice: BrowserNotice) {
         val url = notice.openUrl ?: return
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
@@ -2963,17 +2284,12 @@ class BrowserSession(
         when (event) {
             is DriverEvent.Started -> {
                 passwordController.onNavigationStarted(tabId, event.url)
-                // Full navigation: the old document's media is gone.
                 backgroundMedia?.onTabNavigated(tabId)
                 tab.loading = true; tab.progress = 0; tab.error = null
                 tab.layoutReady = false
                 if (event.url.isNotBlank()) {
                     tab.redirects.record(event.url)
                     tab.url = event.url
-                    // New document: early auto-run registrations
-                    // fire inside it; here we only record why a
-                    // matching early script will not fire (the
-                    // wrapper itself stays silent on a skip).
                     tab.autoRunRanIds.clear()
                     tab.autoRunPage = null
                     val host = AddressInput.hostOf(event.url)
@@ -2983,10 +2299,6 @@ class BrowserSession(
                     logAutoRunSkips(
                         tab, event.url, AutoRunTiming.EARLY, "load",
                     )
-                    // Tab-under: the pop-up's first destination
-                    // is now known; note it on the opener's gate
-                    // so a source move to the same family is the
-                    // return leg and a different family stays held.
                     val openerId = tab.openerTabId
                     if (openerId != null && !tab.popupDestinationNoted &&
                         (event.url.startsWith("http://") ||
@@ -3028,12 +2340,6 @@ class BrowserSession(
                     tab.url = event.url
                     recordHistory(tab)
                     refreshNavState(tab)
-                    // In-page (SPA) navigation to a new page is a
-                    // page load for auto-run: the old run stops
-                    // under Current page, and matching scripts
-                    // fire again on the new page. Anchor jumps
-                    // (same page) and history updates during a
-                    // full load never re-fire.
                     val page = ScriptLifetime.pageOf(event.url)
                     if (!tab.loading && tab.autoRunPage != null &&
                         page != tab.autoRunPage
@@ -3048,9 +2354,6 @@ class BrowserSession(
             is DriverEvent.Progress -> {
                 tab.progress = event.percent
                 tab.loading = event.percent in 1..99
-                // Layout worth showing: most of the page is in.
-                // Waiting for 100% would strand SPA/long-poll
-                // pages behind the card.
                 if (event.percent >= 80) tab.layoutReady = true
             }
             is DriverEvent.PageError -> {
@@ -3066,8 +2369,6 @@ class BrowserSession(
                 }
             }
             is DriverEvent.ErrorSearch -> {
-                // Search button on Tov's error page: search the host
-                // with the user's engine, in this same tab.
                 val query = AddressInput.hostOf(event.failedUrl)
                     .ifBlank { event.failedUrl }
                 if (query.isNotBlank()) {
@@ -3094,9 +2395,6 @@ class BrowserSession(
                 tab.loading = false
                 tab.error = "The page stopped unexpectedly. Reload to try again."
                 drivers.remove(tabId)
-                // B05: keep the address reloadable in a fresh driver
-                // (once; a page that crashes the renderer repeatedly
-                // must not loop), and tell the UI its WebView is gone.
                 if (tab.renderGoneReloads < 1 &&
                     (tab.url.startsWith("http://") || tab.url.startsWith("https://"))
                 ) {
@@ -3114,9 +2412,6 @@ class BrowserSession(
             }
             is DriverEvent.Popup -> {
                 if (event.url.isNotBlank()) {
-                    // Fallback path only (real popups get their tab
-                    // synchronously in createPopupTab). A popup
-                    // inherits its SOURCE tab's mode (A17).
                     val foreground = BrowserViewport.popupForeground(event.userGesture, event.agentGesture)
                     val alwaysAllowed = !event.agentGesture &&
                         isPopupAllowed(AddressInput.hostOf(tab.url), tab.mode)
@@ -3126,8 +2421,6 @@ class BrowserSession(
                         openerTabId = tab.id,
                     )
                     if (alwaysAllowed && event.userGesture) {
-                        // Always-allow site + the user's own tap:
-                        // no ask card; foreground once laid out.
                         tabsMap[newTabId]?.let { newTab ->
                             newTab.loading = true
                             scope.launch {
@@ -3138,9 +2431,6 @@ class BrowserSession(
                             requestPopupForeground(newTab)
                         }
                     } else if (foreground) {
-                        // Soul-style: load in the background and
-                        // ask; + foregrounds it once laid out,
-                        // never a blank tab jumping in front.
                         tabsMap[newTabId]?.let { newTab ->
                             newTab.popupAsk = true
                             newTab.loading = true
@@ -3169,8 +2459,6 @@ class BrowserSession(
                 }
             }
             DriverEvent.CloseWindow -> {
-                // Login popup called window.close(): close this tab
-                // and return to the page that opened it.
                 val openerId = tab.openerTabId
                 scope.launch {
                     closeTabInternal(tabId, agentDriven = false)
@@ -3195,9 +2483,6 @@ class BrowserSession(
                 }
             }
             is DriverEvent.PopupTabUnderBlocked -> {
-                // Second pop-up from one tap, stopped before
-                // loading; its captured destination can still be
-                // opened from the notice.
                 popupEvents.enqueue(
                     PopupEvent(opened = false, url = event.url),
                 )
@@ -3259,28 +2544,18 @@ class BrowserSession(
         }
     }
 
-    /** One owner's download folder, or null before the first choice. */
     fun downloadFolder(owner: DownloadOwner = DownloadOwner.USER): DownloadFolder? =
         store?.downloadFolder(owner)
 
-    /** Save a folder choice from settings / Downloads / the first ask. */
     fun setDownloadFolder(folder: DownloadFolder, owner: DownloadOwner = DownloadOwner.USER) {
         store?.setDownloadFolder(folder, owner)
     }
 
-    /** Persist a download record and publish it to the Downloads list. */
     private fun upsertDownloadRecord(entry: DownloadEntry) {
         store?.upsertDownload(entry)
         _downloads.update { BrowserStore.upsertDownloadEntry(it, entry) }
     }
 
-    /**
-     * Cancel a running download (Downloads list). The HTTP call is
-     * cancelled too, so a slow site cannot keep the download alive
-     * until the read timeout; the partial file is discarded and
-     * the record ends CANCELLED, ready to Retry. There is no
-     * pause: no partial is kept for a later resume.
-     */
     fun cancelDownload(id: String): Boolean {
         val entry = _downloads.value.firstOrNull { it.id == id }
             ?: store?.downloads()?.firstOrNull { it.id == id }
@@ -3292,20 +2567,12 @@ class BrowserSession(
         return true
     }
 
-    /**
-     * Retry a failed/cancelled download from the Downloads list,
-     * in place (same record, back to RUNNING). The user tapping
-     * Retry is the approval — no agent approval is asked again.
-     * Only http(s) records can retry; see
-     * [DownloadPresentation.canRetry].
-     */
     fun retryDownload(id: String): Boolean {
         val entry = _downloads.value.firstOrNull { it.id == id }
             ?: store?.downloads()?.firstOrNull { it.id == id }
             ?: return false
         if (!DownloadPresentation.canRetry(entry)) return false
         if (downloadJobs[id]?.isActive == true) return false
-        // A risky file warns again before the retry downloads.
         val warning = DownloadWarning.warningText(
             entry.url, entry.fileName, entry.mimeType,
         )
@@ -3356,11 +2623,6 @@ class BrowserSession(
         return true
     }
 
-    /**
-     * Remove one finished record from the list. The file itself
-     * stays where it was saved. Running downloads refuse — Cancel
-     * first, so a progress update cannot resurrect the record.
-     */
     fun removeDownloadRecord(id: String): Boolean {
         if (downloadJobs[id]?.isActive == true) return false
         store?.removeDownload(id)
@@ -3369,7 +2631,6 @@ class BrowserSession(
         return true
     }
 
-    /** Clear every finished record; running downloads and files stay. */
     fun clearFinishedDownloads() {
         store?.clearFinishedDownloads()
         _downloads.update { BrowserStore.downloadsAfterClearFinished(it) }
@@ -3379,7 +2640,6 @@ class BrowserSession(
         }
     }
 
-    /** UI answer to the first-download ask; null = cancelled (nothing remembered). */
     fun resolveDownloadFolderAsk(folder: DownloadFolder?) {
         val ask = _downloadFolderAsk.value ?: return
         if (folder != null) store?.setDownloadFolder(folder, ask.owner)
@@ -3393,7 +2653,6 @@ class BrowserSession(
     ): DownloadFolder? {
         store?.downloadFolder(owner)?.let { return it }
         return downloadAskMutex.withLock {
-            // Another download may have asked and been answered first.
             store?.downloadFolder(owner)?.let { return@withLock it }
             val ask = DownloadFolderAsk(fileName, owner)
             _downloadFolderAsk.value = ask
@@ -3405,13 +2664,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Long-press Download link/image: the user's own gesture, so
-     * it always takes the user download flow (download sheet,
-     * user's folder) — even on a With AI tab the user is holding
-     * by hand. It never goes through the agent download approval
-     * or into the agent's folder.
-     */
     fun downloadFromLongPress(url: String) {
         val tab = viewedTab() ?: return
         if (url.isBlank()) return
@@ -3429,15 +2681,10 @@ class BrowserSession(
         val guessed = DownloadNames.fromContentDisposition(event.contentDisposition)
             ?: URLUtil.guessFileName(event.url, event.contentDisposition, event.mimeType)
         val fileName = DownloadNames.safeFileName(guessed, event.mimeType)
-        // Executable / HTML / SVG / HTTP downloads warn before
-        // anything is fetched, for the user and the agent alike.
         val warning = DownloadWarning.warningText(
             event.url, fileName, event.mimeType, pageUrl = tab.url,
         )
         if (tab.mode == TabMode.AI_COLLAB && !userGesture) {
-            // Agent downloads ask first (Duy, 16/12/2026), like site
-            // access: once / always / always incl. subdomains / deny.
-            // User downloads never ask.
             scope.launch {
                 if (requestDownloadApproval(tab, event, fileName, warning)) {
                     beginDownload(tab, event, fileName)
@@ -3488,7 +2735,6 @@ class BrowserSession(
         return normalizeBrowserHost(raw).ifBlank { "this page" }
     }
 
-    /** True when a remembered grant covers it or the user approves now. */
     private suspend fun requestDownloadApproval(
         tab: TabState,
         event: DriverEvent.Download,
@@ -3496,8 +2742,6 @@ class BrowserSession(
         warning: String? = null,
     ): Boolean {
         val host = downloadHost(tab, event)
-        // A warning always asks the user, even when a remembered
-        // grant covers this site.
         if (warning == null && DownloadApprovalPolicy.isCovered(
                 host,
                 store?.downloadGrantHosts() ?: emptySet(),
@@ -3556,7 +2800,6 @@ class BrowserSession(
         }
     }
 
-    /** Remembered download grants for Browser settings (exact hosts, subdomain roots). */
     fun downloadGrants(): Pair<Set<String>, Set<String>> =
         (store?.downloadGrantHosts() ?: emptySet()) to
             (store?.downloadGrantSubdomainRoots() ?: emptySet())
@@ -3566,19 +2809,15 @@ class BrowserSession(
         store?.setDownloadGrantSubdomains(host, false)
     }
 
-    /** Download grants with expiry, one row per site. */
     fun downloadGrantEntries(): List<TimedGrant> =
         mergedGrantEntries(GrantKind.DOWNLOAD, downloadGrants().first)
 
-    /** Fill grants with expiry, one row per site. */
     fun fillGrantEntries(): List<TimedGrant> =
         mergedGrantEntries(GrantKind.FILL, fillGrants().first)
 
-    /** Send grants with expiry, one row per site. */
     fun sendGrantEntries(): List<TimedGrant> =
         mergedGrantEntries(GrantKind.SEND, sendGrants().first)
 
-    /** Agent-use grants with expiry, one row per site. */
     fun agentUseGrantEntries(): List<TimedGrant> =
         mergedGrantEntries(GrantKind.AGENT_USE, approvedHosts())
 
@@ -3587,8 +2826,6 @@ class BrowserSession(
         hosts: Set<String>,
     ): List<TimedGrant> {
         val st = store ?: return hosts.sorted().map { TimedGrant(it, 0L) }
-        // Entries are keyed by stored host (www + bare pair);
-        // settings shows one row per site with the newest stamp.
         val stored = when (kind) {
             GrantKind.AGENT_USE -> hostPolicy.approvedHosts()
             GrantKind.FILL -> st.fillGrantHosts()
@@ -3605,7 +2842,6 @@ class BrowserSession(
             .sortedBy { it.host }
     }
 
-    /** Sites where ordinary-field fill is always allowed (hosts to subdomain roots). */
     fun fillGrants(): Pair<Set<String>, Set<String>> =
         (store?.fillGrantHosts() ?: emptySet()) to
             (store?.fillGrantSubdomainRoots() ?: emptySet())
@@ -3615,7 +2851,6 @@ class BrowserSession(
         store?.setFillGrantSubdomains(host, false)
     }
 
-    /** Sites where sending/submitting is always allowed (hosts to subdomain roots). */
     fun sendGrants(): Pair<Set<String>, Set<String>> =
         (store?.sendGrantHosts() ?: emptySet()) to
             (store?.sendGrantSubdomainRoots() ?: emptySet())
@@ -3640,7 +2875,6 @@ class BrowserSession(
     private fun beginDownload(tab: TabState, event: DriverEvent.Download, fileName: String, chosenFolder: DownloadFolder? = null, ownerOverride: DownloadOwner? = null) {
         val entry = DownloadEntry(
             id = UUID.randomUUID().toString().take(8),
-            // Incognito downloads keep no source URL in the list.
             url = if (tab.mode == TabMode.INCOGNITO) "" else event.url,
             fileName = fileName,
             status = DownloadStatus.RUNNING, path = "",
@@ -3652,18 +2886,9 @@ class BrowserSession(
                 else DownloadOwner.USER,
         )
         upsertDownloadRecord(entry)
-        // No "Downloading" notice yet: approval and the first
-        // folder choice may still be waiting. runDownload posts
-        // it when bytes are really about to move.
         launchDownload(tab, event, entry, chosenFolder)
     }
 
-    /**
-     * Run one download as a tracked job: registered so the
-     * Downloads list can Cancel it, and its live progress entry is
-     * cleaned up however it ends. [tab] is null for a Retry from
-     * the list, which has no page (http only, no Referer).
-     */
     private fun launchDownload(
         tab: TabState?,
         event: DriverEvent.Download,
@@ -3678,8 +2903,6 @@ class BrowserSession(
         val job = scope.launch(Dispatchers.IO) { runDownload(tab, event, entry, chosenFolder) }
         downloadJobs[entry.id] = job
         job.invokeOnCompletion {
-            // Only clean up if a Retry has not already replaced
-            // this job with a newer run of the same record.
             val wasCurrent = downloadJobs.remove(entry.id, job)
             if (wasCurrent || downloadJobs[entry.id] == null) {
                 downloadCalls.remove(entry.id)
@@ -3702,17 +2925,11 @@ class BrowserSession(
         try {
             val ctx = appContext
                 ?: throw IllegalStateException("Downloads are not available in this session.")
-            // First download for this owner asks where to save;
-            // the agent waits, never chooses its own folder.
             val folder = chosenFolder ?: ensureDownloadFolder(entry.fileName, entry.owner)
                 ?: throw IllegalStateException(
                     "Download cancelled: no save folder was chosen. " +
                         "The next download will ask again.",
                 )
-            // "Download started" is posted only once a transport
-            // really has the file moving (headers / first byte /
-            // system transfer running), never while it is still
-            // connecting or waiting for the site to answer.
             var startedNoticePosted = false
             fun postDownloadStarted() {
                 if (startedNoticePosted) return
@@ -3728,8 +2945,6 @@ class BrowserSession(
             var fileName = entry.fileName
             var mime = event.mimeType
             var total = event.contentLength
-            // Each branch creates its target (http only once response
-            // headers name the file) and returns target to bytes.
             val writeBytes: suspend () -> Pair<DownloadTarget, Long>
             when {
                 event.url.startsWith("data:", ignoreCase = true) -> {
@@ -3749,14 +2964,6 @@ class BrowserSession(
                     }
                 }
                 event.url.startsWith("blob:", ignoreCase = true) -> {
-                    // Page-generated file (e.g. an image converter's
-                    // SVG/PNG export): only the page can read its own
-                    // blob. It is streamed out in bounded chunks and
-                    // written as they arrive, so a large blob never
-                    // sits whole in memory as a data URL or byte
-                    // array. evaluateJavascript does not await
-                    // promises: start each read, stash the result on
-                    // window, then poll with a real deadline.
                     val blobTab = tab ?: throw IllegalStateException(
                         "The page-generated file can only be downloaded " +
                             "while its page is open. Download it again from the page.",
@@ -3974,11 +3181,6 @@ class BrowserSession(
                         kotlinx.coroutines.currentCoroutineContext()[Job]
                     val speed = DownloadSpeedTracker()
                     var lastProgressEmitMs = 0L
-                    // Cookies belong to the source tab's profile:
-                    // an incognito download sends the incognito
-                    // profile's cookies and stores response
-                    // cookies back there — never the normal
-                    // profile's, in either direction.
                     val cookieProfile = DownloadCookiePolicy.profileFor(tab?.mode)
                     val cookieDriver = tab?.let { drivers[it.id] }
                     val deadlineMs = System.currentTimeMillis() + PageDownload.DEADLINE_MS
@@ -3992,24 +3194,11 @@ class BrowserSession(
                                 !it.discarded &&
                                     PageDownload.sameOrigin(it.url, event.url)
                             }?.let { drivers[it.id] }
-                        // Standard Android path availability: system
-                        // DownloadManager owns the transfer for a
-                        // public Downloads destination outside
-                        // incognito. It cannot write a SAF chosen
-                        // folder and it persists request headers,
-                        // so chosen-folder / incognito downloads
-                        // use direct HTTP with the page cookies.
                         val systemManagerAvailable =
                             folder.kind == DownloadFolderKind.DEVICE_DOWNLOADS &&
                                 tab?.mode != TabMode.INCOGNITO &&
                                 android.os.Build.VERSION.SDK_INT >=
                                     android.os.Build.VERSION_CODES.Q
-                        // The user's own download goes the standard
-                        // route first (the route that starts at
-                        // once, like Chrome); the page fetch is
-                        // only a fallback when that route fails
-                        // before any byte arrives. The agent's
-                        // download keeps the page fetch first.
                         val routes = PageDownload.routeOrder(
                             userInitiated = entry.owner == DownloadOwner.USER,
                             pageAvailable = pageDriver != null,
@@ -4119,11 +3308,6 @@ class BrowserSession(
                                 throw e
                             } catch (e: Exception) {
                                 lastError = e
-                                // Fall back only before any byte
-                                // arrived: after bytes, repeating
-                                // the download on another transport
-                                // would duplicate or corrupt it, so
-                                // the real cause is reported.
                                 val canFallback =
                                     index < routes.lastIndex && routeWritten == 0L
                                 auditLog.log(
@@ -4188,9 +3372,6 @@ class BrowserSession(
             )
         } catch (e: CancellationException) {
             target?.abort()
-            // The user's Cancel: end the record as CANCELLED (not
-            // stuck on RUNNING), keeping how far it got. The
-            // partial file is already discarded.
             val latest = _downloads.value.firstOrNull { it.id == entry.id } ?: entry
             upsertDownloadRecord(
                 latest.copy(
@@ -4237,7 +3418,6 @@ class BrowserSession(
         }
     }
 
-    /** Publish the human phase of a running download. */
     private fun setDownloadPhase(
         entry: DownloadEntry,
         phase: String,
@@ -4257,7 +3437,6 @@ class BrowserSession(
         }
     }
 
-    /** Fallback transport when the page itself cannot fetch the file. */
     private fun downloadHttpFallback(
         event: DriverEvent.Download,
         entry: DownloadEntry,
@@ -4317,11 +3496,8 @@ class BrowserSession(
         )
     }
 
-    /** The page could not fetch the file at all; caller falls back. */
     private class PageDownloadUnavailable(message: String) : Exception(message)
 
-
-    /** One pushed page-download bridge message plus its ack path. */
     private class PageDownloadMessage(
         val json: kotlinx.serialization.json.JsonObject,
         val reply: (String) -> Unit,
@@ -4330,12 +3506,6 @@ class BrowserSession(
     private val pageDownloadRoutes =
         ConcurrentHashMap<String, kotlinx.coroutines.channels.Channel<PageDownloadMessage>>()
 
-    /**
-     * Primary same-origin transport over Android's recommended
-     * addWebMessageListener bridge: the page fetches with its
-     * own cookies/connection and pushes blocks, acked one by
-     * one. No polling round-trip, no queue to drain.
-     */
     private suspend fun downloadInPagePush(
         driver: BrowserDriver,
         event: DriverEvent.Download,
@@ -4509,18 +3679,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Standard Android transport: the system DownloadManager
-     * service owns the HTTP download (background, retries,
-     * connectivity changes, system notification). Used where
-     * Android supports it safely: a public Downloads
-     * destination outside incognito. It cannot write a SAF
-     * chosen folder (destination must be a file URI in
-     * app-owned or top-level Downloads storage) and it persists
-     * request headers, so incognito/chosen-folder downloads
-     * keep the streaming writer instead of leaking cookies
-     * into the system download database.
-     */
     private suspend fun downloadWithSystemManager(
         event: DriverEvent.Download,
         entry: DownloadEntry,
@@ -4668,13 +3826,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Primary transport: fetch in the page context and stream the
-     * chunks to the target as they arrive. Throws
-     * [PageDownloadUnavailable] only when nothing was written yet,
-     * so the caller can fall back to the HTTP client cleanly; a
-     * failure after bytes arrived is reported as itself.
-     */
     private suspend fun downloadInPage(
         driver: BrowserDriver,
         event: DriverEvent.Download,
@@ -4837,26 +3988,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * HTTP download with resilience (Android guidance: the app
-     * owns the download and must ensure retries on network
-     * loss). Transient failures — stream reset, dropped
-     * connection, timeout, 5xx — retry with backoff (honouring
-     * `Retry-After`); a partial file resumes via Range when the
-     * server honours it and restarts cleanly when it does not;
-     * the last attempt falls back to HTTP/1.1 in case HTTP/2
-     * streams keep resetting. All attempts share one client and
-     * connection pool ([downloadHttpClient]); the HTTP/1.1 client
-     * is derived from it, so it shares the pool too.
-     *
-     * The request presents like the browser's (FRED audit,
-     * 16/12/2026): 15s connect / 60s read timeouts for slowly
-     * generated files, Accept / Accept-Language from the device,
-     * `Accept-Encoding: identity` so Range offsets and totals are
-     * exact, and Cookie/Referer re-scoped on every redirect hop by
-     * [DownloadHopHeadersInterceptor] instead of riding along to
-     * whatever host a redirect lands on.
-     */
     private fun downloadHttp(
         event: DriverEvent.Download,
         entry: DownloadEntry,
@@ -4876,7 +4007,7 @@ class BrowserSession(
         var total = -1L
         var mime = event.mimeType
         var fileName = entry.fileName
-        var validator: String? = null // ETag / Last-Modified for If-Range
+        var validator: String? = null
         var lastFailure: String? = null
         var restarts = 0
 
@@ -4886,7 +4017,6 @@ class BrowserSession(
             written = 0L
         }
 
-        /** Sleep that still notices cancellation (Retry-After can be long). */
         fun sleepCancellable(ms: Long) {
             var remaining = ms
             while (remaining > 0) {
@@ -4919,8 +4049,6 @@ class BrowserSession(
                     else "Retrying $attempt of ${DownloadRetry.MAX_ATTEMPTS}",
                 )
                 val lastAttempt = attempt == DownloadRetry.MAX_ATTEMPTS
-                // Diagnostic record for this attempt: timing, status
-                // and host only — never path/query/cookie/token.
                 val attemptStartedNs = System.nanoTime()
                 val attemptHosts = mutableListOf<String>()
                 var attemptStatus: Int? = null
@@ -4961,12 +4089,7 @@ class BrowserSession(
                             java.util.Locale.getDefault().toLanguageTag(),
                         ),
                     )
-                    // No compression: Range resume and the known total
-                    // must describe the bytes actually written.
                     builder.header("Accept-Encoding", "identity")
-                    // Cookie and Referer are NOT set here: the hop
-                    // interceptor sets them fresh for each request
-                    // URL, so they never leak across a redirect.
                     if (written > 0) {
                         builder.header("Range", "bytes=$written-")
                         validator?.let { builder.header("If-Range", it) }
@@ -4980,13 +4103,6 @@ class BrowserSession(
                         .addNetworkInterceptor(
                             DownloadHopHeadersInterceptor(
                                 pageUrl = pageUrl,
-                                // Per-hop cookies from the source
-                                // tab's own profile (incognito
-                                // downloads included); response
-                                // cookies return to that profile,
-                                // so a redirect's session cookie is
-                                // honoured on the next hop without
-                                // ever crossing profiles.
                                 cookieProvider = cookieProvider,
                                 storeCookies = storeCookies,
                                 onHost = { host -> attemptHosts += host },
@@ -5039,7 +4155,7 @@ class BrowserSession(
                                 }
                                 discardPartial()
                                 logAttempt("restart")
-                                attempt-- // restart does not burn a retry
+                                attempt--
                                 return@use
                             }
                             DownloadRetry.ResumeAction.RESTART_WITH_BODY ->
@@ -5111,7 +4227,7 @@ class BrowserSession(
                     } finally {
                         downloadCalls.remove(entry.id, call)
                     }
-                    if (target == null) continue // clean restart requested
+                    if (target == null) continue
                     if (total > 0 && written < total) {
                         throw java.io.EOFException(
                             "unexpected end of file: $written of $total bytes",
@@ -5126,11 +4242,9 @@ class BrowserSession(
                     throw e
                 } catch (e: IllegalStateException) {
                     logAttempt("failed", e.javaClass.simpleName)
-                    throw e // definitive answer (HTTP 4xx, storage, ...)
+                    throw e
                 } catch (e: java.io.IOException) {
                     if (isCancelled()) {
-                        // Call.cancel() surfaces as an IOException;
-                        // the user's cancel is the real cause.
                         logAttempt("cancelled", e.javaClass.simpleName)
                         throw CancellationException("Download cancelled.")
                     }
@@ -5168,20 +4282,11 @@ class BrowserSession(
                     ". Check the connection and try again.",
             )
         } catch (e: Exception) {
-            // Never leave a partial/pending file behind on failure
-            // or cancellation; the caller only sees the target on
-            // success.
             discardPartial()
             throw e
         }
     }
 
-    /**
-     * Read a finished download back for the agent (web_read_download):
-     * text-like files return their text for the tool layer to page
-     * (audit item 4); anything else reports name/size/type and
-     * where it lives.
-     */
     suspend fun readDownload(id: String): String {
         auditLog.log(sessionId, "read_download", mapOf("download" to id))
         val entry = store?.downloads()?.firstOrNull { it.id == id }
@@ -5270,14 +4375,6 @@ class BrowserSession(
         updateTabsFlow()
     }
 
-    /**
-     * A NEW tab the agent just opened becomes the viewed tab too
-     * (Duy, 16/12/2026): he wants to see what the AI opened. This
-     * is only for creation — continuing on an existing AI tab or
-     * the agent switching between its tabs never yanks the viewed
-     * tab away from wherever Duy left it. When he is in Chat the
-     * tab simply becomes current for when he opens Browser.
-     */
     private fun showNewAgentTab(tab: TabState) {
         setAgentTab(tab)
         viewedTabIdInternal = tab.id
@@ -5286,27 +4383,18 @@ class BrowserSession(
         updateTabsFlow()
     }
 
-    /**
-     * Tabs the agent may see (origin rule, Duy 13/12/2026): every
-     * AI-collab tab, whichever chat opened it — an AI-opened tab
-     * stays the AI's until the user actively turns AI mode off, and
-     * a later task from another chat continues on it. User/incognito
-     * tabs never leak, not even as a count.
-     */
     fun agentTabs(): List<TabInfo> =
         tabsMap.values.filter { isAgentVisible(it) }.map { it.toInfo() }
 
     private fun isAgentVisible(tab: TabState): Boolean =
         tab.mode == TabMode.AI_COLLAB
 
-    /** The AI tab the agent operates on, or null. Never a user/incognito tab. */
     private fun agentTab(): TabState? =
         agentTabIdInternal?.let { tabsMap[it] }?.takeIf { isAgentVisible(it) }
             ?: tabsMap.values.filter { isAgentVisible(it) }
                 .maxByOrNull { it.lastUsedAt }
                 ?.also { agentTabIdInternal = it.id }
 
-    /** Compact glance of the AI tabs (title/domain only, no content). */
     fun browserGlance(): String = com.example.byokchat.tools.BrowserGlance.render(
         agentTabs().map { Triple(it.id, it.url, it.title) },
         agentTab()?.id,
@@ -5318,11 +4406,6 @@ class BrowserSession(
 
     private fun consumeNotice(): String? = agentTabNotice.also { agentTabNotice = null }
 
-    /**
-     * Explicit boundary result for read-type tools when there is no
-     * AI tab to read: the user's own tab is private and was NOT read,
-     * and no blank AI tab was silently created instead.
-     */
     private fun noAiTabSnapshot(): BrowserSnapshot {
         val active = viewedTab()
         val error = when {
@@ -5340,49 +4423,29 @@ class BrowserSession(
         return errorSnapshot(error)
     }
 
-    /** True while the viewed tab's WebView is in the virtual Presentation. */
     fun isViewedWebViewVirtualHosted(): Boolean {
         val tab = viewedTab() ?: return false
         return drivers[tab.id]?.virtualHostedNow == true
     }
 
-    /**
-     * Browser foreground reclaim: BrowserScreen needs the WebView on
-     * the real window, so any virtual screen still holding it (for
-     * any reason) is released first. One WebView, one home.
-     */
     fun reclaimViewedWebView() {
         val tab = viewedTab() ?: return
         runCatching { drivers[tab.id]?.releaseVirtualScreen() }
-        // Browser is showing the tab again: prepare reclaim from
-        // behind Chat without detaching it first (the detached
-        // gap hitched playing media); AndroidView's factory
-        // removes + re-adds in the same frame.
         runCatching { (drivers[tab.id] as? WebViewDriver)?.prepareReclaimFromPark() }
     }
 
-    /**
-     * The Browser screen is releasing [view] (leaving for Chat, or
-     * the viewed tab changed). If its media is playing, park the
-     * WebView invisibly in the activity window so playback continues;
-     * otherwise let the normal detach happen.
-     */
     fun parkWebViewForPlayback(view: android.webkit.WebView) {
         val driver = drivers.values.filterIsInstance<WebViewDriver>()
             .firstOrNull { it.webViewOrNull() === view } ?: return
         runCatching { driver.parkForPlayback(view, fromRelease = true) }
     }
 
-    /** The active tab's WebView for the UI wave to show with AndroidView, or null before first use / with a non-WebView driver (tests). */
     suspend fun activeWebView(): WebView? {
         val tab = viewedTab() ?: return null
         reclaimViewedWebView()
         val driver = driverFor(tab)
         val wv = if (driver is WebViewDriver) driver.ensureCreated() else null
         if (tab.discarded || tab.pendingRestoreUrl != null) {
-            // Viewed tab restoring (process restart): hand the
-            // WebView to the UI now, load its saved state/URL
-            // into it without blocking composition.
             scope.launch {
                 runCatching { ensureTabLive(tab, agentDriven = false) }
             }
@@ -5390,25 +4453,11 @@ class BrowserSession(
         return wv
     }
 
-    /**
-     * UI-only JS evaluation (browser UI wave, brief §7 element picking):
-     * runs the UI's own overlay JS in the active tab and returns the
-     * unquoted result. No checkpoint, no audit entry, no model
-     * involvement — the UI's selection overlay only, never model code.
-     * Returns "null" when there is no tab or the run fails.
-     */
     suspend fun evaluateForUi(js: String): String {
         val tab = viewedTab() ?: return "null"
         return runCatching { unquoteJsResult(driverFor(tab).evaluateJs(js)) }.getOrDefault("null")
     }
 
-    // ---------- Motion recorder ----------
-
-    /**
-     * Start recording one hand movement on the viewed tab. Refusals
-     * name the cause in place: no page, incognito (a private visit
-     * must not land in the store), or the agent driving.
-     */
     fun startMotionRecording(): String? {
         if (_motionRecording.value != null) {
             return "Already recording. Do the gesture, then tap Stop."
@@ -5439,7 +4488,6 @@ class BrowserSession(
         return null
     }
 
-    /** Stop recording; the review sheet decides save or discard. */
     fun stopMotionRecording(): MotionRecording? {
         val recording = _motionRecording.value ?: return null
         _motionRecording.value = null
@@ -5448,9 +4496,6 @@ class BrowserSession(
     }
 
     private fun onMotionGesture(tabId: String, samples: List<RawTouchSample>) {
-        // Whole manipulation (Duy, 20/12/2026): segments accumulate
-        // with their gaps until Stop, instead of each gesture
-        // replacing the last. Replay is fixed; only start is a parameter.
         _motionRecording.update { current ->
             if (current == null || current.tabId != tabId) return@update current
             val firstMs = current.firstSampleMs ?: samples.firstOrNull()?.timeMs
@@ -5479,10 +4524,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Why a script/motion run must stop now under the user's
-     * script-scope setting (or Stop), or null while it may run.
-     */
     private fun scriptLifetimeViolation(
         level: ScriptScopeLevel,
         tabId: String,
@@ -5495,10 +4536,6 @@ class BrowserSession(
         return ScriptLifetime.violation(level, startUrl, tab != null, tab?.url ?: "")
     }
 
-    /**
-     * Replay one recorded motion on the AI tab as real finger
-     * touches. Returns a plain result line; refusals name the cause.
-     */
     suspend fun runMotion(
         script: UserScript,
         values: kotlinx.serialization.json.JsonObject,
@@ -5521,8 +4558,6 @@ class BrowserSession(
         val scopeLevel = lifetimeLevel ?: browserSettings().scriptScope
         val startUrl = lifetimeStartUrl ?: tab.url
         return try {
-            // Lifetime scope: leaving the page (Current page), closing
-            // the tab, or Stop ends the replay promptly, mid-gesture.
             val stoppedCause = coroutineScope {
                 val replay = async { driverFor(tab).replayMotion(plan) }
                 var cause: String? = null
@@ -5565,21 +4600,14 @@ class BrowserSession(
         }
     }
 
-    /** Clears [selectedTextForAi] after the UI has opened the brief popup for it. */
     fun consumeSelectedTextForAi() {
         _selectedTextForAi.value = null
     }
-
-    // ---------- Snapshots ----------
 
     private fun blankSnapshot(): BrowserSnapshot =
         BrowserSnapshot("", "", "", false, null, tabs.value)
 
     private fun errorSnapshot(error: String, changed: Boolean = false): BrowserSnapshot {
-        // Agent-side truth only (12/12/2026): never borrow the user's
-        // tab to describe the agent's situation. When no AI tab is
-        // active the state line says so, instead of reporting the
-        // user tab as "loaded" next to an empty AI tab list.
         val tab = agentTab()
         val stateLine = if (tab != null) {
             StateLine.build(
@@ -5631,14 +4659,11 @@ class BrowserSession(
         ""
     }
 
-    /** The URL without query/fragment — the only form of a URL that ever reaches the audit log. */
     private fun urlWithoutQuery(url: String): String = url.substringBefore('?').substringBefore('#')
 
-    /** Same page ignoring a trailing slash, for the hand-back comparison. */
     private fun sameUrl(a: String, b: String): Boolean =
         a.trimEnd('/') == b.trimEnd('/')
 
-    /** One scan: in-view entries, compact below entries, and the page's own state. */
     private class ScanResult(
         val url: String,
         val title: String,
@@ -5649,7 +4674,6 @@ class BrowserSession(
         val overlayCoverage: Double = 0.0,
         val overlayVideo: Boolean = false,
         val mediaLine: String? = null,
-        /** Fullscreen / permission-pending lines, when they apply. */
         val extraStateLines: List<String> = emptyList(),
         val presentation: BrowserPresentation = BrowserPresentation.OFFSCREEN_LAYOUT,
         val textBlocksCapped: Boolean = false,
@@ -5658,33 +4682,17 @@ class BrowserSession(
         val allEntries: List<RefEntry> get() = entries + belowEntries
     }
 
-    /** Outcome of a settle wait: settled, or gave up after [waitedMs] still loading. */
     private class SettleOutcome(
         val settled: Boolean,
         val waitedMs: Long,
         val pageState: PageStateInfo?,
-        /** Loaded but the DOM never went quiet (ads/timers): accepted
-         *  after the accept window, and the state line says so. */
         val stillUpdating: Boolean = false,
         val reason: String = if (settled) "settled" else "still loading",
     )
 
-    /**
-     * Scans the active tab: in-view elements in detail plus compact
-     * merged items below the viewport (one ref per card, semantic
-     * label). Updates the per-tab ref map. Returns null when the
-     * page could not be read at all.
-     */
     private suspend fun scanEntries(): ScanResult? {
-        // Hard privacy guard (A13): the agent scan only ever reads an
-        // AI-collab tab of this chat. If the active tab is the user's
-        // own, there is nothing to scan — never fall through to it.
         val tab = agentTab() ?: return null
-        // A discarded agent tab restores before any scan; when
-        // already live this is a plain driver hand-out.
         val driver = ensureTabLive(tab, agentDriven = true, timeoutMs = settleTimeoutMs)
-        // Agent tab driven from chat has no window: give it a real
-        // viewport before scanning, or the scan sees nothing.
         runCatching { driver.ensureViewport() }
         val presentation = runCatching { driver.presentation() }
             .getOrDefault(BrowserPresentation.DETACHED)
@@ -5758,8 +4766,6 @@ class BrowserSession(
         )
     }
 
-    /** Probes the page state within [budgetMs]; null = unknown (A04:
-     *  unknown is never treated as settled by the caller). */
     private suspend fun probePageState(
         tab: TabState,
         budgetMs: Long = SETTLE_UNKNOWN_MS,
@@ -5775,18 +4781,6 @@ class BrowserSession(
         null
     }
 
-    /**
-     * Waits until the page has loaded and been quiet since the
-     * action, up to [settleTimeoutMs] (or the remaining budget when
-     * [deadlineMs] is given). A04 fixes: quiet is measured from
-     * [actionStartMs], not from whenever the page last mutated
-     * before the action; an unreadable probe is UNKNOWN, never
-     * settled — it gets [settleUnknownMs] to recover, then the
-     * result returns as still-loading; every poll is time-bounded
-     * so the cap actually holds. Past the cap the outcome says
-     * still-loading and the caller returns the result with that
-     * state — never an acknowledgement then silence.
-     */
     private fun settleReason(state: PageStateInfo?): String = when {
         state == null -> "page state could not be read"
         !state.loaded -> "still loading (readyState=${state.readyState})"
@@ -5847,14 +4841,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * The one settle gate for read-type tools (batch 3): a restored
-     * tab loads its pending page first, a loading page is waited on
-     * up to the same cap as action tools, an already-quiet page
-     * returns at once. The outcome is handed to the snapshot so a
-     * timeout states still-loading with its cause instead of an
-     * empty ok=true.
-     */
     private suspend fun settleForRead(tab: TabState): SettleOutcome? {
         if (tab.url.isBlank() || tab.url == "about:blank") {
             if (tab.pendingRestoreUrl == null) return null
@@ -5871,9 +4857,6 @@ class BrowserSession(
             }
         }
         val deadline = System.currentTimeMillis() + settleTimeoutMs
-        // Quiet is measured by the probe itself for reads, so the
-        // action clock starts already satisfied: a settled page
-        // returns immediately, a mutating one waits for quiet.
         val outcome = awaitSettled(
             tab,
             deadlineMs = deadline,
@@ -5892,7 +4875,6 @@ class BrowserSession(
         forceFull: Boolean = false,
         effectHint: BrowserEffect? = null,
         actionEvents: List<BrowserActionEvent> = emptyList(),
-        /** True only from act(): the action was already delivered. */
         deliveredAction: Boolean = false,
     ): BrowserSnapshot {
         val tabBefore = agentTab() ?: return noAiTabSnapshot()
@@ -5902,10 +4884,6 @@ class BrowserSession(
             scanEntries()
         } catch (e: BrowserActionError) {
             val cause = e.message ?: "Could not read the page."
-            // Delivered action, unreadable aftermath (Duy,
-            // 20/12/2026): the action already happened, so this
-            // is not a refused action. Report delivery plus the
-            // read cause; repeating the action could double it.
             if (deliveredAction && actionKey != null) {
                 return BrowserSnapshot(
                     tabBefore.url, tabBefore.title, "", changed = false,
@@ -5941,9 +4919,6 @@ class BrowserSession(
         val presentation = scanned.presentation
         val navigated = scanned.url.isNotBlank() && previousUrl.isNotBlank() &&
             scanned.url != previousUrl
-        // Say what was actually observed — navigated, an event,
-        // page changed, or delivered with the page unchanged
-        // (neutral, never an error; Duy, 20/12/2026).
         val effect = effectHint ?: when {
             actionKey == null -> BrowserEffect.READ
             navigated -> BrowserEffect.NAVIGATED
@@ -5970,8 +4945,6 @@ class BrowserSession(
         ) {
             return BrowserSnapshot(
                 scanned.url, scanned.title, delivery.text, changed,
-                // After a delivered action, an unreadable viewport
-                // is not the action failing (Duy, 20/12/2026).
                 if (deliveredAction) null else SnapshotReadiness.NOT_READY_ERROR,
                 tabs.value,
                 stateLine = buildString {
@@ -6424,26 +5397,12 @@ class BrowserSession(
         return scanCurrentTab(null)
     }
 
-    // ---------- Approvals (suspend-until-UI) ----------
-
-    /**
-     * Asks the user to approve a script (brief §4). Suspends until the
-     * UI wave answers via [resolveScriptApproval], or 10 minutes pass
-     * (then TimedOut, never a pretend denial). A flagged verdict
-     * (`verdictClean = false`) is still
-     * shown — the dialog shows it blocked with only Skip — so the
-     * caller must present the request either way; the Run button is the
-     * UI's to disable.
-     */
     suspend fun requestScriptApproval(
         explanation: String,
         verdictClean: Boolean,
         reason: String?,
         code: String,
     ): ApprovalOutcome {
-        // A08: every request queues for its OWN dialog with its own
-        // code/explanation. A different script waiting behind this
-        // one never inherits this answer.
         val generation = taskGeneration
         val deadline = System.currentTimeMillis() + approvalTimeoutMs
         val outcome = withTimeoutOrNull(approvalTimeoutMs) {
@@ -6465,11 +5424,6 @@ class BrowserSession(
         return answered
     }
 
-    /**
-     * The UI wave's answer to [pendingScriptApproval]: true = Run,
-     * false = Skip, with the optional denial reason. No-op when
-     * nothing is pending.
-     */
     fun resolveScriptApproval(approved: Boolean, denialReason: String? = null) {
         _pendingScriptApproval.value?.result?.complete(
             if (approved) ApprovalOutcome.Approved
@@ -6477,15 +5431,6 @@ class BrowserSession(
         )
     }
 
-    /**
-     * Tab-under gate for one source tab, called synchronously
-     * from the driver. One real tap buys one outside action
-     * (pop-up, this tab moving to another host family, or an
-     * app link); the second is stopped before loading with a
-     * short notice and Open. With the switch off the old
-     * behaviour runs. Agent attempts keep their own
-     * ledger and never raise a user card.
-     */
     private fun onTabUnderAttempt(
         tab: TabState,
         rawAttempt: TabUnderAttempt,
@@ -6493,11 +5438,6 @@ class BrowserSession(
         val settings = gateSettings()
         val alwaysAllowed = rawAttempt.popupAlwaysAllowed ||
             isPopupAllowed(rawAttempt.sourceHost, tab.mode)
-        // An agent action can land after its touch dispatch ends,
-        // so the driver may report no agent touch. While the
-        // agent drives an AI tab and no real user touch is
-        // recent, the attempt belongs to the agent's ledger —
-        // it must not spend the user's right or raise their card.
         val agentDriving =
             _ownership.value == BrowserOwnership.AgentDriving ||
                 _ownership.value == BrowserOwnership.CheckingChanges
@@ -6523,7 +5463,6 @@ class BrowserSession(
         if (result.decision != TabUnderDecision.BLOCK) return result
         when {
             attempt.origin == GestureOrigin.AGENT -> {
-                // No user card for the agent; the agent hears why.
                 appendNotice(
                     "An external link (${TabUnderPolicy.schemeOf(attempt.targetUrl)}:) " +
                         "was not opened. External apps are never opened " +
@@ -6557,26 +5496,13 @@ class BrowserSession(
                     openMode = tab.mode,
                 )
             }
-            // Pop-up blocks report through PopupTabUnderBlocked
-            // once the destination is captured; the old pop-up
-            // card covers popup-blocked-no-gesture.
             else -> Unit
         }
         return result
     }
 
-    /** Hosts with a held redirect ask already in flight. */
     private val heldRedirectHosts = mutableSetOf<String>()
 
-    /**
-     * Redirect gate decision for one main-frame GET navigation
-     * (chunk 3), called synchronously from the driver. Only an
-     * AI tab while the agent drives can be held; a user tab, and
-     * the user driving an AI tab themselves, never ask here.
-     * See [RedirectGate] for the platform limit (server-side
-     * redirects and POST cannot be held before loading; the
-     * after-action site check still asks before agent use).
-     */
     private fun shouldHoldRedirect(tab: TabState, url: String): Boolean =
         RedirectGate.decide(
             aiTab = tab.mode == TabMode.AI_COLLAB,
@@ -6589,12 +5515,6 @@ class BrowserSession(
             onceApprovedHosts = onceApprovedHosts.toSet(),
         ) == RedirectGate.Decision.ASK
 
-    /**
-     * A navigation was held before loading: ask the user with
-     * the ordinary site-approval box, load it only on approval.
-     * Denial leaves the current page standing and says so; the
-     * agent's after-action check reports the page as it is.
-     */
     private fun onRedirectHeld(tab: TabState, url: String) {
         val host = hostOf(url)
         if (host.isBlank()) return
@@ -6636,16 +5556,8 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Asks the user to approve AI driving on a new site (brief §5 layer
-     * 5). Suspends until the UI answers via [resolveSiteApproval], or
-     * 10 minutes pass (then Denied). ApprovedAlways is persisted to the
-     * allowlist here; ApprovedOnce is kept for this task only.
-     */
     suspend fun requestSiteApproval(host: String): SiteApproval {
         val norm = normalizeBrowserHost(host)
-        // A08: queued like every approval — a second host gets its
-        // own dialog, never this host's answer, and never cancels it.
         val generation = taskGeneration
         val deadline = System.currentTimeMillis() + approvalTimeoutMs
         var includeSubdomains = false
@@ -6669,18 +5581,12 @@ class BrowserSession(
         return decision
     }
 
-    /** Approved = exact host, www/bare pair, explicit subdomain opt-in, or approved once this task. */
     fun isHostApproved(host: String): Boolean {
         val h = normalizeBrowserHost(host)
         if (h in onceApprovedHosts) return true
         return HostFamily.matches(h, approvedHosts(), store?.subdomainOptIns() ?: emptySet())
     }
 
-    /**
-     * Always-allow sites still inside their 90 days. Expired
-     * sites are not approved and are asked about again; with no
-     * store (unit tests) there is no expiry record to apply.
-     */
     fun approvedHosts(): Set<String> {
         val all = hostPolicy.approvedHosts()
         val st = store ?: return all
@@ -6688,11 +5594,6 @@ class BrowserSession(
     }
     fun subdomainOptIns(): Set<String> = store?.subdomainOptIns() ?: emptySet()
 
-    /**
-     * Sites where the user turned ad blocking off. Cached because
-     * the request filter reads it on a background thread per
-     * request; the store is only touched when it changes.
-     */
     @Volatile
     private var adBlockAllowlistCache: Set<String>? = null
 
@@ -6703,7 +5604,6 @@ class BrowserSession(
     fun isAdBlockAllowlisted(host: String): Boolean =
         AdBlock.isAllowlisted(host, adBlockAllowlist())
 
-    /** Escape hatch for a page ad blocking breaks. Applies at once. */
     fun setAdBlockAllowlisted(host: String, allowlisted: Boolean) {
         store?.setAdBlockAllowlisted(host, allowlisted)
         adBlockAllowlistCache = store?.adBlockAllowlist() ?: emptySet()
@@ -6711,13 +5611,9 @@ class BrowserSession(
             it.applyAdBlock()
             it.applyYouTubeAdBlock()
         }
-        // The allowlist is baked into auto-run wrappers; refresh
-        // registrations and stop all-sites runs on a site the
-        // user just exempted.
         refreshAutoRunScripts(stopCurrentRuns = true)
     }
 
-    /** Ad/tracker requests blocked on the active tab's current page. */
     fun blockedCountOnActivePage(): Int {
         val tab = viewedTab() ?: return 0
         return (drivers[tab.id] as? WebViewDriver)?.blockedCountOnPage() ?: 0
@@ -6725,7 +5621,6 @@ class BrowserSession(
 
     data class HostImportResult(val imported: List<String>, val invalid: List<String>)
 
-    /** Paste a whitelist: one site per line; "*." also allows subdomains. Invalid lines are reported. */
     fun importApprovedHosts(text: String): HostImportResult {
         val parsed = HostListText.parse(text)
         parsed.hosts.forEach { host ->
@@ -6740,7 +5635,6 @@ class BrowserSession(
         return HostImportResult(parsed.hosts, parsed.invalid)
     }
 
-    /** Current allowlist as plain text, for backup or editing elsewhere. */
     fun exportApprovedHosts(): String =
         HostListText.format(hostPolicy.approvedHosts(), store?.subdomainOptIns() ?: emptySet())
 
@@ -6751,12 +5645,10 @@ class BrowserSession(
         onceApprovedHosts.remove(normalizeBrowserHost(host))
     }
 
-    /** Applies a site decision (idempotent). Always allow covers the www + bare pair. */
     private fun applySiteDecision(host: String, decision: SiteApproval, includeSubdomains: Boolean = false) {
         when (decision) {
             SiteApproval.ApprovedAlways -> {
                 HostFamily.variants(host).forEach { hostPolicy.setApproved(it, true) }
-                // Approving again renews the 90 days.
                 store?.recordGrant(GrantKind.AGENT_USE, HostFamily.variants(host))
                 if (includeSubdomains) store?.setSubdomainOptIn(host, true)
             }
@@ -6765,7 +5657,6 @@ class BrowserSession(
         }
     }
 
-    /** The UI wave's answer to [pendingSiteApproval]. No-op when nothing is pending. */
     fun resolveSiteApproval(decision: SiteApproval, includeSubdomains: Boolean = false) {
         _pendingSiteApproval.value?.let { req ->
             req.includeSubdomains = includeSubdomains
@@ -6965,16 +5856,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Asks the user to approve saving a user script (16/12/2026): the
-     * dialog shows the name, the AI-written description, the declared
-     * parameters and the proposed site scope (editable there); the code
-     * stays behind technical details. Queued on the same approval mutex
-     * as every other browser approval, so it works from Chat and from
-     * Browser and never inherits another request's answer. Returns the
-     * approved scope, or null when the user rejected it or time ran out.
-     * The code itself is never logged.
-     */
     suspend fun requestUserScriptApproval(
         draft: UserScriptDraft,
         explanation: String = "",
@@ -7012,10 +5893,6 @@ class BrowserSession(
         return answered
     }
 
-    /**
-     * The UI's answer to [pendingUserScriptApproval]: approved
-     * scope, or null = don't save, with the optional denial reason.
-     */
     fun resolveUserScriptApproval(
         decision: UserScriptApprovalDecision?,
         denialReason: String? = null,
@@ -7026,33 +5903,20 @@ class BrowserSession(
         )
     }
 
-    // ---------- Page actions ----------
-
     private fun siteDeniedMessage(host: String): String =
         "The user did not approve browsing $host, so the page was not opened. " +
             "Do not retry this site; ask the user, or continue on an approved site."
 
-    /** The run the user pressed Stop on may not retry; a new run clears this. */
     private fun stopGuardActive(): Boolean =
         stoppedForRunKey != null &&
             (stoppedForRunKey!!.isEmpty() || stoppedForRunKey == lastAgentRunKey)
 
-    /** Push the ownership state into every driver's keyboard gate. */
     private fun syncKeyboardGate() {
         val agentDriving = _ownership.value == BrowserOwnership.AgentDriving ||
             _ownership.value == BrowserOwnership.CheckingChanges
         drivers.values.forEach { it.setAgentDriving(agentDriving) }
     }
 
-    /**
-     * Take over suspends the agent (Duy, 22/12/2026): a web tool
-     * that arrives while the user drives WAITS here until Hand
-     * back, instead of returning a fake tool error for the model
-     * to interpret. Returns null when the agent may act, or the
-     * real reason it must not (Stop, task ended, wait timed out).
-     * The wait is [awaitingUser], so it does not eat the tool
-     * round's model-time budget, like approval/login waits.
-     */
     private suspend fun awaitAgentDriving(): String? {
         var waited = false
         while (true) {
@@ -7089,8 +5953,6 @@ class BrowserSession(
                     if (next == BrowserOwnership.Paused && takeoverActive &&
                         _takeoverExpired.value
                     ) {
-                        // Countdown expired: still suspended, Hand
-                        // back can still resume explicitly.
                         val after = awaitingUser {
                             withTimeoutOrNull(approvalTimeoutMs) {
                                 _ownership.first {
@@ -7116,13 +5978,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * First web tool call of an agent run (12/12/2026). Records the
-     * run identity; when the session is Stopped from an EARLIER run,
-     * a new run restarts it — Stop ends the run it was pressed on,
-     * it must not lock every later task. The same run retrying after
-     * Stop stays blocked (see [STOPPED_MESSAGE]).
-     */
     suspend fun beginAgentRun(runKey: String?, conversationId: String? = null): String? {
         val ownerKey = conversationId?.let { "conversation:$it" } ?: runKey
         if (browserOwnerKey != null && ownerKey != null &&
@@ -7143,9 +5998,6 @@ class BrowserSession(
         if (isNewRun && runKey != stoppedForRunKey) {
             val wasStopped = _ownership.value == BrowserOwnership.Stopped
             stoppedForRunKey = null
-            // A new Main turn is the user's explicit command: it takes
-            // driving rights back even after a takeover. A delegated
-            // sub-agent run is not a user command and stays paused.
             if (runKey.startsWith("main:") && takeoverActive) {
                 takeoverActive = false
                 timerJob?.cancel()
@@ -7158,7 +6010,6 @@ class BrowserSession(
         return null
     }
 
-    /** UI "Reopen session" after Stop: back to idle, user driving. */
     fun reopenAfterStop() {
         if (_ownership.value != BrowserOwnership.Stopped) return
         stoppedForRunKey = null
@@ -7167,11 +6018,6 @@ class BrowserSession(
         auditLog.log(sessionId, "reopen_after_stop", emptyMap())
     }
 
-    /**
-     * First agent action of a task wires the lifecycle the MVP never
-     * connected: task brief set, ownership AgentDriving, and the agent
-     * works in an AI-collab tab — never hijacking a user/incognito tab.
-     */
     private fun ensureAgentTask(createTabIfMissing: Boolean = true) {
         if (_ownership.value == BrowserOwnership.UserDriving && takeoverActive &&
             _taskBrief.value != null
@@ -7182,7 +6028,6 @@ class BrowserSession(
             sessionId = auditLog.startSession()
             auditLog.log(sessionId, "task_start", mapOf("implicit" to "true"))
             appendNotice(browserGlance())
-            // A brief sent from an AI tab targets that viewed AI tab.
             viewedTab()?.takeIf { isAgentVisible(it) }?.let { setAgentTab(it) }
         }
         if (_ownership.value != BrowserOwnership.AgentDriving) {
@@ -7213,29 +6058,18 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Runs one page action with the shared guards: ownership check,
-     * login-gate wait, per-action timeout, step counting, audit log,
-     * then a fresh snapshot. Failures become readable error snapshots,
-     * never crashes — except cancellation, which always propagates.
-     */
     private suspend fun act(
         action: String,
         ref: Int?,
         auditDetail: () -> Map<String, String> = { emptyMap() },
-        /** Report whether the action navigated (click: URL before/after, or no navigation). */
         reportNavigation: Boolean = false,
-        /** Full meaningful parameters, for the circuit-breaker key. */
         actionParams: String = "",
-        /** Echo of what was acted on, read after the block (target label / final value / scroll position). */
         targetNote: () -> String? = { null },
         block: suspend (TabState) -> Unit,
     ): BrowserSnapshot {
         awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
         if (!awaitLoginGateIfNeeded()) return errorSnapshot(loginTimeoutMessage())
-        // Stop / takeover during the login wait must not unlock the
-        // action (A14): re-check who drives before touching the page.
         awaitAgentDriving()?.let { return errorSnapshot(it) }
         val tab = agentTab()
             ?: return noAiTabSnapshot()
@@ -7252,10 +6086,6 @@ class BrowserSession(
             )
         }
         if (quickBatchActive && ref != null) {
-            // Cheap fresh check before dispatch: with snapshots
-            // deferred, the ref entry may be stale — the element
-            // may have left the page or become a locked field
-            // since the snapshot the model is working from.
             val fresh = freshRef(ref)
             if (fresh != null && !fresh.exists) {
                 return errorSnapshot(
@@ -7278,10 +6108,6 @@ class BrowserSession(
         val hostBefore = hostOf(tab.url)
         val urlBefore = runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url)
         val actionStartMs = System.currentTimeMillis()
-        // Kept screenshot survives actions/turns until a new
-        // screenshot replaces it (Duy, 20/12/2026): one per session.
-        // The action is about to be dispatched; narration shows now,
-        // not after the settle + snapshot below.
         signalActionExecuted()
         try {
             withTimeout(ACTION_TIMEOUT_MS) { block(tab) }
@@ -7304,15 +6130,6 @@ class BrowserSession(
         _stepIndex.value = stepCounter
         auditLog.log(sessionId, action, auditDetail())
         if (quickBatchActive) {
-            // Quick batch action (audit item 5): the action and
-            // its cheap checks are done — the element existed
-            // (resolveRef / driver probe), a fill's final value
-            // was read back into targetNote, a select's options
-            // were accepted. What is deferred is only the
-            // after-action: settle, page check and snapshot run
-            // once in settleAfterQuickBatch. A move to a new host
-            // still asks now, exactly as below; a delayed redirect
-            // is caught by the batch-end check.
             val urlNow = runCatching { driverFor(tab).currentUrl() }
                 .getOrDefault(tab.url)
             val hostNow = hostOf(urlNow)
@@ -7357,14 +6174,8 @@ class BrowserSession(
                 changed = navigatedNow,
             )
         }
-        // A04: EVERY action waits for load + quiet since the action
-        // before returning — fill/select/Enter/scroll included, even
-        // when the page reacts late or never changes the URL. The
-        // result is the resulting state, not a receipt.
         val settleOutcome = awaitSettled(tab, actionStartMs = actionStartMs)
         handleUnsettled(tab, settleOutcome)
-        // A delayed redirect to a new host needs approval too — check
-        // the final URL after settling, not only the instant one.
         val urlAfterAction = runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url)
         val hostAfter = hostOf(urlAfterAction)
         if (hostAfter.isNotBlank() && hostAfter != hostBefore && !isHostApproved(hostAfter)) {
@@ -7399,21 +6210,10 @@ class BrowserSession(
             action to ref, settle = settleOutcome, note = note,
             actionEvents = actionEvents, deliveredAction = true,
         )
-        // Delivered-but-unobservable is not a failure (Copy writes
-        // the clipboard without changing the page). Only real
-        // errors feed the circuit breaker; repeated-failure
-        // guidance lives in the tool description, not hard code.
         if (snapshot.ok) clearFailure(tab, failureKey)
         return snapshot
     }
 
-
-    /**
-     * Baseline for action-scoped effect attribution. Sampled right
-     * before the agent action and again after its settle window;
-     * only differences inside that window are reported, so changes
-     * not caused by the agent are never attributed to it.
-     */
     private suspend fun captureActionBaseline(tab: TabState): ActionEventBaseline {
         val probe = runCatching { driverFor(tab).actionProbe() }.getOrDefault(ActionProbe())
         return ActionEventBaseline(
@@ -7436,7 +6236,6 @@ class BrowserSession(
         )
     }
 
-    /** Opaque clipboard fingerprint for change detection; content never leaves this function. */
     private fun clipboardToken(): String? {
         val ctx = appContext ?: return null
         return runCatching {
@@ -7449,7 +6248,6 @@ class BrowserSession(
         }.getOrNull()
     }
 
-    /** Watches for a clipboard change during one agent action only. */
     private class ClipboardWatch(context: Context?) {
         @Volatile var fired: Boolean = false
             private set
@@ -7557,10 +6355,6 @@ class BrowserSession(
                 else -> Unit
             }
         }
-        // A discarded tab restores its history first, so the new
-        // page pushes onto the real back stack instead of
-        // replacing it. Approval above already decided this
-        // navigation may happen.
         val driver = ensureTabLive(
             tab, agentDriven = agentDriven,
             timeoutMs = if (agentDriven) settleTimeoutMs else ACTION_TIMEOUT_MS,
@@ -7578,15 +6372,10 @@ class BrowserSession(
         tab.loading = true
         tab.error = null
         updateTabsFlow()
-        // Agent path: load + settle share one cap. Past the cap the
-        // result returns with a still-loading state line instead of
-        // blocking for the full load timeout (Duy, 12/12/2026).
         val settleDeadline = System.currentTimeMillis() + settleTimeoutMs
         var stillLoading = false
         val result = try {
             if (agentDriven) {
-                // Load issued = navigate executed: narration shows
-                // now, not after load + settle + snapshot.
                 signalActionExecuted()
                 withTimeoutOrNull(settleTimeoutMs) { driver.loadUrl(full) }
                     ?: run {
@@ -7608,11 +6397,6 @@ class BrowserSession(
             LoadResult(full, "", false, "Could not load the page: ${e.message ?: e.javaClass.simpleName}")
         }
         tab.loading = stillLoading
-        // This load may have created or restored a live WebView
-        // (openTab schedules its discard pass before navigating,
-        // when the new tab has no driver yet, so that pass cannot
-        // see it). Re-check the live limit now that the driver
-        // exists, or opening tabs one by one stays one over.
         scheduleDiscardPass()
         if (!result.ok) {
             tab.loading = false
@@ -7624,7 +6408,6 @@ class BrowserSession(
         }
         tab.url = result.url.ifBlank { full }
         tab.title = result.title
-        // Redirect to a different host needs its own approval (agent only).
         val finalHost = hostOf(tab.url)
         if (agentDriven && finalHost.isNotBlank() && finalHost != host && !isHostApproved(finalHost)) {
             when (requestSiteApproval(finalHost)) {
@@ -7647,11 +6430,6 @@ class BrowserSession(
             return BrowserSnapshot(tab.url, tab.title, "", false, null, tabs.value)
         }
         if (quickBatchActive) {
-            // The load was awaited (that is the action); the
-            // DOM-quiet settle and snapshot are the deferred
-            // after-action. Refs from before the navigation are
-            // already reset, so a later ref step fails with its
-            // specific stale-ref cause instead of acting blind.
             return quickDeliveredSnapshot(
                 tab = tab,
                 url = tab.url,
@@ -7693,8 +6471,6 @@ class BrowserSession(
             timeoutMs = if (agentDriven) settleTimeoutMs else ACTION_TIMEOUT_MS,
         )
         if (!driverCanGoBack(driver)) {
-            // No history is a normal state, not an error
-            // (Duy, 20/12/2026): page unchanged.
             return if (agentDriven && quickBatchActive) {
                 quickDeliveredSnapshot(
                     tab = tab, url = tab.url, title = tab.title,
@@ -7768,8 +6544,6 @@ class BrowserSession(
         var stillLoading = false
         val ok = try {
             if (wasDiscardedOrPending) {
-                // ensureTabLive already loaded the page fresh;
-                // reloading again would load it twice.
                 signalActionExecuted()
                 !tab.loading
             } else if (agentDriven) {
@@ -7837,8 +6611,6 @@ class BrowserSession(
     suspend fun stopLoading(agentDriven: Boolean = true): BrowserSnapshot {
         if (agentDriven) {
             awaitAgentDriving()?.let { return errorSnapshot(it) }
-            // A14: the agent stops only its own AI tab's load and
-            // never learns the user tab's address/title from here.
             val tab = agentTab()
                 ?: return errorSnapshot(
                     "No AI tab is open, so there is no agent page load to stop. " +
@@ -7982,7 +6754,6 @@ class BrowserSession(
         )
     }
 
-    /** Agent-log line for a read/capture: action and host, never content. */
     private fun auditRead(event: String, url: String, extra: Map<String, String> = emptyMap()) {
         auditLog.log(
             sessionId, event,
@@ -7990,20 +6761,15 @@ class BrowserSession(
         )
     }
 
-    /** Fresh snapshot of the current page (read-only: never gated by the login pause). */
     suspend fun readPage(): BrowserSnapshot {
         awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
         val tab = agentTab() ?: return noAiTabSnapshot()
-        // Quick batch: a read step still really scans (that is
-        // its action, and it refreshes refs for later steps);
-        // only the settle wait is deferred to the batch end.
         val settle = if (quickBatchActive) null else settleForRead(tab)
         auditRead("read_page", tab.url)
         return scanCurrentTab(null, settle = settle)
     }
 
-    /** Elements whose label matches the query (read-only). */
     suspend fun find(query: String): BrowserSnapshot {
         awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
@@ -8017,8 +6783,6 @@ class BrowserSession(
         val matches = FindMatcher.matches(scanned.allEntries, query)
         val matchInView = matches.filter { !it.element.compact }
         val matchBelow = matches.filter { it.element.compact }
-        // No matches is a normal read result, never a failure
-        // for the circuit breaker (Duy, 20/12/2026).
         val (text, findBlocks) = if (matches.isEmpty()) {
             ("No matches for \"$query\" in element labels, nearby text, field values or links on this page. " +
                 "Do not repeat the same find unchanged; read the page text or try different words.") to
@@ -8072,7 +6836,6 @@ class BrowserSession(
         )
     }
 
-    /** Plain text of the whole page, or of one element (read-only, no refs). */
     suspend fun getText(ref: Int?): BrowserSnapshot {
         awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
@@ -8186,15 +6949,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * C4: real tap at a relative viewport point (0..1000, the
-     * screenshot scale) — the visual fallback when an element has
-     * no ref or a ref click does not land. Goes through [act], so
-     * ownership, the login gate, audit and the fresh snapshot all
-     * apply exactly like a ref click; the tap itself is dispatched
-     * straight to the WebView as a finger touch, visible or
-     * hidden, and never triggers take-over or needs the tab on screen.
-     */
     suspend fun clickPoint(x: Int, y: Int, target: String? = null): BrowserSnapshot {
         if (!isValidRelativePoint(x, y)) {
             return errorSnapshot(
@@ -8215,11 +6969,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * C4: what a relative-point tap would hit, for the tool layer's
-     * sensitive-action checkpoint. Works offscreen; throws with
-     * the cause when the page cannot be checked.
-     */
     suspend fun tapTargetAt(x: Int, y: Int): TapTarget {
         awaitAgentDriving()?.let { throw IllegalStateException(it) }
         ensureAgentTask(createTabIfMissing = false)
@@ -8231,7 +6980,6 @@ class BrowserSession(
         return driverFor(tab).tapTargetAt(x, y)
     }
 
-    /** Fills a field by ref. NEVER a password/OTP/payment field — hard block with a readable error (brief §2/§5). */
     suspend fun fill(ref: Int, text: String): BrowserSnapshot {
         var label = ""
         var finalValue: String? = null
@@ -8259,10 +7007,6 @@ class BrowserSession(
             neverFillError(entry.element)?.let { throw it }
             label = entry.element.label
             sensitive = entry.element.isLocked
-            // The filled TEXT is deliberately not in the audit detail:
-            // a field's content is never logged. The result note
-            // confirms the final value to the model that typed it,
-            // masked when the field is sensitive.
             finalValue = driverFor(tab).fillField(entry.element.selector, text)
         }
     }
@@ -8282,13 +7026,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Agent upload (Duy, 20/12/2026): only a file inside the
-     * agent's playground, set on the page's file input. Paths
-     * outside the granted playground folders are refused by
-     * [WorkspaceFs.requireFile]; the system file picker is never
-     * opened for an AI tab.
-     */
     suspend fun uploadFromPlayground(path: String): BrowserSnapshot {
         val uploadHost = hostOf(agentTab()?.url.orEmpty())
         val uploadName = path.substringAfterLast('/').ifBlank { path }
@@ -8380,7 +7117,6 @@ class BrowserSession(
         }
     }
 
-    /** Scroll to an absolute page y; the driver computes direction and distance. */
     suspend fun scrollToY(targetY: Int): BrowserSnapshot {
         if (targetY < 0) {
             return errorSnapshot("Scroll target_y cannot be negative.")
@@ -8404,7 +7140,6 @@ class BrowserSession(
             driverFor(tab).pressKeys(keys)
         }
 
-    /** Waits up to 30 seconds, then returns a fresh snapshot. */
     suspend fun wait(seconds: Int): BrowserSnapshot {
         awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
@@ -8438,14 +7173,6 @@ class BrowserSession(
         )
     }
 
-    /**
-     * The USER's own screenshot (B01): captures exactly the tab the
-     * user is looking at — user, incognito or AI tab alike — without
-     * starting an agent task, switching tabs, locking touch or
-     * changing who drives. Sensitive fields are masked by the
-     * driver exactly as on the agent path. Throws with the real
-     * cause when no image could be taken.
-     */
     suspend fun screenshotForUser(): ByteArray {
         val tab = viewedTab()
             ?: throw IllegalStateException("No tab is open, so there is no page to screenshot.")
@@ -8456,13 +7183,6 @@ class BrowserSession(
         return withPageOverlaysHidden { driver.screenshotChecked().bytes }
     }
 
-    /**
-     * Hides app overlays over the page for one visible-tab capture
-     * and restores them after, on success, failure and cancel
-     * alike. Waits a beat after hiding so Compose has removed the
-     * overlays from the composited frame before PixelCopy reads it
-     * (same settle the capture-region rectangle already used).
-     */
     private suspend fun <T> withPageOverlaysHidden(block: suspend () -> T): T {
         if (_pageOverlaysHiddenForScreenshot.value) return block()
         _pageOverlaysHiddenForScreenshot.value = true
@@ -8474,11 +7194,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * The USER's own page text for "Brief for Main" (B01): reads the
-     * tab on screen directly, never through the agent path, so it
-     * cannot jump tabs or lock touch. Throws with the real cause.
-     */
     suspend fun pageTextForUser(): String {
         val tab = viewedTab()
             ?: throw IllegalStateException("No tab is open, so there is no page text to send.")
@@ -8493,15 +7208,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Agent page image. The app chooses the capture from tab
-     * visibility, never the AI: visible AI tab -> PixelCopy of the
-     * real composited frame; hidden AI tab -> half-size virtual
-     * screen rendering the real page. No wireframe and no
-     * WebView-redraw fallback in this evaluation PR: failure is a
-     * specific-cause error. The user's own Screenshot to Main
-     * keeps its existing path.
-     */
     suspend fun screenshotForAgent(): DriverScreenshot {
         awaitAgentDriving()?.let { throw IllegalStateException(it) }
         ensureAgentTask(createTabIfMissing = false)
@@ -8520,9 +7226,6 @@ class BrowserSession(
         val settle = settleForRead(tab)
         val presentation = runCatching { driverFor(tab).presentation() }
             .getOrDefault(BrowserPresentation.DETACHED)
-        // App chooses by visibility, never the AI. Visible tab:
-        // PixelCopy, failure is an honest error. Hidden tab:
-        // virtual screen. No wireframe, no redraw fallback.
         val shot = if (presentation == BrowserPresentation.FULL) {
             val captured = withPageOverlaysHidden {
                 driverFor(tab).screenshotChecked(allowRedraw = false, drawGrid = true)
@@ -8540,8 +7243,6 @@ class BrowserSession(
             "screenshot", tab.url,
             mapOf("masked_fields" to shot.maskedFieldCount.toString()),
         )
-        // Exactly one kept image per session: the new screenshot
-        // replaces any kept original on other tabs too.
         drivers.forEach { (id, driver) ->
             if (id != tab.id) runCatching { driver.discardKeptScreenshot() }
         }
@@ -8555,9 +7256,6 @@ class BrowserSession(
                     append(" · readiness: ${settle.reason}")
                     if (!settle.settled) append("; image may be incomplete")
                 }
-                // Specific cause, only when it applies: viewport
-                // images still loading after the bounded retakes,
-                // or the page sitting scrolled sideways.
                 ScreenshotImageReadiness.incompleteCause(
                     shot.loadingImageCount, shot.imageRetakes,
                 )?.let { append(" · $it") }
@@ -8571,12 +7269,6 @@ class BrowserSession(
         )
     }
 
-    /**
-     * Full-page overview for the agent (Duy, 23/12/2026): same AI
-     * tab rule as [screenshotForAgent] — the user's own and
-     * incognito tabs are never captured. The kept viewport
-     * screenshot and zoom are untouched; this is its own result.
-     */
     suspend fun screenshotFullPageForAgent(): DriverFullPageScreenshot {
         awaitAgentDriving()?.let { throw IllegalStateException(it) }
         ensureAgentTask(createTabIfMissing = false)
@@ -8624,8 +7316,6 @@ class BrowserSession(
                     "discarded to save memory. Call web_screenshot again, then zoom.",
             )
         }
-        // Crop of the kept screenshot only — no recapture, so no
-        // overlay hiding and no virtual screen here.
         auditRead("zoom", tab.url)
         return driverFor(tab).screenshotZoomRegion(col0, row0, col1, row1)
     }
@@ -8657,14 +7347,12 @@ class BrowserSession(
             },
         ) { tab -> driverFor(tab).swipeRelativePoint(x, y, direction) }
 
-    /** Agent opens a tab: always AI-collab. */
     suspend fun newTab(url: String? = null): BrowserSnapshot {
         awaitAgentDriving()?.let { return errorSnapshot(it) }
         ensureAgentTask(createTabIfMissing = false)
         return openTab(mode = TabMode.AI_COLLAB, url = url, agentDriven = true, activate = true)
     }
 
-    /** User opens a tab: fast, no questions, default user-only normal. */
     suspend fun openUserTab(
         mode: TabMode = TabMode.USER,
         url: String? = null,
@@ -8681,15 +7369,6 @@ class BrowserSession(
         )
     }
 
-    /**
-     * B02: create a popup's real tab synchronously (called from
-     * onCreateWindow on Main) and return its WebView for the
-     * transport. Same mode/owner/profile as the source tab, so
-     * window.opener and login-popup return flows work. A new-tab
-     * link the user tapped opens in the foreground; agent popups
-     * and non-gesture popups stay in the background and are
-     * reported to the agent (popup: line) instead of stealing focus.
-     */
     private fun createPopupTab(source: TabState, userGesture: Boolean, agentGesture: Boolean): WebView? {
         val tab = TabState(newTabId(), source.mode)
         tab.ownerConversationId = source.ownerConversationId
@@ -8702,15 +7381,8 @@ class BrowserSession(
         val alwaysAllowed = !agentGesture &&
             isPopupAllowed(AddressInput.hostOf(source.url), source.mode)
         if (alwaysAllowed && userGesture) {
-            // Always-allow site + the user's own tap: no ask
-            // card; the tab foregrounds once it has a layout,
-            // so there is still no blank-tab jump.
             requestPopupForeground(tab)
         } else if (foreground) {
-            // Soul-style: the page loads in this background tab
-            // while the current tab stays in front; the card
-            // asks, + foregrounds it once it has a layout, x
-            // closes it. No blank-tab jump.
             tab.popupAsk = true
             _popupBlockedCard.value = PopupBlockedCard(
                 host = AddressInput.hostOf(source.url),
@@ -8726,9 +7398,6 @@ class BrowserSession(
                 PopupEvent(opened = true, url = "", tabId = tab.id),
             )
             _notice.value = BrowserNotice("A new tab opened in the background.", actionLabel = "Open", tabId = tab.id)
-            // An always-allowed site's pop-up is the user's
-            // standing choice; the redirect watcher must not
-            // close it behind their back.
             if (!alwaysAllowed) watchPopupTab(tab.id)
         }
         updateTabsFlow()
@@ -8738,11 +7407,6 @@ class BrowserSession(
         return driverFor(tab).popupWebView()
     }
 
-    /**
-     * A background tab for a popup, created synchronously so its
-     * tab_id can be reported in the next tool result. Loads lazily
-     * when first shown; never steals focus.
-     */
     private fun createBackgroundTab(
         mode: TabMode,
         url: String,
@@ -8768,13 +7432,6 @@ class BrowserSession(
         return tab.id
     }
 
-    /**
-     * Case 1 (Duy, 12/12/2026): a popup background tab that keeps
-     * redirecting across domains without settling is closed and
-     * reported in the next tool result. Watching stops when the
-     * tab is gone, settled, or opened by the user/agent — a tab
-     * being looked at is never closed by this rule.
-     */
     private fun watchPopupTab(tabId: String) {
         scope.launch {
             val deadline = System.currentTimeMillis() + POPUP_WATCH_MS
@@ -8805,12 +7462,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * Case 2 (Duy, 12/12/2026): the driven tab is never auto-closed.
-     * Unsettled at the cap after jumping several unfamiliar domains
-     * means stop loading so the page stands still, and leave a
-     * report line for the snapshot's state line.
-     */
     private suspend fun handleUnsettled(tab: TabState, settle: SettleOutcome) {
         val report = RedirectVerdict.mainTabReport(tab.redirects, settle.settled)
             ?: return
@@ -8865,8 +7516,6 @@ class BrowserSession(
         }
         if (agentDriven) appendNotice("A new AI tab was created for this task.")
         if (!activate) {
-            // Background tab (popup/ad): load lazily when first shown,
-            // never steal focus from the user or the agent's tab.
             tab.url = url
             tab.pendingRestoreUrl = url
             updateTabsFlow()
@@ -8892,7 +7541,6 @@ class BrowserSession(
 
     suspend fun switchTab(id: String): BrowserSnapshot {
         awaitAgentDriving()?.let { return errorSnapshot(it) }
-        // Agent path: AI-collab tabs only.
         val tab = tabsMap[id] ?: return errorSnapshot(
             "No AI tab with id $id. Call web_tab action 'list' to see the AI tabs and their ids.",
         )
@@ -8912,12 +7560,8 @@ class BrowserSession(
     }
 
     private suspend fun activateTab(tab: TabState, agentDriven: Boolean): BrowserSnapshot {
-        // Chosen by the user/agent now: the popup auto-close rule
-        // no longer applies to this tab, ever.
         tab.popupOpenedAtMs = null
         tab.redirects.reset()
-        // The tab being left keeps its history state in the
-        // store, so a process restart restores it too.
         val leaving = if (agentDriven) agentTab() else viewedTab()
         if (leaving != null && leaving.id != tab.id) {
             captureStateForPersistence(leaving, force = true)
@@ -8930,8 +7574,6 @@ class BrowserSession(
         val settleDeadline = System.currentTimeMillis() + settleTimeoutMs
         var stillLoading = false
         if (tab.discarded || tab.pendingRestoreUrl != null) {
-            // Transparent restore on switch: saved history when
-            // usable, else the URL with scroll/form reapplied.
             ensureTabLive(
                 tab, agentDriven = agentDriven,
                 timeoutMs = if (agentDriven) settleTimeoutMs else ACTION_TIMEOUT_MS,
@@ -8956,7 +7598,6 @@ class BrowserSession(
         return scanCurrentTab(null, settle = settle)
     }
 
-    /** Agent closes a tab: AI-collab only. */
     suspend fun closeTab(id: String): BrowserSnapshot {
         awaitAgentDriving()?.let { return errorSnapshot(it) }
         val tab = tabsMap[id] ?: return errorSnapshot(
@@ -8979,9 +7620,6 @@ class BrowserSession(
         preferredNextId: String? = null,
     ): BrowserSnapshot {
         val tab = tabsMap[id] ?: return errorSnapshot("No tab with id $id.")
-        // Recently closed, for Undo / reopen. Incognito tabs
-        // never enter the list (privacy rule); a blank tab has
-        // nothing to reopen.
         if (tab.mode != TabMode.INCOGNITO && tab.url.isNotBlank()) {
             closedTabs.addLast(
                 PersistedTab(
@@ -9005,8 +7643,6 @@ class BrowserSession(
             tabsMap[fresh.id] = fresh
             viewedTabIdInternal = fresh.id
         } else if (wasActive) {
-            // Opener first on a Back-close, else the neighbour
-            // tab, predictable: next, else previous.
             viewedTabIdInternal = TabGridPolicy.viewedAfterClose(
                 ids, id, preferredNextId,
             ) ?: tabsMap.keys.first()
@@ -9022,10 +7658,6 @@ class BrowserSession(
         scheduleDiscardPass()
         auditLog.log(sessionId, "close_tab", mapOf("tab" to id))
         if (agentDriven) {
-            // A13: after closing, the agent may only land on another
-            // AI tab of this chat. If none remains, say so — never
-            // scan the neighbouring user/incognito tab that became
-            // active on screen.
             if (agentTabIdInternal == id) agentTabIdInternal = null
             val nextAi = tabsMap.values.filter { isAgentVisible(it) }
                 .maxByOrNull { it.lastUsedAt }
@@ -9053,14 +7685,8 @@ class BrowserSession(
 
     fun hasClosedTab(): Boolean = closedTabs.isNotEmpty()
 
-    /** Most recently closed tab, for the Undo label. */
     fun lastClosedTab(): PersistedTab? = closedTabs.lastOrNull()
 
-    /**
-     * Reopen the most recently closed tab. From the tab grid
-     * Undo passes activate=false so the grid stays put and
-     * the card simply comes back; the user taps it to open.
-     */
     suspend fun reopenClosedTab(activate: Boolean = true): BrowserSnapshot {
         val closed = closedTabs.removeLastOrNull()
             ?: return errorSnapshot("No recently closed tab.")
@@ -9071,14 +7697,6 @@ class BrowserSession(
         )
     }
 
-    /**
-     * System Back on the viewed tab (Duy, 24/12/2026): history
-     * first; a child tab at the start of its history closes
-     * back to its opener (and joins the recently-closed list);
-     * a root tab reports GO_TO_CHAT and stays untouched. While
-     * the agent drives the web, Back is blocked. Agent back
-     * ([back] with agentDriven) is unchanged.
-     */
     suspend fun systemBack(): SystemBackAction {
         val agentDrivingWeb =
             _ownership.value == BrowserOwnership.AgentDriving ||
@@ -9109,8 +7727,6 @@ class BrowserSession(
                     tab.id, agentDriven = false,
                     preferredNextId = opener?.id,
                 )
-                // The opener may be discarded/pending: load it
-                // the same way a tab switch would.
                 val next = viewedTab()
                 if (next != null &&
                     (next.discarded || next.pendingRestoreUrl != null)
@@ -9126,15 +7742,9 @@ class BrowserSession(
         }
     }
 
-    /** Favicon of any live tab, for the tab grid. Null = letter icon. */
     fun tabFavicon(id: String): android.graphics.Bitmap? =
         (drivers[id] as? WebViewDriver)?.favicon
 
-    /**
-     * Save the viewed tab's favicon for its host so shortcut
-     * and tab icons survive without a fetch. Normal tabs
-     * only — an incognito icon is never written to disk.
-     */
     fun captureViewedFavicon() {
         val tab = viewedTab() ?: return
         if (tab.mode == TabMode.INCOGNITO) return
@@ -9161,12 +7771,6 @@ class BrowserSession(
         )
     }
 
-    /**
-     * Change a tab's mode (1–2 taps in the UI). USER <-> AI_COLLAB is
-     * instant (same data profile, login kept). Entering/leaving
-     * INCOGNITO swaps the data profile: the WebView is recreated and
-     * the page reloads; login/form/scroll may not carry over.
-     */
     suspend fun setTabMode(id: String, mode: TabMode): BrowserSnapshot {
         val tab = tabsMap[id] ?: return errorSnapshot("No tab with id $id.")
         if (tab.mode == mode) return BrowserSnapshot(tab.url, tab.title, "", false, null, tabs.value)
@@ -9186,22 +7790,15 @@ class BrowserSession(
         } else if (agentTabIdInternal == null) {
             agentTabIdInternal = id
         }
-        // C1: a mode change applies the matching media rule at once,
-        // before the next load (the profile-change reload below and
-        // every later navigate go through driverFor, which re-applies).
         drivers[id]?.setMediaAutoplayPolicy(
             mediaAutoplayPolicy(mode, browserSettings().videoAutoplay),
         )
         if (profileChanges) {
             val url = tab.url
-            // Saved state belongs to the old profile; it must
-            // never restore into the other one.
             tab.savedState = null
             tab.discarded = false
             backgroundMedia?.onTabClosed(id)
             runCatching { drivers.remove(id)?.destroy() }
-            // Same tab id, new WebView in the other profile: the UI
-            // must re-fetch it or it keeps the destroyed one (B05).
             _webViewGeneration.value++
             tab.refMap.reset()
             tab.lastEntries = emptyList()
@@ -9233,7 +7830,6 @@ class BrowserSession(
         return reload(agentDriven = false)
     }
 
-    /** Clear browsing data by kind. Cookies/storage clear for real at the WebView layer. */
     fun clearBrowsingData(
         history: Boolean,
         cookiesAndSiteData: Boolean,
@@ -9243,11 +7839,7 @@ class BrowserSession(
     ) {
         if (history) {
             store?.clearHistory(0)
-            // Saved history state is history too: dropping it
-            // stops a discarded tab restoring cleared pages.
             tabsMap.values.forEach { it.savedState = null }
-            // Live WebViews keep their own Back stack; clear it
-            // too, or Back would walk into cleared pages.
             drivers.values.filterIsInstance<WebViewDriver>()
                 .forEach { it.clearHistory() }
             persistSession()
@@ -9260,9 +7852,6 @@ class BrowserSession(
         if (sitePermissions) store?.clearSitePermissions()
         if (cookiesAndSiteData) {
             runCatching {
-                // Both profiles: incognito cookies/storage must
-                // not survive a clear just because they live in
-                // the incognito profile.
                 IncognitoProfiles.clearProfileData(null)
                 incognitoProfileName?.let { IncognitoProfiles.clearProfileData(it) }
                 appContext?.let { WebViewDatabase.getInstance(it).clearFormData() }
@@ -9282,14 +7871,6 @@ class BrowserSession(
         auditLog.log(sessionId, "clear_browsing_data", emptyMap())
     }
 
-    /**
-     * Clear exactly the ticked categories for [hosts]. Cookies
-     * and site data are per site; cached files are the shared
-     * WebView cache and clear for all sites (Android has no
-     * per-site cache); history removes those sites' entries.
-     * Site permissions are not touched here — they live on the
-     * Site permissions screen.
-     */
     fun clearSiteData(
         hosts: Collection<String>,
         categories: Set<ClearCategory>,
@@ -9359,32 +7940,6 @@ class BrowserSession(
         )
     }
 
-    /**
-     * Runs approved model script in the page (brief §4). The tools wave
-     * owns the gate pipeline (checkpoint → interpreter → approval); this
-     * only executes, and re-runs the deterministic checkpoint as
-     * defence-in-depth — a blocked script returns a readable error and
-     * never executes. Returns the script's result as text (NOT a
-     * snapshot; call [readPage] for a fresh snapshot). The code itself
-     * is never logged.
-     *
-     * Async scripts (saved scripts, recorded ones with per-step
-     * bounded waits) run through the [AsyncScriptRun] harness: the
-     * outcome slot is polled under one overall deadline, a thrown
-     * error returns with its specific cause, and a full page load
-     * that destroys the slot is not a silent end — a saved script
-     * continues from its next step on the new page when that page is
-     * inside the approved scope ([continuationSites] /
-     * [continuationAllSites], passed by the run-saved-script tool;
-     * ad-hoc code continues only on the same site family), the
-     * checkpoint is re-run against the new origin first, and every
-     * stop names the step reached and why it stopped.
-     */
-    /**
-     * One intent-script motion step, if queued: look the motion up
-     * in the store, check enabled + scope against the current page,
-     * replay it, resolve/reject the page promise with the cause.
-     */
     private suspend fun serviceMotionQueue(
         tab: TabState,
         driver: BrowserDriver,
@@ -9458,16 +8013,11 @@ class BrowserSession(
             auditLog.log(sessionId, "script_blocked", mapOf("reason" to checkpoint.reason))
             return "Blocked: ${checkpoint.reason}"
         }
-        // Script about to run in the page: narration shows now, not
-        // after the settle below.
         ensureTabLive(tab, agentDriven = true, timeoutMs = settleTimeoutMs)
         signalActionExecuted()
         val driver = driverFor(tab)
         val lockedBefore = lockedSnapshot(driver)
         val deadlineMs = System.currentTimeMillis() + ACTION_TIMEOUT_MS
-        // Lifetime scope ceiling (user setting): Current page stops
-        // on leaving this page, Current tab only on tab close.
-        // Per-script site scope still decides where it may run.
         val scopeLevel = browserSettings().scriptScope
         val scopeStartUrl = tab.url
         val guardRunId = UUID.randomUUID().toString()
@@ -9479,8 +8029,6 @@ class BrowserSession(
         suspend fun stopGuard() {
             if (guardStopped) return
             guardStopped = true
-            // Tab closed: its document and timers are already gone;
-            // evaluating would resurrect a WebView for a dead tab.
             if (tab.id !in tabsMap) return
             runCatching {
                 driver.evaluateJs(ScriptLifetime.stopGuardJs(guardRunId), 3_000)
@@ -9510,8 +8058,6 @@ class BrowserSession(
                         )
                     }
                 }
-                // Guard first, so timers the script creates are
-                // registered to this run from the first line.
                 runCatching {
                     driver.evaluateJs(
                         ScriptLifetime.installGuardJs(
@@ -9524,12 +8070,6 @@ class BrowserSession(
                     AsyncScriptRun.harnessJs(code, runId), remaining,
                 )
                 if (unquoteJsResult(started) != "started") {
-                    // Not an expression (statement code): evaluate it
-                    // directly, exactly as before the harness existed.
-                    // A parse failure ran nothing, so this cannot
-                    // double-run side effects. Continuation segments
-                    // are always the same recorded expression, so a
-                    // failure there is a specific stop, not a retry.
                     outcome = if (continuations == 0) {
                         unquoteJsResult(driver.evaluateJs(code, remaining))
                     } else {
@@ -9591,14 +8131,8 @@ class BrowserSession(
                             missingPolls++
                             val navigated = tab.url != segmentStartUrl || tab.loading
                             if (!navigated && missingPolls < 10) {
-                                // The navigation event may lag the slot
-                                // loss by a beat; give it ~1.5s.
                                 continue
                             }
-                            // The document was replaced: wait (bounded
-                            // by the same deadline) for the load to
-                            // finish, then decide from the last step
-                            // the script reported.
                             while (tab.loading &&
                                 System.currentTimeMillis() < deadlineMs
                             ) {
@@ -9685,8 +8219,6 @@ class BrowserSession(
             return "Could not run the script: ${e.message ?: e.javaClass.simpleName}" +
                 (lockedWarning?.let { "\n$it" } ?: "")
         }
-        // The script may have triggered loading; settle before the
-        // fresh snapshot the tool layer reads next.
         val settle = settleForRead(tab)
         auditLog.log(
             sessionId,
@@ -9702,8 +8234,6 @@ class BrowserSession(
 
     suspend fun currentUrl(): String {
         val tab = agentTab() ?: return ""
-        // Discarded/pending tabs answer from metadata; reading
-        // the address must not resurrect a WebView.
         if (tab.discarded || tab.pendingRestoreUrl != null) return tab.url
         return runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url)
     }
@@ -9714,27 +8244,12 @@ class BrowserSession(
         return runCatching { driverFor(tab).currentTitle() }.getOrDefault(tab.title)
     }
 
-    /**
-     * Synchronous cached URL/title, for the tools wave's non-suspend
-     * gateway calls ([com.example.byokchat.tools.BrowserSessionGateway.currentUrl]).
-     * May be stale until the next scan (e.g. the user tapped a link in
-     * the WebView while driving); the next scan refreshes it.
-     */
     fun currentUrlNow(): String = agentTab()?.url ?: ""
 
     fun currentTitleNow(): String = agentTab()?.title ?: ""
 
-    /** Ref entries of the latest agent snapshot. Empty when no AI tab of this chat is open. */
     fun currentRefs(): List<RefEntry> = agentTab()?.lastEntries ?: emptyList()
 
-    /**
-     * Resolve elements the user picked on the viewed tab to scan
-     * refs (Duy, 21/12/2026), for Send elements. Only a viewed
-     * AI-collab tab is scanned — the user's own or incognito tab is
-     * never read for this; its picked identity still sends, with
-     * refs unresolved. A fresh scan runs first so refs match the
-     * page as picked.
-     */
     suspend fun resolvePickedRefs(picked: List<PickedElement>): Map<String, Int> {
         val viewed = viewedTab() ?: return emptyMap()
         if (viewed.mode != TabMode.AI_COLLAB || agentTab()?.id != viewed.id) {
@@ -9746,17 +8261,7 @@ class BrowserSession(
         }.toMap()
     }
 
-    // ---------- Task lifecycle / takeover ----------
-
-    /**
-     * Starts a task. The user's tabs are NEVER reset: the agent works
-     * in an AI-collab tab (existing or newly opened) and user/incognito
-     * tabs stay untouched and invisible; login state always survives.
-     */
     suspend fun startTask(taskBrief: String) {
-        // During a live takeover, only Hand back or a new explicit
-        // user message (new Main run, handled in beginAgentRun)
-        // returns driving rights to the agent.
         if (_ownership.value == BrowserOwnership.UserDriving && takeoverActive &&
             _taskBrief.value != null
         ) return
@@ -9800,17 +8305,7 @@ class BrowserSession(
         updateTabsFlow()
     }
 
-    /**
-     * THE run-end event (Duy, 12/12/2026): the runner reports every
-     * run end here — normal, user stop, cap, timeout, error — and
-     * the browser task closes: ownership Paused, brief cleared,
-     * pending approvals refused, AI tabs handed to the user. A run
-     * that never drove the browser (different runKey) changes
-     * nothing. Media is never stopped by run end: stopping the
-     * agent is not a request for silence.
-     */
     fun endAgentRun(runKey: String?, kind: AgentRunEnd) {
-        // A different run ending must not close another agent's task.
         if (runKey != null && browserOwnerRunKey != null && runKey != browserOwnerRunKey &&
             _taskBrief.value != null
         ) return
@@ -9820,7 +8315,6 @@ class BrowserSession(
         if (_taskBrief.value == null && _ownership.value != BrowserOwnership.AgentDriving &&
             _ownership.value != BrowserOwnership.Stopped
         ) {
-            // Nothing of this run's to close.
             if (runKey == lastAgentRunKey) lastAgentRunKey = null
             return
         }
@@ -9828,8 +8322,6 @@ class BrowserSession(
     }
 
     private fun closeBrowserTask(kind: AgentRunEnd) {
-        // Only a normal finish earns the brief green check; stop,
-        // cap, timeout and error go straight back to idle.
         _lastTaskFinishedAt.value =
             if (kind == AgentRunEnd.NORMAL) System.currentTimeMillis() else null
         taskGeneration++
@@ -9847,9 +8339,6 @@ class BrowserSession(
         _pendingDownloadApproval.value = null
         _pendingUserScriptApproval.value?.result?.complete(UserScriptApprovalOutcome.Cancelled)
         _pendingUserScriptApproval.value = null
-        // Agent stopped for any reason: takeover ends with the task.
-        // There is no Hand back when nobody is working; the next
-        // explicit user message gives driving rights to the agent.
         timerJob?.cancel()
         _takeoverExpired.value = false
         takeoverActive = false
@@ -9859,14 +8348,6 @@ class BrowserSession(
         stepCounter = 0
         _stepIndex.value = 0
         onceApprovedHosts.clear()
-        // Continuity (Duy, 13/12/2026): the chat KEEPS its AI tabs
-        // across turns — same page next turn, not a fresh blank tab.
-        // A tab closes only when the user closes it (or switches it
-        // back to a user tab by hand). Refs are dropped so the next
-        // turn re-reads the page instead of trusting stale refs.
-        // Kept screenshot is NOT dropped at task end (Duy,
-        // 20/12/2026): exactly one last image per session, replaced
-        // only by a new screenshot, so zoom works next turn.
         drivers.values.forEach {
             runCatching { it.releaseVirtualScreen() }
         }
@@ -9881,21 +8362,11 @@ class BrowserSession(
         }
         _ownership.value = BrowserOwnership.Paused
         updateTabsFlow()
-        // Media is never paused here: stopping the agent ends the
-        // task only (Duy, 16/12/2026). Playback keeps its own
-        // intent — explicit user media pause, background service
-        // and park state are untouched by run end.
         auditLog.log(sessionId, "task_end", mapOf("kind" to kind.name))
         agentTab()?.let { captureStateForPersistence(it, force = true) }
         scheduleDiscardPass()
     }
 
-    /**
-     * The user takes control (brief §7): the agent freezes mid-run —
-     * the current step index and URL are recorded so hand-back resumes
-     * there — and the 10:00 countdown starts. No-op when already
-     * driving or stopped.
-     */
     fun takeOver() {
         if (_taskBrief.value == null || _ownership.value == BrowserOwnership.UserDriving ||
             _ownership.value == BrowserOwnership.Stopped
@@ -9921,12 +8392,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * One second of the takeover countdown. Called by the ticker job;
-     * tests call it directly ([autoTickTimer] false). On expiry the
-     * state goes to Paused with [takeoverExpired] set — the agent does
-     * NOT auto-resume into a stale page (brief §7).
-     */
     fun tickTimerOnce() {
         synchronized(timerLock) {
             if (_ownership.value != BrowserOwnership.UserDriving) return
@@ -9941,14 +8406,6 @@ class BrowserSession(
         }
     }
 
-    /**
-     * The user hands back (brief §7): re-observe with a fresh snapshot
-     * + URL, compare with the page at takeover, then resume the agent
-     * from [HandbackState.resumedStepIndex] — never from step 1.
-     * Handing back after a takeover timeout also resumes (the timeout
-     * only blocks AUTO-resume; an explicit hand-back is the user
-     * choosing to resume).
-     */
     suspend fun handBack(): HandbackState {
         val beforeUrl = pausedUrl
         val beforeTitle = pausedTitle
@@ -9971,7 +8428,6 @@ class BrowserSession(
         timerJob?.cancel()
         _takeoverExpired.value = false
         takeoverActive = false
-        // Resume on the agent tab without switching the viewed tab.
         agentTab()?.let { setAgentTab(it) }
         _ownership.value = BrowserOwnership.CheckingChanges
         val snap = scanCurrentTab(null)
@@ -9987,10 +8443,6 @@ class BrowserSession(
             }
             if (loginDetected) append(" A sign-in form is showing.")
         }
-        // Handing back while a task runs resumes the agent;
-        // handing back after the run already ended returns to idle
-        // (Paused) instead of AgentDriving with no task — that
-        // would touch-lock the page with nobody working.
         _ownership.value = BrowserOwnership.AgentDriving
         updateTabsFlow()
         auditLog.log(sessionId, "handback", mapOf("same_page" to same.toString(), "step" to pausedStepIndex.toString()))
@@ -10006,13 +8458,6 @@ class BrowserSession(
         )
     }
 
-    /** Terminates the task (brief §7: Stop ≠ Take over): unblocks any waiting approval/login, clears per-task state, keeps the page visible. */
-    /**
-     * Stop in the browser screen: ends this run's browser task
-     * (Paused, brief cleared, approvals refused, media untouched),
-     * tells the runner to stop the driving agent run, and blocks
-     * only THIS run from retrying — later tasks start clean.
-     */
     fun stop() {
         takeoverActive = false
         val runKey = lastAgentRunKey

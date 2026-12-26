@@ -7,32 +7,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
-/**
- * Privacy & security chunk 3 (23/12/2026): the web convention
- * table, gray-action classification, the AI action checker, and
- * the redirect gate decision. Pure Kotlin (the model call is a
- * lambda) so every rule is unit-tested; WebTools, BrowserSession
- * and WebViewDriver only apply these decisions.
- *
- * Three groups for a send / submit / potentially sensitive click:
- * - ORDINARY / SEND_SUBMIT: known convention, runs inside the
- *   rights already granted (a send/submit still needs its per-site
- *   send grant; without one the user is asked, checker or not).
- * - SENSITIVE: certainly sensitive, always asks the user.
- * - GRAY: outside the table (unknown label, icon with no text,
- *   unfamiliar language, unusual context). The AI checker judges
- *   it from a short secret-free summary and answers ordinary /
- *   ask / block. It never grants rights: an "ordinary" verdict on
- *   a site with no send grant still asks the user, and any error,
- *   timeout or unclear answer asks the user.
- */
-
-/**
- * The convention table: field kinds, button types and roles,
- * ordinary labels, send labels, sensitive labels, and the form
- * context words that make an action sensitive. English and
- * Vietnamese labels are listed; anything else is gray by design.
- */
 object WebConventionTable {
 
     val PERSONAL_FIELD_TYPES = setOf("email", "tel")
@@ -69,17 +43,10 @@ object WebConventionTable {
         }
     }
 
-    /** Button input types and ARIA roles that act like a button. */
     val BUTTON_TYPES = setOf("submit", "button", "reset", "image")
     val BUTTON_ROLES = setOf("button", "menuitem", "tab", "switch")
     val LINK_ROLES = setOf("link")
 
-    /**
-     * Known ordinary labels: navigation, reading, media and form
-     * housekeeping. Clicking one runs without asking, unless the
-     * surrounding context is sensitive (then it is gray or
-     * sensitive, never silently ordinary).
-     */
     val ORDINARY_LABELS = setOf(
         "search", "next", "continue", "save", "cancel", "back",
         "close", "ok", "done", "apply", "filter", "sort", "more",
@@ -97,7 +64,6 @@ object WebConventionTable {
         "accept", "agree", "decline", "no thanks", "not now",
         "yes", "no", "confirm", "verify", "check", "show",
         "hide", "replies", "comments", "comment", "reply",
-        // Vietnamese
         "tìm kiếm", "tiếp tục", "lưu", "hủy", "huỷ", "quay lại",
         "đóng", "xong", "áp dụng", "xem thêm", "đọc thêm",
         "phát", "tạm dừng", "trang chủ", "cài đặt", "đăng nhập",
@@ -107,14 +73,12 @@ object WebConventionTable {
         "ẩn", "bình luận", "trả lời", "trước", "sau",
     )
 
-    /** Labels that send or submit content: per-site send grant. */
     val SEND_LABELS = setOf(
         "send", "submit", "publish", "post", "send message",
         "submit form", "send now", "post comment", "reply now",
         "gửi", "đăng bài", "gửi tin nhắn", "nộp",
     )
 
-    /** Labels that are certainly sensitive: always ask. */
     val SENSITIVE_LABELS = setOf(
         "pay", "pay now", "payment", "make payment",
         "confirm payment", "checkout", "check out",
@@ -132,7 +96,6 @@ object WebConventionTable {
         "rút tiền", "nạp tiền",
     )
 
-    /** Words inside a sensitive label that still count. */
     val SENSITIVE_WORDS = setOf(
         "pay", "payment", "checkout", "purchase", "transfer",
         "delete", "withdraw", "donate",
@@ -146,7 +109,6 @@ object WebConventionTable {
         "đăng ký trả phí",
     )
 
-    /** Form action / page path words with a sensitive meaning. */
     val SENSITIVE_CONTEXT_WORDS = listOf(
         "checkout", "payment", "pay", "billing", "order/confirm",
         "confirm-order", "transfer", "send-money", "withdraw",
@@ -154,7 +116,6 @@ object WebConventionTable {
         "subscribe", "purchase", "donate",
     )
 
-    /** Money near a control: symbol or currency code + number. */
     val AMOUNT_PATTERN = Regex(
         """(?i)(?:[$€£¥]|USD|EUR|GBP|VND|VNĐ|đ)\s?[\d][\d.,]*|[\d][\d.,]*\s?(?:[$€£¥]|USD|EUR|GBP|VND|VNĐ|đ)\b""",
     )
@@ -162,7 +123,6 @@ object WebConventionTable {
     fun amountIn(text: String): String? =
         AMOUNT_PATTERN.find(text)?.value?.trim()
 
-    /** Label folded for table lookup: lower case, spaces folded. */
     fun foldLabel(label: String): String =
         label.lowercase().replace(Regex("\\s+"), " ").trim()
             .trim('.', '!', ':', '…')
@@ -188,9 +148,6 @@ object WebConventionTable {
     fun isOrdinaryLabel(label: String): Boolean {
         val l = foldLabel(label)
         if (l in ORDINARY_LABELS) return true
-        // A longer label that starts with a known ordinary verb
-        // and carries no sensitive word reads as ordinary
-        // ("Search flights", "Show 12 replies").
         val first = l.split(' ').firstOrNull().orEmpty()
         return first in setOf(
             "search", "show", "view", "open", "load", "see",
@@ -199,37 +156,27 @@ object WebConventionTable {
         ) && !isSensitiveLabel(l)
     }
 
-    /** True when a form action or page path looks sensitive. */
     fun sensitiveContext(actionOrPath: String): Boolean {
         val s = actionOrPath.lowercase()
         if (s.isBlank()) return false
         return SENSITIVE_CONTEXT_WORDS.any { word ->
-            // Path-segment match, so /payroll is not /pay.
             Regex("(^|[/_\\-])" + Regex.escape(word) + "($|[/_\\-?])")
                 .containsMatchIn(s) || s.contains("/$word")
         }
     }
 }
 
-/** What one action looks like, secret-free, for classification. */
 data class ActionContext(
     val host: String = "",
-    /** "click", "select" or "enter". */
     val action: String = "click",
     val label: String = "",
     val role: String = "",
-    /** Input type or tag name, lower case. */
     val type: String = "",
     val autocomplete: String = "",
-    /** Form action, host + path only, never a query string. */
     val formAction: String = "",
-    /** Page path (no query), for checkout-style context. */
     val pagePath: String = "",
-    /** Money text near the control, e.g. "$49.00", or blank. */
     val nearbyAmount: String = "",
-    /** Field kinds in the same form: password/otp/payment/... */
     val sameFormFieldKinds: Set<String> = emptySet(),
-    /** True when the control sits inside a form. */
     val inForm: Boolean = false,
 )
 
@@ -237,7 +184,6 @@ enum class ActionClass { ORDINARY, SEND_SUBMIT, SENSITIVE, GRAY }
 
 data class ActionClassification(
     val kind: ActionClass,
-    /** Plain reason, for the log and the checker summary. */
     val reason: String,
 )
 
@@ -258,14 +204,9 @@ object GrayActionClassifier {
             ctx.action == "enter" ||
             (ctx.inForm && (role == "button" || type == "button"))
 
-        // A clearly non-committing label (Search, Cancel, Back)
-        // inside a sensitive context is gray, not certainly
-        // sensitive: the checker judges it instead of asking the
-        // user as if it were a payment.
         val harmlessLabel = WebConventionTable.isOrdinaryLabel(ctx.label) &&
             label !in setOf("continue", "next", "confirm", "ok", "yes")
 
-        // Certainly sensitive, whatever the label says.
         if (WebConventionTable.isSensitiveLabel(ctx.label)) {
             return ActionClassification(
                 ActionClass.SENSITIVE, "sensitive label",
@@ -288,9 +229,6 @@ object GrayActionClassifier {
                 "card or one-time-code field in the same form",
             )
         }
-        // Enter is not aimed at a known control: a card/code
-        // field somewhere in the form makes it gray (the checker
-        // judges), unless money is also shown, which is certain.
         if (ctx.action == "enter" && paymentInForm) {
             return if (amount.isNotBlank()) {
                 ActionClassification(
@@ -312,7 +250,6 @@ object GrayActionClassifier {
             )
         }
 
-        // Known send/submit: runs inside the per-site send grant.
         if (WebConventionTable.isSendLabel(ctx.label) ||
             ctx.action == "enter"
         ) {
@@ -321,8 +258,6 @@ object GrayActionClassifier {
             )
         }
 
-        // A select choice is not a submit; only a sensitive
-        // label or context (handled above) stops it.
         if (ctx.action == "select") {
             return ActionClassification(
                 ActionClass.ORDINARY, "select choice",
@@ -334,12 +269,9 @@ object GrayActionClassifier {
             type == "button" || type == "a" ||
             role in WebConventionTable.LINK_ROLES
 
-        // Known ordinary label, no sensitive context: run.
         if (WebConventionTable.isOrdinaryLabel(ctx.label) &&
             !sensitiveCtx && !paymentInForm
         ) {
-            // Reset clears a form; known, but it throws typed
-            // content away, so it is gray, not ordinary.
             if (type == "reset") {
                 return ActionClassification(
                     ActionClass.GRAY, "reset control clears the form",
@@ -350,8 +282,6 @@ object GrayActionClassifier {
             )
         }
 
-        // Links only navigate; the redirect/site gate covers a
-        // new host. An unknown link label is not a send risk.
         if ((role in WebConventionTable.LINK_ROLES || type == "a") &&
             type != "submit"
         ) {
@@ -365,9 +295,6 @@ object GrayActionClassifier {
             }
         }
 
-        // Everything button-like that the table does not know is
-        // gray: unknown label, icon with no text, unfamiliar
-        // language, or a known label in an unusual context.
         if (buttonLike || submitLike) {
             val why = when {
                 label.isBlank() -> "icon or control with no label"
@@ -384,7 +311,6 @@ object GrayActionClassifier {
     }
 }
 
-/** The checker's answer for one gray action. */
 enum class CheckerDecision { ORDINARY, ASK, BLOCK }
 
 data class CheckerVerdict(
@@ -392,14 +318,6 @@ data class CheckerVerdict(
     val reason: String,
 )
 
-/**
- * The AI action checker: one short model call over a secret-free
- * summary (host, label, role/type, form action path, amount
- * presence, same-form field kinds, action). Never a password,
- * code, card value, cookie or clipboard content — the summary is
- * built only from [ActionContext], which carries none of those.
- * Any error, timeout or unclear answer is ASK, never ordinary.
- */
 object GrayActionChecker {
 
     const val TIMEOUT_MS = 15_000L
@@ -420,7 +338,6 @@ object GrayActionChecker {
             "where decision is ordinary, ask, or block. " +
             "When you are not sure, answer ask."
 
-    /** Secret-free summary sent to the checker model. */
     fun summary(ctx: ActionContext, classification: ActionClassification): String =
         buildString {
             append("Site host: ").append(ctx.host.ifBlank { "(unknown)" })
@@ -450,7 +367,6 @@ object GrayActionChecker {
             append("\nWhy the app is unsure: ").append(classification.reason)
         }
 
-    /** Parse the model answer; anything unclear is ASK. */
     fun parseVerdict(text: String): CheckerVerdict {
         val ask = CheckerVerdict(
             CheckerDecision.ASK, "The checker answer was unclear.",
@@ -489,12 +405,6 @@ object GrayActionChecker {
         }
     }
 
-    /**
-     * Run the checker. [callModel] is the configured model call
-     * (the naming-model seam: a cheap/fast model when one is
-     * configured, else the current model). Error or timeout is
-     * ASK; cancellation still propagates.
-     */
     suspend fun check(
         ctx: ActionContext,
         classification: ActionClassification,
@@ -520,25 +430,6 @@ object GrayActionChecker {
     }
 }
 
-/**
- * Redirect gate (chunk 3): before a main-frame GET navigation in
- * an AI tab leaves for a host the user has not approved, hold the
- * load and ask; approved, load it. User tabs never ask here.
- *
- * Platform limit, stated plainly: Android WebView does not call
- * shouldOverrideUrlLoading for server-side HTTP redirects
- * (301/302/307/308) or for POST navigations, so those cannot be
- * held before loading. They still load, and the existing
- * after-action site check asks before the agent uses the new
- * host (and goes back on denial). Client-side redirects, meta
- * refresh, script navigation and link clicks do pass through
- * shouldOverrideUrlLoading and are held here.
- *
- * Login flows inside an approved site family (for example
- * example.com to accounts.example.com) are not held: the load
- * proceeds so sign-in keeps working, and the after-action check
- * still asks before the agent acts on the new host.
- */
 object RedirectGate {
 
     enum class Decision { ALLOW, ASK }
@@ -560,7 +451,6 @@ object RedirectGate {
             .lowercase().trimEnd('.')
         if (targetHost.isBlank()) return Decision.ALLOW
         val current = currentHost.lowercase().trimEnd('.')
-        // Same host or its www/bare pair: not a new site.
         if (current.isNotBlank() &&
             HostFamily.bare(targetHost) == HostFamily.bare(current)
         ) {
@@ -574,8 +464,6 @@ object RedirectGate {
         if (HostFamily.matches(targetHost, approvedHosts, subdomainOptIns)) {
             return Decision.ALLOW
         }
-        // Approved site family: login subdomains of the current
-        // or an approved host load without holding (see header).
         val familyRoots = buildSet {
             if (current.isNotBlank()) add(current)
             addAll(approvedHosts)

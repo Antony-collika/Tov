@@ -14,59 +14,26 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
 
-/**
- * Motion layer of the saved-script store (Duy, 17/12/2026 evening).
- *
- * The store holds two kinds, tagged on every entry:
- *  - intent: a semantic program (steps, order, conditions) written as
- *    JavaScript by the AI or by the user. Easy to write as code.
- *  - motion: a recorded human movement skill (swipe, drag, tap/hold,
- *    pinch). This is what code cannot invent without many trials —
- *    the same lesson as the finger tap — so it is recorded from a
- *    real hand instead.
- *
- * A motion entry is a FIXED recording of the whole manipulation:
- * every touch segment, gap, path, timing, pressure and contact,
- * replayed exactly as recorded (Duy, 20/12/2026). The only run
- * parameter is the start cell; replay translates the whole
- * recording to that start and changes nothing else. It is general
- * by construction — tap, double-tap, drag, pinch, sequences — not
- * optimised for swipe or any one gesture.
- *
- * The profile is stored as readable JSON in the entry's code field,
- * so it stays editable in the same form as an intent script.
- */
-
-/** One recorded sample. x/y are viewport fractions relative to the first touch point. */
 data class MotionPoint(
-    /** Fraction of the gesture duration, 0..1. */
     val t: Double,
     val x: Double,
     val y: Double,
-    /** Second finger, same frame; null for one-finger gestures. */
     val x2: Double? = null,
     val y2: Double? = null,
     val pressure: Double = 1.0,
     val contactPx: Double = 6.0,
-    /** down | move | up | pointer_down | pointer_up */
     val action: String = "move",
 )
 
-/** One continuous touch segment inside a recorded manipulation. */
 data class MotionSegment(
-    /** Start offset from the first recorded touch, ms (gaps preserved). */
     val offsetMs: Long,
     val durationMs: Long,
-    /** Points relative to the recording's first touch point. */
     val points: List<MotionPoint> = emptyList(),
 )
 
-/** The fixed profile of one recorded manipulation (one or more segments). */
 data class MotionProfile(
-    /** swipe | drag | tap | hold | pinch */
     val gesture: String,
     val durationMs: Long,
-    /** Recorded start/end as viewport fractions — the parameter defaults. */
     val startX: Double,
     val startY: Double,
     val endX: Double,
@@ -78,13 +45,11 @@ data class MotionProfile(
 ) {
     val twoFinger: Boolean get() = gesture == "pinch" ||
         segments.any { seg -> seg.points.any { it.x2 != null } }
-    /** Segments to replay; legacy single-gesture profiles are one segment. */
     fun effectiveSegments(): List<MotionSegment> =
         if (segments.isNotEmpty()) segments
         else listOf(MotionSegment(0, durationMs, points))
 }
 
-/** Raw touch sample from the WebView, viewport fractions, before classification. */
 data class RawTouchSample(
     val timeMs: Long,
     val pointers: List<Pair<Double, Double>>,
@@ -93,7 +58,6 @@ data class RawTouchSample(
     val action: String = "move",
 )
 
-/** One replay frame: absolute 0-1000 points for one or two fingers. */
 data class PlannedMotionFrame(
     val atMs: Long,
     val x: Double,
@@ -119,20 +83,10 @@ object MotionScripts {
     val KINDS = setOf(KIND_INTENT, KIND_MOTION)
     val GESTURES = setOf("swipe", "drag", "tap", "hold", "pinch", "sequence")
 
-    /**
-     * The only parameter: start cell (Duy, 21/12/2026).
-     * Everything else replays as recorded.
-     */
     fun defaultParams(gesture: String): List<UserScriptParam> = listOf(
         UserScriptParam("cell", "string", false, "Cell containing the start object's centre, for example E11"),
     )
 
-    /**
-     * Classify raw samples into a profile. Distance is in viewport
-     * fractions: a short, quick touch is a tap; a short, long one a
-     * hold; a long travel done fast is a swipe, done slowly a drag
-     * (the page follows the finger); two fingers is a pinch.
-     */
     fun fromSamples(samples: List<RawTouchSample>): MotionProfile? {
         if (samples.isEmpty()) return null
         val first = samples.first()
@@ -177,12 +131,6 @@ object MotionScripts {
         )
     }
 
-    /**
-     * Append another touch segment to a recording in progress, so
-     * the whole manipulation (taps, pauses, drags, pinch) is kept,
-     * not just the last gesture. [offsetMs] is this segment's start
-     * relative to the first recorded touch; gaps replay as recorded.
-     */
     fun appendSegment(
         existing: MotionProfile,
         samples: List<RawTouchSample>,
@@ -208,7 +156,6 @@ object MotionScripts {
         )
     }
 
-    /** Cap size while preserving every action boundary (down/up/pointer). */
     private fun downsample(samples: List<RawTouchSample>): List<RawTouchSample> {
         if (samples.size <= 240) return samples
         val keep = sortedSetOf(0, samples.lastIndex)
@@ -265,7 +212,6 @@ object MotionScripts {
         })
     }.toString()
 
-    /** Parse an edited profile; null (with the cause in [error]) when it cannot replay. */
     fun decode(code: String): Pair<MotionProfile?, String?> {
         val o = runCatching { Json.parseToJsonElement(code) as? JsonObject }.getOrNull()
             ?: return null to "The motion profile is not readable JSON. Record the gesture again, or fix the profile text."
@@ -340,20 +286,11 @@ object MotionScripts {
         ) to null
     }
 
-    /**
-     * Fixed replay (Duy, 20/12/2026): translate the whole recorded
-     * manipulation to the requested start coordinate and replay it
-     * exactly — same segments, gaps, timing, path, pressure and
-     * contact. No end point, speed, hold or scale parameters, and
-     * no variation: the recording is the program.
-     */
     fun plan(
         profile: MotionProfile,
         values: JsonObject,
         random: Random = Random,
     ): Pair<PlannedMotion?, String?> {
-        // Legacy from_x/from_y still accepted for stored intent
-        // scripts calling motion, never shown to the model.
         val extra = values.keys - setOf("cell", "position", "from_x", "from_y")
         if (extra.isNotEmpty()) {
             return null to "Recorded scripts take only the start cell; " +
@@ -369,9 +306,6 @@ object MotionScripts {
             return v to null
         }
         val cellName = (values["cell"] as? JsonPrimitive)?.contentOrNull
-        // Legacy position/from_x/from_y values from stored scripts
-        // are accepted internally and ignored for cell starts;
-        // they are never shown to the model.
         val fromX: Double?
         val fromY: Double?
         if (cellName != null) {
@@ -452,7 +386,6 @@ object MotionScripts {
     private fun round4(v: Double): Double = kotlin.math.round(v * 10_000) / 10_000
 }
 
-/** A motion recording in progress / awaiting review. Whole manipulation, segment by segment. */
 data class MotionRecording(
     val tabId: String,
     val startUrl: String,
@@ -460,6 +393,5 @@ data class MotionRecording(
     val notice: String? = null,
     val noticeSeq: Long = 0L,
     val startedAtMs: Long = 0L,
-    /** Event time of the first recorded touch; segment offsets anchor here. */
     val firstSampleMs: Long? = null,
 )

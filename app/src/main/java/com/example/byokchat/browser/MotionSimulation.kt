@@ -9,30 +9,12 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
 
-/**
- * App-side human-motion simulation (Duy, 19/12/2026). Motion is NOT
- * an agent operation: agent intent and parameters are unchanged
- * (scroll direction + distance, drag start/end cells, swipe start
- * cell + direction). This layer only replaces how the app creates
- * the on-screen movement — recorded human rhythm instead of
- * mechanical code — travelling exactly the requested distance.
- *
- * Scroll types 1, 2 and 3 are equally likely (Duy, 20/12/2026),
- * redrawn for every stroke — never drawn once and copied down a
- * long scroll, which made every beat identical on frame analysis.
- * No quota is enforced; every parameter (type, duration, distance
- * share, rest, curve, contact, jitter) is randomised inside its
- * recorded range per stroke, like finger tap. Pure values so unit
- * tests can pin the ranges without Android MotionEvent stubs.
- */
 object MotionSimulation {
 
-    /** Bounded retries at other touch points when an inner frame swallows a scroll. */
     const val MAX_SCROLL_TOUCH_POINTS = 3
 
     enum class ScrollBehaviour { FAST, SLOW }
 
-    /** Recorded scroll types used for simulation. */
     enum class ScrollType { TYPE_1, TYPE_2, TYPE_3, TYPE_4 }
 
     data class Profile(
@@ -41,49 +23,35 @@ object MotionSimulation {
         val settleHoldMs: Long,
         val contactPx: Float,
         val curvePx: Float,
-        /** Aim share: touch aims this share of the remaining distance (short, so
-         *  inertia lands on target instead of overshooting into a reverse fix). */
         val touchShare: Double,
         val behaviour: ScrollBehaviour?,
         val scrollType: ScrollType? = null,
-        /** Rest after this stroke, redrawn with the stroke. */
         val restMs: Long = 0,
-        /** Stroke distance as a share of the viewport, redrawn per stroke. */
         val strokeViewportShare: Double = 0.7,
-        /** Per-step path jitter amplitude in view px. */
         val jitterPx: Float = 2.0f,
-        /** Easing exponent, redrawn so velocity series differ per stroke. */
         val curveExponent: Double = 1.6,
     ) {
-        /** Eased progress 0..1 at time fraction [t]; endpoints are exact. */
         fun progress(t: Double): Double {
             val x = t.coerceIn(0.0, 1.0)
             return when {
-                // Held scroll types decelerate before release.
                 scrollType == ScrollType.TYPE_3 || scrollType == ScrollType.TYPE_4 ->
                     1.0 - (1.0 - x).pow(curveExponent)
                 scrollType != null -> x.pow(curveExponent)
-                // Swipe: accelerates to release, page keeps gliding.
                 behaviour == ScrollBehaviour.FAST || behaviour == null -> x.pow(curveExponent)
-                // Slow correction / drag: decelerates, near still at release.
                 else -> 1.0 - (1.0 - x).pow(curveExponent)
             }
         }
 
-        /** Sideways thumb-arc offset at progress [p]; zero at both endpoints. */
         fun curveOffset(p: Double): Double = sin(PI * p.coerceIn(0.0, 1.0)) * curvePx
     }
 
-    /** Equal probability: types 1, 2, 3, no fast weighting (Duy, 20/12/2026). */
     fun chooseScrollType(random: Random): ScrollType =
         ScrollType.entries[random.nextInt(ScrollType.entries.size)]
 
     private fun restMs(random: Random, base: LongRange): Long =
-        // Occasionally a longer reading pause, so rests are not a metronome.
         if (random.nextDouble() < 0.12) random.nextLong(450, 1401)
         else random.nextLong(base.first, base.last + 1)
 
-    /** Median page travel per recorded scroll type, CSS px. */
     fun medianTravelCss(type: ScrollType): Double = when (type) {
         ScrollType.TYPE_4 -> 67.0
         ScrollType.TYPE_3 -> 219.0
@@ -91,36 +59,24 @@ object MotionSimulation {
         ScrollType.TYPE_2 -> 5366.0
     }
 
-    /** One fully planned scroll stroke; nothing is decided while it runs. */
     data class PlannedStroke(
         val type: ScrollType,
-        /** Finger travel in CSS px; page travel adds type-specific inertia. */
         val fingerCss: Double,
         val profile: Profile,
-        /** Release velocity in CSS px/s, used for the following rest gap. */
         val releaseVelocityCss: Double,
-        /** Rest after this stroke, planned before the sequence starts. */
         val gapAfterMs: Long,
-        /** Touch point across the viewport, 0..1. */
         val crossFraction: Double,
     )
 
     data class ScrollPlan(
         val strokes: List<PlannedStroke>,
         val counts: Map<ScrollType, Int>,
-        /** Sum of median travel for the planned counts, CSS px. */
         val expectedTravelCss: Double,
     )
 
     private fun gaussian(random: Random): Double =
         (random.nextDouble() + random.nextDouble() + random.nextDouble() - 1.5) * 2.0
 
-    /**
-     * Type 4 stroke count: 0-3, weighted toward fewer strokes
-     * (Duy, 23/12/2026) — 40% / 30% / 20% / 10% for 0, 1, 2, 3.
-     * Type 4 is the slow reading pace, so three of them in one
-     * scroll must stay rare.
-     */
     internal fun chooseType4Count(random: Random): Int {
         val roll = random.nextDouble()
         return when {
@@ -131,11 +87,6 @@ object MotionSimulation {
         }
     }
 
-    /**
-     * One type 1 stroke planned on its own, for the full-page
-     * screenshot pass: the page advances about one screen per
-     * stroke and the segment is captured in the rest gap.
-     */
     fun type1Stroke(random: Random, density: Double = 1.0): PlannedStroke {
         val median = medianTravelCss(ScrollType.TYPE_1)
         val fingerShare = random.nextDouble(0.20, 0.26)
@@ -165,24 +116,6 @@ object MotionSimulation {
         )
     }
 
-    /**
-     * Plan a whole scroll before it runs (Duy, 23/12/2026).
-     *
-     * Participation by distance: up to 1000 CSS px only type 4 and
-     * type 3 take part, above 1000 type 1 joins, above 10000 type 2
-     * joins. With n participating types, the n-1 slower types get a
-     * random stroke count (type 4 capped at 0-3 and weighted
-     * 40/30/20/10 toward fewer, because it is slow);
-     * the fastest participating type compensates the remaining room,
-     * count = room / its median travel, rounded. Residual error,
-     * expected and actual, is left as it falls.
-     *
-     * Strokes run in same-type blocks in random block order, except
-     * the type 2 block goes first. Type 3 and type 4 blocks merge
-     * into an interleaved run about half the time. Every stroke
-     * parameter and rest gap is drawn here, up front: execution
-     * never measures or re-plans between strokes.
-     */
     fun planScroll(distanceCss: Double, random: Random, density: Double = 1.0): ScrollPlan {
         val distance = distanceCss.coerceAtLeast(0.0)
         val participating = when {
@@ -196,7 +129,6 @@ object MotionSimulation {
         val counts = linkedMapOf<ScrollType, Int>()
         var expected = 0.0
         if (distance <= 120.0) {
-            // Very short scroll: one held stroke, no random counts.
             counts[ScrollType.TYPE_4] = 1
             expected = medianTravelCss(ScrollType.TYPE_4)
         } else {
@@ -212,8 +144,6 @@ object MotionSimulation {
                 } else {
                     random.nextInt(cap + 1)
                 }
-                // Random counts never consume the whole room: the
-                // compensating type must keep a non-negative room.
                 while (count > 0 && expected + count * medianTravelCss(type) > distance) count--
                 counts[type] = count
                 expected += count * medianTravelCss(type)
@@ -227,9 +157,6 @@ object MotionSimulation {
             }
         }
 
-        // Block order: type 2 first, other blocks shuffled. Type 3
-        // and type 4 interleave about half the time instead of
-        // running as separate blocks.
         val blocks = mutableListOf<List<ScrollType>>()
         val slowBlocks = mutableListOf<List<ScrollType>>()
         val n3 = counts[ScrollType.TYPE_3] ?: 0
@@ -257,9 +184,6 @@ object MotionSimulation {
         blocks += slowBlocks
         val sequence = blocks.flatten()
 
-        // Stroke parameters with velocity auto-correlation inside a
-        // block: each stroke keeps part of the previous deviation
-        // instead of drawing independently (recorded lag-1 ~0.47).
         val strokes = mutableListOf<PlannedStroke>()
         var velocityDeviation = 0.0
         var gapDeviation = 0.0
@@ -308,9 +232,6 @@ object MotionSimulation {
                     releaseVelocity = fingerCss / (durationMs / 1000.0) * 0.25
                 }
             }
-            // Rest gap follows the previous stroke speed: median gap
-            // rises from ~640ms after a slow stroke to ~935ms after a
-            // fast one, with light auto-correlation between gaps.
             gapDeviation = 0.17 * gapDeviation +
                 sqrt(1.0 - 0.17 * 0.17) * 0.18 * gaussian(random)
             val speedShare = ((ln(releaseVelocity.coerceAtLeast(20.0)) - ln(80.0)) /
@@ -360,7 +281,6 @@ object MotionSimulation {
         curveExponent = random.nextDouble(2.2, 3.4),
     )
 
-    /** Swipe: 100-160ms accelerating to release. */
     fun swipeProfile(random: Random, density: Double = 1.0): Profile = Profile(
         durationMs = random.nextLong(100, 161),
         holdBeforeMs = random.nextLong(20, 51),

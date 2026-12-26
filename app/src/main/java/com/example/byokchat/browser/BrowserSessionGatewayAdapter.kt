@@ -9,44 +9,12 @@ import com.example.byokchat.tools.ScreenshotCapture
 import com.example.byokchat.tools.Snapshot
 import com.example.byokchat.tools.TabInfo as ToolsTabInfo
 
-/**
- * Adapts [BrowserSession] to the tools wave's [BrowserSessionGateway]
- * (web-session MVP, 11/12/2026). The session's own API stays as the
- * harness wave specified it ([BrowserSnapshot] with `isActive` tabs,
- * suspend `currentUrl()`/`currentTitle()`, `getText` returning a
- * snapshot); this adapter only translates shapes:
- * - [BrowserSnapshot] → tools [Snapshot] (tabs lose `isActive` — the
- *   tools only need id/url/title);
- * - `getText` → the plain text string (or the readable error text when
- *   the snapshot failed — the tools render that as the result);
- * - `newTab` → the new active AI-collab tab as a [ToolsTabInfo];
- * - `listTabs` → the AI-collab tab list ([BrowserSession.agentTabs]);
- * - `scroll` amount null → one screen (driver viewport);
- * - `currentUrl()`/`currentTitle()` → the session's cached values
- *   ([BrowserSession.currentUrlNow]/[currentTitleNow]) — the gateway
- *   calls them synchronously, so they may be stale until the next
- *   scan (e.g. the user tapped a link while driving).
- *
- * No safety logic lives here: the session already enforces the login
- * gate, the locked-field block, the site gate and the timeouts.
- *
- * Tab visibility: the agent must only see/control AI-collab tabs, so
- * every tab inventory handed to the model comes from
- * [BrowserSession.agentTabs] — [listTabs]/[newTab] read it directly
- * and [toSnapshot] filters the snapshot's tabs down to those ids
- * (a snapshot may also carry the user's own tabs).
- */
 class BrowserSessionGatewayAdapter(
     private val session: BrowserSession,
 ) : BrowserSessionGateway {
 
     private fun toSnapshot(snapshot: BrowserSnapshot): Snapshot {
-        // Filter to AI-collab tabs only: the snapshot may include the
-        // user's own tabs, which the model must never see.
         val agentTabIds = session.agentTabs().map { it.id }.toSet()
-        // Defence in depth (A13): a snapshot read from a tab that is
-        // not an AI tab never reaches the model — its
-        // address, title and text are dropped, whatever produced it.
         val fromAgentTab = snapshot.tabId == null || snapshot.tabId in agentTabIds
         return Snapshot(
             ok = snapshot.ok && fromAgentTab,
@@ -265,8 +233,6 @@ class BrowserSessionGatewayAdapter(
         }
     }
 
-    // The action's own snapshot, error included (12/12/2026) — the
-    // old TabInfo return swallowed newTab's error entirely.
     override suspend fun newTab(url: String?): Snapshot =
         toSnapshot(session.newTab(url))
 

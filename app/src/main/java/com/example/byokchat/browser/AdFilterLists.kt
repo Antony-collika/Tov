@@ -1,30 +1,11 @@
 package com.example.byokchat.browser
 
-/**
- * Filter-list catalogue and the pure (Android-free) pieces of the
- * ad/tracker blocker, kept separate so they unit-test on the JVM:
- * the host fast table, the decision cache, request-type mapping,
- * update scheduling, and cosmetic bridge validation.
- *
- * The lists themselves are community lists downloaded at runtime
- * from upstream — never bundled in the APK (uBO lists are GPL-3.0,
- * EasyList/EasyPrivacy are CC BY-SA; see THIRD_PARTY_NOTICES.md).
- * The engine that interprets them is Brave's adblock-rust; see
- * [AdBlockManager].
- */
-/** Catalogue group shown on the Filter lists screen. */
 enum class FilterListGroup(val title: String) {
     BASIC("Basic"),
     FUNCTIONAL("Functional"),
     LANGUAGE("Language"),
 }
 
-/**
- * Which engine a list feeds. CORE lists block network requests and
- * hide elements (the "Block ads and trackers" switch); NOTICES
- * lists only hide cookie/pop-up notices (the "Hide cookie
- * notices" switch), so the two switches stay independent.
- */
 enum class FilterEngineBucket { CORE, NOTICES }
 
 object AdBlockingPolicy {
@@ -61,53 +42,36 @@ data class FilterListDef(
     val name: String,
     val url: String,
     val group: FilterListGroup,
-    /** Extremely short description, shown under the name. */
     val description: String = "",
     val bucket: FilterEngineBucket = FilterEngineBucket.CORE,
-    /**
-     * On for a user who never touched the catalogue. Exactly the
-     * eleven lists Tov shipped before the catalogue existed, so an
-     * existing user sees no behaviour change (migration).
-     */
     val defaultEnabled: Boolean = false,
-    /** Language codes this list serves, for the Suggested label. */
     val languageCodes: Set<String> = emptySet(),
 )
 
-/** A list the user added by URL or from a file. */
 data class CustomFilterList(
     val id: String,
     val name: String,
-    /** Null for a list imported from a file (never auto-updated). */
     val url: String?,
     val enabled: Boolean = true,
 )
 
-/** Live state of one catalogue or custom list, for the UI. */
 data class FilterListStatus(
     val id: String,
     val enabled: Boolean,
-    /** True while a download for this list is running. */
     val downloading: Boolean = false,
-    /** Last successful download/import, 0 = never. */
     val updatedAtMs: Long = 0L,
     val sizeBytes: Long = 0L,
     val ruleCount: Int = 0,
-    /** Rules the engine cannot use (see [FilterListPolicy]). */
     val skippedCount: Int = 0,
-    /** Specific cause of the last failed download, if any. */
     val lastError: String? = null,
 )
 
 object AdFilterLists {
 
-    /** Refresh cadence for the downloaded lists. */
     const val UPDATE_INTERVAL_MS: Long = 3L * 24 * 60 * 60 * 1000
 
-    /** Hard cap for one downloaded/imported list. */
     const val MAX_LIST_BYTES: Int = 16 * 1024 * 1024
 
-    /** Cap for the user's own rules. */
     const val MAX_USER_FILTER_BYTES: Int = 256 * 1024
 
     private fun basic(
@@ -135,16 +99,7 @@ object AdFilterLists {
         FilterEngineBucket.CORE, false, codes.toSet(),
     )
 
-    /**
-     * The catalogue. URLs are the upstream originals from the
-     * maintained registries (uBlock Origin's assets list, which
-     * carries the AdGuard/EasyList/Adblock Plus lists, and the
-     * Adblock Plus subscription list) — lists download from there
-     * at runtime, never bundled. The eleven [defaultEnabled]
-     * lists are the set Tov shipped before the catalogue.
-     */
     val CATALOGUE: List<FilterListDef> = listOf(
-        // -------------------------------------------------- Basic
         basic(
             "ubo-core", "uBlock filters",
             "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt",
@@ -210,7 +165,6 @@ object AdFilterLists {
             "https://ublockorigin.github.io/uAssets/filters/privacy-removeparam.txt",
             "Tracking in links",
         ),
-        // --------------------------------------------- Functional
         functional(
             "ubo-annoyances-cookies", "uBlock filters – Annoyances (cookies)",
             "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/annoyances-cookies.txt",
@@ -306,7 +260,6 @@ object AdFilterLists {
             "https://easylist-downloads.adblockplus.org/abp-filters-anti-cv.txt",
             "Circumvention ads", bucket = FilterEngineBucket.CORE,
         ),
-        // ----------------------------------------------- Language
         language(
             "lang-vi-abpvn", "Vietnamese · ABPVN List",
             "https://raw.githubusercontent.com/abpvn/abpvn/master/filter/abpvn_ublock.txt",
@@ -499,7 +452,6 @@ object AdFilterLists {
         ),
     )
 
-    /** The eleven lists that were on before the catalogue existed. */
     val DEFAULT_LISTS: List<FilterListDef> =
         CATALOGUE.filter { it.defaultEnabled }
 
@@ -508,12 +460,6 @@ object AdFilterLists {
     fun inGroup(group: FilterListGroup): List<FilterListDef> =
         CATALOGUE.filter { it.group == group }
 
-    /**
-     * True when a downloaded list should be refreshed: never
-     * downloaded yet, or the last successful download is at least
-     * [UPDATE_INTERVAL_MS] old. A clock that moved backwards does
-     * not trigger a refresh loop.
-     */
     fun isUpdateDue(
         lastSuccessMs: Long,
         nowMs: Long,
@@ -524,11 +470,6 @@ object AdFilterLists {
         return nowMs - lastSuccessMs >= intervalMs
     }
 
-    /**
-     * Sanity check for a downloaded list before it replaces the
-     * cached copy: an HTML error page or a truncated body must
-     * never wipe out working rules.
-     */
     fun looksLikeFilterList(text: String): Boolean {
         if (text.length < 200) return false
         var ruleLines = 0
@@ -544,40 +485,20 @@ object AdFilterLists {
     }
 }
 
-/**
- * Pure rules for the catalogue: migration defaults, custom-list
- * validation, download acceptance, rule counting (including the
- * rules the engine cannot use), search and labels. Android-free
- * so every rule is unit-tested; [AdBlockManager] applies them.
- */
 object FilterListPolicy {
 
-    /**
-     * Whether a catalogue list is on: the user's stored choice
-     * when there is one, otherwise the shipped default. A user
-     * from before the catalogue has no stored choices, so exactly
-     * the eleven old lists stay on and nothing else turns on —
-     * not even the list for the phone's language.
-     */
     fun isEnabled(def: FilterListDef, stored: Boolean?): Boolean =
         stored ?: def.defaultEnabled
 
-    /** Suggested = serves the phone's language; never auto-on. */
     fun isSuggested(def: FilterListDef, deviceLanguage: String): Boolean =
         deviceLanguage.lowercase() in def.languageCodes
 
-    /** Search over name and description, case-insensitive. */
     fun matches(def: FilterListDef, query: String): Boolean {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return true
         return q in def.name.lowercase() || q in def.description.lowercase()
     }
 
-    /**
-     * Why a custom-list address cannot be used, or null when it
-     * can. HTTPS only: a plain-HTTP list could be rewritten by
-     * anyone on the network, and its rules run on every page.
-     */
     fun customUrlError(url: String): String? {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return "Enter the address of a filter list."
@@ -598,7 +519,6 @@ object FilterListPolicy {
         return null
     }
 
-    /** Display name for a custom list: its title line, else host. */
     fun customName(text: String, url: String?, fallback: String): String {
         for (raw in text.lineSequence().take(40)) {
             val line = raw.trim()
@@ -617,10 +537,6 @@ object FilterListPolicy {
         return (host?.takeIf { it.isNotBlank() } ?: fallback).take(80)
     }
 
-    /**
-     * Why downloaded/imported [text] cannot replace the old copy,
-     * or null when it can. On any error the old copy stays.
-     */
     fun downloadError(text: String, sizeBytes: Long): String? = when {
         sizeBytes > AdFilterLists.MAX_LIST_BYTES ->
             "The list is larger than ${formatBytes(AdFilterLists.MAX_LIST_BYTES.toLong())}."
@@ -630,7 +546,6 @@ object FilterListPolicy {
         else -> null
     }
 
-    /** Why the user's own rules cannot be saved, or null. */
     fun userFiltersError(text: String): String? {
         if (text.toByteArray(Charsets.UTF_8).size >
             AdFilterLists.MAX_USER_FILTER_BYTES
@@ -649,15 +564,6 @@ object FilterListPolicy {
 
     data class RuleCounts(val rules: Int, val skipped: Int)
 
-    /**
-     * Count rules and the ones the engine will skip. The native
-     * engine reports no count, so skipped is counted from the
-     * syntax Tov cannot apply: procedural operators it does not
-     * implement (:xpath, :matches-css, …), style rules (#$#),
-     * and network rules carrying an option outside the set
-     * adblock-rust understands. Comments and blank lines are
-     * neither.
-     */
     fun countRules(text: String): RuleCounts {
         var rules = 0
         var skipped = 0
@@ -695,8 +601,6 @@ object FilterListPolicy {
         val lower = line.lowercase()
         if ("#\$#" in line) return true
         if (UNSUPPORTED_PROCEDURAL.any { it in lower }) return true
-        // Network rule options live after the last '$' that is not
-        // part of a regex rule (/.../ ).
         if (line.startsWith("/") || "##" in line || "#@#" in line ||
             "#?#" in line
         ) return false
@@ -710,7 +614,6 @@ object FilterListPolicy {
         }
     }
 
-    /** "310 KB", "1.9 MB", "0 B" — one decimal at most. */
     fun formatBytes(bytes: Long): String = when {
         bytes <= 0L -> "0 B"
         bytes < 1024L -> "$bytes B"
@@ -722,10 +625,6 @@ object FilterListPolicy {
         }
     }
 
-    /**
-     * "Updated today", "Updated yesterday", "Updated 3 days ago",
-     * "Updated 12 Dec 2026", or "Not downloaded yet".
-     */
     fun updatedLabel(updatedAtMs: Long, nowMs: Long): String {
         if (updatedAtMs <= 0L) return "Not downloaded yet"
         val zone = java.time.ZoneId.systemDefault()
@@ -747,7 +646,6 @@ object FilterListPolicy {
         }
     }
 
-    /** Meta line under a list name: updated · size · rules. */
     fun metaLine(status: FilterListStatus, nowMs: Long): String {
         if (status.downloading) return "Downloading…"
         val parts = mutableListOf(updatedLabel(status.updatedAtMs, nowMs))
@@ -763,23 +661,6 @@ object FilterListPolicy {
     }
 }
 
-/**
- * Host fast table: the `||host^` rules distilled to a plain host
- * set. It loads in milliseconds from a small cached file, so
- * blocking works before the native engine finishes compiling, and
- * it is the whole blocker when the native library is unavailable.
- *
- * Safety rules, so the fast path can never overrule the lists:
- * - Only unconditional host rules qualify (`||host^`, optionally
- *   `$third-party` / `$important` / `$all`). A rule restricted by
- *   type, domain, path or anything else stays engine-only.
- * - A host touched by any exception rule (`@@||host…`) or a
- *   `$badfilter` rule is excluded entirely, including when the
- *   exception names a parent or a subdomain of the candidate.
- *
- * Once the engine is ready it decides every request (exceptions
- * and unbreak included); the table is only the early/fallback path.
- */
 object HostFastTable {
 
     private val HOST_PATTERN = Regex(
@@ -795,7 +676,6 @@ object HostFastTable {
             for (raw in text.lineSequence()) {
                 val line = raw.trim()
                 if (line.isEmpty() || line.startsWith("!") || line.startsWith("[")) continue
-                // Cosmetic / scriptlet rules are not network rules.
                 if (line.contains("##") || line.contains("#@#") ||
                     line.contains("#?#") || line.contains("#$#")
                 ) continue
@@ -807,8 +687,6 @@ object HostFastTable {
                 if (hostEnd <= 0) continue
                 val host = rest.substring(0, hostEnd).lowercase().trimEnd('.')
                 if (!HOST_PATTERN.matches(host)) continue
-                // What follows the host must be the ^ separator
-                // (a path rule like ||host/ads is engine-only).
                 val tail = rest.substring(hostEnd)
                 if (exception) {
                     excluded += host
@@ -833,8 +711,6 @@ object HostFastTable {
             }
         }
         if (excluded.isEmpty()) return candidates
-        // A candidate is unsafe when an excluded host is the
-        // candidate itself, a parent of it, or a subdomain of it.
         val excludedParents = HashSet<String>()
         for (host in excluded) {
             var suffix = host
@@ -854,7 +730,6 @@ object HostFastTable {
         }
     }
 
-    /** True when [host] or any parent domain of it is in [table]. */
     fun isBlocked(host: String, table: Set<String>): Boolean {
         var h = host.lowercase().trimEnd('.')
         while (h.contains('.')) {
@@ -865,11 +740,6 @@ object HostFastTable {
     }
 }
 
-/**
- * Bounded LRU of blocking decisions, so a page fetching the same
- * URL repeatedly asks the engine once. Cleared whenever the engine
- * is swapped. Thread-safe; lookups are short synchronized map ops.
- */
 class DecisionCache(private val capacity: Int = 512) {
 
     private val map = object : LinkedHashMap<String, Boolean>(capacity, 0.75f, true) {
@@ -893,13 +763,6 @@ class DecisionCache(private val capacity: Int = 512) {
     fun size(): Int = map.size
 }
 
-/**
- * Map a WebView subresource request to the request-type vocabulary
- * adblock-rust understands (script, image, stylesheet, font, media,
- * xhr, subdocument, websocket, ping, object, other). WebView gives
- * no type directly, so this reads Sec-Fetch-Dest first, then the
- * Accept header and the URL path.
- */
 object RequestTypeMapper {
 
     fun requestType(url: String, headers: Map<String, String>, method: String): String {
@@ -919,8 +782,6 @@ object RequestTypeMapper {
             "iframe", "frame" -> return "subdocument"
             "embed", "object" -> return "object"
             "document" -> return "subdocument"
-            // "empty" is fetch/XHR territory; fall through to the
-            // Accept/method checks below.
         }
 
         val accept = header("Accept")
@@ -955,12 +816,6 @@ object RequestTypeMapper {
     }
 }
 
-/**
- * Validation for everything crossing the cosmetic bridge. The page
- * may only send class/id tokens; only CSS (and screened procedural
- * rules) comes back. Caps keep a hostile or broken page from
- * making the bridge do unbounded work.
- */
 object CosmeticBridge {
 
     const val MAX_TOKENS_PER_BATCH = 4000
@@ -971,7 +826,6 @@ object CosmeticBridge {
 
     private val TOKEN_PATTERN = Regex("^[A-Za-z0-9_-]+$")
 
-    /** Keep only plain class/id tokens, de-duplicated and capped. */
     fun validateTokens(tokens: List<String>): List<String> =
         tokens.asSequence()
             .map { it.trim() }
@@ -980,12 +834,6 @@ object CosmeticBridge {
             .take(MAX_TOKENS_PER_BATCH)
             .toList()
 
-    /**
-     * One hide stylesheet from engine selectors. Selectors carrying
-     * braces, angle brackets or newlines are dropped rather than
-     * escaped — a malformed selector must not break the whole sheet
-     * or smuggle extra rules into it.
-     */
     fun buildHideCss(selectors: List<String>): String {
         val safe = selectors.asSequence()
             .map { it.trim() }
@@ -993,11 +841,6 @@ object CosmeticBridge {
                 it.isNotEmpty() && it.length <= 512 &&
                     it.none { c -> c == '{' || c == '}' || c == '<' || c == '>' || c == '\n' }
             }
-            // A selector that can only match the document root
-            // (html/body/:root/* with no descendant step) would
-            // white out the whole page; community hide rules
-            // target ad containers, never the root (Duy,
-            // 16/12/2026). "body > .ad" style rules still pass.
             .filterNot { ROOT_ONLY_SELECTOR.matches(it) }
             .distinct()
             .take(MAX_SELECTORS)
@@ -1018,14 +861,6 @@ object CosmeticBridge {
         "remove", "style", "remove-attr", "remove-class",
     )
 
-    /**
-     * Screen the engine's procedural/action JSON before it reaches
-     * the page. Only the operators Tov implements (:has-text,
-     * :upward, :min-text-length on a plain CSS selector) and the
-     * actions it applies (hide by default, :remove, :style,
-     * :remove-attr, :remove-class) pass; anything else is skipped
-     * safely. The page re-validates after JSON.parse.
-     */
     fun filterProcedural(rules: List<String>): List<String> =
         rules.asSequence()
             .map { it.trim() }
@@ -1033,15 +868,11 @@ object CosmeticBridge {
             .filter { rule ->
                 val types = TYPE_PATTERN.findAll(rule)
                     .map { it.groupValues[1] }.toList()
-                // First type is the css-selector operator; the rest
-                // are further operators and at most one action.
                 types.isNotEmpty() && types.first() == "css-selector" &&
                     types.all { it in ALLOWED_OPERATORS || it in ALLOWED_ACTIONS } &&
                     types.none { it in KNOWN_OPERATORS && it !in ALLOWED_OPERATORS }
             }
             .filter { rule ->
-                // A :style argument must stay a plain declaration
-                // list: no url(), no script, no markup.
                 val low = rule.lowercase()
                 "url(" !in low && "expression(" !in low &&
                     "javascript:" !in low && "<" !in rule
@@ -1052,7 +883,6 @@ object CosmeticBridge {
 
     private val TYPE_PATTERN = Regex("\"type\"\\s*:\\s*\"([a-z-]+)\"")
 
-    // html, body, :root or universal as the whole selector.
     private val ROOT_ONLY_SELECTOR = Regex(
         "(?i)^(html|body|:root|\\*)([.#\\[:][^\\s>+~]*)?$",
     )

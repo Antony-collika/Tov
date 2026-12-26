@@ -2,17 +2,6 @@ package com.example.byokchat.browser
 
 import kotlinx.serialization.json.JsonPrimitive
 
-/**
- * Script lifetime scope (Duy, 18/12/2026): one Browser setting
- * decides how far EVERY script may live — intent scripts, ad-hoc
- * code and recorded motions alike. The user chooses, the app
- * enforces, and script code never has to carry its own scope.
- *
- * This is a lifetime ceiling on top of each saved script's site
- * scope: the site scope says where a script may run, this says
- * how long it may keep running. Neither level ever reaches other
- * tabs or the whole browser.
- */
 enum class ScriptScopeLevel(val label: String, val description: String) {
     CURRENT_PAGE(
         "Current page",
@@ -31,15 +20,8 @@ enum class ScriptScopeLevel(val label: String, val description: String) {
 
 object ScriptLifetime {
 
-    /** Page identity: the URL without its #fragment (an anchor jump is the same page). */
     fun pageOf(url: String): String = url.substringBefore('#')
 
-    /**
-     * Why a run started at [startUrl] must stop now, or null while
-     * it is still inside its scope. Closing the tab ends every
-     * level; leaving the page ends [ScriptScopeLevel.CURRENT_PAGE]
-     * only.
-     */
     fun violation(
         level: ScriptScopeLevel,
         startUrl: String,
@@ -56,27 +38,9 @@ object ScriptLifetime {
         else -> null
     }
 
-    /**
-     * In-page guard for loops a script leaves behind (the swipe
-     * every 30 seconds case): timers created by the script are
-     * registered to this run, and leaving the page clears them.
-     * A full page load or tab close destroys them anyway; this
-     * covers same-document navigation, where timers would
-     * otherwise keep firing on a page the script no longer owns.
-     * Timer callbacks inherit the run that created them, so a
-     * loop rescheduling itself stays registered.
-     */
     fun installGuardJs(level: ScriptScopeLevel, startUrl: String, runId: String): String =
         guardJs(level, JsonPrimitive(pageOf(startUrl)).toString(), JsonPrimitive(runId).toString())
 
-    /**
-     * Same guard for a run that starts inside the page itself
-     * (auto-run at document start): the start page is wherever
-     * the document actually is, and the run id is read from
-     * `window.__tovPendingGuardRunId`, set by the wrapper just
-     * before this runs — the page address is not known when the
-     * document-start script is registered.
-     */
     fun installGuardJsForCurrentPage(level: ScriptScopeLevel): String =
         guardJs(level, """location.href.split("#")[0]""", "window.__tovPendingGuardRunId")
 
@@ -172,7 +136,6 @@ object ScriptLifetime {
 })()
 """.trimIndent()
 
-    /** Clear one run's leftover timers now (Stop pressed, scope exited). */
     fun stopGuardJs(runId: String): String =
         "(function(){return window.__tovScopeStop ? " +
             "window.__tovScopeStop(${JsonPrimitive(runId)}) : 'none';})()"

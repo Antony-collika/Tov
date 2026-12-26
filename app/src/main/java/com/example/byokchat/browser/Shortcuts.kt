@@ -1,15 +1,5 @@
 package com.example.byokchat.browser
 
-/**
- * User shortcuts (Duy, 24/12/2026): the grid on the new-tab
- * page and in the address editor. One shortcut per URL —
- * adding a URL that is already there updates its name in
- * place instead of creating a duplicate, and editing a
- * shortcut onto another shortcut's URL merges the two (the
- * edited one keeps its position, the other goes away).
- * Order is the list order; the user rearranges by hand.
- */
-
 data class ShortcutEntry(
     val id: String,
     val name: String,
@@ -22,15 +12,9 @@ enum class ShortcutEditResult { UPDATED, MERGED_DUPLICATE, NOT_FOUND, INVALID }
 
 object Shortcuts {
 
-    /**
-     * The URL a shortcut would open, or null when the input
-     * cannot be a web address. A bare host gets https (http
-     * for localhost/IP); search text is not a shortcut.
-     */
     fun normalizeUrl(raw: String): String? =
         AddressInput.forcedAddressUrl(raw.trim())
 
-    /** Name shown under the icon: the user's name, else the host. */
     fun displayName(name: String, url: String): String =
         name.trim().ifBlank {
             AddressInput.hostOf(url).ifBlank { url }
@@ -85,7 +69,6 @@ object Shortcuts {
         id: String,
     ): List<ShortcutEntry> = existing.filterNot { it.id == id }
 
-    /** Move one step earlier/later; clamped at both ends. */
     fun move(
         existing: List<ShortcutEntry>,
         id: String,
@@ -110,14 +93,6 @@ object Shortcuts {
     }
 }
 
-/**
- * Saved favicons, keyed by host, newest first. A favicon is
- * captured when its site is visited in a normal tab and
- * refreshed on later visits, so shortcut and tab icons work
- * without a network fetch. Bounded: at most [CAP] hosts and
- * [MAX_BASE64_CHARS] per icon; incognito never saves one,
- * and clearing a site's data deletes its icon.
- */
 data class FaviconEntry(
     val host: String,
     val pngBase64: String,

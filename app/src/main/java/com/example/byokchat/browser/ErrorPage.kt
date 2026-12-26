@@ -1,14 +1,5 @@
 package com.example.byokchat.browser
 
-/**
- * Tov's own page-load error page (B07, 13/12/2026): ONE friendly
- * message with Retry and Search, replacing the old stack of a pink
- * app banner over WebView's default error page with its raw
- * net::ERR_… line. The technical description still reaches the
- * audit log via DriverEvent.PageError.detail — just never the
- * user's face. Retry/Search are tov-error:// links the driver
- * intercepts; they never leave the app.
- */
 object ErrorPage {
     const val RETRY_URL = "tov-error://retry"
     const val SEARCH_URL = "tov-error://search"

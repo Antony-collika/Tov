@@ -22,24 +22,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 
-/**
- * Where downloads go (Duy, 20/12/2026): the user's downloads and
- * the agent's downloads have SEPARATE folders. Each is asked on
- * its first download, remembered, and changeable any time in
- * Browser settings. Cancelling an ask remembers nothing. The
- * pre-separation shared choice becomes the user's folder.
- */
 enum class DownloadOwner { USER, AGENT }
 enum class DownloadFolderKind { DEVICE_DOWNLOADS, CHOSEN_FOLDER }
 
 data class DownloadFolder(
     val kind: DownloadFolderKind,
-    /** SAF tree uri for CHOSEN_FOLDER; empty for DEVICE_DOWNLOADS. */
     val treeUri: String = "",
-    /** Human label shown in settings, e.g. "Downloads" or the folder name. */
     val label: String = "Downloads",
 ) {
-    /** Actual path the file will land in, for the download sheet. */
     val displayPath: String
         get() = when (kind) {
             DownloadFolderKind.DEVICE_DOWNLOADS -> "/storage/emulated/0/Download"
@@ -62,7 +52,6 @@ data class DownloadFolder(
         }
 }
 
-/** Pure download helpers, unit-tested without Android. */
 object DownloadNames {
 
     private val COMMON_EXTENSIONS = mapOf(
@@ -75,11 +64,6 @@ object DownloadNames {
         "video/mp4" to "mp4",
     )
 
-    /**
-     * A safe file name: no path separators, no leading dots, no
-     * control characters; an extension is added from [mimeType]
-     * when the name has none. Never empty.
-     */
     fun safeFileName(raw: String, mimeType: String): String {
         var name = raw.substringAfterLast('/').substringAfterLast('\\').trim()
         name = name.replace(Regex("[\\u0000-\\u001f<>:\"|?*]"), "_")
@@ -92,7 +76,6 @@ object DownloadNames {
             }.getOrNull() ?: COMMON_EXTENSIONS[mime]
             if (!ext.isNullOrBlank()) name = "$name.$ext"
         }
-        // Keep the name comfortably inside filesystem limits.
         if (name.length > 180) {
             val dot = name.lastIndexOf('.')
             name = if (dot > 0) {
@@ -104,7 +87,6 @@ object DownloadNames {
         return name
     }
 
-    /** [name], or "name (1).ext", "name (2).ext"… — never overwrite silently. */
     fun uniqueName(name: String, existing: Set<String>): String {
         if (name !in existing) return name
         val dot = name.lastIndexOf('.')
@@ -118,7 +100,6 @@ object DownloadNames {
         }
     }
 
-    /** File name from a Content-Disposition header, if it carries one. */
     fun fromContentDisposition(header: String): String? {
         if (header.isBlank()) return null
         val star = Regex("""filename\*\s*=\s*[^']*'[^']*'([^;]+)""", RegexOption.IGNORE_CASE)
@@ -130,7 +111,6 @@ object DownloadNames {
             .find(header)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
     }
 
-    /** Bytes of a data: URL (base64 or percent-encoded), or null when unreadable. */
     fun decodeDataUrl(url: String): Pair<ByteArray, String>? {
         if (!url.startsWith("data:", ignoreCase = true)) return null
         val comma = url.indexOf(',')
@@ -147,7 +127,6 @@ object DownloadNames {
         return bytes to mime
     }
 
-    /** True for content the agent can meaningfully read as text. */
     fun isTextLike(mimeType: String, fileName: String): Boolean {
         val mime = mimeType.substringBefore(';').trim().lowercase()
         if (mime.startsWith("text/")) return true
@@ -163,36 +142,15 @@ object DownloadNames {
     }
 }
 
-/**
- * Pure retry/resume decisions for HTTP downloads, unit-tested
- * without Android or a network. A single dropped stream (the
- * FRED "stream was reset: INTERNAL_ERROR" case) must not fail a
- * download outright: transient failures retry with backoff, a
- * partial file resumes with Range when the server honours it,
- * and anything else restarts cleanly from byte zero.
- */
 object DownloadRetry {
 
-    /** Total attempts including the first try. */
     const val MAX_ATTEMPTS = 4
 
-    /** Backoff before retry [attempt] (1-based retry number). */
     fun backoffMs(retry: Int): Long =
         (1000L shl (retry - 1).coerceIn(0, 3)).coerceAtMost(8000L)
 
-    /**
-     * Longest `Retry-After` wait honoured in one go. A server asking
-     * for longer than this is respected up to the cap rather than
-     * parking the download (and its coroutine) for hours; the next
-     * attempt still sees a fresh 429/503 if the server insists.
-     */
     const val MAX_RETRY_AFTER_MS = 60_000L
 
-    /**
-     * Parsed `Retry-After` header (delta-seconds or HTTP-date), in
-     * milliseconds from [nowMs], capped at [MAX_RETRY_AFTER_MS];
-     * null when the header is absent or unreadable.
-     */
     fun retryAfterMs(header: String?, nowMs: Long): Long? {
         val value = header?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         value.toLongOrNull()?.let { seconds ->
@@ -206,19 +164,12 @@ object DownloadRetry {
         return (atMs - nowMs).coerceIn(0L, MAX_RETRY_AFTER_MS)
     }
 
-    /** Wait before the next attempt: our backoff, or `Retry-After` when longer. */
     fun waitMs(retry: Int, retryAfterMs: Long?): Long =
         maxOf(backoffMs(retry), (retryAfterMs ?: 0L).coerceAtMost(MAX_RETRY_AFTER_MS))
 
-    /** HTTP statuses worth retrying; other 4xx are the site's answer. */
     fun isTransientHttp(code: Int): Boolean =
         code in setOf(408, 425, 429, 500, 502, 503, 504)
 
-    /**
-     * True when [error] looks like a dropped connection rather
-     * than a definitive answer: stream resets, connection resets,
-     * timeouts, DNS/connect failures, truncated bodies.
-     */
     fun isTransientError(error: Throwable): Boolean {
         var e: Throwable? = error
         while (e != null) {
@@ -244,7 +195,6 @@ object DownloadRetry {
         return false
     }
 
-    /** Plain-words cause for the final failure message. */
     fun plainCause(error: Throwable): String {
         val message = (error.message ?: "").lowercase()
         val name = error.javaClass.simpleName
@@ -266,7 +216,6 @@ object DownloadRetry {
         }
     }
 
-    /** Parsed `Content-Range: bytes start-end/total` (total -1 if `*`). */
     data class ContentRange(val start: Long, val end: Long, val total: Long)
 
     fun parseContentRange(header: String?): ContentRange? {
@@ -282,16 +231,12 @@ object DownloadRetry {
     }
 
     enum class ResumeAction {
-        /** 206 starting exactly where we stopped: append this body. */
         APPEND,
 
-        /** 200 despite a Range request: discard partial, write this body fresh. */
         RESTART_WITH_BODY,
 
-        /** Range answer unusable: discard partial, request again from zero. */
         RESTART_NEW_REQUEST,
 
-        /** 416 and we already hold the whole file. */
         COMPLETE,
     }
 
@@ -311,40 +256,17 @@ object DownloadRetry {
     }
 }
 
-/** A transient HTTP answer (429/503/…) carrying its `Retry-After`, if any. */
 class TransientDownloadHttpException(
     val code: Int,
     val retryAfterMs: Long?,
 ) : IOException("The site answered HTTP $code.")
 
-/**
- * How an HTTP download request presents itself (FRED audit,
- * 16/12/2026). The WebView already received the file once; Tov
- * re-requests it with OkHttp, so that second request must look and
- * behave like the browser's: patient timeouts for slowly generated
- * files, browser headers, no compression (Range offsets and totals
- * stay exact), cookies scoped to each redirect hop's host, and a
- * Referer trimmed the way browsers trim it. Pure and unit-tested.
- */
 object DownloadHttpPolicy {
 
-    /** Orbit uses 15s connect; OkHttp's 10s default cut slow hosts off. */
     const val CONNECT_TIMEOUT_MS = 15_000L
 
-    /**
-     * 60s read: a dynamically generated file (the FRED CSV) can sit
-     * silent far longer than OkHttp's 10s default before the first
-     * byte, and between bytes. This is an inactivity timeout, not a
-     * whole-download cap, so large files are unaffected.
-     */
     const val READ_TIMEOUT_MS = 60_000L
 
-    /**
-     * The one client every download attempt shares, so retries reuse
-     * the connection pool, DNS and TLS sessions instead of starting
-     * cold each time. Per-download interceptors are added on a
-     * derived builder, which keeps the same pool.
-     */
     fun sharedClient(): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .readTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -352,15 +274,9 @@ object DownloadHttpPolicy {
         .followSslRedirects(true)
         .build()
 
-    /**
-     * HTTP/1.1-only fallback for the last attempt (in case HTTP/2
-     * streams keep resetting), derived from [shared] so it reuses
-     * the same connection pool.
-     */
     fun http1Client(shared: OkHttpClient): OkHttpClient =
         shared.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).build()
 
-    /** `Accept` for a download of [mimeType]; wildcard when unknown. */
     fun acceptHeader(mimeType: String): String {
         val mime = mimeType.substringBefore(';').trim().lowercase()
         val valid = Regex("""[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+""").matches(mime)
@@ -371,11 +287,6 @@ object DownloadHttpPolicy {
         }
     }
 
-    /**
-     * `Accept-Language` from the device locale tag (e.g. "vi-VN"),
-     * shaped the way a browser sends it. Anything that is not a
-     * plain language tag falls back to English only.
-     */
     fun acceptLanguageHeader(languageTag: String): String {
         val tag = languageTag.trim()
         if (!Regex("""[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*""").matches(tag)) {
@@ -388,13 +299,6 @@ object DownloadHttpPolicy {
         return parts.joinToString(",")
     }
 
-    /**
-     * Referer for downloading [downloadUrl] from the page at
-     * [pageUrl], per strict-origin-when-cross-origin: the full page
-     * URL same-origin (minus fragment and any userinfo, which
-     * browsers never send), origin only cross-origin, and nothing
-     * at all on an https→http downgrade or from a non-http page.
-     */
     fun refererFor(pageUrl: String, downloadUrl: String): String? {
         val page = runCatching { URI(pageUrl) }.getOrNull() ?: return null
         val target = runCatching { URI(downloadUrl) }.getOrNull() ?: return null
@@ -421,12 +325,6 @@ object DownloadHttpPolicy {
     private fun effectivePort(scheme: String, port: Int): Int =
         if (port > 0) port else if (scheme == "https") 443 else 80
 
-    /**
-     * One diagnostic record for a download attempt: timing, status
-     * and host only. Never a path, query, cookie, token or file
-     * name — those can carry session secrets, and the audit log is
-     * a file the user may share when asking for help.
-     */
     fun diagnosticDetail(
         attempt: Int,
         hosts: List<String>,
@@ -457,7 +355,6 @@ object DownloadHttpPolicy {
         return detail
     }
 
-    /** Host only: no scheme, userinfo, port, path or query survives. */
     private fun cleanHost(raw: String): String {
         var host = raw.trim().lowercase()
         host = host.substringAfter("://", host)
@@ -472,19 +369,6 @@ object DownloadHttpPolicy {
     }
 }
 
-/**
- * Per-hop header scoping for downloads. OkHttp follows redirects
- * itself and copies custom headers onto every hop, so a Cookie or
- * Referer set on the first request would leak to whatever host a
- * redirect lands on. As a NETWORK interceptor this runs once per
- * actual request — first hop and every redirect — strips whatever
- * Cookie/Referer rode along, and sets fresh ones for THIS hop's
- * URL: cookies from [cookieProvider] (the WebView cookie store,
- * which already scopes by domain/path/secure), Referer trimmed
- * against the original page. `Set-Cookie` answers are handed to
- * [storeCookies] so a redirect that plants a session cookie is
- * honoured on the next hop, like a browser.
- */
 class DownloadHopHeadersInterceptor(
     private val pageUrl: String,
     private val cookieProvider: (String) -> String?,
@@ -512,29 +396,15 @@ class DownloadHopHeadersInterceptor(
     }
 }
 
-/**
- * Live progress of a running download, for the Downloads list.
- * In-memory only: speed and ETA describe this moment, so they are
- * never persisted on the record.
- */
 data class DownloadProgress(
     val id: String,
     val downloadedBytes: Long,
     val totalBytes: Long,
-    /** Smoothed transfer rate; 0 until two samples exist. */
     val bytesPerSecond: Long = 0L,
-    /** Seconds remaining at the current rate; null when unknown. */
     val etaSeconds: Long? = null,
-    /** Human phase: Connecting / Waiting for site / Retrying 2 of 4 / Downloading. */
     val phase: String = "",
 )
 
-/**
- * Turns byte counts into a smoothed speed and ETA. Exponential
- * smoothing keeps the numbers readable instead of jumping with
- * every chunk; a restart (byte count dropping) resets the rate.
- * Pure and unit-tested with explicit timestamps.
- */
 class DownloadSpeedTracker {
 
     private var lastBytes = -1L
@@ -571,30 +441,14 @@ class DownloadSpeedTracker {
     }
 }
 
-/**
- * Plain-English text and action rules for one Downloads row,
- * shared by the UI and unit tests. Patterns follow the browsers
- * people already know: Chrome's name / source / size row with
- * inline progress and cancel, Orbit's speed and time-left line.
- * There is deliberately no pause: the engine keeps no partial
- * file a later resume could continue, so the honest actions are
- * Cancel while running and Retry afterwards.
- */
 object DownloadPresentation {
 
-    /** Source host for the row, or "" for blob/data/incognito records. */
     fun hostOf(url: String): String =
         runCatching { URI(url).host }.getOrNull()?.lowercase().orEmpty()
 
     fun isFinished(entry: DownloadEntry): Boolean =
         entry.status != DownloadStatus.RUNNING
 
-    /**
-     * Retry re-requests the stored URL, so it exists only for a
-     * failed/cancelled http(s) download. Blob and data files came
-     * from a page that may be gone, and incognito records keep no
-     * URL at all — those must be downloaded again from the page.
-     */
     fun canRetry(entry: DownloadEntry): Boolean =
         (entry.status == DownloadStatus.FAILED ||
             entry.status == DownloadStatus.CANCELLED) &&
@@ -604,13 +458,11 @@ object DownloadPresentation {
     fun canOpen(entry: DownloadEntry): Boolean =
         entry.status == DownloadStatus.DONE && entry.path.isNotBlank()
 
-    /** 0–100, or null when the total size is not known yet. */
     fun percent(downloadedBytes: Long, totalBytes: Long): Int? {
         if (totalBytes <= 0L) return null
         return ((downloadedBytes.coerceIn(0L, totalBytes) * 100L) / totalBytes).toInt()
     }
 
-    /** "31 KB", "2.9 MB" — one decimal, dropped when whole. */
     fun sizeText(bytes: Long): String {
         if (bytes < 0L) return ""
         if (bytes < 1024L) return "$bytes B"
@@ -624,7 +476,6 @@ object DownloadPresentation {
         }
         var rounded = Math.round(value * 10.0) / 10.0
         if (rounded >= 1024.0 && unit != units.last()) {
-            // 1023.99 KB reads as 1 MB, not "1024 KB".
             rounded = 1.0
             unit = units[units.indexOf(unit) + 1]
         }
@@ -635,7 +486,6 @@ object DownloadPresentation {
         }
     }
 
-    /** "fred.stlouisfed.org · 31 KB", or just the parts that exist. */
     fun metaText(entry: DownloadEntry): String {
         val parts = mutableListOf<String>()
         hostOf(entry.url).takeIf { it.isNotBlank() }?.let { parts += it }
@@ -650,11 +500,6 @@ object DownloadPresentation {
         return parts.joinToString(" · ")
     }
 
-    /**
-     * The running line: "42% · 1.2 MB of 2.9 MB · 340 KB/s · 5s left".
-     * Parts drop out as data is missing; with no total it still
-     * says how much has arrived.
-     */
     fun progressText(entry: DownloadEntry, progress: DownloadProgress?): String {
         val downloaded = progress?.downloadedBytes ?: entry.downloadedBytes
         val total = progress?.totalBytes ?: entry.totalBytes
@@ -674,7 +519,6 @@ object DownloadPresentation {
         return parts.joinToString(" · ")
     }
 
-    /** "5s", "2m 10s", "1h 5m" — coarse on purpose. */
     fun etaText(seconds: Long): String = when {
         seconds < 60L -> "${seconds.coerceAtLeast(1L)}s"
         seconds < 3600L -> {
@@ -689,7 +533,6 @@ object DownloadPresentation {
         }
     }
 
-    /** Short status word for a finished row; running rows show progress instead. */
     fun statusText(entry: DownloadEntry): String = when (entry.status) {
         DownloadStatus.RUNNING -> "Downloading"
         DownloadStatus.DONE -> "Done"
@@ -698,10 +541,8 @@ object DownloadPresentation {
     }
 }
 
-/** A created download target: write here, then [finish] or [abort]. */
 class DownloadTarget(
     val displayName: String,
-    /** content:// uri or absolute file path, stored on the entry. */
     val location: String,
     val output: OutputStream,
     private val onFinish: () -> Unit,
@@ -711,17 +552,8 @@ class DownloadTarget(
     fun abort() = runCatching { onAbort() }
 }
 
-/**
- * Creates files in the user's chosen download folder. Device
- * Downloads goes through MediaStore on Android 10+ (no permission,
- * visible in every file manager); on Android 8–9 it uses the
- * app-specific external Downloads folder (public Downloads there
- * would need a storage permission the app does not ask for).
- * A chosen folder is a SAF tree the user granted once.
- */
 object DownloadWriter {
 
-    /** Names already in public Downloads, for unique naming. */
     fun existingDeviceDownloadNames(context: Context): Set<String> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptySet()
         val existing = mutableSetOf<String>()
@@ -795,8 +627,6 @@ object DownloadWriter {
         mime: String,
     ): DownloadTarget {
         val resolver = context.contentResolver
-        // MediaStore itself de-duplicates display names, but check
-        // first so the recorded name is the real one.
         val existing = mutableSetOf<String>()
         runCatching {
             resolver.query(

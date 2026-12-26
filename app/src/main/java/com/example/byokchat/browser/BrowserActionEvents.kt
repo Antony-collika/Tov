@@ -1,12 +1,5 @@
 package com.example.byokchat.browser
 
-/**
- * One observable consequence of an agent browser action (Duy,
- * 15/12/2026). The model sees the event, never private content:
- * a clipboard event carries no clipboard text, an upload event no
- * file name or content. New event kinds plug into this channel
- * without changing the result contract.
- */
 enum class BrowserEventType(val label: String) {
     NAVIGATED("navigated"),
     PAGE_CHANGED("page changed"),
@@ -35,20 +28,11 @@ enum class BrowserEventType(val label: String) {
 
 data class BrowserActionEvent(
     val type: BrowserEventType,
-    /** Safe metadata only (e.g. a download id); never private content. */
     val detail: String? = null,
 ) {
     fun render(): String = if (detail.isNullOrBlank()) type.label else "${type.label} ($detail)"
 }
 
-/**
- * State sampled immediately before an agent action and again after
- * its settle window. Only differences inside that action window are
- * attributed to the action; a change that happened before the
- * baseline (not caused by the agent) can never appear here.
- * [clipboardToken] is an opaque hash for comparison only and is
- * never rendered.
- */
 data class ActionEventBaseline(
     val clipboardToken: String? = null,
     val mediaPlaying: Boolean? = null,
@@ -62,7 +46,6 @@ data class ActionEventBaseline(
     val fileChooserOpen: Boolean = false,
     val focusedLabel: String? = null,
     val chosenFileCount: Int? = null,
-    /** Visual state: page scroll (CSS px); null = could not observe. */
     val scrollX: Int? = null,
     val scrollY: Int? = null,
 )
@@ -157,8 +140,6 @@ object ActionEventDiff {
         ) {
             events += BrowserActionEvent(BrowserEventType.FOCUS_CHANGED, after.focusedLabel)
         }
-        // Visual change the snapshot text cannot see: the page
-        // scrolled (tap on a carousel/anchor, drag, scroll itself).
         if (before.scrollX != null && after.scrollX != null &&
             before.scrollY != null && after.scrollY != null &&
             (before.scrollX != after.scrollX || before.scrollY != after.scrollY)
@@ -171,7 +152,6 @@ object ActionEventDiff {
         return events
     }
 
-    /** "effect: click delivered; clipboard changed; snapshot unchanged." */
     fun renderEffect(
         action: String,
         events: List<BrowserActionEvent>,
@@ -184,19 +164,12 @@ object ActionEventDiff {
             parts += BrowserEventType.NAVIGATED.label
         }
         if (pageChanged && events.none { it.type == BrowserEventType.PAGE_CHANGED }) {
-            // Movement/layout shift alone does not prove the target
-            // was hit; destination state is reported separately.
             parts += if (events.isEmpty() && !navigated) {
                 "snapshot changed; no destination-state change observed"
             } else {
                 BrowserEventType.PAGE_CHANGED.label
             }
         }
-        // Neutral wording (Duy, 20/12/2026): the action was
-        // delivered and the page did not change — a normal
-        // outcome (drag on canvas, click that copies), not a
-        // failure. Never "no effect": that read as an error and
-        // the agent retried in circles.
         if (!pageChanged && !navigated && events.isEmpty()) {
             parts += "the page did not change"
         } else if (!pageChanged && !navigated) {
@@ -206,16 +179,6 @@ object ActionEventDiff {
     }
 }
 
-/**
- * Half-size virtual-screen geometry. The plan is always derived
- * from the ORIGINAL real-tab view size, never from the already
- * halved surface, so repeated screenshots are idempotent: same
- * surface, same scale, same CSS viewport (Duy, 15/12/2026:
- * 392x708 -> 268x483 -> 196x354 -> 98x176 cumulative shrink).
- * The WebView keeps its original layout size inside the half-size
- * presentation and is scaled down as a whole frame — uniform
- * scale, no corner crop, CSS viewport unchanged.
- */
 object VirtualScreenGeometry {
     data class Plan(
         val originalWidthPx: Int,
@@ -239,7 +202,6 @@ object VirtualScreenGeometry {
 
     fun densityDpi(realDensityDpi: Int): Int = (realDensityDpi / 2).coerceAtLeast(1)
 
-    /** Sensitive-field rect in CSS px -> rect on the half-size surface. */
     fun maskRect(
         cssX: Double, cssY: Double, cssW: Double, cssH: Double,
         devicePixelRatio: Double, visualScale: Double,

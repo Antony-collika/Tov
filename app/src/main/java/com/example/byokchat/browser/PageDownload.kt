@@ -1,56 +1,15 @@
 package com.example.byokchat.browser
 
-/**
- * Download in the page context (22/12/2026). A download the
- * user starts themselves goes the standard browser route
- * first (system DownloadManager for device Downloads, direct
- * HTTP with the page cookies for a chosen folder / incognito)
- * and only falls back to the page fetch when that route fails
- * before any byte arrives; an agent download keeps the page
- * fetch first, because the page context is its session. In
- * the page fetch, the request is made by the page itself, so it
- * carries the browser's own connection, cookies and headers;
- * re-requesting the file outside the WebView with a separate
- * HTTP client is recognisable to sites and gets blocked or
- * stalled. The body streams back over Android's recommended
- * WebView bridge (WebViewCompat.addWebMessageListener): the
- * page pushes each block and waits for the app's ack before
- * reading more, so there is no polling round-trip per block
- * and no unbounded queue. Polling remains only as a fallback
- * for WebViews without the message-listener bridge. The
- * separate HTTP client remains only as a fallback when the
- * page cannot fetch the file at all (cross-origin without
- * CORS, page gone); cross-origin device-Downloads files go
- * through the system DownloadManager instead (see session).
- */
 object PageDownload {
 
-    /** Overall cap for one download, both transports combined. */
     const val DEADLINE_MS = 30L * 60L * 1000L
 
-    /** No response at all from the page fetch within this: fall back. */
     const val FIRST_RESPONSE_MS = 3_000L
 
-    /** No new chunk for this long mid-download: fail with cause. */
     const val INACTIVITY_MS = 60_000L
 
-    /**
-     * Page fetch only wins same-origin: a cross-origin fetch is
-     * blocked by CORS after the server has done the work, so
-     * waiting for it to fail (then re-requesting) turned a 1-2s
-     * download into a minute. Cross-origin goes straight to the
-     * HTTP client with the page cookies.
-     */
-    /** One way a file can travel; see [routeOrder]. */
     enum class Route { SYSTEM_MANAGER, HTTP, PAGE }
 
-    /**
-     * Transport order for one http(s) download. The user's own
-     * download takes the standard route first — the route
-     * Chrome uses, which starts at once — with the page fetch
-     * only as a before-any-byte fallback. The agent's download
-     * keeps the page fetch first (its page context), then HTTP.
-     */
     fun routeOrder(
         userInitiated: Boolean,
         pageAvailable: Boolean,
@@ -108,12 +67,6 @@ object PageDownload {
             "Math.min(off+196608,buf.length))));}" +
             "state.done=true;return;}" +
             "var reader=r.body.getReader();state.reader=reader;" +
-            // Coalesce the reader's many small pieces into full
-            // 192KB blocks before queueing: queueing every tiny
-            // piece and polling one per round-trip throttled a
-            // few-tens-of-KB file to about a minute. Blocks are
-            // a multiple of 3 bytes, so the app can join and
-            // decode a whole poll at once.
             "var pending=new Uint8Array(0);" +
             "while(true){" +
             "if(state.cancelled){try{await reader.cancel();}catch(e){}break;}" +
@@ -137,14 +90,6 @@ object PageDownload {
             "state.done=true;});" +
             "return 'started'})()"
 
-
-    /**
-     * Push transport over the tovDownload web-message bridge.
-     * [token] is a per-download secret only this script knows;
-     * the app ignores bridge messages without it. Each chunk
-     * waits for an ack ("ack:<token>:<seq>") so the page never
-     * runs ahead of the file writer.
-     */
     fun pushStartJs(token: String, url: String): String =
         "(function(){" +
             "if(!window.tovDownload||!window.tovDownload.postMessage)" +
@@ -217,7 +162,6 @@ object PageDownload {
             "delete all[${jsString(token)}];}" +
             "return ''})()"
 
-    /** Poll fallback: metadata plus every queued block, drained at once. */
     fun pollJs(key: String): String =
         "(function(){var s=window[${jsString(key)}];" +
             "if(!s)return JSON.stringify({state:'missing'});" +

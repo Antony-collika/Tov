@@ -1,34 +1,7 @@
 package com.example.byokchat.browser
 
-/**
- * The in-page half of cosmetic filtering. Deliberately light —
- * this replaces a script that scanned the whole page up to 5,000
- * times and measured element sizes (the main scroll-jank source
- * in the 16/12/2026 browser audit):
- *
- * - Site-specific CSS and procedural rules come from the engine
- *   through the `tovCosmetic` bridge; generic rules are matched
- *   against the class/id tokens actually present in the DOM, so
- *   tens of thousands of generic selectors never enter the page.
- * - Only class/id strings cross to Kotlin; only CSS (and screened
- *   procedural rules) comes back. Caps on both sides.
- * - The MutationObserver watches childList only — never class,
- *   style or src attributes — queues newly added nodes, and the
- *   work runs idle/throttled (250 ms backing off to 2 s), scanning
- *   only the new subtrees. No element is ever measured
- *   (no getBoundingClientRect, no forced layout).
- * - Procedural support is minimal: :has-text, :upward and
- *   :min-text-length on a plain selector, with hide / :remove /
- *   :style / :remove-attr / :remove-class actions. Anything else
- *   was already screened out in [CosmeticBridge.filterProcedural]
- *   and is re-checked here after JSON.parse.
- *
- * Allowlisted sites and Cloudflare challenge pages return before
- * doing anything; the bridge re-checks both on the Kotlin side.
- */
 object CosmeticScript {
 
-    /** Document-start script for the current allowlist. */
     fun script(allowlist: Set<String>): String {
         val allowed = allowlist.joinToString(",") { host ->
             "\"" + host.lowercase().replace("\\", "").replace("\"", "") + "\""
@@ -38,12 +11,6 @@ object CosmeticScript {
             .replace("__TOV_CF_GUARD__", CloudflareChallenge.JS_GUARD)
     }
 
-    /**
-     * Fallback for WebViews without the message-listener bridge:
-     * inject the site-specific CSS only (no generic matching, no
-     * procedural rules). [css] is engine output already screened by
-     * [CosmeticBridge.buildHideCss].
-     */
     fun fallbackScript(css: String): String {
         if (css.isEmpty()) return ""
         return """
@@ -62,7 +29,6 @@ object CosmeticScript {
         """.trimIndent()
     }
 
-    /** A JS string literal for [value]. */
     fun jsString(value: String): String = buildString {
         append('"')
         for (c in value) {

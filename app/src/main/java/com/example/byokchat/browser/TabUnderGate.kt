@@ -2,31 +2,6 @@ package com.example.byokchat.browser
 
 import java.net.URLDecoder
 
-/**
- * Tab-under protection (24/12/2026): one real user gesture buys
- * exactly one "outside" action — a pop-up, this tab moving to a
- * different host family, or an external app / intent link. A
- * second outside action from the same gesture (or inside the
- * short window after the first) is stopped at the navigation
- * gate, before it loads, and the user gets a short notice with
- * an Open action instead of a silently diverted tab.
- *
- * Pure and Android-free: the driver reports attempts, the
- * session owns one gate per source tab and applies the result
- * (notice, external-link queue, pop-up card). The agent has its
- * own ledger: agent touches never spend the user's right and
- * never raise a user ask card; an agent external link is stopped
- * silently and reported to the agent instead.
- *
- * Platform limits, stated plainly: shouldOverrideUrlLoading is
- * not called for POST navigations or server-side HTTP redirects,
- * so those cannot be held before loading and are never blocked
- * here (a form POST to a payment host must not be stopped by
- * mistake). Client-side redirect hops that do pass the gate are
- * recognised by chain continuity and do not spend the right
- * again.
- */
-
 enum class TabUnderActionKind {
     POPUP,
     MAIN_NAVIGATION,
@@ -36,16 +11,10 @@ enum class TabUnderActionKind {
 
 enum class GestureOrigin { USER, AGENT, NONE }
 
-/** Login / payment / form signals read from the target URL. */
 enum class FormSignal { NONE, LOGIN, PAYMENT, FORM }
 
 enum class TabUnderDecision { ALLOW, BLOCK, ASK }
 
-/**
- * One outside action a page tried to take from one source tab.
- * [targetUrl] is empty for a pop-up whose destination is not
- * known yet (onCreateWindow runs before the pop-up navigates).
- */
 data class TabUnderAttempt(
     val kind: TabUnderActionKind,
     val sourceHost: String,
@@ -56,11 +25,8 @@ data class TabUnderAttempt(
     val isMainFrame: Boolean = true,
     val method: String = "",
     val origin: GestureOrigin = GestureOrigin.NONE,
-    /** When the user's finger last touched the page, if known. */
     val gestureAtMs: Long? = null,
-    /** The source site is on the user's always-allow pop-up list. */
     val popupAlwaysAllowed: Boolean = false,
-    /** Block pop-ups would already stop this pop-up (no gesture). */
     val popupBlockedBySettings: Boolean = false,
     val nowMs: Long = System.currentTimeMillis(),
 ) {
@@ -69,34 +35,19 @@ data class TabUnderAttempt(
 
 data class TabUnderResult(
     val decision: TabUnderDecision,
-    /** Stable reason code for the log and tests. */
     val reason: String,
-    /** This attempt spent the gesture's one outside right. */
     val spentRight: Boolean = false,
-    /**
-     * The gate is switched off and this attempt would have been
-     * blocked with it on. The old behaviour runs; the log still
-     * records the would-block decision for a replay.
-     */
     val wouldBlock: Boolean = false,
 )
 
 object TabUnderPolicy {
 
-    /** Second outside actions inside this window are one gesture. */
     const val WINDOW_MS: Long = 4_000L
 
-    /**
-     * A real touch this long after the first action is a new
-     * gesture with its own right. A script cannot fake a touch
-     * time, so this never reopens the same tap.
-     */
     const val NEW_GESTURE_MIN_GAP_MS: Long = 250L
 
-    /** Schemes that never leave the app and are always stopped. */
     val BLOCKED_SCHEMES = setOf("file", "content", "javascript")
 
-    /** Second-level suffixes where the family is three labels. */
     private val SECOND_LEVEL_SUFFIXES = setOf(
         "co.uk", "org.uk", "ac.uk", "gov.uk",
         "com.vn", "net.vn", "org.vn", "edu.vn", "gov.vn",
@@ -110,12 +61,6 @@ object TabUnderPolicy {
         "co.il", "com.sa", "com.ae", "com.qa", "com.kw",
     )
 
-    /**
-     * Host family key: the registrable-ish domain. Subdomains of
-     * one site share a family (www / login / accounts), while
-     * bank.co.uk and evil.co.uk do not. IP addresses, localhost
-     * and single labels are their own family.
-     */
     fun familyKey(host: String): String {
         val bare = HostFamily.bare(host.trim().trim('[', ']'))
         if (bare.isBlank()) return ""
@@ -132,7 +77,6 @@ object TabUnderPolicy {
         }
     }
 
-    /** True when both hosts belong to the same site family. */
     fun sameFamily(a: String, b: String): Boolean {
         val fa = familyKey(a)
         val fb = familyKey(b)
@@ -149,11 +93,6 @@ object TabUnderPolicy {
     )
     private val FORM_TOKENS = setOf("form", "submit", "callback", "return")
 
-    /**
-     * Login / payment / form signal from the target URL's host
-     * and path tokens. Token match only, so an ad path that
-     * merely contains the letters does not claim the exception.
-     */
     fun formSignalFor(url: String): FormSignal {
         if (url.isBlank()) return FormSignal.NONE
         val host = AddressInput.hostOf(url)
@@ -172,7 +111,6 @@ object TabUnderPolicy {
         }
     }
 
-    /** Lowercase scheme of [url], or "" when it has none. */
     fun schemeOf(url: String): String {
         val colon = url.indexOf(':')
         if (colon <= 0) return ""
@@ -184,11 +122,6 @@ object TabUnderPolicy {
         }
     }
 
-    /**
-     * Host an external / intent URL points at: the intent host,
-     * else the host of its browser fallback URL, else the plain
-     * URL host. Empty for tel: / mailto: style links.
-     */
     fun externalHostOf(url: String): String {
         val scheme = schemeOf(url)
         if (scheme == "intent") {
@@ -211,11 +144,6 @@ object TabUnderPolicy {
     }
 }
 
-/**
- * One source tab's gate. [evaluate] is called synchronously for
- * every attempt in arrival order; state is the spent right of
- * the latest gesture plus redirect-chain continuity.
- */
 class TabUnderGate {
 
     private data class Spent(
@@ -229,10 +157,8 @@ class TabUnderGate {
 
     private var spent: Spent? = null
 
-    /** Family this tab last navigated to (redirect-chain head). */
     private var chainFamily: String? = null
 
-    /** The agent's separate ledger: recorded, never blocking. */
     private var agentLastKind: TabUnderActionKind? = null
     private var agentLastAtMs: Long = 0L
 
@@ -243,12 +169,6 @@ class TabUnderGate {
         agentLastAtMs = 0L
     }
 
-    /**
-     * The pop-up tab's destination became known. A later source
-     * navigation to that same family is the duplicate / return
-     * leg, not a tab-under diversion; a different family stays
-     * blocked. Noted only while the pop-up still holds the right.
-     */
     fun notePopupDestination(host: String) {
         val current = spent ?: return
         if (current.kind == TabUnderActionKind.POPUP &&
@@ -258,12 +178,6 @@ class TabUnderGate {
         }
     }
 
-    /**
-     * Decide one attempt. With [enabled] off the old behaviour
-     * runs (ALLOW, or the external ask dialog), but state still
-     * tracks as if the gate were on, so the log can record an
-     * honest would-block for a replay with the switch off.
-     */
     fun evaluate(attempt: TabUnderAttempt, enabled: Boolean): TabUnderResult {
         val result = evaluateInternal(attempt)
         if (enabled) return result
@@ -273,17 +187,11 @@ class TabUnderGate {
                 reason = "would-block:" + result.reason,
                 wouldBlock = true,
             )
-            // The external ask dialog is the old behaviour too.
             else -> result
         }
     }
 
     private fun evaluateInternal(attempt: TabUnderAttempt): TabUnderResult {
-        // The agent's ledger is separate: its pop-ups and
-        // navigations keep working exactly as before and never
-        // spend the user's right. An agent external link never
-        // raises the user's ask card; it is stopped and the
-        // session reports it to the agent.
         if (attempt.origin == GestureOrigin.AGENT) {
             agentLastKind = attempt.kind
             agentLastAtMs = attempt.nowMs
@@ -305,15 +213,10 @@ class TabUnderGate {
             return TabUnderResult(TabUnderDecision.BLOCK, "blocked-scheme")
         }
 
-        // Iframe navigations never spend or lose the right: an
-        // ad frame moving itself is not this tab being diverted.
-        // An iframe external link is still an external attempt.
         if (attempt.kind == TabUnderActionKind.IFRAME_NAVIGATION) {
             return TabUnderResult(TabUnderDecision.ALLOW, "iframe-navigation")
         }
 
-        // A fresh real touch after the first action is a new
-        // gesture with its own right.
         val current = spent
         if (current != null && isNewGesture(attempt, current)) {
             spent = null
@@ -353,12 +256,6 @@ class TabUnderGate {
         )
     }
 
-    /**
-     * Same login / payment / form flow on both actions of one
-     * tap (pay pop-up + waiting page, form pop-up + submit):
-     * the exception the survey asked for. Both sides must carry
-     * the same signal and the second must come from the tap.
-     */
     private fun formException(
         attempt: TabUnderAttempt,
         active: Spent?,
@@ -374,9 +271,6 @@ class TabUnderGate {
         attempt: TabUnderAttempt,
         active: Spent?,
     ): TabUnderResult {
-        // Block pop-ups already stops a gesture-less pop-up;
-        // it opens nothing, so it spends nothing. Always allow
-        // is checked by the driver before this flag is set.
         if (attempt.popupBlockedBySettings) {
             return TabUnderResult(
                 TabUnderDecision.BLOCK, "popup-blocked-no-gesture",
@@ -388,8 +282,6 @@ class TabUnderGate {
                     TabUnderDecision.ALLOW, "form-exception",
                 )
             }
-            // Always allow waives the pop-up ask only; it never
-            // buys a second outside action for one tap.
             return TabUnderResult(
                 TabUnderDecision.BLOCK, "second-action-popup",
             )
@@ -408,21 +300,15 @@ class TabUnderGate {
         active: Spent?,
     ): TabUnderResult {
         if (active != null) {
-            // A second intent from the same tap never replaces
-            // the ask box and never opens silently.
             return TabUnderResult(
                 TabUnderDecision.BLOCK, "second-action-external",
             )
         }
         if (!attempt.hasGesture) {
-            // Auto-running intent (script, iframe, timer): no
-            // ask box, nothing opened, no right spent — the
-            // tap's real destination may still follow.
             return TabUnderResult(
                 TabUnderDecision.BLOCK, "auto-external",
             )
         }
-        // Direct tap, first action: the one ask box.
         spend(attempt, attempt.targetHost)
         return TabUnderResult(
             TabUnderDecision.ASK, "first-action-external",
@@ -434,9 +320,6 @@ class TabUnderGate {
         attempt: TabUnderAttempt,
         active: Spent?,
     ): TabUnderResult {
-        // POST does not pass shouldOverrideUrlLoading on Android;
-        // if one ever arrives here it is an active form submit
-        // and is never blocked or charged.
         if (attempt.method.equals("POST", ignoreCase = true)) {
             return TabUnderResult(TabUnderDecision.ALLOW, "post-form")
         }
@@ -446,9 +329,6 @@ class TabUnderGate {
             return TabUnderResult(TabUnderDecision.ALLOW, "same-family")
         }
 
-        // Redirect-chain continuity: this tab already arrived at
-        // the chain head and is moving on (SSO hops, client
-        // redirects). The chain never spends the right again.
         val chain = chainFamily
         if (chain != null && sourceFamily == chain &&
             (attempt.isRedirect || !attempt.hasGesture ||
@@ -464,8 +344,6 @@ class TabUnderGate {
         }
 
         if (active != null) {
-            // Source tab moving to the family the pop-up /
-            // intent already opened: duplicate or return leg.
             val dest = active.destFamily
             if (dest != null && dest == targetFamily) {
                 chainFamily = targetFamily
@@ -479,7 +357,6 @@ class TabUnderGate {
                     TabUnderDecision.ALLOW, "form-exception",
                 )
             }
-            // The tab-under move itself: held before loading.
             return TabUnderResult(
                 TabUnderDecision.BLOCK, "second-action-main-navigation",
             )
@@ -487,8 +364,6 @@ class TabUnderGate {
 
         chainFamily = targetFamily
         if (!attempt.hasGesture) {
-            // Auto redirect with no tap and no pop-up before it
-            // is ordinary browsing (short links, SSO landing).
             return TabUnderResult(
                 TabUnderDecision.ALLOW, "auto-navigation",
             )
@@ -501,25 +376,18 @@ class TabUnderGate {
     }
 }
 
-/**
- * External-link ask queue: a second intent never overwrites the
- * box already waiting; identical links are deduped. The head is
- * what the dialog shows; answering it reveals the next.
- */
 class ExternalLinkQueue {
     private val queue = ArrayDeque<String>()
 
     val head: String? get() = queue.firstOrNull()
     val size: Int get() = queue.size
 
-    /** True when [url] was queued (false: blank or duplicate). */
     fun enqueue(url: String): Boolean {
         if (url.isBlank() || url in queue) return false
         queue.addLast(url)
         return true
     }
 
-    /** Answer the head; returns the next waiting link, if any. */
     fun popHead(): String? {
         if (queue.isNotEmpty()) queue.removeFirst()
         return head

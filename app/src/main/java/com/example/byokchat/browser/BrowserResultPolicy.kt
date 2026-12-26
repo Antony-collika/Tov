@@ -3,12 +3,6 @@ package com.example.byokchat.browser
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
-/**
- * How the AI tab is presented right now. This is deliberately separate
- * from viewport size: an offscreen WebView can have a full-size layout
- * without being on screen. MINI is reserved for the later mini-frame
- * wave; this wave never creates it.
- */
 enum class BrowserPresentation(val label: String) {
     FULL("full screen"),
     VIRTUAL_SCREEN("virtual screen"),
@@ -18,7 +12,6 @@ enum class BrowserPresentation(val label: String) {
     NOT_SHARED("not shared"),
 }
 
-/** Observable effect of one web tool call, separate from dispatch success. */
 enum class BrowserEffect(val label: String) {
     READ("read"),
     NAVIGATED("navigated"),
@@ -28,12 +21,6 @@ enum class BrowserEffect(val label: String) {
     REFUSED("refused"),
 }
 
-/**
- * Snapshot delivery policy: unchanged and small-change results are
- * short; navigation/large changes still carry the full snapshot.
- * The model already has the previous full snapshot in context, so
- * repeating it only burns rounds and tokens.
- */
 object SnapshotDelta {
     data class Delivery(val text: String, val changed: Boolean, val delta: Boolean)
 
@@ -69,12 +56,6 @@ object SnapshotDelta {
     }
 }
 
-/**
- * Circuit breaker for repeated identical real failures (timeout or
- * exception while dispatching). A delivered action whose page did
- * not change is a normal result, never a failure, and never feeds
- * this breaker (Duy, 20/12/2026).
- */
 object BrowserCircuitBreaker {
     const val MAX_IDENTICAL_ATTEMPTS = 2
 
@@ -88,7 +69,6 @@ object BrowserCircuitBreaker {
             "if its state may have changed, or report this blocker to the user."
 }
 
-/** Pure screenshot frame statistics; Android sampling lives in the driver. */
 data class ScreenshotFrameStats(
     val whiteRatio: Double,
     val blackRatio: Double,
@@ -98,13 +78,6 @@ data class ScreenshotFrameStats(
 )
 
 object ScreenshotFramePolicy {
-    /**
-     * Returns a cause when a drawn frame is not trustworthy. A mostly
-     * white/black/transparent frame, or a large blank band beside real
-     * content, means the redraw caught the page mid-render. Genuinely
-     * plain pages can be rejected after retries; the caller then reports
-     * that honestly instead of sending a possibly partial image.
-     */
     fun rejectionCause(stats: ScreenshotFrameStats): String? = when {
         stats.transparentRatio >= 0.95 ->
             "the drawn frame was almost entirely transparent"
@@ -118,28 +91,14 @@ object ScreenshotFramePolicy {
     }
 }
 
-/**
- * Screenshot readiness by viewport images, not by whiteness
- * (Duy, 17/12/2026): many sites are white as their main colour,
- * so a white region proves nothing. What proved the YouTube
- * thumbnail defect was images inside the viewport still loading
- * when the frame was captured. The capture waits/retakes at most
- * [MAX_RETAKES] times while such images are incomplete; a white
- * page with no loading images is accepted immediately. After the
- * bound the screenshot is still sent (a page whose images never
- * finish must not become un-screenshotable) with the specific
- * cause attached, never a generic "incomplete".
- */
 object ScreenshotImageReadiness {
     const val MAX_RETAKES = 2
 
-    /** Wait before retake [retake] (1-based), bounded in total. */
     fun retakeDelayMs(retake: Int): Long = if (retake <= 1) 600L else 1_000L
 
     fun shouldRetake(loadingImages: Int, retakesUsed: Int): Boolean =
         loadingImages > 0 && retakesUsed < MAX_RETAKES
 
-    /** Specific cause when images are still loading after the bound. */
     fun incompleteCause(loadingImages: Int, retakesUsed: Int): String? =
         if (loadingImages > 0 && retakesUsed >= MAX_RETAKES) {
             "$loadingImages image(s) in the viewport were still loading " +
@@ -149,41 +108,19 @@ object ScreenshotImageReadiness {
         }
 }
 
-/**
- * Screenshot readiness by screen transition (Duy, 18/12/2026):
- * PixelCopy of the viewed tab during the Chat <-> Browser
- * crossfade captures both screens blended ~50% — chat content
- * baked into an image sent to the model — and a blank frame
- * when the Browser side has not drawn yet. The capture waits
- * (bounded retakes) until the Browser screen has settled:
- * nav lifecycle RESUMED, no alpha blending or translation on
- * the view chain, layout not pending, and the WebView attached
- * long enough to have drawn a stable frame. Still unstable
- * after the bound: no screenshot at all, with the specific
- * cause — a blended frame must never leave the device.
- */
 object ScreenshotTransitionReadiness {
     const val MAX_RETAKES = 3
 
-    /** A just-attached WebView has not drawn a stable frame yet. */
     const val MIN_ATTACH_AGE_MS = 120L
 
-    /** Recently-disposed Browser screen: exit transition may run. */
     const val ABSENT_GRACE_MS = 1_500L
 
-    /** Wait before retake [retake] (1-based), bounded in total. */
     fun retakeDelayMs(retake: Int): Long = when (retake) {
         1 -> 300L
         2 -> 400L
         else -> 600L
     }
 
-    /**
-     * Why the frame is not yet trustworthy, or null when stable.
-     * [phaseAgeMs] is how long the screen has been in [phase];
-     * a never-marked ABSENT (no Browser host registered) does
-     * not block, a just-disposed one does.
-     */
     fun unstableReason(
         phase: BrowserScreenTransition.Phase,
         phaseAgeMs: Long,
@@ -215,22 +152,12 @@ object ScreenshotTransitionReadiness {
     fun shouldRetake(reason: String?, retakesUsed: Int): Boolean =
         reason != null && retakesUsed < MAX_RETAKES
 
-    /** Specific cause when still unstable after the bound. */
     fun unstableCause(reason: String, retakesUsed: Int): String =
         "No screenshot: $reason, still unstable after $retakesUsed " +
             "retakes, so the frame could mix two screens. " +
             "Next step: wait for the Browser screen to settle and retry."
 }
 
-/**
- * Parked-WebView geometry must never survive the return to
- * Browser (Duy, 17/12/2026): parking assigns a fixed size and
- * margins from the old position, and reclaiming without restoring
- * full-frame layout left the page offset/clipped whenever the
- * frame had changed meanwhile (keyboard, rotation, tab switch).
- * Pure decision so it is unit-testable without Android views;
- * [matchParent] is ViewGroup.LayoutParams.MATCH_PARENT.
- */
 object WebViewFramePolicy {
     fun needsFullFrameRestore(
         width: Int,
@@ -249,14 +176,6 @@ object WebViewFramePolicy {
             translationX != 0f || translationY != 0f
 }
 
-/**
- * Presentation classification. A WebView hosted in the virtual
- * Presentation window reports itself shown with a visible window,
- * exactly like a tab on the real display — classifying that as FULL
- * made the next screenshot PixelCopy the main app window (chat)
- * instead of the page (Duy, 15/12/2026). Virtual hosting is checked
- * first and can never classify as FULL.
- */
 object PresentationClassifier {
     fun classify(
         virtualHosted: Boolean,
@@ -272,31 +191,13 @@ object PresentationClassifier {
     }
 }
 
-/**
- * Cell grid on agent screenshots (Duy, 19/12/2026): spreadsheet
- * headers — column letters in a top gutter, row numbers in a left
- * gutter, thin faint inner lines, no per-cell labels and no
- * crosshairs. The gutters sit OUTSIDE the page image; cell mapping
- * stays page-only, so a tap centre is computed from the page area
- * alone and the gutter is never part of a cell. The model chooses
- * only the cell containing the target object's centre (15x27,
- * columns A-O, rows 1-27; Duy, 21/12/2026); the app taps that
- * cell's centre. No coordinate or sub-region parameters.
- *
- * Zoom has no sub-grid: the selected region is enlarged and
- * drawn with only its own main-grid labels (zooming D3:H7 shows
- * columns D-H and rows 3-7), so the model names a plain main
- * cell from the zoomed image, exactly as on a screenshot.
- */
 object CellGrid {
     const val COLS = 15
     const val ROWS = 27
 
-    /** Header font: ~30px on a 1011px-wide sample, scaled by width. */
     fun headerTextPx(pageWidthPx: Int): Float =
         (pageWidthPx * 30f / 1011f).coerceAtLeast(10f)
 
-    /** Top gutter height / left gutter width for [pageWidthPx]. */
     fun gutterPx(pageWidthPx: Int): Int =
         (headerTextPx(pageWidthPx) * 1.7f).toInt().coerceAtLeast(18)
 
@@ -310,13 +211,6 @@ object CellGrid {
         val m = Regex("^([A-O])(2[0-7]|1[0-9]|[1-9])$").matchEntire(text.trim().uppercase()) ?: return null
         return Cell(m.groupValues[1][0] - 'A', m.groupValues[2].toInt() - 1)
     }
-    /**
-     * Centre point in 0-1000 page units for one main-grid cell.
-     * The denser 15x27 grid plus auto-catch replaces
-     * sub-region pointing (Duy, 21/12/2026). The old cluster
-     * syntax (A12+B12) is refused with the specific cause and the
-     * replacement form, never silently reinterpreted.
-     */
     fun parse(spec: String): Parsed {
         val name = spec.trim().uppercase().replace(" ", "")
         if (name.isEmpty()) {
@@ -359,22 +253,17 @@ object CellGrid {
             )
         }
     }
-    /** Zoom region, spreadsheet area A1:F5: any rows/cols within the grid. */
     data class Region(val col0: Int, val row0: Int, val col1: Int, val row1: Int) {
         val cols: Int get() = col1 - col0 + 1
         val rows: Int get() = row1 - row0 + 1
         val label: String get() = if (cols == 1 && rows == 1) name(col0, row0)
             else "${name(col0, row0)}:${name(col1, row1)}"
-        /** Main-grid column labels shown on the zoomed region, e.g. D-H. */
         val colLabels: List<Char> get() = (col0..col1).map { 'A' + it }
-        /** Main-grid row labels shown on the zoomed region, e.g. 3-7. */
         val rowLabels: List<Int> get() = (row0..row1).map { it + 1 }
-        /** The region's centre cell, for examples. */
         val centreName: String
             get() = name((col0 + col1) / 2, (row0 + row1) / 2)
     }
 
-    /** Parse a zoom target: one cell A4 or an area A1:F5 (either corner order). */
     fun parseZoom(spec: String): Region? {
         val parts = spec.trim().uppercase().split(':').map { it.trim() }
         return when (parts.size) {
@@ -390,11 +279,6 @@ object CellGrid {
     }
 }
 
-/**
- * Page scroll position after a scroll (CSS px), so the result can
- * say where the page now sits and whether an edge was reached —
- * "scrolled" alone leaves the model guessing whether more exists.
- */
 data class ScrollPosition(
     val scrollX: Int,
     val scrollY: Int,
@@ -421,31 +305,11 @@ data class ScrollPosition(
     }
 }
 
-/**
- * Touch lock on the real BrowserScreen. It must never consume or
- * forward touches while the WebView is hosted in the virtual
- * Presentation: real-screen coordinates do not belong to that
- * half-scale window (Duy, 15/12/2026).
- */
 object TouchLockPolicy {
     fun shouldShow(agentDriving: Boolean, selecting: Boolean, virtualHosted: Boolean): Boolean =
         agentDriving && !selecting && !virtualHosted
 }
 
-/**
- * Short virtual-screen lifecycle: capture, then always release —
- * success, failure or cancellation — so the WebView returns home
- * immediately instead of living in the Presentation for the task.
- */
-/**
- * Releasing the virtual screen must be idempotent. A capture's
- * finally-release can run after Browser already reclaimed the
- * WebView (user switched back mid-capture): a second release that
- * still detaches the WebView from its parent steals it out of the
- * Browser screen and leaves a blank page area with nothing to
- * trigger a re-attach (Duy, 16/12/2026). Nothing hosted and no
- * presentation/display/reader left means nothing to release.
- */
 object VirtualScreenReleasePolicy {
     fun needed(
         hosted: Boolean,
@@ -466,22 +330,9 @@ object VirtualScreenLifecycle {
     }
 }
 
-/**
- * Scroll+click decision (Duy, 18/12/2026): a ref click measures the
- * element; in the viewport and unobscured it is finger-touched at
- * its real centre, outside it the page smooth-scrolls the centre
- * toward viewport y=500 (x unchanged) and only a centre that lands
- * safely in the middle zone is touched. Anything else — obscured,
- * sticky/fixed that would need scrolling, no measurable coordinates,
- * or a scroll that cannot bring the centre to the middle (a video
- * at the page top) — falls back to the old code click silently;
- * touching near the middle instead would risk a misclick. Only a
- * failing code click is reported, with its specific cause.
- */
 object ScrollClickPolicy {
     enum class Decision { TOUCH, SCROLL_THEN_TOUCH, FALLBACK_CODE }
 
-    /** Centre must land within this many 0-1000 units of y=500. */
     const val MIDDLE_ZONE_HALF = 100
 
     fun decide(
@@ -503,16 +354,6 @@ object ScrollClickPolicy {
     }
 }
 
-/**
- * Agent screenshot size: both capture paths — viewed tab PixelCopy
- * and hidden-tab virtual screen — send the same width, height by
- * aspect, so the same page never reaches the model at two different
- * resolutions depending on tab visibility. Width 784 (Duy,
- * 22/12/2026): at 588 each 15x27 grid cell was only ~39px and small
- * page text blurred; 784 gives ~52px cells and, with the label
- * gutter, stays under the 1568 long-edge provider ceiling. Zoom
- * enlarges to the same width.
- */
 object ScreenshotSize {
     const val WIDTH_PX = 784
 
@@ -521,12 +362,6 @@ object ScreenshotSize {
         else maxOf(1, Math.round(heightPx.toDouble() * WIDTH_PX / widthPx).toInt())
 }
 
-/**
- * Auto-catch (Duy, 21/12/2026): a coordinate point within 12dp of
- * an element centre snaps to that centre only when it is the sole
- * candidate within 12dp and clearly nearer than the next element,
- * so intention cannot reasonably be another element.
- */
 object AutoCatch {
     const val RADIUS_DP = 12.0
     const val CLEAR_MARGIN_DP = 8.0

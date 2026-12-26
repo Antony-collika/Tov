@@ -14,20 +14,12 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.Properties
 
-/**
- * JNI surface of rust/adblock-jni (Brave's adblock-rust, MPL-2.0).
- * The class name is part of every native symbol and is kept from
- * R8 renaming in proguard-rules.pro. When the library is absent
- * (local build without Rust, unsupported ABI) [available] is false
- * and the manager falls back instead of crashing.
- */
 object AdBlockNative {
 
     val available: Boolean by lazy {
         runCatching { System.loadLibrary("tov_adblock") }.isSuccess
     }
 
-    /** mode: 0 = all rules, 1 = cosmetic only, 2 = network only. */
     @JvmStatic
     external fun nativeBuild(listTexts: Array<String>, mode: Int): Long
 
@@ -40,10 +32,6 @@ object AdBlockNative {
     @JvmStatic
     external fun nativeFree(handle: Long)
 
-    /**
-     * Bitmask: 1 = a blocking rule matched, 2 = an $important rule
-     * matched, 4 = an exception rule matched; -1 = could not judge.
-     */
     @JvmStatic
     external fun nativeCheck(
         handle: Long,
@@ -53,11 +41,6 @@ object AdBlockNative {
         method: String,
     ): Int
 
-    /**
-     * [generichide "1"/"0", hide selectors (one per line),
-     * procedural JSON rules (one per line), exceptions (one per
-     * line)], or an empty array when unavailable.
-     */
     @JvmStatic
     external fun nativeUrlCosmetic(handle: Long, url: String): Array<String>
 
@@ -70,36 +53,13 @@ object AdBlockNative {
     ): Array<String>
 }
 
-/** Cosmetic resources for one page, ready to hand to the bridge. */
 data class CosmeticPage(
     val css: String,
     val procedural: List<String>,
     val generichide: Boolean,
-    /** False while lists/engines are still loading; page retries. */
     val ready: Boolean,
 )
 
-/**
- * Owns the filtering engines and the downloaded lists.
- *
- * Two engines: CORE (ads/trackers, network + cosmetic) and NOTICES
- * (cookie/pop-up lists, cosmetic only), so the two user toggles
- * stay independent. The catalogue (Basic / Functional / Language,
- * plus the user's own lists and rules) lives in [AdFilterLists];
- * only enabled lists feed an engine. Turning a list on downloads
- * it from its upstream address; enabled lists refresh about
- * every three days, and a failed download keeps the old copy.
- * Compiled engines
- * are serialized next to the lists for fast reload; the host fast
- * table loads first so blocking starts before the engine is ready
- * and still works if the native library is missing.
- *
- * Nothing here blocks the first network request: [init] only
- * starts a background thread, and every query fails open (no
- * blocking) until data is ready. First run before the first
- * download therefore blocks little or nothing — honest, and it
- * fills in within seconds of opening the browser.
- */
 object AdBlockManager {
 
     private const val MODE_ALL = 0
@@ -107,7 +67,6 @@ object AdBlockManager {
 
     private const val RETRY_AFTER_FAILURE_MS = 6L * 60 * 60 * 1000
 
-    /** Status id of the user's own rules. */
     const val USER_FILTERS_ID = "user-filters"
 
     private val coreEngine = NativeEngineSlot(::freeNativeEngine)
@@ -125,14 +84,12 @@ object AdBlockManager {
     @Volatile
     private var started: Boolean = false
 
-    /** One queue for load / download / rebuild, in order. */
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "tov-adblock").apply { isDaemon = true }
     }
 
     private val updateQueued = AtomicBoolean(false)
 
-    // Catalogue state, guarded by [stateLock] and published as flows.
     private val stateLock = Any()
     private val storedEnabled = HashMap<String, Boolean>()
     private val updatedAt = HashMap<String, Long>()
@@ -146,20 +103,17 @@ object AdBlockManager {
     private val _statuses =
         MutableStateFlow<Map<String, FilterListStatus>>(emptyMap())
 
-    /** Per-list state for the Filter lists screen, by list id. */
     val statuses: StateFlow<Map<String, FilterListStatus>> =
         _statuses.asStateFlow()
 
     private val _customLists =
         MutableStateFlow<List<CustomFilterList>>(emptyList())
 
-    /** Lists the user added by URL or from a file. */
     val customLists: StateFlow<List<CustomFilterList>> =
         _customLists.asStateFlow()
 
     private val _userFiltersEnabled = MutableStateFlow(false)
 
-    /** Whether the user's own rules are in use. */
     val userFiltersEnabled: StateFlow<Boolean> =
         _userFiltersEnabled.asStateFlow()
 
@@ -167,7 +121,6 @@ object AdBlockManager {
 
     private val decisionCache = DecisionCache(capacity = 512)
 
-    /** Per-page cosmetic state (exceptions/generichide per engine). */
     private class PageState(
         val page: CosmeticPage,
         val coreExceptions: List<String>,
@@ -184,7 +137,6 @@ object AdBlockManager {
 
     private lateinit var baseDir: File
 
-    /** Start loading from disk in the background. Idempotent. */
     fun init(context: Context) {
         synchronized(this) {
             if (started) return
@@ -198,23 +150,14 @@ object AdBlockManager {
         executor.execute { runCatching { loadFromDisk() } }
     }
 
-    /** How many lists are on (catalogue + custom + user rules). */
     fun enabledListCount(): Int = synchronized(stateLock) {
         AdFilterLists.CATALOGUE.count { isEnabledLocked(it) } +
             customListsState.count { it.enabled } +
             if (userFiltersEnabledState) 1 else 0
     }
 
-    /** Warm-up gate: only fetch lists when some filtering is on. */
     internal fun shouldWarmUp(adBlock: Boolean): Boolean = adBlock
 
-    /**
-     * Download/refresh enabled lists in the background when due.
-     * Called at app start when filtering is enabled (so the first
-     * page is already filtered) and again when the browser first
-     * needs filtering; a user with both toggles off downloads
-     * nothing. Safe to call repeatedly; never blocks the caller.
-     */
     fun ensureUpdating() {
         if (!started) return
         if (!updateQueued.compareAndSet(false, true)) return
@@ -227,14 +170,6 @@ object AdBlockManager {
         }
     }
 
-    // ------------------------------------------------- catalogue actions
-
-    /**
-     * Turn a catalogue or custom list on or off. Turning it on
-     * downloads it from its upstream address when the cached copy
-     * is missing or stale; turning it off rebuilds the engines
-     * without it (the cached copy stays for a fast re-enable).
-     */
     fun setListEnabled(id: String, enabled: Boolean) {
         if (!started) return
         synchronized(stateLock) {
@@ -256,7 +191,6 @@ object AdBlockManager {
         }
     }
 
-    /** Download one enabled list now, whatever its age. */
     fun updateListNow(id: String) {
         if (!started) return
         executor.execute {
@@ -267,11 +201,6 @@ object AdBlockManager {
         }
     }
 
-    /**
-     * Add a list by address: download and check it first, and
-     * only keep it when the download is a real filter list.
-     * [onResult] gets null on success, else the specific cause.
-     */
     fun addCustomListFromUrl(url: String, onResult: (String?) -> Unit) {
         val trimmed = url.trim()
         FilterListPolicy.customUrlError(trimmed)?.let {
@@ -325,10 +254,6 @@ object AdBlockManager {
         }
     }
 
-    /**
-     * Add a list from a file the user picked. The copy on the
-     * phone is what runs; a file list never auto-updates.
-     */
     fun addCustomListFromFile(
         fileName: String,
         text: String,
@@ -370,7 +295,6 @@ object AdBlockManager {
         }
     }
 
-    /** Remove a custom list and its cached copy. */
     fun removeCustomList(id: String) {
         if (!started) return
         synchronized(stateLock) {
@@ -389,7 +313,6 @@ object AdBlockManager {
         }
     }
 
-    /** The user's own rules as saved (empty when none). */
     fun userFiltersText(): String {
         if (!started) return ""
         val file = userFiltersFile()
@@ -400,11 +323,6 @@ object AdBlockManager {
         }
     }
 
-    /**
-     * Save the user's own rules. Saving rules turns them on;
-     * saving an empty text turns them off. [onResult] gets null
-     * on success, else the specific cause (old rules stay).
-     */
     fun saveUserFilters(text: String, onResult: (String?) -> Unit) {
         if (!started) {
             onResult("Filter lists are not ready yet.")
@@ -436,7 +354,6 @@ object AdBlockManager {
         }
     }
 
-    /** Turn the user's own rules on or off without editing them. */
     fun setUserFiltersEnabled(enabled: Boolean) {
         if (!started) return
         synchronized(stateLock) {
@@ -447,17 +364,6 @@ object AdBlockManager {
         executor.execute { runCatching { rebuildEngines() } }
     }
 
-    // ------------------------------------------------------------ queries
-
-    /**
-     * Network decision for one subresource request. The driver has
-     * already checked the toggle and that this is not the main
-     * frame; allowlist, Cloudflare and NEVER_BLOCK policy is
-     * applied here, then the engine decides (first-party included,
-     * exceptions and unbreak respected). Before the engine is
-     * ready — or if the native library is missing — the host fast
-     * table decides for third-party hosts only.
-     */
     fun shouldBlock(
         url: String,
         sourceUrl: String,
@@ -493,8 +399,6 @@ object AdBlockManager {
                 if (flags < 0) {
                     null
                 } else {
-                    // $important wins over exceptions; otherwise an
-                    // exception (incl. unbreak) lets the request pass.
                     (flags and 2) != 0 ||
                         ((flags and 1) != 0 && (flags and 4) == 0)
                 }
@@ -508,8 +412,6 @@ object AdBlockManager {
                 !AdBlock.sameSiteFamily(host, pageHost) &&
                 HostFastTable.isBlocked(host, table)
         }
-        // Only cache once something real decided, so the first
-        // page of the first run does not pin "allow" answers.
         if (decided != null || hostTable.isNotEmpty()) {
             synchronized(cacheLock) {
                 if (generation == engineGeneration.get()) {
@@ -520,7 +422,6 @@ object AdBlockManager {
         return result
     }
 
-    /** Site-specific cosmetic CSS + procedural rules for [url]. */
     fun cosmeticPage(url: String, includeAds: Boolean, includeNotices: Boolean): CosmeticPage {
         val key = url + '|' + includeAds + '|' + includeNotices
         synchronized(cacheLock) { pageStates[key]?.let { return it.page } }
@@ -564,11 +465,6 @@ object AdBlockManager {
         return page
     }
 
-    /**
-     * Generic hide CSS for the classes/ids actually present in the
-     * page. Exceptions and $generichide come from the cached
-     * [cosmeticPage] state, never from the page itself.
-     */
     fun genericCss(
         url: String,
         includeAds: Boolean,
@@ -659,8 +555,6 @@ object AdBlockManager {
         }.getOrDefault(emptyList())
     }
 
-    // ------------------------------------------------------------ disk + update
-
     private fun listsDir(): File = File(baseDir, "lists").apply { mkdirs() }
 
     private fun listFile(id: String): File = File(listsDir(), id + ".txt")
@@ -689,13 +583,6 @@ object AdBlockManager {
     private fun isEnabledLocked(def: FilterListDef): Boolean =
         FilterListPolicy.isEnabled(def, storedEnabled[def.id])
 
-    /**
-     * Load catalogue state. A user from before the catalogue has
-     * no state file: every list falls back to its shipped
-     * default, so exactly the eleven old lists are on, and their
-     * update time is seeded from the cached files (or the old
-     * global last-success time) so nothing re-downloads at once.
-     */
     private fun loadStateLocked() {
         val props = Properties()
         runCatching { stateFile().inputStream().use { props.load(it) } }
@@ -739,7 +626,6 @@ object AdBlockManager {
         props.getProperty("updated.$USER_FILTERS_ID")?.toLongOrNull()?.let {
             updatedAt[USER_FILTERS_ID] = it
         }
-        // Migration seed: cached default lists keep their age.
         val legacySuccess = readMeta().getProperty("lastSuccessMs")
             ?.toLongOrNull() ?: 0L
         for (def in AdFilterLists.DEFAULT_LISTS) {
@@ -789,7 +675,6 @@ object AdBlockManager {
         }
     }
 
-    /** Publish one status per catalogue/custom/user list. */
     private fun publishLocked() {
         fun status(id: String, enabled: Boolean): FilterListStatus {
             val file = if (id == USER_FILTERS_ID) {
@@ -830,7 +715,6 @@ object AdBlockManager {
         check(tmp.renameTo(listFile(id))) { "could not save the list" }
     }
 
-    /** Enabled list ids feeding [bucket], plus custom/user rules. */
     private fun enabledTexts(bucket: FilterEngineBucket): List<String> {
         val (catalogue, custom, userEnabled) = synchronized(stateLock) {
             Triple(
@@ -854,8 +738,6 @@ object AdBlockManager {
             }
         }
         if (userEnabled) {
-            // User rules feed both engines: network rules run in
-            // CORE, hide rules also work when only notices are on.
             val text = userFiltersText()
             if (text.isNotBlank()) texts += text
         }
@@ -874,15 +756,12 @@ object AdBlockManager {
 
     private fun loadFromDisk() {
         baseDir.mkdirs()
-        // Host table first: it is small and makes blocking work
-        // while the engines deserialize/compile behind it.
         val hostsFile = File(baseDir, "hosts.txt")
         if (hostsFile.isFile) {
             hostTable = runCatching {
                 hostsFile.readLines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             }.getOrDefault(emptySet())
         }
-        // Rule counts for whatever is already cached, for the UI.
         val cachedIds = synchronized(stateLock) {
             AdFilterLists.CATALOGUE.map { it.id } +
                 customListsState.map { it.id }
@@ -908,11 +787,6 @@ object AdBlockManager {
         rebuildEngines()
     }
 
-    /**
-     * Rebuild both engines from the enabled lists and swap them
-     * in. Each slot frees its superseded engine once no request
-     * is still using it, so a rebuild leaks nothing.
-     */
     private fun rebuildEngines() {
         val coreTexts = enabledTexts(FilterEngineBucket.CORE)
         val noticeTexts = enabledTexts(FilterEngineBucket.NOTICES)
@@ -942,11 +816,6 @@ object AdBlockManager {
         }
     }
 
-    /**
-     * Deserialize the cached engine when it matches the list texts
-     * on disk; otherwise build from the texts and cache the result.
-     * Returns 0 when there are no texts or no native library.
-     */
     private fun loadEngine(
         name: String,
         texts: List<String>,
@@ -961,7 +830,6 @@ object AdBlockManager {
                 AdBlockNative.nativeDeserialize(datFile.readBytes())
             }.getOrDefault(0L)
             if (handle != 0L) return handle
-            // Corrupt or from another crate version: rebuild below.
         }
         val handle = runCatching {
             AdBlockNative.nativeBuild(texts.toTypedArray(), mode)
@@ -990,7 +858,6 @@ object AdBlockManager {
         }
     }
 
-    /** Refresh every enabled list that is missing or stale. */
     private fun updateDueLists() {
         val now = System.currentTimeMillis()
         val due = synchronized(stateLock) {
@@ -1004,8 +871,6 @@ object AdBlockManager {
                     updatedAt[id] ?: 0L, now,
                 )
                 if (!missing && !stale) return@filter false
-                // A recent failed attempt is not retried on every
-                // browser open; the list keeps its old copy.
                 val attempt = lastAttemptAt[id] ?: 0L
                 attempt == 0L || now - attempt >= RETRY_AFTER_FAILURE_MS
             }
@@ -1017,12 +882,6 @@ object AdBlockManager {
         if (changed || !listsPresent) rebuildEngines()
     }
 
-    /**
-     * Download [id] when forced, missing or stale. Returns true
-     * when a new copy landed. On any failure the old copy and the
-     * running engine stay exactly as they were; the specific
-     * cause is kept for the Filter lists screen.
-     */
     private fun downloadIfNeeded(id: String, force: Boolean): Boolean {
         val url = synchronized(stateLock) {
             AdFilterLists.byId(id)?.url
@@ -1095,11 +954,6 @@ object AdBlockManager {
         data class Failure(val message: String) : DownloadResult
     }
 
-    /**
-     * One HTTPS download with a size cap. Redirects are followed
-     * only while they stay on HTTPS; every failure names its
-     * specific cause.
-     */
     private fun download(url: String): DownloadResult {
         var connection: HttpURLConnection? = null
         return try {

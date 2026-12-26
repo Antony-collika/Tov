@@ -5,40 +5,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
-/**
- * Auto-run saved scripts (Duy, 18/12/2026): a saved intent script
- * the user switches on for auto-run runs by itself on every
- * matching page load — no AI round, no asking again. The approval
- * already happened twice over: when the script was saved (code +
- * site scope) and when the user enabled auto-run for that one
- * script in Saved scripts. Default is OFF for every script, old
- * and new; the agent can never switch it on.
- *
- * This file is the pure core: eligibility, the run/skip decision
- * for one page load, the document-start origin variants, and the
- * in-page wrapper. Registration and page-load wiring live in
- * [WebViewDriver] and [BrowserSession].
- *
- * Safety fences that still apply on every auto-run:
- * - the script's own site scope (list, or all sites);
- * - the static script checkpoint, password/OTP/payment fields
- *   included — checked against the real page origin after load,
- *   and per origin variant before an early registration;
- * - a Cloudflare challenge page is never touched, whatever the
- *   scope says, so the user can always pass the check;
- * - an all-sites script also stays off sites where the user
- *   turned ad blocking off, and off sign-in / captcha / payment
- *   sites. A script scoped to one of those sites by name still
- *   runs there: naming the site and enabling auto-run is the
- *   user's explicit, per-script decision;
- * - the Browser script-scope setting (Current page / Current
- *   tab) bounds how long the run may live, timers and mutation
- *   observers included;
- * - incognito tabs never auto-run, and never leave an audit
- *   entry behind (the session enforces this, not this file).
- */
-
-/** When an auto-run script fires on a matching page load. */
 enum class AutoRunTiming(val label: String, val description: String) {
     EARLY(
         "As the page starts loading",
@@ -58,33 +24,22 @@ enum class AutoRunTiming(val label: String, val description: String) {
 
 object AutoRunScripts {
 
-    /**
-     * One document-start registration: [js] injected at document
-     * start on pages whose origin matches [originRules]. A site
-     * scope becomes several registrations (exact host, www, other
-     * subdomains) because the checkpoint verdict depends on the
-     * page origin — a fetch to the site's own address is allowed
-     * on that address, not assumed allowed everywhere.
-     */
     data class EarlyRegistration(
         val scriptId: String,
         val js: String,
         val originRules: Set<String>,
     ) {
-        /** Identity for diffing registrations in the driver. */
         val key: String =
             scriptId + "|" + originRules.sorted().joinToString(",") +
                 "|" + js.hashCode()
     }
 
-    /** Run or skip one script on one page load; [skipReason] is audit/UI wording. */
     data class Decision(
         val script: UserScript,
         val run: Boolean,
         val skipReason: String? = null,
     )
 
-    /** A run outcome reported back from the page over the bridge. */
     data class Report(
         val token: String,
         val scriptId: String,
@@ -95,13 +50,6 @@ object AutoRunScripts {
 
     private val motionCall = Regex("""\bmotion\s*\(""")
 
-    /**
-     * Why [script] can never auto-run, or null when it can. Only
-     * intent scripts: a motion needs a target chosen each run.
-     * Required parameters have nobody to supply them on a page
-     * load. A motion() step needs the agent-run loop to replay
-     * the movement, which auto-run deliberately does not start.
-     */
     fun blocker(script: UserScript): String? = when {
         script.kind == MotionScripts.KIND_MOTION ->
             "Motion entries cannot auto-run: a recorded movement needs " +
@@ -118,22 +66,9 @@ object AutoRunScripts {
         else -> null
     }
 
-    /** The wrapped code auto-run evaluates: declared params omitted (all optional). */
     fun wrappedCode(script: UserScript): String =
         UserScripts.wrapCode(script, JsonObject(emptyMap()))
 
-    /**
-     * Checkpoint verdict for auto-running [script], as a reason or
-     * null. [check] is the static script checkpoint: wrapped code
-     * + page origin in, blocked reason or null out. For an
-     * all-sites script the origin is unknown ahead of time, so the
-     * strict reading applies (relative addresses only). For a site
-     * list the script is blocked only when every origin variant
-     * is: a script fetching its own site's absolute address runs
-     * on that address, just not on www or other subdomains —
-     * the per-variant registration and per-page decision enforce
-     * exactly that.
-     */
     fun checkpointBlocker(
         script: UserScript,
         check: (code: String, origin: String) -> String?,
@@ -149,19 +84,11 @@ object AutoRunScripts {
         return firstReason
     }
 
-    /** Full eligibility wording for the store UI: blocker or checkpoint cause. */
     fun eligibilityBlocker(
         script: UserScript,
         check: (code: String, origin: String) -> String?,
     ): String? = blocker(script) ?: checkpointBlocker(script, check)
 
-    /**
-     * Origin variants for early registration, each with the origin
-     * its checkpoint must pass against. The wildcard-subdomain
-     * variant is checked strictly (origin ""), so a script that
-     * fetches its own site's absolute address still auto-runs on
-     * the bare and www addresses, just not on other subdomains.
-     */
     fun originVariants(script: UserScript): List<Pair<Set<String>, String>> {
         if (script.allSites) return listOf(setOf("*") to "")
         val variants = mutableListOf<Pair<Set<String>, String>>()
@@ -170,9 +97,6 @@ object AutoRunScripts {
             variants += setOf("https://www.$site") to "https://www.$site"
             variants += setOf("http://$site") to "http://$site"
             variants += setOf("http://www.$site") to "http://www.$site"
-            // The wildcard-subdomain variant exists only when
-            // the separate subdomain tick was approved; by
-            // default the exact host (and www pair) is the scope.
             if (script.includeSubdomains) {
                 variants += setOf("https://*.$site", "http://*.$site") to ""
             }
@@ -180,14 +104,6 @@ object AutoRunScripts {
         return variants
     }
 
-    /**
-     * Decisions for one page load of [url]. Only scripts the user
-     * enabled for auto-run, still enabled in the store, inside
-     * their site scope, and (when [timing] is given) set to that
-     * timing are considered; everything else is silently not an
-     * auto-run candidate. Approval must be current: unapproved,
-     * changed, expired and revoked scripts never auto-run.
-     */
     fun decisions(
         scripts: List<UserScript>,
         url: String,
@@ -217,7 +133,6 @@ object AutoRunScripts {
             }
     }
 
-    /** scheme://host[:port] of [url], or "" when it has no host. */
     fun originOf(url: String): String {
         val scheme = url.substringBefore("://", "")
         val host = AddressInput.hostOf(url)
@@ -229,21 +144,6 @@ object AutoRunScripts {
         return if (port == null) "$scheme://$host" else "$scheme://$host:$port"
     }
 
-    /**
-     * The in-page wrapper, shared by early document-start
-     * injection and direct evaluation after load / on an in-page
-     * navigation. It re-checks scope, the ad-blocking allowlist
-     * and the Cloudflare fence in the page itself (the Kotlin
-     * side checks too; neither trusts the other alone), installs
-     * the script-scope guard before the code runs, tracks
-     * mutation observers the script creates so Current page can
-     * disconnect them when the page changes, runs the wrapped
-     * code once per page, and reports the outcome over the
-     * `tovAutoRun` bridge with a token the page cannot read
-     * (it lives only in this closure).
-     *
-     * Returns "started", "skipped:<reason>" or "error:<cause>".
-     */
     fun runJs(
         script: UserScript,
         adBlockAllowlist: Set<String>,
@@ -449,7 +349,6 @@ object AutoRunScripts {
 """.trimIndent()
     }
 
-    /** Parse a bridge report; anything malformed is null, never a crash. */
     fun parseReport(json: String): Report? {
         if (json.isBlank() || json.length > 4096) return null
         val o = runCatching { Json.parseToJsonElement(json) as? JsonObject }

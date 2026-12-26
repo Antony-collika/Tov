@@ -1,27 +1,9 @@
 package com.example.byokchat.browser
 
-/**
- * YouTube ad blocking (Duy, 12/12/2026), grouped with background
- * playback: ads are what interrupt a video the user left playing.
- *
- * Mechanism, learned from how other WebView browsers do it and
- * written here from scratch: a script injected at document start,
- * only on YouTube origins, removes the ad fields from the player
- * data before the player reads them. An ad that still reaches the
- * stream is skipped or fast-forwarded, and the "ad blockers are
- * not allowed" box is hidden so playback can continue.
- *
- * Honest limits: this depends on YouTube's internal data shape
- * (field names below). If YouTube renames them, blocking silently
- * stops working until the names are updated; nothing here can
- * promise otherwise.
- */
 object YoutubeAdBlock {
 
-    /** Player-data fields that schedule ads. Removed before use. */
     val AD_FIELD_NAMES: List<String> = listOf("adPlacements", "playerAds", "adSlots")
 
-    /** Hosts the script may run on. Nothing else is touched. */
     val YOUTUBE_HOSTS: Set<String> = setOf(
         "youtube.com",
         "www.youtube.com",
@@ -29,7 +11,6 @@ object YoutubeAdBlock {
         "music.youtube.com",
     )
 
-    /** Origin rules for addDocumentStartJavaScript (https only). */
     val ORIGIN_RULES: Set<String> = YOUTUBE_HOSTS.map { "https://$it" }.toSet()
 
     fun isYouTubeHost(host: String): Boolean =
@@ -37,13 +18,6 @@ object YoutubeAdBlock {
 
     fun isYouTubeUrl(url: String): Boolean = isYouTubeHost(AddressInput.hostOf(url))
 
-    /**
-     * Pure mirror of the script's pruning, over plain Map/List
-     * structures so unit tests can cover it on the JVM: returns a
-     * copy with every ad field removed at any depth (bounded, so a
-     * pathological payload cannot recurse forever). Non-container
-     * values pass through unchanged.
-     */
     fun pruneAdFields(value: Any?, depth: Int = 0): Any? {
         if (depth > MAX_DEPTH) return value
         return when (value) {
@@ -57,17 +31,6 @@ object YoutubeAdBlock {
 
     private const val MAX_DEPTH = 12
 
-    /**
-     * The document-start script. Field names are injected from
-     * [AD_FIELD_NAMES] so the Kotlin logic and the script cannot
-     * drift apart.
-     *
-     * Cost control: JSON.parse is only pruned when the raw text
-     * actually contains an ad field name; fetch/XHR are only
-     * touched for YouTube's own /youtubei/ calls. The ad watcher
-     * is a MutationObserver debounced to one check per 200 ms,
-     * not a polling interval.
-     */
     val SCRIPT: String by lazy {
         val keys = AD_FIELD_NAMES.joinToString(",") { "'$it':1" }
         val markers = AD_FIELD_NAMES.joinToString("||") { "s.indexOf('$it')>=0" }

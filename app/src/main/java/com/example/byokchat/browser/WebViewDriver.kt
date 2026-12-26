@@ -75,7 +75,6 @@ import kotlin.coroutines.resume
 
 const val LOAD_TIMEOUT_MS = 30_000L
 private const val SCREENSHOT_ATTEMPTS = 6
-/** Poll cap for one real virtual-screen frame (Duy, 19/12/2026). */
 private const val VIRTUAL_FRAME_WAIT_MS = 6_000L
 private const val SCREENSHOT_RETRY_MS = 350L
 private const val SCROLL_SETTLE_MS = 500L
@@ -88,18 +87,12 @@ data class ActionProbe(
     val fullscreen: Boolean? = null,
     val focusedLabel: String? = null,
     val chosenFileCount: Int? = null,
-    /** Page scroll (CSS px) — visual state the snapshot cannot see. */
     val scrollX: Int? = null,
     val scrollY: Int? = null,
 )
 
 data class LoadResult(val url: String, val title: String, val ok: Boolean, val error: String?)
 
-/**
- * One viewport screenshot (C2): PNG bytes of the visible part of the
- * page, the viewport size in CSS pixels, and how many sensitive
- * fields were masked out before the image left the driver.
- */
 data class DriverScreenshot(
     val bytes: ByteArray,
     val viewportCssWidth: Int,
@@ -109,54 +102,34 @@ data class DriverScreenshot(
     val attempts: Int = 1,
     val waitedMs: Long = 0,
     val stateLine: String = "",
-    /** pixelcopy | virtual | redraw — never present one as another. */
     val captureMethod: String = "redraw",
-    /** Legacy field; agent screenshots carry no snapshot/ref table. */
     val snapshotText: String = "",
-    /** Images inside the viewport still loading at capture time. */
     val loadingImageCount: Int = 0,
-    /** Bounded waits/retakes spent on loading viewport images. */
     val imageRetakes: Int = 0,
-    /** Sideways page scroll at capture time, CSS px (0 = flush left). */
     val horizontalScrollCss: Int = 0,
-    /** Bounded waits spent on the Chat <-> Browser transition. */
     val transitionRetakes: Int = 0,
-    /** Browser screen phase at capture: settled | entering | ... */
     val transitionPhase: String = "settled",
-    /** Visible cross-origin frames whose fields could not be checked. */
     val uninspectableFrameCount: Int = 0,
 )
 
-/** Real page events from the WebView — the session's source of truth for tab state. */
 sealed interface DriverEvent {
     data class Started(val url: String) : DriverEvent
     data class Finished(val url: String, val title: String) : DriverEvent
-    /** SPA route change / history update without a full load. */
     data class HistoryChanged(val url: String) : DriverEvent
     data class TitleChanged(val title: String) : DriverEvent
     data class Progress(val percent: Int) : DriverEvent
-    /** [message] is user-facing; [detail] is the technical cause for the audit log only. */
     data class PageError(val url: String, val message: String, val detail: String = "") : DriverEvent
-    /** User tapped Search on Tov's error page for [failedUrl]. */
     data class ErrorSearch(val failedUrl: String) : DriverEvent
     data class HttpError(val url: String, val statusCode: Int) : DriverEvent
     data class SslErrorEvent(val url: String, val message: String) : DriverEvent
     data object RenderGone : DriverEvent
-    /** A popup / target=_blank wanted to open [url] (empty when unknown yet). */
     data class Popup(
         val url: String,
         val userGesture: Boolean,
         val agentGesture: Boolean = false,
     ) : DriverEvent
     data class PopupBlocked(val url: String) : DriverEvent
-    /**
-     * A second pop-up from one tap was stopped by the tab-under
-     * gate before loading; [url] is the destination captured
-     * without loading it (blank when it never navigated), so the
-     * notice can still offer Open.
-     */
     data class PopupTabUnderBlocked(val url: String) : DriverEvent
-    /** Page called window.close() (login popup finishing, B02). */
     data object CloseWindow : DriverEvent
     data class Download(
         val url: String,
@@ -166,10 +139,8 @@ sealed interface DriverEvent {
         val contentLength: Long,
     ) : DriverEvent
 
-    /** tel:/mailto:/geo:/intent: etc. — the app decides, the page never escapes silently. */
     data class ExternalLink(val url: String) : DriverEvent
 
-    /** Strict mode could not upgrade this page; it loaded over HTTP. */
     data class InsecurePage(val url: String) : DriverEvent
     data class FindResult(val activeMatch: Int, val totalMatches: Int) : DriverEvent
     data class Fullscreen(val view: View, val exit: () -> Unit) : DriverEvent
@@ -182,25 +153,17 @@ class PermissionAsk(
     val grant: (List<String>) -> Unit,
     val deny: () -> Unit,
 ) {
-    /** Tab that asked; set by the session before publishing. */
     var tabId: String? = null
 
-    /** Incognito tab: allow-once only, never offer Always allow. */
     var incognito: Boolean = false
 }
 
 class GeolocationAsk(val origin: String, val answer: (Boolean) -> Unit) {
     var tabId: String? = null
 
-    /** Incognito tab: allow-once only, never offer Always allow. */
     var incognito: Boolean = false
 }
 
-/**
- * Safe Browsing stopped a page. Exactly one of [backToSafety]
- * / [proceed] must be called; the session asks the user and
- * defaults to back-to-safety on timeout.
- */
 class SafeBrowsingAsk(
     val url: String,
     val threatType: Int,
@@ -215,42 +178,30 @@ class FileChooserAsk(
     val allowMultiple: Boolean,
     val result: (Array<Uri>?) -> Unit,
 ) {
-    /** Tab that asked; set by the session before publishing. */
     var tabId: String? = null
 }
 
 class JsDialogAsk(
-    val kind: String, // alert | confirm | prompt | beforeunload
+    val kind: String,
     val message: String,
     val defaultValue: String?,
     val confirm: (String?) -> Unit,
     val cancel: () -> Unit,
-    /** Host of the page that opened the dialog, shown in the box. */
     val host: String = "",
 ) {
-    /** Tab that asked; set by the session before publishing. */
     var tabId: String? = null
 }
 
-/** Incognito profile support (AndroidX WebKit multi-profile). */
 object IncognitoProfiles {
     fun supported(): Boolean = runCatching {
         WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
     }.getOrDefault(false)
 
-    /** Best-effort delete; false when the platform refuses (e.g. profile still loaded). */
     fun deleteProfile(name: String): Boolean {
         if (!supported()) return false
         return runCatching { ProfileStore.getInstance().deleteProfile(name) }.getOrDefault(false)
     }
 
-    /**
-     * The cookie manager of one profile: null name = the normal
-     * profile, a name = that incognito session profile. Null
-     * when the platform cannot provide it — callers must then
-     * send no cookies rather than fall back to another profile.
-     */
-    /** Clear one profile's cookies and web storage (clear browsing data). */
     fun clearProfileData(profileName: String?) {
         runCatching {
             cookieManager(profileName)?.apply {
@@ -279,19 +230,16 @@ object IncognitoProfiles {
     }.getOrNull()
 }
 
-/** Safe Browsing availability on this device's WebView. */
 object SafeBrowsingSupport {
     fun supported(): Boolean = runCatching {
         WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)
     }.getOrDefault(false)
 
-    /** Turn Safe Browsing on for [wv] where the platform allows it. */
     fun enable(wv: WebView) {
         if (!supported()) return
         runCatching { WebSettingsCompat.setSafeBrowsingEnabled(wv.settings, true) }
     }
 
-    /** Status line for Privacy settings, saying plainly which case applies. */
     fun statusText(): String = if (supported()) {
         "On. Pages reported for malware or phishing show a warning " +
             "before they load."
@@ -306,16 +254,8 @@ interface BrowserDriver {
     suspend fun loadBlank()
     suspend fun currentUrl(): String
     suspend fun currentTitle(): String
-    /** Runs JS in the page; throws with the cause when the page does
-     *  not answer within [timeoutMs] (A04: no unbounded waits). */
     suspend fun evaluateJs(script: String, timeoutMs: Long = 10_000): String
 
-    /**
-     * Page-download push bridge (Android's recommended
-     * addWebMessageListener): the page posts download blocks,
-     * the handler replies with acks. False on WebViews without
-     * the bridge; the session then polls as a fallback.
-     */
     val pageDownloadBridgeSupported: Boolean get() = false
     fun setPageDownloadHandler(
         handler: ((data: String, reply: (String) -> Unit) -> Unit)?,
@@ -327,32 +267,16 @@ interface BrowserDriver {
     suspend fun getElementText(selector: String): String
     suspend fun clickElement(selector: String)
 
-    /**
-     * After an agent navigation: if the page's main media is held
-     * by the site's autoplay gate (paused and/or muted at open),
-     * tap it to play with sound. Returns a specific-cause note
-     * only when gated media could not be started; null when no
-     * gated media or it now plays. Never overrides an explicit
-     * user pause/mute. Default no-op for test fakes.
-     */
     suspend fun autoPlayGatedMedia(): String? = null
 
-    /** User explicitly paused/muted via notification/media keys. */
     fun noteExplicitUserMediaPause() {}
-    /** Fill a field; returns the field's final value read back, or null when it cannot be read. */
     suspend fun fillField(selector: String, value: String): String?
     suspend fun fillSavedLoginField(selector: String, value: String) {
         fillField(selector, value)
     }
     suspend fun selectOptions(selector: String, values: List<String>)
-    /** Scroll; returns where the page now sits (edges included). */
     suspend fun scroll(direction: String, amount: Int): ScrollPosition
 
-    /**
-     * Scroll to an absolute page y (CSS px): the app computes the
-     * direction and distance from the current y. Default derives
-     * both from a position read for test fakes.
-     */
     suspend fun scrollToY(targetY: Int): ScrollPosition {
         throw IllegalStateException("Scrolling to a target y is not available in this browser session.")
     }
@@ -363,190 +287,87 @@ interface BrowserDriver {
     suspend fun canGoForward(): Boolean
     suspend fun screenshot(): ByteArray?
 
-    /**
-     * C4: a finger touch at a relative viewport point (0..1000
-     * across width/height, the screenshot scale), dispatched into
-     * the WebView whether the tab is visible or hidden. Defaults
-     * keep test fakes compiling.
-     */
     suspend fun tapRelativePoint(x: Int, y: Int) {
         throw IllegalStateException("A real tap is not available in this browser session.")
     }
 
-    /** Replay a recorded motion plan as real finger touches. */
     suspend fun replayMotion(plan: PlannedMotion) {
         throw IllegalStateException("Motion replay is not available in this browser session.")
     }
 
-    /** C4: what a tap at the relative point would hit, for the sensitive-action checkpoint. */
     suspend fun tapTargetAt(x: Int, y: Int): TapTarget = TapTarget("", false)
 
-    /**
-     * Fresh probe of the element behind [selector] (quick batch
-     * cheap check). Null = this driver cannot probe; callers
-     * then keep the snapshot entry, as before quick batch.
-     */
     suspend fun probeRefElement(selector: String): RefElementProbe? = null
 
     suspend fun focusedField(): FieldIdentity? = null
 
-    /**
-     * C2: viewport screenshot with sensitive fields masked, or a
-     * thrown [IllegalStateException] whose message names the real
-     * cause. Default wraps [screenshot] for test fakes.
-     */
     suspend fun screenshotChecked(allowRedraw: Boolean = true, drawGrid: Boolean = false): DriverScreenshot {
         val bytes = screenshot()
             ?: throw IllegalStateException("The drawn screenshot was blank or incomplete, so no image was sent.")
         return DriverScreenshot(bytes, 0, 0, 0)
     }
 
-    /**
-     * Hidden-tab agent screenshot on a half-size virtual screen
-     * (VirtualDisplay + Presentation). Replaces the wireframe: the
-     * real page renders on a smaller surface, viewport CSS size and
-     * 0-1000 coordinates unchanged, sensitive fields masked, fail
-     * closed with the specific cause. No wireframe/redraw fallback.
-     */
     suspend fun screenshotVirtual(): DriverScreenshot {
         throw IllegalStateException("A virtual screen is not available in this browser session.")
     }
 
-    /**
-     * Full-page overview (Duy, 23/12/2026): one pass down the page
-     * capturing one screen per numbered tile, composited into
-     * images of at most 1568x1568 px. Sensitive fields masked on
-     * every tile; the kept viewport screenshot is untouched.
-     */
     suspend fun screenshotFullPage(): DriverFullPageScreenshot {
         throw IllegalStateException("A full-page screenshot is not available in this browser session.")
     }
 
-    /** Zoom an area A1:F5 (any rows/cols) from the kept screenshot. */
     suspend fun screenshotZoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): DriverScreenshot {
         throw IllegalStateException(
             "No screenshot is kept to zoom into. Call web_screenshot first, then zoom a cell or area from it.",
         )
     }
 
-    /** Drop the kept screenshot (driver destroy only; a new screenshot replaces it). */
     fun discardKeptScreenshot() {}
 
-    /** Finger drag between relative viewport points. */
     suspend fun dragRelativePoint(fromX: Int, fromY: Int, toX: Int, toY: Int) {
         throw IllegalStateException("A real drag is not available in this browser session.")
     }
 
-    /** Swipe from a relative viewport point in a direction (up/down/left/right). */
     suspend fun swipeRelativePoint(x: Int, y: Int, direction: String) {
         throw IllegalStateException("A real swipe is not available in this browser session.")
     }
 
-    /** Release the virtual screen (after capture / reclaim / destroy). */
     fun releaseVirtualScreen() {}
 
-    /** True only while the WebView is hosted in the virtual Presentation. */
     val virtualHostedNow: Boolean get() = false
 
-    /**
-     * Safe action-effect probe: media playing state, focused element
-     * label (never its value), chosen-file count (never names).
-     * Nulls mean "could not observe", never a guessed value.
-     */
     suspend fun actionProbe(): ActionProbe = ActionProbe()
 
     suspend fun destroy()
 
-    /**
-     * B02: the real WebView to hand to a popup's WebViewTransport,
-     * so window.opener, POST data and the source tab's profile
-     * survive. Null for test fakes (popup then falls back to a
-     * URL-capture tab).
-     */
     fun popupWebView(): WebView? = null
 
-    /**
-     * C1: the tab's media autoplay rule — sound allowed (AI-collab
-     * tabs, or the Video autoplay setting) or muted-only until a
-     * real gesture (the Chrome rule for the user's own tabs).
-     * Applied before the next page load; the real driver also
-     * applies it to a live WebView at once.
-     */
     fun setMediaAutoplayPolicy(policy: MediaAutoplayPolicy) {}
 
-    /**
-     * Keyboard state gate (Duy, 22/12/2026): while the agent
-     * drives, page focus must never raise the soft keyboard;
-     * user driving / Take over releases it. Default no-op.
-     */
     fun setAgentDriving(agentDriving: Boolean) {}
 
-    /**
-     * Give the page a real viewport size before scanning (12/12/2026):
-     * an agent tab driven from chat is not attached to any window, so
-     * its WebView measures 0x0 and the scanner sees nothing. The real
-     * driver measures/layouts offscreen at display size; an attached
-     * WebView keeps its real size. Default no-op for test fakes.
-     */
     suspend fun ensureViewport() {}
 
-    /** Real presentation of this tab's view; viewport size alone never implies on-screen. */
     suspend fun presentation(): BrowserPresentation = BrowserPresentation.OFFSCREEN_LAYOUT
 
-    /**
-     * Background playback: send a media key (next/previous) to the
-     * page. Chromium routes it to the page's own media session, which
-     * is how next/previous track works without site-specific code.
-     */
     fun dispatchMediaKey(keyCode: Int) {}
 
-    /**
-     * Background playback: keep the engine believing its window is
-     * visible while media plays with the app in the background.
-     * Chromium pauses video when the WebView window goes GONE, and
-     * the JS fake-visibility script cannot lie to the engine — only
-     * the view layer can (Duy, 12/12/2026). Turned off the moment
-     * playback stops so the renderer is not kept awake for nothing.
-     */
     fun setBackgroundPlaybackKeepVisible(keep: Boolean) {}
 
-    /** True while this driver holds a live WebView (discard policy). */
     val hasLiveWebView: Boolean get() = true
 
-    /** Media keep-alive armed (playing / parked): never discard. */
     val mediaKeepAlive: Boolean get() = false
 
-    /**
-     * Bounded saved state for discarding this tab (history
-     * state bytes, scroll, and ordinary form values when
-     * [includeForm]). Null when there is no live page to save.
-     */
     suspend fun saveTabState(includeForm: Boolean): SavedTabState? = null
 
-    /**
-     * Restore saved history state into a fresh WebView. The
-     * restored current entry loads like a reload (auto-run
-     * fires once for that load, exactly as on reload — restore
-     * itself never fires scripts a second time). Failure names
-     * the cause; the caller then loads the tab's URL fresh.
-     */
     suspend fun restoreTabState(state: SavedTabState): TabRestoreOutcome =
         TabRestoreOutcome(false, "saved tab state is not available in this session")
 
-    /** Reapply scroll/form after a fresh load of the tab's URL. */
     fun applyRestoredScrollAndForm(state: SavedTabState) {}
 
-    /**
-     * Cookie header for a download from this tab, from THIS
-     * tab's profile. Null = no cookies for that URL (or the
-     * profile is unavailable — never another profile's).
-     */
     fun downloadCookieHeader(url: String): String? = null
 
-    /** Store a download response's cookies in this tab's profile. */
     fun storeDownloadCookies(url: String, setCookies: List<String>) {}
 
-    // Basic-browser additions; defaults keep test fakes compiling.
     suspend fun reloadPage(): Boolean = false
     suspend fun stopLoading() {}
     suspend fun findInPage(query: String) {}
@@ -570,11 +391,6 @@ internal fun jsString(value: String): String {
     return sb.append('"').toString()
 }
 
-/**
- * Parse the scroll/form capture: (scrollX, scrollY, fieldsJson).
- * Anything unreadable yields zeroes and no form — restore then
- * simply loads the page as-is.
- */
 internal fun parseScrollAndForm(raw: String): Triple<Int, Int, String?> {
     val obj = runCatching {
         Json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject
@@ -585,7 +401,6 @@ internal fun parseScrollAndForm(raw: String): Triple<Int, Int, String?> {
     return Triple(intOf("x"), intOf("y"), fields)
 }
 
-/** JS putting scroll + ordinary form values back after a restore. */
 internal fun restoredScrollAndFormJs(state: SavedTabState): String {
     val fields = state.formJson
         ?.takeIf { it.startsWith("[") && it.endsWith("]") } ?: "[]"
@@ -610,40 +425,14 @@ internal fun unquoteJsResult(result: String?): String {
     return runCatching { Json.decodeFromString<JsonPrimitive>(trimmed).content }.getOrDefault(trimmed)
 }
 
-/**
- * Window visibility forwarded to Chromium: while background playback
- * keeps the tab alive, a GONE/INVISIBLE window is reported VISIBLE
- * so the engine does not pause the media. Otherwise the real value.
- */
 internal fun windowVisibilityToForward(keepVisible: Boolean, visibility: Int): Int =
     if (keepVisible) View.VISIBLE else visibility
 
-/** Detach is forwarded to the engine only when not keeping playback alive. */
 internal fun shouldForwardDetach(keepVisible: Boolean): Boolean = !keepVisible
 
-/**
- * Suppressing the detach callback is not enough for video: removing
- * the WebView from the window still destroys its video surface and
- * Chromium pauses. A playing tab leaving the Browser screen must
- * therefore stay attached to the window, parked invisibly behind
- * Chat, until playback stops or Browser reclaims it.
- */
 internal fun shouldParkForPlayback(keepVisible: Boolean, virtualHosted: Boolean): Boolean =
     keepVisible && !virtualHosted
 
-/**
- * Restore a WebView to full current frame: MATCH_PARENT size, no
- * margins, no translation (Duy, 17/12/2026). Parking assigns the
- * exact old size/position as fixed layout params; if the Browser
- * frame changed while parked (keyboard, rotation, another tab),
- * reclaiming with that stale geometry left the page offset and
- * clipped. Called when Browser reclaims the view and when
- * parking ends detached — never while still parked (resizing in
- * the decor would change the CSS viewport behind Chat and hitch
- * playback) and never while virtual-hosted (the presentation
- * owns the geometry then). No-op when already full-frame, so
- * calling it from every recomposition costs nothing.
- */
 internal fun restoreWebViewFullFrame(wv: WebView) {
     val params = wv.layoutParams
     val margins = params as? ViewGroup.MarginLayoutParams
@@ -671,14 +460,6 @@ internal fun restoreWebViewFullFrame(wv: WebView) {
 class TovWebView(context: Context) : WebView(context) {
     var onSendSelectedText: ((String) -> Unit)? = null
 
-    /**
-     * True while an agent-origin action is focusing the page
-     * (Duy, 20/12/2026): the soft keyboard must not rise for the
-     * agent's click/fill — it reflows the page and then screenshot
-     * stops to ask the user. A real user touch clears the gate in
-     * the driver's touch listener before this view handles it, so
-     * the user's own tap still opens the keyboard.
-     */
     var keyboardSuppressedForAgent: () -> Boolean = { false }
 
     override fun onCheckIsTextEditor(): Boolean =
@@ -692,25 +473,14 @@ class TovWebView(context: Context) : WebView(context) {
         return super.onCreateInputConnection(outAttrs)
     }
 
-    /**
-     * Background playback is active for this tab (media playing +
-     * setting on). While true, window-visibility GONE and detach
-     * (leaving the browser screen for chat removes the AndroidView)
-     * are not forwarded to Chromium, which would pause the video.
-     */
     var keepWindowVisible: Boolean = false
         set(value) {
             field = value
             if (value) {
-                // Engaging while already in the background (resume
-                // from the notification): tell the engine the window
-                // is visible again before play() is called.
                 if (windowVisibility != View.VISIBLE) {
                     super.onWindowVisibilityChanged(View.VISIBLE)
                 }
             } else {
-                // Playback stopped: hand the engine the real state
-                // now, so the renderer is not kept awake for nothing.
                 if (!attachedToWindow) super.onDetachedFromWindow()
                 val real = windowVisibility
                 if (real != View.VISIBLE) super.onWindowVisibilityChanged(real)
@@ -748,11 +518,6 @@ class TovWebView(context: Context) : WebView(context) {
 
     private fun wrapSelectionCallback(original: ActionMode.Callback): ActionMode.Callback =
         object : ActionMode.Callback {
-            // Android's own selection menu (Copy, Share, Select
-            // all, Web search, text-processing apps) is kept as
-            // is; Tov only adds Send to AI. It is re-added on
-            // prepare too, because adjusting the selection
-            // rebuilds the menu and would drop it.
             override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
                 val created = original.onCreateActionMode(mode, menu)
                 ensureSendToAi(menu)
@@ -792,12 +557,6 @@ class TovWebView(context: Context) : WebView(context) {
     }
 }
 
-/**
- * One tab's WebView. [profileName] null = the normal profile shared by
- * user + AI-collab tabs; a unique name = an incognito session profile
- * with separate cookies/storage (only when the platform supports
- * multi-profile — the session checks before offering incognito).
- */
 class WebViewDriver(
     private val context: Context,
     val profileName: String? = null,
@@ -811,10 +570,8 @@ class WebViewDriver(
     var onFileChooserAsk: ((FileChooserAsk) -> Unit)? = null
     var onJsDialogAsk: ((JsDialogAsk) -> Unit)? = null
 
-    /** Page console line: level, message, source file, source line. */
     var onConsoleMessage: ((level: String, message: String, source: String, line: Int) -> Unit)? = null
 
-    /** Page media started/stopped (playing=true on play/playing). Arms background playback at once. */
     var onMediaPlaybackSignal: ((playing: Boolean) -> Unit)? = null
     var onPasswordMessage:
         ((json: String, token: String, scheme: String, host: String, port: Int) -> Unit)? =
@@ -824,15 +581,12 @@ class WebViewDriver(
     val passwordCaptureEnabled: Boolean
         get() = passwordOfferEnabled || passwordAutofillEnabled
 
-    /** C1: this tab's autoplay rule; see [mediaAutoplayPolicy]. */
     var mediaAutoplayPolicy: MediaAutoplayPolicy = MediaAutoplayPolicy.MUTED_ONLY
         private set
 
-    /** Background playback keep-visible, applied to the WebView when it exists. */
     var backgroundKeepVisible: Boolean = false
         private set
 
-    /** True while the WebView is parked invisibly in the activity window for playback. */
     @Volatile
     var parkedForPlayback: Boolean = false
         private set
@@ -843,15 +597,8 @@ class WebViewDriver(
         val apply = {
             wv.keepWindowVisible = keep
             if (keep) {
-                // Armed while detached (resume from notification, or
-                // an agent tab playing behind Chat): park it in the
-                // window before play() so the video surface lives.
-                // While Browser shows it, it has a parent and stays.
                 if (wv.parent == null) parkForPlayback(wv)
             } else if (parkedForPlayback && !virtualHostedNow) {
-                // Playback stopped: hand the view back to detached
-                // life so the renderer is not kept awake for nothing.
-                // While virtual-hosted, releaseVirtualScreen unparks.
                 unparkForPlayback()
             }
         }
@@ -872,27 +619,10 @@ class WebViewDriver(
         return activity.window?.decorView as? ViewGroup
     }
 
-    /**
-     * Browser is leaving (or the viewed tab changed) while media
-     * plays: move the WebView into the activity window behind Chat
-     * instead of letting AndroidView detach it. Invisible,
-     * unfocusable, hidden from accessibility, at the exact size
-     * and position it had in Browser so the CSS viewport does not
-     * change on park or reclaim (a resize makes the player hitch
-     * one beat, Duy 16/12/2026). Returns false when not playing, so
-     * the caller lets the normal detach happen.
-     */
     fun parkForPlayback(view: WebView, fromRelease: Boolean = false): Boolean {
         if (view !== webView) return false
         if (!shouldParkForPlayback(backgroundKeepVisible, virtualHostedNow)) return false
         val decor = activityDecorView(view) ?: return false
-        // Invariant: parking must never steal a WebView that is
-        // visibly attached in the Browser screen. Only the
-        // AndroidView release path (leaving Browser / viewed tab
-        // changed) may hand over an attached view; every other
-        // caller parks a detached or already-parked view. A steal
-        // here leaves the page area white with nothing to
-        // re-attach it (Duy, 16/12/2026).
         val parent = view.parent as? ViewGroup
         if (!fromRelease && parent != null && parent !== decor &&
             parent.isAttachedToWindow
@@ -922,26 +652,11 @@ class WebViewDriver(
         view.isFocusable = false
         view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         view.clearFocus()
-        // Index 0: behind every app screen, never over Chat.
         decor.addView(view, 0)
         parkedForPlayback = true
         return true
     }
 
-
-    /**
-     * Browser is about to reclaim the parked WebView into its
-     * AndroidView: clear the parked state WITHOUT removing it
-     * from the window first. Removing it here left it detached
-     * until composition attached it — the video surface died in
-     * that gap and media hitched pause-then-play on every
-     * Chat -> Browser switch (Duy, 16/12/2026). The AndroidView
-     * factory removes + re-adds in the same frame instead, and
-     * restores full-frame layout there ([restoreWebViewFullFrame])
-     * so no stale parked size/margins survive the return; doing
-     * it here, still parked in the decor, would resize the CSS
-     * viewport behind Chat before the Browser frame is known.
-     */
     fun prepareReclaimFromPark() {
         if (!parkedForPlayback) return
         parkedForPlayback = false
@@ -952,16 +667,12 @@ class WebViewDriver(
         }
     }
 
-    /** Browser reclaims the WebView (or playback stopped): undo parking. */
     fun unparkForPlayback() {
         val wv = webView ?: run { parkedForPlayback = false; return }
         if (!parkedForPlayback) return
         parkedForPlayback = false
         (wv.parent as? ViewGroup)?.removeView(wv)
         wv.alpha = 1f
-        // Detached now: drop the parked fixed size/margins so the
-        // next attach (Browser frame, whatever it is by then)
-        // starts full-frame instead of at the old position.
         restoreWebViewFullFrame(wv)
         wv.isFocusable = true
         wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -969,39 +680,27 @@ class WebViewDriver(
 
     var desktopSite: Boolean = false
     var forceEnableZoom: Boolean = true
-    /** Standing UA identity from settings; Desktop site overrides it. */
     var userAgentChoice: UserAgentChoice = UserAgentChoice.DEFAULT
     var textZoom: Int = 100
     var blockThirdPartyCookies: Boolean = false
     var blockPopups: Boolean = true
 
-    /** Privacy mode from settings; Strict rules apply per site. */
     var privacyMode: PrivacyMode = PrivacyMode.NORMAL
 
-    /** Sites that keep Normal rules while Strict mode is on. */
     var strictWhitelistProvider: () -> Set<String> = { emptySet() }
 
     private var gpcHandler: ScriptHandler? = null
     private var gpcKey: String? = null
 
-    /** Last HTTP URL upgraded to HTTPS, for the redirect-back guard. */
     private var lastUpgradeFromUrl: String = ""
     private var lastUpgradeAtMs: Long = 0L
 
-    /** Last HTTP page already warned about, so one page warns once. */
     private var lastInsecureWarnedUrl: String = ""
 
     private fun strictFor(url: String): Boolean = PrivacyPolicy.effectiveStrict(
         privacyMode, AddressInput.hostOf(url), strictWhitelistProvider(),
     )
 
-    /**
-     * Per-site Strict rules that live on the WebView itself:
-     * third-party cookies off and mixed content blocked on
-     * Strict sites; the user's Normal choices elsewhere.
-     * Applied at every navigation, because one WebView serves
-     * one tab and the current page decides.
-     */
     private fun applySitePrivacy(wv: WebView, url: String) {
         val strict = strictFor(url)
         runCatching {
@@ -1019,12 +718,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Reconcile the Global Privacy Control document-start
-     * script with the mode and whitelist, and re-apply the
-     * per-site cookie/mixed-content rules to the open page.
-     * Takes effect from the next load for the script.
-     */
     fun applyPrivacySettings() {
         val wv = webView ?: return
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
@@ -1058,7 +751,6 @@ class WebViewDriver(
         }
     }
 
-    /** Clear this tab's Back/forward stack (clear history). */
     fun clearHistory() {
         val wv = webView ?: return
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
@@ -1068,34 +760,14 @@ class WebViewDriver(
         }
     }
 
-    /** Sites the user always allows to open pop-ups (www/bare). */
     var popupAllowlistProvider: () -> Set<String> = { emptySet() }
 
-    /**
-     * Redirect gate (chunk 3): asked synchronously for a
-     * main-frame GET navigation; true holds the load (the
-     * session asks the user, then loads on approval). Platform
-     * limit: shouldOverrideUrlLoading is not called for
-     * server-side HTTP redirects or POST navigations, so those
-     * cannot be held here; the session's after-action site
-     * check still asks before the agent uses a new host.
-     */
     var redirectGate: ((url: String) -> Boolean)? = null
 
-    /** A navigation [redirectGate] held; the session asks now. */
     var onRedirectHeld: ((url: String) -> Unit)? = null
 
-    /**
-     * Tab-under gate: asked synchronously for every pop-up,
-     * main/iframe navigation and external link this tab tries.
-     * The session owns the per-tab gate, the notice with Open,
-     * the external-link queue and the pop-up/redirect log; the
-     * driver only stops or lets through what it decides. Null
-     * (tests) keeps the old behaviour.
-     */
     var tabUnderHandler: ((TabUnderAttempt) -> TabUnderResult)? = null
 
-    /** When the user's own finger last touched this page. */
     @Volatile
     private var lastUserTouchAtMs: Long = 0L
 
@@ -1108,25 +780,16 @@ class WebViewDriver(
     private fun tabUnderGestureAtMs(): Long? =
         lastUserTouchAtMs.takeIf { it > 0L && !agentTouchActive }
 
-    /**
-     * B02: session creates the popup's real tab (same mode/profile
-     * as this tab) and returns its WebView for the transport.
-     * Returning null refuses the window.
-     */
     var onCreatePopupTab: ((userGesture: Boolean, agentGesture: Boolean) -> WebView?)? = null
 
-    /** Block YouTube ads (document-start script, YouTube origins only). */
     var youtubeAdBlock: Boolean = true
 
     private var adBlockHandler: ScriptHandler? = null
 
-    /** Block known ad/tracker hosts on every site (network filter). */
     var adBlockEnabled: Boolean = true
 
-    /** Sites where the user turned ad blocking off (bare hosts). */
     var adBlockAllowlistProvider: () -> Set<String> = { emptySet() }
 
-    /** Hide cookie / pop-up notices by rule list (Brave-style). */
     var hideNotices: Boolean = true
 
     var typingSimulationEnabled: Boolean = true
@@ -1136,7 +799,6 @@ class WebViewDriver(
     @Volatile
     private var agentTouchActive: Boolean = false
 
-    /** Keyboard origin gate: agent focus never raises the IME. */
     private val keyboardGate = AgentKeyboardGate()
 
     private fun beginAgentInput() = keyboardGate.beginAgentAction()
@@ -1144,9 +806,6 @@ class WebViewDriver(
     override fun setAgentDriving(agentDriving: Boolean) {
         keyboardGate.setAgentDriving(agentDriving)
         if (agentDriving) {
-            // Also pull down a keyboard that is already up: the
-            // gate only stops new input connections, it cannot
-            // dismiss an IME the user (or a late focus) raised.
             mainHandler.post {
                 runCatching {
                     val wv = webView ?: return@post
@@ -1158,29 +817,15 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Page where the user explicitly paused/muted the player
-     * themselves (Duy, 16/12/2026): auto-play at page open must
-     * never override that. Cleared when the user plays again.
-     */
     @Volatile
     private var userMediaPauseUrl: String? = null
     private var userTouchDownX = 0f
     private var userTouchDownY = 0f
     private var userTouchDownTime = 0L
 
-    /** Live indicator hook: relative point of each agent finger tap. */
     var onAgentTap: ((Int, Int) -> Unit)? = null
-    /** Delayed main-thread work (keyboard restore, media intent). */
     private val mainHandler = Handler(Looper.getMainLooper())
 
-
-    /**
-     * The user tapped while the agent gate was up and the field may
-     * already be focused with no input connection: after the tap
-     * lands, if it hit an editable element, restart input and show
-     * the keyboard as their own tap normally would.
-     */
     private fun restoreKeyboardForUserTap(wv: WebView, event: MotionEvent) {
         if (wv.width <= 0 || wv.height <= 0) return
         val fx = event.x / wv.width
@@ -1223,15 +868,6 @@ class WebViewDriver(
         })()
     """.trimIndent()
 
-
-    /**
-     * Explicit user media intent: a real user tap (never the
-     * agent's finger tap) landing on the player, after which the
-     * media is paused/muted, marks this page as user-paused so
-     * page-open auto-play never restarts it. A tap after which
-     * media plays with sound clears the mark. Other user actions
-     * (switching screens/tabs, backgrounding) never touch this.
-     */
     private fun trackUserMediaTouch(event: MotionEvent) {
         if (agentTouchActive) return
         when (event.actionMasked) {
@@ -1251,7 +887,6 @@ class WebViewDriver(
                 val fx = event.x / wv.width
                 val fy = event.y / wv.height
                 val urlAtTap = currentPageUrl
-                // Let the tap land and the player react first.
                 mainHandler.postDelayed({
                     runCatching {
                         wv.evaluateJavascript(userMediaTouchJs(fx, fy)) { raw ->
@@ -1289,33 +924,23 @@ class WebViewDriver(
         })()
     """.trimIndent()
 
-
     private var cosmeticHandler: ScriptHandler? = null
     private var mediaSignalHandler: ScriptHandler? = null
     private var cosmeticKey: String? = null
 
-    /** Host of the page currently loaded; read by the request filter. */
     @Volatile
     private var currentPageHost: String = ""
 
     @Volatile
     private var currentPageUrl: String = ""
 
-    /** Last main-frame load failure, for the error page's Retry. */
     @Volatile
     private var lastFailedUrl: String = ""
 
-    /** Requests blocked on the current page (reset on navigation). */
     private val blockedOnPage = AtomicInteger(0)
 
     fun blockedCountOnPage(): Int = blockedOnPage.get()
 
-    /**
-     * Register/remove the cosmetic ad-hiding script to match the
-     * setting and the per-site allowlist (baked into the script).
-     * Network filtering reads the setting live per request; the
-     * cosmetic layer takes effect from the next page load.
-     */
     fun applyAdBlock() {
         val wv = webView ?: return
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
@@ -1325,13 +950,11 @@ class WebViewDriver(
         }
     }
 
-    /** The cosmetic script for the current allowlist. */
     private fun cosmeticScript(): String =
         CosmeticScript.script(adBlockAllowlistProvider())
 
     private var cosmeticBridgeInstalled: Boolean = false
 
-    /** Bridge work runs off the UI thread; replies post back. */
     private val cosmeticExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "tov-cosmetic").apply { isDaemon = true }
     }
@@ -1356,12 +979,6 @@ class WebViewDriver(
         pageDownloadHandler = handler
     }
 
-    /**
-     * Install the tovDownload bridge once per WebView, before
-     * any load (the listener object must exist when the page
-     * starts). Main frame only, bounded message size; the
-     * session validates the per-download token inside.
-     */
     private fun applyPageDownloadBridge(wv: WebView) {
         if (pageDownloadBridgeInstalled || !webMessageListenerSupported) return
         pageDownloadBridgeInstalled = runCatching {
@@ -1471,13 +1088,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Cosmetic bridge: the page sends only class/id tokens, only
-     * CSS comes back (see [CosmeticScript] and [CosmeticBridge]).
-     * Toggles, allowlist and the Cloudflare exemption are re-checked
-     * here on every message, against the message's real origin —
-     * never against data the page claims.
-     */
     private fun applyCosmeticBridge(wv: WebView) {
         if (cosmeticBridgeInstalled || !webMessageListenerSupported) return
         cosmeticBridgeInstalled = runCatching {
@@ -1506,8 +1116,6 @@ class WebViewDriver(
         if (CloudflareChallenge.isChallengeHost(originHost)) return null
         if (AdBlock.isAllowlisted(originHost, adBlockAllowlistProvider())) return null
         val msg = runCatching { org.json.JSONObject(data) }.getOrNull() ?: return null
-        // The page URL is only trusted when its host is the real
-        // origin host; otherwise the origin itself is the page.
         val claimedUrl = msg.optString("u")
         val pageUrl = if (AddressInput.hostOf(claimedUrl) == originHost) {
             claimedUrl
@@ -1550,11 +1158,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Fallback for WebViews without the message-listener bridge:
-     * inject the site-specific CSS directly once the page loads.
-     * No generic class/id matching and no procedural rules there.
-     */
     private fun applyCosmeticFallback(view: WebView, url: String) {
         if (webMessageListenerSupported) return
         if (!adBlockEnabled && !hideNotices) return
@@ -1571,12 +1174,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Media playing/stopped signal bridge: document-start script +
-     * web-message listener carrying only an enum word. This is
-     * the event source for background playback (no polling);
-     * where the platform lacks the bridge it does not arm.
-     */
     private fun applyMediaSignal(wv: WebView) {
         if (runCatching {
                 WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
@@ -1586,8 +1183,6 @@ class WebViewDriver(
                 WebViewCompat.addWebMessageListener(wv, "tovMedia", setOf("*")) { _, message, _, _, _ ->
                     when (message.data) {
                         "playing" -> onMediaPlaybackSignal?.invoke(true)
-                        // stopped/metadata: reconcile this tab only,
-                        // never arm keep-visible.
                         "stopped", "metadata" -> onMediaPlaybackSignal?.invoke(false)
                     }
                 }
@@ -1600,14 +1195,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Motion recorder (Duy, 17/12/2026 evening): while recording,
-     * real user touches are sampled with the same detail the
-     * Browser log keeps — path, timing, pressure, contact — and
-     * handed to the session on release as one gesture. Agent
-     * touches are never recorded. Observation only; the touch
-     * still reaches the page, so the user sees what they did.
-     */
     @Volatile
     var motionCapture: ((List<RawTouchSample>) -> Unit)? = null
     private var motionSamples = mutableListOf<RawTouchSample>()
@@ -1635,7 +1222,6 @@ class WebViewDriver(
             }
             motionSamples += sampleOf(event, view)
             if (motionSamples.size > 600) {
-                // A very long gesture: keep the shape, drop density.
                 motionSamples = motionSamples.filterIndexed { i, _ -> i % 2 == 0 }
                     .toMutableList()
             }
@@ -1662,15 +1248,6 @@ class WebViewDriver(
         )
     }
 
-    /**
-     * Blocked-request response, shaped like a connection error —
-     * not the old empty 200, which left video players waiting
-     * forever for an ad that would never arrive (browser audit
-     * 16/12/2026). Images get a 1x1 transparent GIF so the layout
-     * slot stays an image; everything else gets a null-body error
-     * response, so the page sees the load fail (onerror) and
-     * players skip the ad and play the content.
-     */
     private fun blockedResponse(requestType: String): WebResourceResponse {
         if (requestType == "image") {
             return WebResourceResponse(
@@ -1698,14 +1275,6 @@ class WebViewDriver(
         }.getOrDefault(false)
     }
 
-    /**
-     * Register/remove the YouTube ad-block script to match the
-     * setting. Takes effect from the next page load; a page already
-     * open keeps whatever it started with. When the platform has
-     * no document-start support, [onPageStarted] injects as early
-     * as it can instead (later than ideal: the player data may
-     * already be read, so only the skip/fast-forward part is sure).
-     */
     fun applyYouTubeAdBlock() {
         val wv = webView ?: return
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
@@ -1732,35 +1301,14 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Early auto-run registrations for this tab, computed by the
-     * session from the script store (empty for incognito tabs).
-     * Read live whenever registrations are refreshed, and at page
-     * start on WebViews without document-start support.
-     */
     var autoRunProvider: () -> List<AutoRunScripts.EarlyRegistration> =
         { emptyList() }
 
-    /**
-     * One auto-run outcome report from the page: the raw JSON and
-     * the message's real origin host. The session validates the
-     * token, scope and fences before anything reaches the audit
-     * log — page data is never trusted as-is.
-     */
     var onAutoRunReport: ((json: String, originHost: String) -> Unit)? = null
 
     private val autoRunHandlers = mutableMapOf<String, ScriptHandler>()
     private var autoRunBridgeInstalled: Boolean = false
 
-    /**
-     * Reconcile document-start registrations with the provider:
-     * scripts the user just enabled, edited, disabled or deleted
-     * in Saved scripts take effect from the next page load, and
-     * a removed registration never fires again. Takes effect
-     * from the next load either way — a page already open keeps
-     * the run it started with (the session stops those timers
-     * and observers separately when auto-run is switched off).
-     */
     fun applyAutoRunScripts() {
         val wv = webView ?: return
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
@@ -1791,12 +1339,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Report bridge: the wrapper posts started/done/error with a
-     * token only it knows. Installed once per WebView; where the
-     * platform has no message listener, auto-run still runs and
-     * only the outcome report is lost.
-     */
     private fun applyAutoRunBridge(wv: WebView) {
         if (autoRunBridgeInstalled || !webMessageListenerSupported) return
         autoRunBridgeInstalled = runCatching {
@@ -1823,16 +1365,9 @@ class WebViewDriver(
     override val mediaKeepAlive: Boolean
         get() = backgroundKeepVisible || parkedForPlayback
 
-    /** Scroll/form waiting for the restored page's first finish. */
     @Volatile
     private var pendingRestoredState: SavedTabState? = null
 
-    /**
-     * First finished load after a restore: put scroll and
-     * ordinary form values back. Applied once; form values
-     * only on the exact URL they were saved from, then dropped — a
-     * later navigation must never inherit stale form values.
-     */
     private fun applyPendingRestoredState(view: WebView, url: String) {
         val state = pendingRestoredState ?: return
         if (url.isBlank() || url == "about:blank") return
@@ -1848,13 +1383,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Kept full-resolution original of the latest AGENT screenshot
-     * (sensitive fields already masked, no grid drawn), for zoom
-     * crops. Exactly one per session (Duy, 20/12/2026): kept until
-     * a new agent screenshot replaces it — across turns, navigation
-     * and scroll. None before the first screenshot.
-     */
     @Volatile
     private var keptScreenshot: Bitmap? = null
     @Volatile
@@ -1868,7 +1396,6 @@ class WebViewDriver(
         if (old != null && !old.isRecycled) old.recycle()
     }
 
-    /** Keep a copy of [bitmap] as the zoom source, replacing any old one. */
     private fun keepScreenshotOriginal(
         bitmap: Bitmap,
         maskedFieldCount: Int,
@@ -1884,7 +1411,6 @@ class WebViewDriver(
         if (old != null && old !== copy && !old.isRecycled) old.recycle()
     }
 
-    /** Last window attach; a just-attached view has no stable frame. */
     @Volatile
     private var lastAttachAtMs: Long = 0L
     private val pendingLoad = AtomicReference<CompletableDeferred<LoadResult>?>(null)
@@ -1911,12 +1437,7 @@ class WebViewDriver(
 
     override suspend fun presentation(): BrowserPresentation = withContext(Dispatchers.Main) {
         val wv = webView ?: return@withContext BrowserPresentation.DETACHED
-        // Parked behind Chat for playback: attached and window-visible
-        // on paper, but NOT on screen — never the PixelCopy path.
         if (parkedForPlayback) return@withContext BrowserPresentation.OFFSCREEN_LAYOUT
-        // Virtual hosting first: a WebView in the Presentation window
-        // looks shown/visible, but it is NOT on the real display and
-        // must never take the PixelCopy path (chat-capture defect).
         PresentationClassifier.classify(
             virtualHosted = virtualHosted && virtualPresentation?.isShowing == true,
             shown = wv.isShown,
@@ -1930,31 +1451,16 @@ class WebViewDriver(
         runCatching { onEvent?.invoke(event) }
     }
 
-    /**
-     * Context a new WebView is born with (B31 trial, 13/12/2026):
-     * the visible MainActivity context when one is registered, so
-     * the WebView knows its real window from birth like other
-     * WebView browsers. Falls back to the application context only
-     * when no activity is registered/alive (e.g. a tab created
-     * before MainActivity first registers, or after it is gone).
-     * Everything else in this driver keeps using the app context.
-     */
     private fun webViewCreationContext(): Context =
         WebViewActivityContext.current() ?: context.applicationContext
 
     private fun getOrCreate(): WebView {
         webView?.let { return it }
         val wv = TovWebView(webViewCreationContext())
-        // Born with a MATCH_PARENT size declaration, like the standard
-        // Android layout pattern. Without it, CSS viewport-height
-        // units (vh/dvh/svh/lvh) computed to 0 in this WebView even
-        // though innerHeight was correct, collapsing 100dvh panels
-        // (B31, nguonc drawer). Set before any load or settings use.
         wv.layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
         )
-        // Profile must be set before the WebView is used.
         val profile = profileName
         if (profile != null && IncognitoProfiles.supported()) {
             runCatching { WebViewCompat.setProfile(wv, profile) }
@@ -1981,14 +1487,8 @@ class WebViewDriver(
             useWideViewPort = true
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = false
-            // Chrome-like: http media on an https page is upgraded /
-            // allowed in compatibility mode instead of silently
-            // blocked, which left players spinning (audit 16/12/2026).
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             cacheMode = WebSettings.LOAD_DEFAULT
-            // Muted autoplay must be allowed to start; sound before
-            // a gesture is stopped by the MutedAutoplay guard, not
-            // by this all-or-nothing flag (see MutedAutoplay).
             mediaPlaybackRequiresUserGesture = false
         }
         defaultUserAgent = wv.settings.userAgentString
@@ -2000,16 +1500,8 @@ class WebViewDriver(
         applyMediaSignal(wv)
         applyMutedAutoplay(wv)
         applyAutoRunScripts(wv)
-        // Observation only, never consumes the touch.
         wv.setOnTouchListener { _, event ->
-            // Origin distinction (Duy, 20/12/2026): a real user
-            // touch clears the agent keyboard gate before the
-            // WebView handles it, so their tap opens the keyboard
-            // normally. Agent touches never clear it.
             if (!agentTouchActive && event.actionMasked == MotionEvent.ACTION_DOWN) {
-                // Real user touch: the tab-under gate tells a new
-                // tap from a script reusing the previous one by
-                // this time. Agent touches never set it.
                 lastUserTouchAtMs = System.currentTimeMillis()
                 if (keyboardGate.onUserTouch()) restoreKeyboardForUserTap(wv, event)
             }
@@ -2046,8 +1538,6 @@ class WebViewDriver(
                     lastInsecureWarnedUrl = url
                     emit(DriverEvent.InsecurePage(url))
                 }
-                // Fallback only: no document-start support on this
-                // WebView, so inject at the earliest callback we get.
                 if (youtubeAdBlock && !documentStartSupported &&
                     YoutubeAdBlock.isYouTubeUrl(url) &&
                     !AdBlock.isAllowlisted(
@@ -2094,12 +1584,6 @@ class WebViewDriver(
                             view.evaluateJavascript(MutedAutoplay.INSTALL_JS, null)
                         }
                     }
-                    // Early auto-run fallback: no document-start
-                    // support, so inject at the earliest callback.
-                    // Later than ideal — an ad may flash once —
-                    // and each wrapper re-checks its own scope,
-                    // allowlist and Cloudflare fence in the page,
-                    // so evaluating a non-matching one is a no-op.
                     runCatching {
                         autoRunProvider().forEach { registration ->
                             runCatching {
@@ -2154,8 +1638,6 @@ class WebViewDriver(
                 if (request.isForMainFrame) {
                     val failedUrl = request.url.toString()
                     val msg = plainLoadError(error.errorCode)
-                    // Technical detail (net::ERR_…) goes to the audit
-                    // log only; the user sees one friendly page (B07).
                     emit(
                         DriverEvent.PageError(
                             failedUrl, msg,
@@ -2180,7 +1662,6 @@ class WebViewDriver(
             }
 
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-                // Never silently proceed past a certificate problem.
                 handler.cancel()
                 val url = error.url ?: view.url ?: ""
                 val msg = "The site's security certificate could not be verified, so the page was not loaded."
@@ -2216,7 +1697,6 @@ class WebViewDriver(
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url.toString()
-                // Tov error-page actions never leave the app (B07).
                 if (url == ErrorPage.RETRY_URL) {
                     val target = lastFailedUrl
                     if (target.isNotBlank()) view.loadUrl(target)
@@ -2227,15 +1707,6 @@ class WebViewDriver(
                     return true
                 }
                 val scheme = request.url.scheme?.lowercase()
-                // Tab-under gate first, for every navigation and
-                // external link that passes here (main and
-                // iframe, gesture and redirect flags included).
-                // POST and server-side redirects never pass this
-                // callback, so they are never held here. A BLOCK
-                // stops the load before it starts; the session
-                // already showed the notice with Open. An
-                // external ASK (or the old behaviour with the
-                // gate off) falls through to the ask box below.
                 val tabUnder = tabUnderHandler
                 if (tabUnder != null && scheme !in setOf("about", "data", "blob")) {
                     val isWeb = scheme == "http" || scheme == "https"
@@ -2275,11 +1746,6 @@ class WebViewDriver(
                     request.isForMainFrame &&
                     (request.method ?: "GET").equals("GET", ignoreCase = true)
                 ) {
-                    // Redirect gate first: an unapproved new host
-                    // in an AI tab is held before loading, so the
-                    // page never arrives unasked. The session
-                    // loads it after approval (loadUrl applies
-                    // the Strict transform itself).
                     val gate = redirectGate
                     if (gate != null && runCatching { gate(url) }
                             .getOrDefault(false)
@@ -2287,10 +1753,6 @@ class WebViewDriver(
                         onRedirectHeld?.invoke(url)
                         return true
                     }
-                    // Strict: strip tracking parameters and upgrade
-                    // HTTP to HTTPS. A site that redirects straight
-                    // back to the same HTTP address is let through
-                    // once instead of looping; onPageStarted warns.
                     val transformed = PrivacyPolicy.navigationUrl(
                         url, privacyMode, strictWhitelistProvider(),
                     )
@@ -2319,7 +1781,7 @@ class WebViewDriver(
                 }
                 return when (scheme) {
                     "http", "https", "about", "data", "blob" -> false
-                    "file", "content", "javascript" -> true // blocked, never escapes the app
+                    "file", "content", "javascript" -> true
                     else -> {
                         emit(DriverEvent.ExternalLink(url))
                         true
@@ -2335,7 +1797,6 @@ class WebViewDriver(
             ) {
                 val ask = onSafeBrowsingAsk
                 if (ask == null) {
-                    // No one to ask: the safe choice wins.
                     runCatching { callback.backToSafety(false) }
                     return
                 }
@@ -2390,10 +1851,6 @@ class WebViewDriver(
                 )
                 val blockedBySettings =
                     blockPopups && !isUserGesture && !alwaysAllowed
-                // Tab-under gate: a pop-up is one outside action.
-                // The destination is not known yet; the session
-                // notes it when the pop-up tab first navigates,
-                // so a later source move can be compared with it.
                 val verdict = tabUnderHandler?.let { handler ->
                     runCatching {
                         handler(
@@ -2412,14 +1869,9 @@ class WebViewDriver(
                 }
                 if (verdict?.decision == TabUnderDecision.BLOCK) {
                     if (verdict.reason == "popup-blocked-no-gesture") {
-                        // The old pop-up card, with its gear.
                         emit(DriverEvent.PopupBlocked(""))
                         return false
                     }
-                    // Second pop-up from one tap: stopped before
-                    // loading, but its first destination is
-                    // captured without loading it so the notice
-                    // can still offer Open.
                     return capturePopupUrl(resultMsg, blankValue = "") { url ->
                         emit(DriverEvent.PopupTabUnderBlocked(url))
                     }
@@ -2429,31 +1881,17 @@ class WebViewDriver(
                     return false
                 }
                 val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
-                // B02: hand the popup a REAL tab's WebView (created by
-                // the session in this tab's mode/profile), so
-                // window.opener, POST bodies and login-popup return
-                // flows keep working, and an about:blank popup that
-                // writes its own content lives in a visible tab —
-                // never a hidden throwaway running forever.
                 val popupView = onCreatePopupTab?.invoke(isUserGesture, agentTouchActive)
                 if (popupView != null) {
                     transport.webView = popupView
                     resultMsg.sendToTarget()
                     return true
                 }
-                // Fallback (no session hook, e.g. tests): capture the
-                // first URL, then let the session open it as a tab.
                 return capturePopupUrl(resultMsg, blankValue = "about:blank") { url ->
                     emit(DriverEvent.Popup(url, isUserGesture, agentTouchActive))
                 }
             }
 
-            /**
-             * Hand the pop-up a throwaway WebView that reports its
-             * first destination without loading it, then dies. An
-             * about:blank pop-up that never navigates reports
-             * blank after a beat instead of living hidden.
-             */
             private fun capturePopupUrl(
                 resultMsg: Message,
                 blankValue: String,
@@ -2597,11 +2035,6 @@ class WebViewDriver(
         else -> "Could not load the page. Check your connection and try again."
     }
 
-    /**
-     * Replace WebView's default error page (raw net::ERR_… text)
-     * with Tov's single friendly page, based at the failed URL so
-     * the address bar and history keep showing where the user is.
-     */
     private fun showErrorPage(view: WebView, failedUrl: String, message: String) {
         if (failedUrl.isBlank() || failedUrl.startsWith("tov-error:")) return
         lastFailedUrl = failedUrl
@@ -2613,12 +2046,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * C1: record the tab mode's media rule and apply it to the live
-     * WebView when one exists. Called by the session before every
-     * load and at once when a tab changes mode, so the rule in
-     * force for the next load always matches the tab's mode.
-     */
     override fun setMediaAutoplayPolicy(policy: MediaAutoplayPolicy) {
         mediaAutoplayPolicy = policy
         val wv = webView ?: return
@@ -2631,18 +2058,8 @@ class WebViewDriver(
 
     private var mutedAutoplayHandler: ScriptHandler? = null
 
-    /** Last (WebView, policy) the guard was applied to; driverFor
-     *  re-asserts the policy on every hand-out, and re-evaluating
-     *  the script each time would be pure overhead. */
     private var mutedAutoplayApplied: Pair<WebView, MediaAutoplayPolicy>? = null
 
-    /**
-     * Install/remove the muted-autoplay guard to match the policy
-     * (Main thread). Document-start where supported, so the guard
-     * is in place before any player script runs; the live document
-     * is flipped at once either way. Sound-allowed removes the
-     * handler so later loads carry no guard at all.
-     */
     private fun applyMutedAutoplay(wv: WebView) {
         if (mutedAutoplayApplied == (wv to mediaAutoplayPolicy)) return
         mutedAutoplayApplied = wv to mediaAutoplayPolicy
@@ -2666,7 +2083,6 @@ class WebViewDriver(
     override fun dispatchMediaKey(keyCode: Int) {
         val wv = webView ?: return
         val send = {
-            // A media key is a real user gesture: sound may follow.
             runCatching { wv.evaluateJavascript(MutedAutoplay.GESTURE_JS, null) }
             wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
             wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
@@ -2675,27 +2091,14 @@ class WebViewDriver(
         else wv.post { send() }
     }
 
-    /** Apply desktop-site / text-zoom to the live WebView (Main thread). */
     fun applyDisplaySettings() {
         webView?.let { applyDisplaySettings(it) }
     }
 
     private var overflowGuardHandler: ScriptHandler? = null
 
-    /** Last (WebView, desktopSite) the overflow guard was applied
-     *  to; driverFor re-asserts display settings on every
-     *  hand-out, and re-evaluating the script each time would be
-     *  pure overhead. */
     private var overflowGuardApplied: Pair<WebView, Boolean>? = null
 
-    /**
-     * Install/remove the light horizontal-overflow guard to match
-     * the tab's desktop-site choice (Duy, 17/12/2026). Mobile
-     * layout: document-start where supported, plus the live page
-     * at once. Desktop layout is wider than the screen on
-     * purpose, so the handler is removed and the live page is
-     * unclamped. Idempotent per (WebView, desktopSite).
-     */
     private fun applyOverflowGuard(wv: WebView) {
         if (overflowGuardApplied == (wv to desktopSite)) return
         overflowGuardApplied = wv to desktopSite
@@ -2722,12 +2125,6 @@ class WebViewDriver(
     private var viewportScriptHandler: ScriptHandler? = null
     private var viewportScriptApplied: Triple<WebView, Boolean, Boolean>? = null
 
-    /**
-     * Desktop viewport (980) and force-enable-zoom share one
-     * document-start script. Re-register only when the pair
-     * changes; always apply to the live page so toggling zoom
-     * works without a reload.
-     */
     private fun applyViewportScript(wv: WebView) {
         val key = Triple(wv, desktopSite, forceEnableZoom)
         if (viewportScriptApplied != key) {
@@ -2755,8 +2152,6 @@ class WebViewDriver(
 
     private fun applyDisplaySettings(wv: WebView) {
         wv.settings.textZoom = textZoom.coerceIn(50, 300)
-        // Desktop site (per tab) overrides the picker while on;
-        // Default is the real device UA without the "; wv" marker.
         wv.settings.userAgentString =
             UserAgents.resolve(userAgentChoice, desktopSite, defaultUserAgent)
         wv.settings.loadWithOverviewMode = true
@@ -2774,8 +2169,6 @@ class WebViewDriver(
 
     override suspend fun loadUrl(url: String): LoadResult {
         val deferred = CompletableDeferred<LoadResult>()
-        // Strict: tracking parameters stripped, HTTP upgraded,
-        // Sec-GPC sent on this main-frame load.
         val target = PrivacyPolicy.navigationUrl(
             url, privacyMode, strictWhitelistProvider(),
         )
@@ -2786,7 +2179,6 @@ class WebViewDriver(
         withContext(Dispatchers.Main) {
             pendingLoad.set(deferred)
             val wv = getOrCreate()
-            // Muted may start; the guard stops sound pre-gesture.
             wv.settings.mediaPlaybackRequiresUserGesture = false
             applySitePrivacy(wv, target)
             val headers = PrivacyPolicy.gpcHeaders(
@@ -2859,7 +2251,6 @@ class WebViewDriver(
     override suspend fun scanPage(): DistilledPage =
         WebDomDistiller.parse(evaluateJs(WebDomDistiller.DISTILLER_JS))
 
-
     override suspend fun getPageText(): String =
         unquoteJsResult(evaluateJs("(function(){return document.body ? (document.body.innerText || '') : '';})()"))
 
@@ -2868,29 +2259,11 @@ class WebViewDriver(
             evaluateJs(
                 "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
                     "if (!el) return '';" +
-                    // Ordinary field content lives in value, not
-                    // innerText (audit item 4: the snapshot excerpt
-                    // points here for the full value). The session
-                    // refuses locked fields before this is called.
                     "if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return el.value || '';" +
                     "return el.innerText || el.textContent || '';})()",
             ),
         )
 
-    /**
-     * Ref click (Duy, 18/12/2026): measure the element, finger-touch
-     * its real centre when it is in the viewport unobscured; outside,
-     * smooth-scroll the centre toward viewport y=500 (x unchanged),
-     * settle, re-measure, and touch only if the centre landed safely
-     * in the middle zone. Obscured, sticky/fixed needing scroll, no
-     * measurable coordinates, or a scroll that cannot centre it
-     * (video at the page top) falls back to the old code click —
-     * never a near-middle touch, which would risk a misclick, and
-     * never a report the model must untangle. Only a failing code
-     * click throws, with its specific cause. Media keeps its gate
-     * chain: a paused/muted player only opens to a trusted tap.
-     * All inside this one tool call, no extra round.
-     */
     override suspend fun clickElement(selector: String) {
         beginAgentInput()
         val probe = probeElement(selector)
@@ -2933,7 +2306,6 @@ class WebViewDriver(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Touch not delivered: old code click below, silently.
             }
         }
         codeClick(selector)
@@ -2950,7 +2322,6 @@ class WebViewDriver(
         val obscured: Boolean, val stickyOrFixed: Boolean,
     )
 
-    /** Geometry + hit test only; no page content leaves the page. */
     private suspend fun probeElement(selector: String): ElementProbe {
         val json = try {
             org.json.JSONObject(unquoteJsResult(evaluateJs(probeElementJs(selector))))
@@ -3003,7 +2374,6 @@ class WebViewDriver(
         })()
     """.trimIndent()
 
-    /** Smooth vertical scroll only: x unchanged, centre toward y=500. */
     private suspend fun scrollCentreToMiddle(selector: String) {
         runCatching {
             evaluateJs(
@@ -3020,7 +2390,6 @@ class WebViewDriver(
         }
     }
 
-    /** Old code click: the silent fallback, specific cause on failure. */
     private suspend fun codeClick(selector: String) {
         beginAgentInput()
         val result = unquoteJsResult(evaluateJs(
@@ -3041,13 +2410,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Media gate chain (Duy): detect state before touching, tap
-     * the safe region, check, one near-centre tap with slight
-     * offset, check again, then hand back to the AI with the
-     * specific cause. Bounded, no loop. An explicit user
-     * pause/mute on this page is never overridden.
-     */
     private suspend fun tapMediaToPlay(selector: String) {
         if (userMediaPauseUrl != null && userMediaPauseUrl == currentPageUrl) {
             throw IllegalStateException(
@@ -3108,17 +2470,8 @@ class WebViewDriver(
         )
     }
 
-    /**
-     * Page-open media gate (Duy, 16/12/2026): right after an
-     * agent navigation, if the main media is held paused/muted
-     * by the site's autoplay gate, tap it to play with sound.
-     * Only at open — never a standing watcher. An explicit user
-     * pause/mute is respected; playing-with-sound is untouched.
-     */
     override suspend fun autoPlayGatedMedia(): String? {
         if (userMediaPauseUrl != null && userMediaPauseUrl == currentPageUrl) return null
-        // The player may mount a beat after settle; probe a few
-        // times, bounded, only on this navigation.
         repeat(6) { attempt ->
             val found = runCatching {
                 unquoteJsResult(evaluateJs(FIND_GATED_MEDIA_JS, 3_000))
@@ -3145,7 +2498,6 @@ class WebViewDriver(
         userMediaPauseUrl = currentPageUrl
     }
 
-    /** True only when the media element is playing and not muted. */
     private suspend fun mediaPlayingWithSound(selector: String): Boolean = try {
         unquoteJsResult(evaluateJs(
             "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
@@ -3158,7 +2510,6 @@ class WebViewDriver(
         false
     }
 
-    /** Media geometry; only numbers and a state word leave the page. */
     private fun measureElementJs(selector: String): String = """
         (function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});
           if (!el) return JSON.stringify({state:'not-found'});
@@ -3206,21 +2557,6 @@ class WebViewDriver(
         })()
     """.trimIndent()
 
-    /**
-     * C4: finger touch at a relative viewport point. The viewport
-     * size is read fresh right before the touch, the relative point
-     * is converted through CSS pixels with devicePixelRatio and the
-     * visual-viewport scale, and an Android touch sequence
-     * (ACTION_DOWN -> ACTION_UP at the same point, no MOVE,
-     * TOOL_TYPE_FINGER,
-     * touchscreen source) is dispatched straight into the WebView
-     * — visible or hidden, bypassing the touch-lock overlay so it
-     * never triggers take-over. No synthetic PointerEvent,
-     * MouseEvent or click is dispatched in the page; the WebView
-     * generates pointer/touch/click from the touch sequence itself,
-     * and the topmost element at the point receives it. Media
-     * gate taps measure the player and land here too.
-     */
     override suspend fun tapRelativePoint(x: Int, y: Int) {
         beginAgentInput()
         if (!isValidRelativePoint(x, y)) {
@@ -3249,9 +2585,6 @@ class WebViewDriver(
         try {
             withContext(Dispatchers.Main) {
                 if (view.width <= 0 || view.height <= 0) throw noViewportSizeError()
-                // Screenshot fraction -> same fraction of the view
-                // bitmap. innerWidth/visual scale describe the page
-                // box, not the image, and drift under ad overflow.
                 val startX = relativePointToViewPx(tapX, view.width.toDouble())
                     .coerceIn(0.0, (view.width - 1).toDouble()).toFloat()
                 val startY = relativePointToViewPx(tapY, view.height.toDouble())
@@ -3291,12 +2624,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Replay a fixed recorded manipulation exactly: recorded
-     * segments, gaps, actions, path, timing, pressure and contact,
-     * translated only by the start coordinate. Visible or hidden,
-     * like the coordinate tap; the touch indicator follows.
-     */
     override suspend fun replayMotion(plan: PlannedMotion) {
         beginAgentInput()
         val view = sizedWebViewOrThrow()
@@ -3307,12 +2634,8 @@ class WebViewDriver(
                 var downTime = SystemClock.uptimeMillis()
                 val replayStart = SystemClock.uptimeMillis()
                 plan.frames.forEach { frame ->
-                    // Absolute schedule: dispatch overhead does not
-                    // accumulate into timing drift.
                     val wait = replayStart + frame.atMs - SystemClock.uptimeMillis()
                     if (wait > 0) delay(wait)
-                    // Fixed replay: recorded actions and gaps exactly,
-                    // segment by segment (double-tap, pauses, pinch).
                     if (frame.action == "down") downTime = SystemClock.uptimeMillis()
                     val action = when (frame.action) {
                         "down" -> MotionEvent.ACTION_DOWN
@@ -3382,7 +2705,6 @@ class WebViewDriver(
         }
     }
 
-    /** One MotionEvent of a finger touch: finger tool, touchscreen source, human pressure/contact. */
     private fun dispatchFingerTouch(
         view: WebView,
         action: Int,
@@ -3421,12 +2743,6 @@ class WebViewDriver(
         }
     }
 
-
-    /**
-     * Auto-catch: snap a near-miss point to an element centre when
-     * within 12dp (CSS px here), sole candidate and clearly nearest.
-     * Any failure keeps the original point.
-     */
     private suspend fun autoCatchPoint(x: Int, y: Int): Pair<Int, Int> = try {
         val r = org.json.JSONObject(unquoteJsResult(evaluateJs(autoCatchJs(x, y))))
         if (r.optBoolean("caught", false)) {
@@ -3468,13 +2784,6 @@ class WebViewDriver(
         })()
     """.trimIndent()
 
-    /**
-     * C4: label/locked state of what a relative-point tap would hit,
-     * read fresh from the page. Only label text leaves the page —
-     * never a field value (a submit button's own caption excepted,
-     * it is the label). Works while the tab is offscreen; throws
-     * when the page cannot be checked, so the checkpoint fails closed.
-     */
     override suspend fun tapTargetAt(x: Int, y: Int): TapTarget {
         if (!isValidRelativePoint(x, y)) {
             throw IllegalStateException(
@@ -3617,7 +2926,6 @@ class WebViewDriver(
             "Click by ref instead; do not ask the user to open or switch tabs.",
     )
 
-    /** The tab's WebView with a viewport size, on screen or offscreen. */
     private suspend fun sizedWebViewOrThrow(): WebView {
         ensureViewport()
         return withContext(Dispatchers.Main) {
@@ -3627,26 +2935,9 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Simulated typing (Duy, 20/12/2026): the text is released
-     * character by character at the rhythm from his real chat
-     * Typing log — log-normal gaps, hesitation by probability,
-     * Vietnamese diacritics forming in place. Past 300
-     * characters a person pastes, so the text goes in as one
-     * paste. A text field is first tapped like a person would:
-     * a real finger touch at a random safe point inside the
-     * field, in WebView coordinates, and only then cleared and
-     * typed into. Each character goes through the page event order
-     * a real keystroke produces: keydown, beforeinput, the
-     * insertion, input, keyup. The keyboard gate is held
-     * throughout, so focusing the field never raises the soft
-     * keyboard for the agent.
-     */
     override suspend fun fillField(selector: String, value: String): String? {
         beginAgentInput()
         suspend fun directFill(): String? {
-            // Non-text controls (select, checkbox, date, range...):
-            // no typing rhythm applies; set the value directly.
             val direct = unquoteJsResult(evaluateJs(fillDirectJs(selector, value)))
             return when {
                 direct.startsWith("{") -> runCatching {
@@ -3661,8 +2952,6 @@ class WebViewDriver(
                 )
             }
         }
-        // Classify and bring the field into view first, without
-        // focusing it: the focus must come from the human tap.
         val measured = runCatching {
             org.json.JSONObject(
                 unquoteJsResult(evaluateJs(fillMeasureJs(selector, scroll = true))),
@@ -3688,8 +2977,6 @@ class WebViewDriver(
                     "(${measured.optString("error").ifBlank { "measure failed" }}).",
             )
         }
-        // Let the scroll settle, tap the field like a person,
-        // then clear and type.
         delay(60)
         tapTextFieldHuman(selector)
         delay(80)
@@ -3733,8 +3020,6 @@ class WebViewDriver(
                     "Could not type into the field on the page (${r.removePrefix("error:")}).",
                 )
             }
-            // "prevented": the page cancelled the keystroke, as it
-            // would for a person; typing continues with the rest.
         }
         beginAgentInput()
         val done = unquoteJsResult(evaluateJs(fillFinishJs(selector)))
@@ -3747,15 +3032,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Human tap on a text field before typing: re-measure the
-     * field, pick a random safe point inside it, check that
-     * point really lands on the field, then dispatch a real
-     * finger touch (ACTION_DOWN -> ACTION_UP, finger tool,
-     * touchscreen source) at that point in WebView coordinates.
-     * No synthetic click or JS focus stands in for the tap; a
-     * point that cannot land is reported with its real cause.
-     */
     private suspend fun tapTextFieldHuman(selector: String) {
         beginAgentInput()
         val view = try {
@@ -3827,8 +3103,6 @@ class WebViewDriver(
                 }
                 return@repeat
             }
-            // CSS point -> fraction of the visual viewport ->
-            // WebView pixel coordinates.
             val fx = (point.x - vox) / vw
             val fy = (point.y - voy) / vh
             agentTouchActive = true
@@ -3881,7 +3155,6 @@ class WebViewDriver(
         }
     }
 
-    /** Classify + measure a field; optionally scroll it to centre. */
     private fun fillMeasureJs(selector: String, scroll: Boolean): String =
         "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
             "if(!el) return JSON.stringify({state:'not-found'});" +
@@ -3909,7 +3182,6 @@ class WebViewDriver(
             "} catch(e) { return JSON.stringify({state:'error'," +
             "error:String(e.message||e)}); }})()"
 
-    /** Does a CSS point land on the field (or its label)? */
     private fun fillHitJs(selector: String, x: Double, y: Double): String =
         "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
             "if(!el) return 'gone';" +
@@ -3922,11 +3194,6 @@ class WebViewDriver(
             "}" +
             "return 'covered';})()"
 
-    /**
-     * Clear any old value with real edit events. The human tap
-     * already focused the field; focus again only if the page
-     * replaced the field under the tap and focus was lost.
-     */
     private fun fillPrepareJs(selector: String): String =
         "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
             "if(!el) return 'not-found';" +
@@ -3954,7 +3221,6 @@ class WebViewDriver(
             "return 'ok';" +
             "} catch(e) { return 'error:'+(e.message||e); }})()"
 
-    /** Direct value set for non-text controls, with input/change events. */
     private fun fillDirectJs(selector: String, value: String): String =
         "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
             "if(!el) return 'not-found';" +
@@ -3981,7 +3247,6 @@ class WebViewDriver(
             "return JSON.stringify({s:'ok',v:v});" +
             "} catch(e) { return 'error:'+(e.message||e); }})()"
 
-    /** One character, in keystroke event order. */
     private fun fillCharJs(selector: String, ch: String): String =
         "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
             "if(!el) return 'not-found';" +
@@ -4023,13 +3288,6 @@ class WebViewDriver(
             "return 'ok';" +
             "} catch(e) { return 'error:'+(e.message||e); }})()"
 
-    /**
-     * A diacritic forming in place: the base character already
-     * sits before the caret; replace it with the final
-     * character, in keystroke event order. If the base is not
-     * where it should be (the page rewrote the value), insert
-     * the final character instead of corrupting the text.
-     */
     private fun fillReplaceJs(selector: String, base: String, final: String): String =
         "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
             "if(!el) return 'not-found';" +
@@ -4066,7 +3324,6 @@ class WebViewDriver(
             "return 'ok';" +
             "} catch(e) { return 'error:'+(e.message||e); }})()"
 
-    /** One paste of the whole text, with paste event order. */
     private fun fillPasteJs(selector: String, text: String): String =
         "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
             "if(!el) return 'not-found';" +
@@ -4093,7 +3350,6 @@ class WebViewDriver(
             "return 'ok';" +
             "} catch(e) { return 'error:'+(e.message||e); }})()"
 
-    /** Final change event + read back the field's real value. */
     private fun fillFinishJs(selector: String): String =
         "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
             "if(!el) return 'not-found';" +
@@ -4172,20 +3428,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Scroll by simulated human motion (Duy, 19/12/2026): same
-     * intent and parameters as before (direction + distance in
-     * pixels, amount <= 0 = one screen; down = see content below,
-     * up = see content above), but the movement is created by a
-     * recorded-rhythm touch instead of mechanical code. The stroke
-     * sequence is planned from recorded type distributions before
-     * it runs; residual error is left as it falls. Edges are hard:
-     * travel is
-     * capped at the remaining distance, so scrolling up past the
-     * top stops at the top and never becomes pull-to-refresh.
-     * If an inner frame swallows the movement, other touch points
-     * are tried (bounded) before a specific-cause error.
-     */
     override suspend fun scroll(direction: String, amount: Int): ScrollPosition {
         beginAgentInput()
         val dir = direction.lowercase()
@@ -4202,12 +3444,6 @@ class WebViewDriver(
         if (target <= 0) return position
         val random = kotlin.random.Random
         val density = context.resources.displayMetrics.density.toDouble()
-        // The whole sequence is planned before it runs (Duy,
-        // 23/12/2026): counts, block order, stroke parameters and
-        // rest gaps. Execution measures nothing between strokes and
-        // never re-plans, so no per-stroke delay is added. Residual
-        // error is left as it falls; the real final position is
-        // reported in the result.
         var attempt = 0
         while (true) {
             val plan = MotionSimulation.planScroll(target, random, density)
@@ -4237,12 +3473,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Scroll to an absolute page y (Duy, 23/12/2026): the agent
-     * names the target y, the app computes direction and distance
-     * from the current y. Already there is a delivered no-move,
-     * not an error; a target past the page end stops at the end.
-     */
     override suspend fun scrollToY(targetY: Int): ScrollPosition {
         val position = readScrollPosition()
         val target = targetY.coerceIn(0, position.maxScrollY)
@@ -4251,7 +3481,6 @@ class WebViewDriver(
         return scroll(if (delta > 0) "down" else "up", kotlin.math.abs(delta))
     }
 
-    /** Poll scroll position until two consecutive reads agree (real settle), capped ~2s. */
     private suspend fun awaitScrollSettle(vertical: Boolean): ScrollPosition {
         var pos = readScrollPosition()
         val deadline = System.currentTimeMillis() + 2_000
@@ -4280,11 +3509,6 @@ class WebViewDriver(
         )
     }
 
-    /**
-     * One planned scroll stroke: the finger travels [distanceCss]
-     * CSS px and page inertia adds the rest. Touch movement is
-     * opposite the viewing direction.
-     */
     private suspend fun scrollStroke(
         dir: String,
         distanceCss: Double,
@@ -4301,7 +3525,6 @@ class WebViewDriver(
         val travelPx = (strokeCss * cssToView).toFloat()
         val crossPx = ((if (vertical) view.width else view.height) * crossFraction).toFloat()
         val centre = viewSize / 2f
-        // Viewing down/right: touch moves up/left, and vice versa.
         val touchSign = if (dir == "down" || dir == "right") -1f else 1f
         val startAlong = (centre - touchSign * travelPx / 2f)
             .coerceIn(viewSize * 0.06f, viewSize * 0.94f)
@@ -4314,11 +3537,6 @@ class WebViewDriver(
         dispatchMotionPath(view, sx, sy, ex, ey, profile)
     }
 
-    /**
-     * Dispatch one touch path with a simulated profile: hold,
-     * eased movement with a slight thumb arc, optional still hold
-     * before release. Endpoints are exact.
-     */
     private suspend fun dispatchMotionPath(
         view: WebView,
         sx: Float, sy: Float, ex: Float, ey: Float,
@@ -4347,17 +3565,12 @@ class WebViewDriver(
                 val jitterRandom = kotlin.random.Random
                 var lastP = 0.0
                 for (i in 1..steps) {
-                    // Per-step timing and path jitter (Duy, 20/12/2026):
-                    // even sampling of a fixed easing repeated the same
-                    // velocity series every stroke. Endpoints stay exact.
                     val stepDelay = (profile.durationMs.toDouble() / steps *
                         jitterRandom.nextDouble(0.65, 1.35)).toLong().coerceAtLeast(1)
                     delay(stepDelay)
                     val rawP = profile.progress(i.toDouble() / steps)
                     val p = if (i == steps) 1.0 else
                         (rawP + jitterRandom.nextDouble(-0.012, 0.012))
-                            // lastP can already sit at the 0.999 cap
-                            // after jitter; never build an empty range.
                             .coerceIn(minOf(lastP + 0.001, 0.999), 0.999)
                     lastP = p
                     val curve = profile.curveOffset(p).toFloat() +
@@ -4379,9 +3592,6 @@ class WebViewDriver(
                         (profile.contactPx + jitterRandom.nextDouble(-1.5, 1.5).toFloat())
                             .coerceAtLeast(1f),
                     )
-                    // Visible cursor follows the touch point through
-                    // the whole motion (Duy, 19/12/2026), not a faint
-                    // flash at the start.
                     onAgentTap?.invoke(
                         (x / view.width.coerceAtLeast(1) * 1000).toInt(),
                         (y / view.height.coerceAtLeast(1) * 1000).toInt(),
@@ -4410,13 +3620,6 @@ class WebViewDriver(
                 )
             }
         }
-        // Enter = Send (Duy, 22/12/2026): in a composer it must
-        // submit the form or click the composer's Send button —
-        // never merely insert a newline while reporting success
-        // (Qwen/Duck.ai textareas did exactly that and the agent
-        // believed the message was sent). If there is no form and
-        // no Send button, fail with the real cause and leave the
-        // text untouched.
         if (keys.trim().equals("enter", ignoreCase = true)) {
             val result = runCatching {
                 unquoteJsResult(evaluateJs(ENTER_SEND_JS))
@@ -4433,8 +3636,6 @@ class WebViewDriver(
                         "(Enter here would only add a new line). Click the " +
                         "page's Send button instead.",
                 )
-                // Unknown probe result: fall through to the raw key
-                // rather than claiming a send that may not happen.
             }
         }
         val code = REAL_KEYS[keys.trim().lowercase()]
@@ -4484,17 +3685,6 @@ class WebViewDriver(
     override suspend fun screenshot(): ByteArray? =
         runCatching { screenshotChecked().bytes }.getOrNull()
 
-    /**
-     * One Browser-log line per screenshot when the log is on
-     * (Duy, 17/12/2026): capture method, sideways scroll,
-     * document vs viewport width, viewport images still loading
-     * and retakes spent — the numbers that separate "page sat
-     * shifted" from "captured before thumbnails arrived".
-     * Geometry and counts only, never page content.
-     */
-
-
-    /** Screenshot metrics; fail closed when the page cannot be checked. */
     private suspend fun screenshotMetrics(): org.json.JSONObject = try {
         org.json.JSONObject(unquoteJsResult(evaluateJs(SCREENSHOT_METRICS_JS, 2_000)))
     } catch (e: CancellationException) {
@@ -4505,13 +3695,6 @@ class WebViewDriver(
         )
     }
 
-    /**
-     * Why the viewed frame is mid-transition, or null when the
-     * Browser screen has settled. Screen phase comes from the
-     * nav-entry lifecycle ([BrowserScreenTransition]); the view
-     * chain probe catches alpha/translation/layout that lifecycle
-     * cannot see (keyboard, tab reclaim, parked restore).
-     */
     private suspend fun transitionUnstableReason(): String? =
         withContext(Dispatchers.Main) {
             val wv = getOrCreate()
@@ -4544,11 +3727,6 @@ class WebViewDriver(
             )
         }
 
-    /**
-     * Keyboard-compressed viewport (Duy, 20/12/2026): never capture
-     * the squashed page as if it were the real screen, and never
-     * auto-restore it under a typing user. Stop and ask instead.
-     */
     private suspend fun refuseCompressedViewport() {
         val imeBottom = withContext(Dispatchers.Main) {
             val wv = getOrCreate()
@@ -4569,15 +3747,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * C2: capture the viewport, then mask every visible sensitive
-     * field that holds a value (password — including a shown
-     * password — one-time code, payment) with an opaque box before
-     * the image goes anywhere. If the page cannot be checked for
-     * sensitive fields, no screenshot is taken at all (fail closed)
-     * and the error says so. The user's own screenshot-to-Main path
-     * goes through here too, so it gets the same masking.
-     */
     override suspend fun screenshotChecked(allowRedraw: Boolean, drawGrid: Boolean): DriverScreenshot {
         ensureViewport()
         if (drawGrid) refuseCompressedViewport()
@@ -4586,28 +3755,11 @@ class WebViewDriver(
         var imageRetakes = 0
         var transitionRetakes = 0
         var transitionPhase = BrowserScreenTransition.phase.label
-        // Wait longer inside the tool rather than return a partial
-        // image: visual-state callback + repaint + redraw, bounded.
-        // Readiness is judged by images inside the viewport still
-        // loading, never by whiteness (many sites are white as
-        // their main colour): while such images are incomplete,
-        // wait and retake at most MAX_RETAKES times; a white page
-        // with no loading images is captured immediately. After
-        // the bound the frame is sent with the loading count
-        // attached so the result can name the specific cause.
         val maxAttempts = SCREENSHOT_ATTEMPTS + ScreenshotImageReadiness.MAX_RETAKES +
             ScreenshotTransitionReadiness.MAX_RETAKES
         for (attempt in 1..maxAttempts) {
             awaitVisualFrame()
             val presentation = presentation()
-            // Transition gate (Duy, 18/12/2026): PixelCopy during
-            // the Chat <-> Browser crossfade captures both screens
-            // blended, or blank before Browser draws. Wait bounded
-            // retakes for the screen to settle — lifecycle resumed,
-            // no alpha/translation, layout settled, stable frame
-            // drawn (awaitVisualFrame above) — and never send a
-            // blended frame: still unstable after the bound is a
-            // specific-cause refusal, not an image.
             if (presentation == BrowserPresentation.FULL) {
                 transitionPhase = BrowserScreenTransition.phase.label
                 val unstable = transitionUnstableReason()
@@ -4638,9 +3790,6 @@ class WebViewDriver(
             }
             val (bitmap, captureMethod) = captureViewportBitmap(presentation, allowRedraw)
             try {
-                // PixelCopy is the real composited frame: a truly
-                // blank page is truthful there. Only redrawn frames
-                // need the blank/incomplete rejection.
                 val cause = if (captureMethod == "pixelcopy") null
                 else ScreenshotFramePolicy.rejectionCause(frameStats(bitmap))
                 if (cause != null) {
@@ -4674,10 +3823,6 @@ class WebViewDriver(
                         masked++
                     }
                 }
-                // Keep the masked full-resolution original BEFORE
-                // standardising/gridding: zoom crops this, never a
-                // recapture. Only agent screenshots (drawGrid) are
-                // kept; the user's own screenshot replaces nothing.
                 if (drawGrid) keepScreenshotOriginal(
                     bitmap, masked, metrics.optInt("uninspectableFrames", 0),
                 )
@@ -4714,14 +3859,6 @@ class WebViewDriver(
         throw IllegalStateException("No trustworthy screenshot: $lastCause.")
     }
 
-    /**
-     * Visible tab: PixelCopy the real composited window region the
-     * WebView occupies. Redraw is only for the user's own
-     * Screenshot to Main path ([allowRedraw]); the agent path
-     * refuses redraw so a hidden or uncomposited tab can never
-     * produce a black/distorted image presented as a screenshot.
-     * Returns bitmap + honest capture method.
-     */
     private suspend fun captureViewportBitmap(
         presentation: BrowserPresentation,
         allowRedraw: Boolean,
@@ -4787,17 +3924,7 @@ class WebViewDriver(
         return bitmap
     }
 
-    /**
-     * Waits for the next visual frame when the view is attached, and
-     * asks the page for two animation frames when it is not. Bounded:
-     * a page that never paints must not hang the tool.
-     */
     private suspend fun awaitVisualFrame() {
-        // Stronger wait (Duy, 19/12/2026): invalidate, wait for the
-        // visual-state callback, then a SECOND callback after
-        // another invalidate — one callback can fire for the frame
-        // before the repaint lands. Bounded throughout: a page
-        // that never paints must not hang the tool.
         repeat(2) {
             withContext(Dispatchers.Main) {
                 val wv = getOrCreate()
@@ -4826,7 +3953,6 @@ class WebViewDriver(
                 )
             }
         }
-        // Settle: let the compositor present the frame just drawn.
         delay(150)
     }
 
@@ -4871,29 +3997,17 @@ class WebViewDriver(
         )
     }
 
-    // ---------- Virtual screen (hidden-tab agent screenshot) ----------
-    // Half-size VirtualDisplay + Presentation + ImageReader. The
-    // WebView keeps its ORIGINAL layout size inside the half-size
-    // presentation and is scaled down as one whole frame, so the
-    // CSS viewport and 0-1000 coordinates stay exactly as on the
-    // real tab and repeated screenshots cannot shrink cumulatively
-    // or crop a corner (Duy, 15/12/2026). Only the page viewport is
-    // captured — app chrome bars are never in the presentation, and
-    // the display is OWN_CONTENT_ONLY.
-
     private var virtualDisplay: android.hardware.display.VirtualDisplay? = null
     private var virtualPresentation: android.app.Presentation? = null
     private var virtualReader: android.media.ImageReader? = null
     private var virtualPlan: VirtualScreenGeometry.Plan? = null
 
-    /** True while the WebView is hosted in the virtual Presentation. */
     @Volatile
     private var virtualHosted: Boolean = false
 
     override val virtualHostedNow: Boolean
         get() = virtualHosted && virtualPresentation?.isShowing == true
 
-    // Original home restored on release: one WebView, one home.
     private var virtualOriginalParent: ViewGroup? = null
     private var virtualOriginalLayoutParams: ViewGroup.LayoutParams? = null
     private var virtualOriginalScaleX: Float = 1f
@@ -4907,10 +4021,6 @@ class WebViewDriver(
     override fun releaseVirtualScreen() {
         val run: () -> Unit = run@{
 
-            // Idempotent: a capture's finally-release may run after
-            // Browser reclaimed the WebView mid-capture. Releasing
-            // again must not detach it from the Browser screen
-            // (blank page area, Duy 16/12/2026).
             if (!VirtualScreenReleasePolicy.needed(
                     hosted = virtualHosted,
                     hasPresentation = virtualPresentation != null,
@@ -4926,10 +4036,6 @@ class WebViewDriver(
             virtualDisplay = null
             virtualReader = null
             virtualPlan = null
-            // Detach from the dead presentation and restore the
-            // original parent (when it is still on the real window),
-            // scale, pivot and layout. A detached original home stays
-            // detached; BrowserScreen re-attaches on reclaim.
             val originalParent = virtualOriginalParent
             val originalLayoutParams = virtualOriginalLayoutParams
             webView?.let { wv ->
@@ -4941,11 +4047,6 @@ class WebViewDriver(
                 wv.alpha = virtualOriginalAlpha
                 wv.isFocusable = virtualOriginalFocusable
                 wv.importantForAccessibility = virtualOriginalAccessibility
-                // Restore the original layout only when it is
-                // still the home geometry: a parked fixed size
-                // with margins is stale once parking has ended,
-                // and restoring it into the Browser frame left
-                // the page offset/clipped (Duy, 17/12/2026).
                 val originalMargins =
                     originalLayoutParams as? ViewGroup.MarginLayoutParams
                 val staleParkedGeometry = !parkedForPlayback &&
@@ -4977,10 +4078,6 @@ class WebViewDriver(
                     runCatching { originalParent.addView(wv) }
                 }
             }
-            // Restore parking order/state: the re-added parked view
-            // lands on top of the decor (invisible but touchable),
-            // so move it back behind Chat; if playback stopped
-            // during the capture, unpark instead.
             webView?.let { wv ->
                 if (parkedForPlayback && backgroundKeepVisible) {
                     parkForPlayback(wv)
@@ -5003,9 +4100,6 @@ class WebViewDriver(
     }
 
     private fun ensureVirtualScreen(wv: WebView): VirtualScreenGeometry.Plan {
-        // Original size is captured before the first move into the
-        // presentation and reused while hosted; the halved surface
-        // size is never fed back in as the next original.
         val hostedPlan = virtualPlan
         if (virtualHosted && virtualDisplay != null && hostedPlan != null &&
             virtualPresentation?.isShowing == true
@@ -5048,12 +4142,7 @@ class WebViewDriver(
         virtualOriginalFocusable = wv.isFocusable
         virtualOriginalAccessibility = wv.importantForAccessibility
         (wv.parent as? ViewGroup)?.removeView(wv)
-        // A parked-for-playback WebView is invisible in the real
-        // window; on the virtual screen it must render normally.
         wv.alpha = 1f
-        // Original layout size, scaled as a whole frame into the
-        // half-size surface: uniform scale, no crop, CSS viewport
-        // unchanged because layout size and density are unchanged.
         wv.layoutParams = ViewGroup.LayoutParams(plan.originalWidthPx, plan.originalHeightPx)
         wv.pivotX = 0f
         wv.pivotY = 0f
@@ -5082,12 +4171,6 @@ class WebViewDriver(
     override suspend fun screenshotVirtual(): DriverScreenshot = screenshotVirtualDrawn(true)
 
     private suspend fun screenshotVirtualDrawn(drawGrid: Boolean): DriverScreenshot {
-        // Short lifecycle (Duy, 15/12/2026): the virtual screen
-        // exists only for this capture. Keeping it for the whole
-        // task made BrowserScreen fight the Presentation for the
-        // WebView (blank screen, overlay feel). Release on success,
-        // failure and cancellation alike; same WebView, page, login
-        // and scroll are preserved, nothing reloads.
         return VirtualScreenLifecycle.capture(
             release = {
                 withContext(Dispatchers.Main) { releaseVirtualScreen() }
@@ -5105,9 +4188,6 @@ class WebViewDriver(
             )
         }
         val plan = withContext(Dispatchers.Main) { ensureVirtualScreen(wv) }
-        // Same image-readiness gate as the viewed tab: bounded
-        // wait/retake while images inside the viewport are still
-        // loading, judged by the images, never by whiteness.
         var imageRetakes = 0
         while (true) {
             awaitVisualFrame()
@@ -5116,12 +4196,6 @@ class WebViewDriver(
             imageRetakes++
             delay(ScreenshotImageReadiness.retakeDelayMs(imageRetakes))
         }
-        // Bounded wait for a real frame only. A real page image is
-        // sent as-is, however much whitespace it has: no blank-band
-        // or blank-frame rejection on the virtual path, and no
-        // wording that locks later screenshots. Fail closed only
-        // when no frame arrives or sensitive fields cannot be
-        // checked.
         awaitVisualFrame()
         delay(200)
         val bitmap = acquireVirtualFrame(plan.surfaceWidthPx, plan.surfaceHeightPx)
@@ -5141,9 +4215,6 @@ class WebViewDriver(
                     "Could not verify the page viewport for sensitive-field masking, so no screenshot was taken.",
                 )
             }
-            // Mask first, grid after: the grid can never reveal a
-            // masked field. Mask geometry maps CSS px onto the
-            // half-size bitmap by the bitmap/CSS ratio.
             val rects = metrics.optJSONArray("rects")
             var masked = 0
             if (rects != null && rects.length() > 0) {
@@ -5193,18 +4264,6 @@ class WebViewDriver(
         }
     }
 
-    /**
-     * Full-page overview (Duy, 23/12/2026): no tall viewport. One
-     * type 1 pass from the top of the page, capturing the visible
-     * screen in each rest gap so lazy-loaded content appears as it
-     * would for a reader and virtualized content is captured while
-     * it is on screen. Tiles keep the phone-screen ratio, are
-     * numbered with their page y range, and composite 6x3 into
-     * images of at most 1568x1568 px. Capture stops at
-     * [FullPageScreenshot.MAX_CAPTURE_CSS_PX] and says so. The
-     * original scroll position is restored afterwards; the kept
-     * viewport screenshot is never replaced by a tile.
-     */
     override suspend fun screenshotFullPage(): DriverFullPageScreenshot {
         ensureViewport()
         refuseCompressedViewport()
@@ -5263,8 +4322,6 @@ class WebViewDriver(
                 val yEnd = minOf(yStart + viewportCss, maxOf(pageHeight, yStart + viewportCss))
                 val tile = FullPageScreenshot.Tile(tiles.size + 1, yStart, yEnd)
                 tiles += tile
-                // Composite incrementally: at most one 1568x1568
-                // canvas plus the current tile are held at a time.
                 if (composite == null) {
                     composite = Bitmap.createBitmap(
                         FullPageScreenshot.IMAGE_MAX_PX,
@@ -5286,8 +4343,6 @@ class WebViewDriver(
                 val canvas = compositeCanvas!!
                 canvas.drawBitmap(scaled, left.toFloat(), top.toFloat(), null)
                 scaled.recycle()
-                // Number and y range on the tile itself, so the
-                // image stands alone without the result text.
                 val label = "#${tile.number} y${tile.yStart}-${tile.yEnd}"
                 val textPaint = Paint().apply {
                     color = Color.WHITE
@@ -5305,8 +4360,6 @@ class WebViewDriver(
                     flushComposite()
                 }
                 if (yEnd >= captureLimit || position.atBottom) break
-                // Advance one tile step with a type 1 stroke, then
-                // capture again in the rest gap.
                 val stroke = MotionSimulation.type1Stroke(kotlin.random.Random, density)
                 val scaledFinger = stroke.fingerCss * step /
                     MotionSimulation.medianTravelCss(MotionSimulation.ScrollType.TYPE_1)
@@ -5345,7 +4398,6 @@ class WebViewDriver(
         )
     }
 
-    /** Scale an agent screenshot to the one standard width. */
     private fun standardiseScreenshot(bitmap: Bitmap): Bitmap {
         if (bitmap.width == ScreenshotSize.WIDTH_PX) return bitmap
         return Bitmap.createScaledBitmap(
@@ -5354,16 +4406,6 @@ class WebViewDriver(
         )
     }
 
-    /**
-     * Spreadsheet grid image (Duy, 19/12/2026): column letters in a
-     * top gutter, row numbers in a left gutter, medium header font
-     * (~30px at 1011px wide, scaled by width), thin faint inner
-     * lines (alpha ~90, 1px), no per-cell labels, no crosshairs.
-     * The gutters are added AROUND the page image; the page area
-     * keeps its exact size and position offset only by the gutter,
-     * so cell mapping for tap stays page-only — the gutter is
-     * never part of a cell.
-     */
     private fun spreadsheetGridImage(
         page: Bitmap,
         cols: Int,
@@ -5424,17 +4466,6 @@ class WebViewDriver(
         return out
     }
 
-
-    /**
-     * Zoom crops the kept full-resolution original of the latest
-     * agent screenshot (masked, no grid) — no recapture and no
-     * virtual screen, so the zoomed cell is exactly what the model
-     * saw. Nothing kept (no screenshot yet this session) is a specific-cause
-     * error telling the model to screenshot first. The crop is
-     * enlarged and drawn with only the selected region's own
-     * main-grid labels (D3:H7 shows columns D-H, rows 3-7) —
-     * no sub-grid, so the model names a plain main cell.
-     */
     override suspend fun screenshotZoomRegion(col0: Int, row0: Int, col1: Int, row1: Int): DriverScreenshot {
         val src = keptScreenshot ?: throw IllegalStateException(
             "No screenshot is kept to zoom into: no screenshot has been taken yet " +
@@ -5452,9 +4483,6 @@ class WebViewDriver(
         val y1 = (row1 + 1) * src.height / CellGrid.ROWS
         val crop = Bitmap.createBitmap(src, x0, y0, (x1 - x0).coerceAtLeast(1), (y1 - y0).coerceAtLeast(1))
         try {
-            // Fit the standard screenshot width (784), cap height at
-            // the 1568 long-edge ceiling so a tall narrow area stays
-            // sendable without a second shrink in ImageStore.
             val scale = minOf(
                 ScreenshotSize.WIDTH_PX.toFloat() / crop.width.coerceAtLeast(1),
                 1568f / crop.height.coerceAtLeast(1),
@@ -5493,8 +4521,6 @@ class WebViewDriver(
     override suspend fun dragRelativePoint(fromX: Int, fromY: Int, toX: Int, toY: Int) {
         val view = sizedWebViewOrThrow()
         fun px(x: Int, size: Int) = relativePointToViewPx(x, size.toDouble()).coerceIn(0.0, (size - 1).toDouble()).toFloat()
-        // Exact endpoints; speed on the way varies per attempt
-        // inside the recorded range (Duy, 19/12/2026).
         dispatchMotionPath(
             view,
             px(fromX, view.width), px(fromY, view.height),
@@ -5517,13 +4543,6 @@ class WebViewDriver(
         dispatchMotionPath(view, sx, sy, ex, ey, MotionSimulation.swipeProfile(random, view.resources.displayMetrics.density.toDouble()))
     }
 
-    /**
-     * Poll for one real virtual-screen frame up to
-     * [VIRTUAL_FRAME_WAIT_MS] (~6s, Duy 19/12/2026): the old
-     * 10x100ms poll gave up before a slow first frame arrived.
-     * Invalidates periodically to prompt the WebView to draw into
-     * the presentation; returns null only at the cap.
-     */
     private suspend fun acquireVirtualFrame(vw: Int, vh: Int): Bitmap? {
         val reader = virtualReader ?: return null
         val deadline = System.currentTimeMillis() + VIRTUAL_FRAME_WAIT_MS
@@ -5614,19 +4633,6 @@ class WebViewDriver(
         pendingRestoredState = state
     }
 
-    /**
-     * Save bounded tab state before discard (or for process
-     * restart). Bounded saving first: WebViewCompat.saveState
-     * with a size limit drops the history entries furthest
-     * from the current one until the state fits. That API is
-     * newer than the bundled androidx.webkit, so it is reached
-     * reflectively and only when the platform reports the
-     * SAVE_STATE feature; otherwise plain WebView.saveState
-     * is size-checked after the fact and dropped whole when
-     * over the cap. Either way the result is bounded, and a
-     * tab whose state cannot be kept still restores from its
-     * URL + scroll.
-     */
     override suspend fun saveTabState(includeForm: Boolean): SavedTabState? {
         val wv = webView ?: return null
         val pageUrl = runCatching { currentUrl() }.getOrDefault("")
@@ -5644,8 +4650,6 @@ class WebViewDriver(
                 )
             }.getOrNull()
             if (webView !== wv) {
-                // Destroyed while capturing: evaluateJs may have
-                // recreated a zombie WebView in this dead driver.
                 runCatching { destroy() }
                 return null
             }
@@ -5711,14 +4715,10 @@ class WebViewDriver(
                 "the saved history state held no page to restore",
             )
         }
-        // History is back; the current entry loads like a reload.
-        // A load error here is the page's own error, reported in
-        // place — never a reason to load the URL a second time.
         val load = awaitLoad(deferred, state.url)
         return TabRestoreOutcome(true, load.error)
     }
 
-    /** Reflective WebViewCompat.saveState(wv, bundle, maxBytes, includeForward). */
     private fun saveStateBounded(wv: WebView, bundle: Bundle): Boolean {
         val feature = WebViewFeature::class.java
             .getField("SAVE_STATE").get(null) as? String ?: return false
@@ -5764,7 +4764,6 @@ class WebViewDriver(
         }
     }
 
-    /** JS for [tapTargetAt]: relative point -> visual-viewport CSS point -> hit element's label. */
     private fun tapTargetJs(x: Int, y: Int): String = """
         (function() {
           var vv = window.visualViewport;
@@ -5863,14 +4862,6 @@ class WebViewDriver(
     """.trimIndent()
 
     private companion object {
-        /**
-         * Enter = Send (Duy, 22/12/2026). Dispatches the Enter
-         * key events first (some composers send on keydown; a
-         * cleared field means they did), then submits the form,
-         * then clicks the composer's enabled Send button. Returns
-         * 'no-send' instead of inserting a newline when neither
-         * exists, so the caller can report the real cause.
-         */
         const val ENTER_SEND_JS = """
             (function(){
               var t = document.activeElement;
@@ -5934,19 +4925,6 @@ class WebViewDriver(
             })()
         """
 
-        /**
-         * Resolves a distiller selector: ' >>> ' segments cross open
-         * shadow roots / same-origin iframes, a trailing
-         * ::tov-nth(n) picks the nth identical selector (duplicate
-         * cards). Returns the element or null.
-         */
-
-        /**
-         * Main gated media at page open: playing-but-muted (the
-         * tap-to-unmute gate), or a large paused-at-start player.
-         * Tags it #__tov_auto_media for the tap chain. Small or
-         * below-fold media and ended media are left alone.
-         */
         const val FIND_GATED_MEDIA_JS = """
             (function(){
               var media = document.querySelectorAll('video,audio');
@@ -5997,14 +4975,6 @@ class WebViewDriver(
             }
         """
 
-        /**
-         * Viewport metrics + visible sensitive fields holding a value,
-         * for screenshot masking (C2), plus sideways scroll, document
-         * width and the count of viewport images still loading for
-         * screenshot readiness/diagnostics. Same sensitive detection
-         * as the distiller; only geometry and counts leave the page,
-         * never a value or page content.
-         */
         val SCREENSHOT_METRICS_JS: String = """
             (function() {
               ${SensitiveFieldClassifier.jsFunction("sensitive")}
@@ -6102,7 +5072,6 @@ class WebViewDriver(
             })()
         """
 
-        /** Safe effect probe: no field values, no file names. */
         const val SCROLL_POSITION_JS = """
             (function() {
               var de = document.documentElement;
@@ -6163,7 +5132,6 @@ class WebViewDriver(
             })()
         """
 
-        /** Fresh viewport metrics for placing a real tap (C4). */
         const val VIEWPORT_METRICS_JS = """
             (function() {
               var vv = window.visualViewport;
@@ -6175,7 +5143,6 @@ class WebViewDriver(
             })()
         """
 
-        /** 1x1 transparent GIF returned for blocked images. */
         val TRANSPARENT_GIF: ByteArray = android.util.Base64.decode(
             "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
             android.util.Base64.DEFAULT,
@@ -6185,13 +5152,6 @@ class WebViewDriver(
             "(function(){return JSON.stringify({x:Math.round(window.scrollX||0)," +
                 "y:Math.round(window.scrollY||0),fields:[]});})()"
 
-        /**
-         * Ordinary form values for discard/restore. A form
-         * holding any sensitive field contributes nothing;
-         * values are capped per field and in
-         * count, and the whole JSON is size-bounded again in
-         * Kotlin. In-memory only — never written to disk.
-         */
         val FORM_AND_SCROLL_CAPTURE_JS: String = """
             (function(){try{
               ${SensitiveFieldClassifier.jsFunction("__tovSensitive")}

@@ -1,19 +1,5 @@
 package com.example.byokchat.browser
 
-/**
- * Long-press menu for a link, an image, or an image inside a link
- * (Duy, 22/12/2026). Items follow the standard Chrome/Firefox
- * Android menus; presentation and side effects stay in the UI.
- *
- * Hit types are the WebView.HitTestResult values, kept as plain
- * ints so this logic is unit-testable without Android:
- * IMAGE_TYPE = 5, SRC_ANCHOR_TYPE = 7, SRC_IMAGE_ANCHOR_TYPE = 8.
- *
- * For a linked image the hit-test "extra" is the image address,
- * not the link (Chromium AwHitTestData), so the caller also asks
- * WebView.requestFocusNodeHref, which reports all three pieces:
- * "url" = anchor href, "title" = anchor text, "src" = image src.
- */
 data class LongPressTarget(
     val linkUrl: String? = null,
     val imageUrl: String? = null,
@@ -43,11 +29,6 @@ object LongPressMenu {
     fun isHandledHitType(type: Int?): Boolean =
         type == HIT_IMAGE || type == HIT_SRC_ANCHOR || type == HIT_SRC_IMAGE_ANCHOR
 
-    /**
-     * Build the target from the hit test plus the
-     * requestFocusNodeHref answer. Any piece may be missing; a
-     * javascript: address is never offered as a link or image.
-     */
     fun targetFrom(
         hitType: Int?,
         extra: String?,
@@ -60,7 +41,7 @@ object LongPressMenu {
         val link = when (hitType) {
             HIT_IMAGE -> null
             HIT_SRC_ANCHOR -> clean(href) ?: extraClean
-            else -> clean(href) // linked image: extra is the image, not the link
+            else -> clean(href)
         }
         val image = when (hitType) {
             HIT_SRC_ANCHOR -> null
@@ -74,7 +55,6 @@ object LongPressMenu {
         )
     }
 
-    /** Standard menu items for [target], link group first. */
     fun actions(target: LongPressTarget, allowBookmark: Boolean): List<LongPressAction> {
         val out = mutableListOf<LongPressAction>()
         target.linkUrl?.let { link ->
@@ -106,7 +86,6 @@ object LongPressMenu {
         url.startsWith("http://", ignoreCase = true) ||
             url.startsWith("https://", ignoreCase = true)
 
-    /** Schemes the existing download transport can really fetch. */
     private fun isDownloadable(url: String): Boolean =
         isHttp(url) ||
             url.startsWith("data:", ignoreCase = true) ||

@@ -13,23 +13,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
 
-/**
- * User script store (Duy, 16/12/2026): a script the AI writes once, the
- * user approves once (with its site scope), and later runs reuse
- * without asking again — as long as it stays enabled and the current
- * page is inside the approved scope. The stored code is never shown
- * back to the model at run time; the model only picks the script and
- * passes the declared parameters.
- *
- * This file is the pure core: the model, scope matching, parameter
- * validation, the JSON codec behind persistence, and the wrapper that
- * injects parameters as a JSON-encoded `args` object (never string
- * interpolation into the code). Persistence itself lives in
- * [BrowserStore] (same SharedPreferences file as the rest of the
- * browser data); execution goes through the same fence as web.script.
- */
-
-/** One declared parameter of a saved script. [type] is string, number or boolean. */
 data class UserScriptParam(
     val name: String,
     val type: String,
@@ -37,48 +20,24 @@ data class UserScriptParam(
     val description: String = "",
 )
 
-/** A script in the store. [sites] empty + [allSites] false never happens: validation requires one or the other. */
 data class UserScript(
     val id: String,
     val name: String,
     val description: String,
     val code: String,
     val params: List<UserScriptParam> = emptyList(),
-    /**
-     * Approved site hosts (bare, e.g. "youtube.com"). A site
-     * covers its exact host and the www/bare pair only, unless
-     * [includeSubdomains] was ticked separately at approval.
-     */
     val sites: List<String> = emptyList(),
-    /** Approved for every site. */
     val allSites: Boolean = false,
-    /**
-     * Subdomains of [sites] are included too. A separate tick
-     * at approval (chunk 3); default off, so a new approval
-     * covers the exact host only. Scripts saved before this
-     * tick existed decode with it on, because their approval
-     * already included subdomains.
-     */
     val includeSubdomains: Boolean = false,
     val enabled: Boolean = true,
     val createdAt: Long = 0L,
-    /** Tag: "intent" (semantic program) or "motion" (recorded hand movement). */
     val kind: String = MotionScripts.KIND_INTENT,
-    /**
-     * Run by itself on every matching page load, without the AI
-     * and without asking again (see [AutoRunScripts]). Default
-     * OFF, for old scripts and new ones alike; only the user
-     * switches it on, per script, in Saved scripts. A draft the
-     * agent proposes never carries it.
-     */
     val autoRun: Boolean = false,
-    /** When auto-run fires; early by default so removed ads never flash. */
     val autoRunTiming: AutoRunTiming = AutoRunTiming.EARLY,
     val approvedHash: String = "",
     val approvedAt: Long = 0L,
     val approvalRevoked: Boolean = false,
 ) {
-    /** Plain scope summary for the user and for the model catalog. */
     fun scopeSummary(): String = when {
         allSites -> "all sites"
         includeSubdomains ->
@@ -87,7 +46,6 @@ data class UserScript(
     }
 }
 
-/** What the AI proposes when creating a script, before the user approves it. */
 data class UserScriptDraft(
     val name: String,
     val description: String,
@@ -96,24 +54,15 @@ data class UserScriptDraft(
     val sites: List<String> = emptyList(),
     val allSites: Boolean = false,
     val kind: String = MotionScripts.KIND_INTENT,
-    /** Proposed subdomain inclusion; the user's tick decides. */
     val includeSubdomains: Boolean = false,
 )
 
-/** The scope the user approved in the dialog (possibly edited). */
 data class UserScriptApprovalDecision(
     val sites: List<String>,
     val allSites: Boolean,
-    /** The separate subdomain tick, as the user left it. */
     val includeSubdomains: Boolean = false,
 )
 
-/**
- * The answer to a create-script approval (audit item 2): approved
- * with its scope, denied by the user with an optional reason, timed
- * out with no answer (never reported as a denial), or cancelled
- * because the task ended first.
- */
 sealed interface UserScriptApprovalOutcome {
     data class Approved(val decision: UserScriptApprovalDecision) : UserScriptApprovalOutcome
     data class Denied(val reason: String? = null) : UserScriptApprovalOutcome
@@ -121,34 +70,24 @@ sealed interface UserScriptApprovalOutcome {
     data object Cancelled : UserScriptApprovalOutcome
 }
 
-/** A create-script approval waiting for the user. Resolved via [BrowserSession.resolveUserScriptApproval]. */
 data class UserScriptApprovalRequest(
     val draft: UserScriptDraft,
     val result: CompletableDeferred<UserScriptApprovalOutcome> = CompletableDeferred(),
-    /** Plain-language checker explanation of what the code does. */
     val explanation: String = "",
-    /** Checker verdict; a script that is not clean never reaches here. */
     val verdictClean: Boolean = true,
 )
 
-/**
- * Where saved scripts live. [BrowserStore] is the on-device
- * implementation; [InMemoryUserScriptStore] serves tests and the
- * no-store fallback.
- */
 interface UserScriptStore {
     fun list(): List<UserScript>
     fun upsert(script: UserScript)
     fun delete(id: String)
     fun setEnabled(id: String, enabled: Boolean)
 
-    /** Switch one script's auto-run on or off, with its timing. User action only. */
     fun setAutoRun(id: String, autoRun: Boolean, timing: AutoRunTiming) {
         val script = list().firstOrNull { it.id == id } ?: return
         upsert(script.copy(autoRun = autoRun, autoRunTiming = timing))
     }
 
-    /** By id, else by exact name, else by case-insensitive name. */
     fun find(idOrName: String): UserScript? {
         val all = list()
         val key = idOrName.trim()
@@ -190,13 +129,6 @@ object UserScripts {
     private val paramNamePattern = Regex("""^[A-Za-z_$][A-Za-z0-9_$]*$""")
     private val hostPattern = Regex("""^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$""")
 
-    /**
-     * Normalizes one proposed site entry to a bare host, or null when it
-     * cannot be read as one. Accepts "youtube.com", "www.youtube.com",
-     * "*.youtube.com" and full URLs; the stored form drops www. so
-     * the bare host and its www pair are one site. Subdomains are
-     * a separate approval tick, never implied by the host entry.
-     */
     fun normalizeSite(raw: String): String? {
         var s = raw.trim().lowercase()
         if (s.isEmpty()) return null
@@ -209,23 +141,12 @@ object UserScripts {
         return s.takeIf { hostPattern.matches(it) }
     }
 
-    /** Normalized, de-duplicated sites; entries that are not hosts are dropped. */
     fun normalizeSites(raw: List<String>): List<String> =
         raw.mapNotNull { normalizeSite(it) }.distinct()
 
-    /** Entries of [raw] that could not be read as a site host. */
     fun invalidSites(raw: List<String>): List<String> =
         raw.map { it.trim() }.filter { it.isNotEmpty() && normalizeSite(it) == null }
 
-    /**
-     * Structural check of a proposed script. Returns the specific cause
-     * when it cannot be saved, null when it can be saved (or, on the
-     * agent path, go to the user for approval). [existingNames] are the
-     * names already in the store. The rules are identical whoever
-     * creates the script; [forUser] only rewords the causes that would
-     * otherwise address the model ("ask the user", `all_sites`) for the
-     * person typing in the Saved scripts sheet.
-     */
     fun validateDraft(
         draft: UserScriptDraft,
         existingNames: List<String> = emptyList(),
@@ -291,16 +212,6 @@ object UserScripts {
         return null
     }
 
-    /**
-     * Turns a draft typed by the user in the Saved scripts sheet into
-     * a stored script, under exactly the agent path's rules: the same
-     * [validateDraft] check (user-worded causes), sites normalized and
-     * de-duplicated, an all-sites scope stored with no site list.
-     * Returns the script to upsert, or the specific cause it cannot be
-     * saved. [id] and [createdAt] are injected so this stays testable;
-     * the sheet passes a fresh UUID and the current time. No approval
-     * step: the user writing and saving it themselves is the approval.
-     */
     fun buildManualScript(
         draft: UserScriptDraft,
         existingNames: List<String>,
@@ -323,26 +234,12 @@ object UserScripts {
             enabled = enabled,
             createdAt = createdAt,
             kind = draft.kind,
-            // The user typing it in the sheet may switch auto-run
-            // on in the same form; that is their decision, made
-            // with the code and scope in front of them.
             autoRun = autoRun,
             autoRunTiming = autoRunTiming,
         ), createdAt) to null
     }
 
-    /**
-     * Is [url]'s host inside the script's approved scope? A site
-     * entry covers the exact host and its www/bare pair
-     * (youtube.com covers www.youtube.com). Subdomains such as
-     * m.youtube.com are inside only when the separate subdomain
-     * tick was approved ([UserScript.includeSubdomains]). A
-     * blank or host-less URL is never in scope, not even for an
-     * all-sites script — there is no page to run on.
-     */
     fun matchesScope(script: UserScript, url: String): Boolean {
-        // No scheme = no real page (about:blank reads as host "about"
-        // through hostOf, so the scheme check has to come first).
         if ("://" !in url) return false
         val host = AddressInput.hostOf(url)
         if (host.isBlank()) return false
@@ -355,19 +252,11 @@ object UserScripts {
         }
     }
 
-    /** Result of checking run parameters against the declared schema. */
     sealed interface ParamCheck {
-        /** Normalized values, declared order, optional-missing omitted. */
         data class Ok(val values: JsonObject) : ParamCheck
         data class Error(val cause: String) : ParamCheck
     }
 
-    /**
-     * Validates the model's parameters against the declared schema:
-     * unknown parameters are rejected, required ones must be present,
-     * and each value must really be of the declared type (a number
-     * given as text is an error, never silently converted).
-     */
     fun validateParams(script: UserScript, given: JsonObject?): ParamCheck {
         val input = given ?: JsonObject(emptyMap())
         val declared = script.params.associateBy { it.name }
@@ -425,33 +314,13 @@ object UserScripts {
         else -> "the number ${value.content}"
     }
 
-    /**
-     * The code actually evaluated in the page: the stored code as an
-     * async function body with the validated parameters injected as
-     * one JSON-encoded `args` object. Values are data, never
-     * interpolated into the code text. The script reads `args.<name>`,
-     * may `await` bounded waits (recorded scripts wait per step),
-     * and may `return` a value to report; the run harness in
-     * [AsyncScriptRun] waits for the async outcome and surfaces a
-     * thrown error with its specific cause. No trailing semicolon:
-     * the harness embeds this call as an expression.
-     */
     fun wrapCode(script: UserScript, values: JsonObject): String =
         "(async function (args) {\n" +
-            // Intent scripts may call a recorded motion as one step:
-            //   await motion("Swipe up", {cell:"E11"});
-            // The app picks the request up while the script runs.
             "var motion = function (name, params) { return new Promise(function (resolve, reject) {" +
             "window.__tovMotionQueue = window.__tovMotionQueue || [];" +
             "window.__tovMotionQueue.push({name: String(name), params: params || {}, resolve: resolve, reject: reject});" +
             "}); };\n" +
             "${script.code}\n})(${values})"
-
-    // ------------------------------------------------- params as text
-    // The store UI edits parameters as one line each:
-    //   seconds | number | required | Second to seek to
-    // The description may itself contain | — only the first three
-    // separators split.
 
     fun formatParams(params: List<UserScriptParam>): String =
         params.joinToString("\n") { param ->
@@ -460,7 +329,6 @@ object UserScripts {
                 (if (param.description.isNotBlank()) " | ${param.description}" else "")
         }
 
-    /** Parses the UI's parameter lines; the error names the bad line. */
     fun parseParams(text: String): Pair<List<UserScriptParam>, String?> {
         val params = mutableListOf<UserScriptParam>()
         for ((index, rawLine) in text.lines().withIndex()) {
@@ -488,11 +356,6 @@ object UserScripts {
         }
         return params to null
     }
-
-    // ------------------------------------------------------------ codec
-    // kotlinx.serialization JSON (not org.json) so the round-trip is
-    // covered by JVM unit tests. Decoding is defensive: a corrupt entry
-    // is skipped, never a crash — same rule as the rest of BrowserStore.
 
     fun encode(scripts: List<UserScript>): String = buildJsonArray {
         for (script in scripts) {
@@ -561,16 +424,11 @@ object UserScripts {
                 name = name,
                 description = o.str("description") ?: "",
                 code = code,
-                // Fixed recordings take only the start cell;
-                // older motion entries declared end/speed/hold too.
                 params = if (kind == MotionScripts.KIND_MOTION) {
                     MotionScripts.defaultParams("")
                 } else params,
                 sites = sites,
                 allSites = allSites,
-                // Saved before the subdomain tick existed: that
-                // approval included subdomains, so it keeps them.
-                // Every new save writes the tick explicitly.
                 includeSubdomains =
                     (o["includeSubdomains"] as? JsonPrimitive)
                         ?.booleanOrNull ?: true,
@@ -578,8 +436,6 @@ object UserScripts {
                 createdAt = (o["createdAt"] as? JsonPrimitive)?.contentOrNull
                     ?.toLongOrNull() ?: 0L,
                 kind = kind,
-                // Scripts saved before auto-run existed have no
-                // field: they decode with auto-run OFF, never on.
                 autoRun = (o["autoRun"] as? JsonPrimitive)?.booleanOrNull ?: false,
                 autoRunTiming = AutoRunTiming.fromName(o.str("autoRunTiming")),
                 approvedHash = o.str("approvedHash") ?: "",
