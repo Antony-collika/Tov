@@ -555,7 +555,7 @@ object WebDomDistiller {
           }
           function fieldState(el, sens) {
             var st = { value: null, valueLength: 0, checked: null, selected: null,
-              disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true',
+              disabled: !!el.disabled || (el.matches && el.matches(':disabled')) || el.getAttribute('aria-disabled') === 'true',
               href: (el.tagName === 'A' && el.href) ? el.href : null, context: '' };
             if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
               st.checked = !!el.checked;

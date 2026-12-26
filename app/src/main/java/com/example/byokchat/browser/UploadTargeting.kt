@@ -180,7 +180,8 @@ object UploadTargeting {
           if (!label) label = el.getAttribute('name') || el.id || '';
           label = label.replace(/\s+/g, ' ').trim().slice(0, 120);
           return JSON.stringify({
-            exists: true, isFile: isFile, disabled: !!el.disabled,
+            exists: true, isFile: isFile,
+            disabled: !!el.disabled || (el.matches && el.matches(':disabled')),
             accept: el.getAttribute('accept') || '',
             multiple: !!el.multiple, hidden: hidden, label: label
           });
@@ -197,7 +198,7 @@ object UploadTargeting {
             "if(!input) return 'not-found';" +
             "if(input.tagName!=='INPUT'||" +
             "(input.getAttribute('type')||'').toLowerCase()!=='file') return 'not-file';" +
-            "if(input.disabled) return 'disabled';" +
+            "if(input.disabled||(input.matches&&input.matches(':disabled'))) return 'disabled';" +
             "try{" +
             "var bin=atob(${jsString(base64)});var arr=new Uint8Array(bin.length);" +
             "for(var i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);" +
