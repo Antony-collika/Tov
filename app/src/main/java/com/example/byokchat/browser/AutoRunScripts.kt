@@ -321,12 +321,6 @@ object AutoRunScripts {
     }
     seal();
     function seal() {
-      // The synchronous part is over: stop claiming new timers
-      // and observers. At document start the page itself is
-      // still to come, and its timers/observers are not the
-      // script's to clear when the page changes. What the
-      // script already registered stays registered, and its
-      // own timer callbacks keep carrying the run as owner.
       window.__tovAutoRunOwner = null;
       if (window.__tovScopeOwner === runKey) {
         window.__tovScopeOwner = null;

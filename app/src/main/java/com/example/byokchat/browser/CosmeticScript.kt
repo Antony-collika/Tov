@@ -148,12 +148,6 @@ object CosmeticScript {
             }
 
             function applyAction(el,action){
-              // Never hide/remove/style the page root itself: a
-              // procedural rule whose :upward climb (or plain match)
-              // lands on html/body would white out the whole page
-              // while the browser chrome stays visible (Duy,
-              // 16/12/2026). Community rules target ad containers,
-              // never the document root.
               if(!el||el===document.documentElement||el===document.body)return;
               if(!action){
                 el.style.setProperty('display','none','important');

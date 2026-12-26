@@ -64,12 +64,6 @@ object ScriptLifetime {
     function owner() {
       if (window.__tovScopeOwner) return window.__tovScopeOwner;
       var ids = Object.keys(window.__tovScopeGuards);
-      // A sealed guard (an auto-run run whose synchronous part
-      // is over) no longer claims new timers: at document start
-      // the whole page is still to come, and its timers must
-      // never be cleared as if they were the script's. Timers
-      // the script itself reschedules still register, through
-      // the owner its callbacks carry.
       for (var i = ids.length - 1; i >= 0; i--) {
         if (!window.__tovScopeGuards[ids[i]].sealed) return ids[i];
       }
@@ -100,10 +94,6 @@ object ScriptLifetime {
     window.setInterval = wrap(origInterval);
     window.__tovScopeStop = function (id) {
       var guard = window.__tovScopeGuards[id];
-      // Mutation observers an auto-run script created are loops
-      // too (watch for the ad, remove it): leaving the page, or
-      // the user switching auto-run off, disconnects them with
-      // the timers. See AutoRunScripts.runJs for the registry.
       var observers = (window.__tovAutoRunObservers || {})[id];
       if (observers) {
         delete window.__tovAutoRunObservers[id];

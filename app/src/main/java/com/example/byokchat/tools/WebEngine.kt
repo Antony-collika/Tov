@@ -391,11 +391,6 @@ object WebDomDistiller {
             if (!s) return '';
             return s.replace(/\s+/g, ' ').trim();
           }
-          // Full text behind a cut label, bounded per element and
-          // per scan. The snapshot shows an excerpt and holds this
-          // copy behind a marker (audit item 4); when the budget
-          // runs out the full length is still reported, so the cut
-          // is never silent.
           function longText(raw) {
             var full = cleanFull(raw);
             if (full.length <= MAX_LABEL) return null;
@@ -422,10 +417,6 @@ object WebDomDistiller {
             var r = el.getBoundingClientRect();
             return r.top >= window.innerHeight && r.left < window.innerWidth && r.right > 0;
           }
-          // The card around a below-viewport link: climb ancestors
-          // while the text stays card-sized; keep the highest one
-          // holding a heading or several interactive elements. The
-          // text in that card is what gives the link its meaning.
           function cardOf(el) {
             var best = null, n = el.parentElement, hops = 0;
             while (n && n !== document.body && n !== document.documentElement && hops < 6) {
@@ -532,9 +523,6 @@ object WebDomDistiller {
               if (img) l = img.getAttribute('alt') || '';
             }
             if (!l && el.tagName === 'IFRAME') l = el.getAttribute('title') || el.src || 'embedded frame';
-            // Editable content is a value, never a label: a
-            // contenteditable/textarea label comes only from
-            // aria/placeholder/label element above.
             if (!l && !el.isContentEditable && el.tagName !== 'TEXTAREA' &&
                 el.tagName !== 'SELECT') l = (el.innerText || el.textContent || '');
             return l;
@@ -542,10 +530,6 @@ object WebDomDistiller {
           function labelOf(el, role, sens) {
             return clean(labelRawOf(el, role, sens));
           }
-          // Chunk 3: form context for action classification.
-          // Destination keeps host + path only (a query string
-          // can carry tokens); amount is the first money text in
-          // the enclosing form or card, never a field value.
           function formContextOf(el) {
             var form = el.form || (el.closest ? el.closest('form') : null);
             var action = '', key = '';
@@ -630,12 +614,6 @@ object WebDomDistiller {
           var below = [];
           var belowTotal = 0;
           var MAX_BELOW_RAW = 300;
-          // Collect from the top document, open shadow roots and
-          // same-origin iframes. Selector prefixes use ' >>> ' so the
-          // driver can resolve through the same boundary. Closed
-          // shadow roots and cross-origin frames stay opaque; the
-          // frame element itself is listed so the agent knows it is
-          // there instead of seeing a silent gap.
           var collected = [];
           function collectFrom(root, prefix, depth) {
             if (!root || depth > 4) return;
@@ -656,7 +634,6 @@ object WebDomDistiller {
                 } catch (e) {}
               }
             }
-            // Shadow hosts that are not themselves interactive.
             try {
               var all = root.querySelectorAll('*');
               for (var k = 0; k < all.length && k < 3000; k++) {
@@ -673,11 +650,6 @@ object WebDomDistiller {
             var selPrefix = nodes[i].prefix;
             if (el.closest('script,style,svg,noscript,template')) continue;
             var media = mediaStateOf(el);
-            // Below the viewport: only actionable link/button items,
-            // collected raw with their card context and merged into
-            // one compact item per card on the Kotlin side. Headings
-            // below are not choices by themselves; they travel as
-            // card context instead.
             if (!isVisible(el) && !(media && media.state === 'playing')) {
               var tagB = el.tagName.toLowerCase();
               var roleB = roleOf(el);
@@ -742,9 +714,6 @@ object WebDomDistiller {
               ariaLabel: clean(el.getAttribute('aria-label') || '')
             });
           }
-          // Identical selector paths (duplicate cards beyond the
-          // path depth) get an occurrence marker the driver resolves
-          // with querySelectorAll, so a ref click hits its own card.
           var selCounts = {};
           function markDuplicates(list) {
             for (var d = 0; d < list.length; d++) {
@@ -777,11 +746,6 @@ object WebDomDistiller {
               fullTextLength: longNode ? longNode.length : 0,
               labelLength: cleanFull(t.textContent).length });
           }
-          // Overlay covering the page? Sample a 3x3 grid: at each
-          // point, climb from the topmost element to a large
-          // fixed/absolute ancestor. Report coverage only; the
-          // app never removes an unknown overlay (it may be a
-          // login or consent dialog the user must see).
           var overlayHits = 0, overlayVideo = false;
           try {
             var vw = window.innerWidth, vh = window.innerHeight;
@@ -806,9 +770,6 @@ object WebDomDistiller {
               }
             }
           } catch (e) {}
-          // Primary media element, visible or not: a broken player
-          // must still be reported (12/12/2026). Playing wins, then
-          // the largest element, then the first.
           var mediaInfo = { mediaPresent: false };
           try {
             var mediaEls = document.querySelectorAll('video,audio');
@@ -856,8 +817,6 @@ object WebDomDistiller {
               mediaInfo = { mediaPresent: false, mediaUnavailableText: true };
             }
           } catch (e) {}
-          // Sign-in fields for the autofill policy, hidden ones
-          // included; kinds and selectors only, never values.
           var loginFields = [];
           for (var li = 0; li < collected.length && loginFields.length < 50; li++) {
             var lel = collected[li].el;

@@ -35,10 +35,6 @@ object HorizontalOverflowGuard {
               }
             }
             function contained(el){
-              // Scrollable, clipped or transformed ancestor (or a
-              // transform on the element itself): the element is
-              // contained or off-canvas by design — chip rows,
-              // carousels, drawers. Never clamp those.
               var node=el;
               for(var depth=0;node&&depth<14;depth++){
                 var cs;
@@ -68,18 +64,12 @@ object HorizontalOverflowGuard {
                    el.getAttribute('data-tov-clamped'))continue;
                 var r=el.getBoundingClientRect();
                 if(r.width<=vw+2)continue;
-                // Fully off-canvas on either side: not the cause
-                // of a shifted page, leave it where it lives.
                 if(r.left>=vw||r.right<=0)continue;
                 var cs;
                 try{cs=window.getComputedStyle(el);}
                 catch(e){continue;}
                 if(cs.display==='none'||cs.visibility==='hidden')
                   continue;
-                // Fixed/absolute overlays size themselves against
-                // the viewport already; clamping them breaks
-                // modals and drawers, and they do not widen the
-                // document.
                 if(cs.position==='fixed'||cs.position==='absolute')
                   continue;
                 if(contained(el))continue;
@@ -113,9 +103,6 @@ object HorizontalOverflowGuard {
                   lastOverflow=overflow;
                   return;
                 }
-                // Scan only when the overflow is new or changed;
-                // a page that stays wide the same way is not
-                // rescanned on every mutation.
                 if(overflow!==lastOverflow&&scans<40){
                   scans++;
                   clampWide();
@@ -124,17 +111,10 @@ object HorizontalOverflowGuard {
                 lastOverflow=overflow;
                 if(overflow<=2){
                   setRootClip(false);
-                  // The sideways shift outlived its cause: put
-                  // the page back against the left edge.
                   if(window.scrollX>0){
                     window.scrollTo(0,window.scrollY);
                   }
                 }else if(overflow>24){
-                  // Still wider than the screen after clamping:
-                  // clip at the root so the page cannot sit
-                  // shifted with text cut at the edge. Small
-                  // rounding overflows (a 100vw block plus the
-                  // default body margin) are left alone.
                   setRootClip(true);
                   if(window.scrollX>0){
                     window.scrollTo(0,window.scrollY);
@@ -144,10 +124,6 @@ object HorizontalOverflowGuard {
             }
             function schedule(){
               if(timer)return;
-              // Reading scrollWidth forces layout, so the idle
-              // check backs off hard on a page that keeps
-              // mutating: a fitting page must not pay for this
-              // guard every few hundred milliseconds forever.
               var wait=checks<6?700:(checks<16?2000:5000);
               timer=setTimeout(function(){
                 if(window.requestIdleCallback){

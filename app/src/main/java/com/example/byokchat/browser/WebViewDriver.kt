@@ -2516,13 +2516,6 @@ class WebViewDriver(
           var r = el.getBoundingClientRect();
           var isMedia = (el.tagName === 'VIDEO' || el.tagName === 'AUDIO');
           var vr = {x:r.x, y:r.y, w:r.width, h:r.height};
-          // Media safe region (Duy): players put settings/controls
-          // at the top and bottom edges; the play triangle sits in
-          // the middle band, and some players only play when the
-          // exact play button is hit. Prefer an identifiable
-          // play/unmute button inside the player container;
-          // otherwise tap the video's middle band, never the
-          // top/bottom control strips.
           if (el.tagName === 'VIDEO' || el.tagName === 'AUDIO') {
             var scope = el.parentElement || el;
             var btns = scope.querySelectorAll('button,[role="button"]');
@@ -4800,14 +4793,8 @@ class WebViewDriver(
             if (t === 'submit' || t === 'button') label = hit.value || '';
             else label = __tovFieldLabel(hit);
           }
-          // Only an interactive element's own text is its label; a
-          // tap on plain page area must not inherit the whole block's
-          // text and trip the sensitive checkpoint by accident.
           if (!label && interactive) label = (hit.innerText || hit.textContent || '');
           label = label.replace(/\s+/g, ' ').trim().slice(0, 200);
-          // Chunk 3 action-safety context: role/type, form
-          // destination (host + path only), money nearby, and
-          // same-form field kinds. No field value leaves here.
           var form = control.form || (control.closest ? control.closest('form') : null);
           var formAction = '';
           if (form) {
@@ -4984,11 +4971,6 @@ class WebViewDriver(
               }
               var rects = [];
               var uninspectable = 0;
-              // Top document, open shadow roots and same-origin
-              // iframes (rect offset by the frame's own rect).
-              // Cross-origin frames and closed shadow roots cannot
-              // be inspected; visible cross-origin frames are
-              // counted so the caption can state the limit.
               function collect(root, offsetX, offsetY, depth) {
                 if (!root || depth > 4) return;
                 var fields;
@@ -5029,14 +5011,6 @@ class WebViewDriver(
                 }
               }
               collect(document, 0, 0, 0);
-              // Images inside the viewport still loading: the
-              // screenshot readiness criterion (Duy, 17/12/2026).
-              // Whiteness proves nothing — many sites are white —
-              // but a thumbnail slot whose image has not arrived
-              // is exactly the blank region in the defect. Broken
-              // images (complete, no pixels) are settled: waiting
-              // cannot fix them, so they do not count. A lazy
-              // placeholder with a pending data-src counts.
               var imgLoading = 0;
               var imgs = document.images;
               for (var j = 0; j < imgs.length; j++) {
