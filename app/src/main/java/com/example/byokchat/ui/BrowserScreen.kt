@@ -1,5 +1,10 @@
 package com.example.byokchat.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -20,8 +25,16 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -32,10 +45,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -49,6 +64,8 @@ import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.browser.BlankBrowserHealPolicy
 import com.example.byokchat.browser.BrowserOwnership
 import com.example.byokchat.browser.BrowserScreenTransition
+import com.example.byokchat.browser.DeviceOrientation
+import com.example.byokchat.browser.FullscreenOrientation
 import com.example.byokchat.browser.PickedElement
 import com.example.byokchat.browser.DownloadOwner
 import com.example.byokchat.browser.setDownloadFolder
@@ -171,6 +188,76 @@ fun BrowserScreen(
     val downloadProgress by downloadProgressState
     val fullscreenViewState = session.fullscreenView.collectAsState()
     val fullscreenView by fullscreenViewState
+    val fullscreenOrientationState =
+        session.fullscreenOrientation.collectAsState()
+    val fullscreenOrientation by fullscreenOrientationState
+    val rotationImmersiveTabIdState =
+        session.rotationImmersiveTabId.collectAsState()
+    val rotationImmersiveTabId by rotationImmersiveTabIdState
+    val rotationImmersive = rotationImmersiveTabId != null &&
+        rotationImmersiveTabId == activeTabId
+    val configuration = LocalConfiguration.current
+    val deviceOrientation = when (configuration.orientation) {
+        Configuration.ORIENTATION_LANDSCAPE -> DeviceOrientation.LANDSCAPE
+        Configuration.ORIENTATION_PORTRAIT -> DeviceOrientation.PORTRAIT
+        else -> DeviceOrientation.UNKNOWN
+    }
+    LaunchedEffect(deviceOrientation, browserResumed) {
+        if (browserResumed) {
+            session.onBrowserOrientationChanged(deviceOrientation)
+        }
+    }
+    val hostActivity = remember(context) { context.findHostActivity() }
+    LaunchedEffect(fullscreenView, fullscreenOrientation, rotationImmersive) {
+        val activity = hostActivity ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(
+            activity.window,
+            activity.window.decorView,
+        )
+        if (fullscreenView != null || rotationImmersive) {
+            if (session.savedRequestedOrientation == null) {
+                session.savedRequestedOrientation =
+                    activity.requestedOrientation
+            }
+            activity.requestedOrientation = when (fullscreenOrientation) {
+                FullscreenOrientation.LANDSCAPE ->
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                FullscreenOrientation.PORTRAIT ->
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                FullscreenOrientation.UNSPECIFIED ->
+                    session.savedRequestedOrientation
+                        ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat
+                    .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            session.savedRequestedOrientation?.let { saved ->
+                activity.requestedOrientation = saved
+                session.savedRequestedOrientation = null
+            }
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+    DisposableEffect(hostActivity) {
+        onDispose {
+            val activity = hostActivity
+            if (activity?.isChangingConfigurations != true) {
+                session.onBrowserScreenLeft()
+                if (activity != null) {
+                    session.savedRequestedOrientation?.let { saved ->
+                        activity.requestedOrientation = saved
+                        session.savedRequestedOrientation = null
+                    }
+                    WindowCompat.getInsetsController(
+                        activity.window,
+                        activity.window.decorView,
+                    ).show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+    }
     val findResultState = session.findResult.collectAsState()
     val findResult by findResultState
     val selectedTextForAiState = session.selectedTextForAi.collectAsState()
@@ -635,7 +722,8 @@ fun BrowserScreen(
                 editingAddress = false
                 keyboard?.hide()
             }
-            fullscreenView != null -> session.exitFullscreen()
+            fullscreenView != null || rotationImmersive ->
+                session.exitFullscreen()
             showFindBar -> {
                 showFindBar = false
                 scope.launch { session.clearFind() }
@@ -777,7 +865,7 @@ fun BrowserScreen(
     Box(Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {
-            BrowserTopBar(
+            if (!rotationImmersive) BrowserTopBar(
                 onOpenChat = onOpenChat,
                 context = context,
                 container = container,
@@ -826,7 +914,8 @@ fun BrowserScreen(
         ) {
             val pullEnabled = PullToReloadPolicy.enabled(ownership) &&
                 !selecting && !capturing && !editingAddress &&
-                fullscreenView == null && !showTabsSheet &&
+                fullscreenView == null && !rotationImmersive &&
+                !showTabsSheet &&
                 !showHistorySheet && shortcutDraft == null &&
                 (currentUrl.startsWith("http://") ||
                     currentUrl.startsWith("https://"))
@@ -895,7 +984,7 @@ fun BrowserScreen(
                 findQueryState = findQueryState,
                 libraryTickState = libraryTickState,
             )
-            BrowserBottomBar(
+            if (!rotationImmersive) BrowserBottomBar(
                 onOpenChat = onOpenChat,
                 activeTab = activeTab,
                 agentDriving = agentDriving,
@@ -1063,6 +1152,20 @@ fun BrowserScreen(
         overlaysHiddenForScreenshotState = overlaysHiddenForScreenshotState,
         fullscreenViewState = fullscreenViewState,
     )
+    if (rotationImmersive && fullscreenView == null &&
+        !overlaysHiddenForScreenshot
+    ) {
+        IconButton(
+            onClick = { session.exitRotationImmersive() },
+            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+        ) {
+            Icon(
+                Icons.Default.Close,
+                contentDescription = "Exit fullscreen",
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
     }
     BrowserSettingsOverlay(
         context = context,
@@ -1079,4 +1182,12 @@ fun BrowserScreen(
         downloadFolderTickState = downloadFolderTickState,
         chooseDownloadFolder = ::chooseDownloadFolder,
     )
+}
+
+private fun Context.findHostActivity(): Activity? {
+    var current: Context = this
+    while (current is ContextWrapper && current !is Activity) {
+        current = current.baseContext
+    }
+    return current as? Activity
 }

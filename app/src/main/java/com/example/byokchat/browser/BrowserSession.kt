@@ -809,6 +809,18 @@ class BrowserSession(
     private var fullscreenTabId: String? = null
     val fullscreenView: StateFlow<android.view.View?> = _fullscreenView.asStateFlow()
     private var fullscreenExit: (() -> Unit)? = null
+    private val _fullscreenOrientation =
+        MutableStateFlow(FullscreenOrientation.UNSPECIFIED)
+    val fullscreenOrientation: StateFlow<FullscreenOrientation> =
+        _fullscreenOrientation.asStateFlow()
+    private val _rotationImmersiveTabId = MutableStateFlow<String?>(null)
+    val rotationImmersiveTabId: StateFlow<String?> =
+        _rotationImmersiveTabId.asStateFlow()
+    private var fullscreenAutoByRotation: Boolean = false
+    private var pendingRotationFullscreenTabId: String? = null
+    private var lastBrowserOrientation: DeviceOrientation? = null
+    private var autoFullscreenWatchJob: Job? = null
+    internal var savedRequestedOrientation: Int? = null
     private val _findResult = MutableStateFlow<Pair<Int, Int>?>(null)
     val findResult: StateFlow<Pair<Int, Int>?> = _findResult.asStateFlow()
 
@@ -923,7 +935,10 @@ class BrowserSession(
         }
         updateTabsFlow()
         scope.launch {
-            _ownership.collect { syncKeyboardGate() }
+            _ownership.collect {
+                syncKeyboardGate()
+                exitAutoFullscreenIfAgentDriving()
+            }
         }
         scope.launch {
             combine(
@@ -2205,10 +2220,153 @@ class BrowserSession(
     }
 
     fun exitFullscreen() {
-        fullscreenExit?.invoke()
+        val exit = fullscreenExit
+        clearFullscreenState()
+        exit?.invoke()
+    }
+
+    private fun clearFullscreenState() {
         fullscreenExit = null
         _fullscreenView.value = null
         fullscreenTabId = null
+        fullscreenAutoByRotation = false
+        pendingRotationFullscreenTabId = null
+        _rotationImmersiveTabId.value = null
+        _fullscreenOrientation.value = FullscreenOrientation.UNSPECIFIED
+        autoFullscreenWatchJob?.cancel()
+        autoFullscreenWatchJob = null
+    }
+
+    fun exitRotationImmersive() {
+        exitFullscreen()
+    }
+
+    fun onBrowserScreenLeft() {
+        lastBrowserOrientation = null
+        if (_fullscreenView.value != null || _rotationImmersiveTabId.value != null) {
+            exitFullscreen()
+        }
+    }
+
+    private fun agentDrivingTab(tabId: String?): Boolean =
+        tabId != null && tabId == agentTabIdInternal && (
+            _ownership.value == BrowserOwnership.AgentDriving ||
+                _ownership.value == BrowserOwnership.CheckingChanges
+            )
+
+    fun onBrowserOrientationChanged(current: DeviceOrientation) {
+        val previous = lastBrowserOrientation
+        lastBrowserOrientation = current
+        val viewedId = viewedTabIdInternal
+        val action = FullscreenPolicy.rotationAction(
+            previous = previous,
+            current = current,
+            fullscreenActive = _fullscreenView.value != null,
+            immersiveActive = _rotationImmersiveTabId.value != null,
+            autoByRotation = fullscreenAutoByRotation,
+            agentDrivingViewedTab = agentDrivingTab(viewedId),
+        )
+        when (action) {
+            FullscreenPolicy.RotationAction.ENTER -> {
+                val tab = viewedTab() ?: return
+                enterRotationFullscreen(tab)
+            }
+            FullscreenPolicy.RotationAction.EXIT -> exitFullscreen()
+            FullscreenPolicy.RotationAction.NONE -> Unit
+        }
+    }
+
+    private fun enterRotationFullscreen(tab: TabState) {
+        pendingRotationFullscreenTabId = tab.id
+        scope.launch {
+            val raw = runCatching {
+                unquoteJsResult(
+                    driverFor(tab).evaluateJs(
+                        FullscreenPolicy.REQUEST_ROTATION_FULLSCREEN_JS,
+                        3_000,
+                    ),
+                )
+            }.getOrDefault("")
+            val probe = FullscreenPolicy.parseProbe(raw)
+            if (!probe.isPlayingVideo || viewedTabIdInternal != tab.id ||
+                agentDrivingTab(tab.id) ||
+                lastBrowserOrientation != DeviceOrientation.LANDSCAPE
+            ) {
+                if (pendingRotationFullscreenTabId == tab.id) {
+                    pendingRotationFullscreenTabId = null
+                }
+                return@launch
+            }
+            fullscreenAutoByRotation = _fullscreenView.value != null &&
+                fullscreenTabId == tab.id
+            _rotationImmersiveTabId.value = tab.id
+            _fullscreenOrientation.value = FullscreenOrientation.UNSPECIFIED
+            watchAutoFullscreen(tab.id)
+        }
+    }
+
+    private fun watchAutoFullscreen(tabId: String) {
+        autoFullscreenWatchJob?.cancel()
+        autoFullscreenWatchJob = scope.launch {
+            while (true) {
+                delay(1_500)
+                val active = _rotationImmersiveTabId.value == tabId ||
+                    (fullscreenAutoByRotation && fullscreenTabId == tabId)
+                if (!active) return@launch
+                val tab = tabsMap[tabId] ?: run {
+                    exitFullscreen()
+                    return@launch
+                }
+                val raw = runCatching {
+                    unquoteJsResult(
+                        driverFor(tab).evaluateJs(FullscreenPolicy.PROBE_JS, 3_000),
+                    )
+                }.getOrDefault("")
+                if (raw.isBlank()) continue
+                val probe = FullscreenPolicy.parseProbe(raw)
+                if (FullscreenPolicy.shouldExitAutoFullscreen(probe)) {
+                    exitFullscreen()
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private fun exitAutoFullscreenIfAgentDriving() {
+        val immersiveTabId = _rotationImmersiveTabId.value
+        if (immersiveTabId != null && agentDrivingTab(immersiveTabId)) {
+            _rotationImmersiveTabId.value = null
+            if (_fullscreenView.value == null) {
+                fullscreenAutoByRotation = false
+                pendingRotationFullscreenTabId = null
+                autoFullscreenWatchJob?.cancel()
+                autoFullscreenWatchJob = null
+            }
+            return
+        }
+        if (fullscreenAutoByRotation && agentDrivingTab(fullscreenTabId)) {
+            _fullscreenOrientation.value = FullscreenOrientation.UNSPECIFIED
+        }
+    }
+
+    private fun probeFullscreenOrientation(tabId: String) {
+        val tab = tabsMap[tabId] ?: return
+        scope.launch {
+            val raw = runCatching {
+                unquoteJsResult(
+                    driverFor(tab).evaluateJs(FullscreenPolicy.PROBE_JS, 3_000),
+                )
+            }.getOrDefault("")
+            if (fullscreenTabId != tabId || _fullscreenView.value == null) {
+                return@launch
+            }
+            val probe = FullscreenPolicy.parseProbe(raw)
+            _fullscreenOrientation.value = FullscreenPolicy.orientationForProbe(
+                probe = probe,
+                autoByRotation = fullscreenAutoByRotation,
+                agentDrivingTab = agentDrivingTab(tabId),
+            )
+        }
     }
 
     fun clearNotice() { _notice.value = null }
@@ -2482,12 +2640,19 @@ class BrowserSession(
                 _fullscreenView.value = event.view
                 fullscreenTabId = tabId
                 fullscreenExit = event.exit
+                fullscreenAutoByRotation =
+                    pendingRotationFullscreenTabId == tabId ||
+                        _rotationImmersiveTabId.value == tabId
+                pendingRotationFullscreenTabId = null
+                if (fullscreenAutoByRotation) {
+                    _fullscreenOrientation.value =
+                        FullscreenOrientation.UNSPECIFIED
+                    watchAutoFullscreen(tabId)
+                } else {
+                    probeFullscreenOrientation(tabId)
+                }
             }
-            DriverEvent.ExitFullscreen -> {
-                _fullscreenView.value = null
-                fullscreenTabId = null
-                fullscreenExit = null
-            }
+            DriverEvent.ExitFullscreen -> clearFullscreenState()
         }
         if (tab.popupAsk) refreshPopupCard(tab)
         updateTabsFlow()
@@ -6063,6 +6228,11 @@ class BrowserSession(
     }
 
     private suspend fun activateTab(tab: TabState, agentDriven: Boolean): BrowserSnapshot {
+        if (!agentDriven && tab.id != viewedTabIdInternal &&
+            (fullscreenTabId != null || _rotationImmersiveTabId.value != null)
+        ) {
+            exitFullscreen()
+        }
         tab.popupOpenedAtMs = null
         tab.redirects.reset()
         val leaving = if (agentDriven) agentTab() else viewedTab()
@@ -6123,6 +6293,9 @@ class BrowserSession(
         preferredNextId: String? = null,
     ): BrowserSnapshot {
         val tab = tabsMap[id] ?: return errorSnapshot("No tab with id $id.")
+        if (fullscreenTabId == id || _rotationImmersiveTabId.value == id) {
+            exitFullscreen()
+        }
         if (tab.mode != TabMode.INCOGNITO && tab.url.isNotBlank()) {
             closedTabs.addLast(
                 PersistedTab(
