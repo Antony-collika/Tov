@@ -2253,7 +2253,7 @@ class WebViewDriver(
         WebDomDistiller.parse(evaluateJs(WebDomDistiller.DISTILLER_JS))
 
     override suspend fun getPageText(): String =
-        unquoteJsResult(evaluateJs(JsAssets.load("js/page-text.js"))))
+        unquoteJsResult(evaluateJs(JsAssets.load("js/page-text.js")))
 
     override suspend fun getElementText(selector: String): String =
         unquoteJsResult(
