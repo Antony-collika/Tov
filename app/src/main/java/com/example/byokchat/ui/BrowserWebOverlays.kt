@@ -103,6 +103,14 @@ import com.example.byokchat.browser.ignorePopupCard
 import com.example.byokchat.browser.openNotice
 import com.example.byokchat.browser.openPopupCard
 import com.example.byokchat.browser.stopMotionRecording
+import com.example.byokchat.browser.clearFind
+import com.example.byokchat.browser.evaluateForUi
+import com.example.byokchat.browser.findInPage
+import com.example.byokchat.browser.findNext
+import com.example.byokchat.browser.getText
+import com.example.byokchat.browser.resolveLogin
+import com.example.byokchat.browser.resolvePickedRefs
+import com.example.byokchat.browser.switchTabByUser
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

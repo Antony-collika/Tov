@@ -124,6 +124,12 @@ import com.example.byokchat.browser.setStrictWhitelistHost
 import com.example.byokchat.browser.startMotionRecording
 import com.example.byokchat.browser.stopMotionRecording
 import com.example.byokchat.browser.strictWhitelistHosts
+import com.example.byokchat.browser.evaluateForUi
+import com.example.byokchat.browser.openUserTab
+import com.example.byokchat.browser.pageTextForUser
+import com.example.byokchat.browser.screenshotForUser
+import com.example.byokchat.browser.setDesktopSite
+import com.example.byokchat.browser.reload
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

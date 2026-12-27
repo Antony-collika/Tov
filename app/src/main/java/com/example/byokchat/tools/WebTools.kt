@@ -60,6 +60,44 @@ import com.example.byokchat.browser.fieldFillingRules
 import com.example.byokchat.browser.hasFillGrant
 import com.example.byokchat.browser.hasSendGrant
 import com.example.byokchat.browser.quickBatchActionEnabled
+import com.example.byokchat.browser.beginAgentRun
+import com.example.byokchat.browser.beginQuickBatch
+import com.example.byokchat.browser.click
+import com.example.byokchat.browser.clickPoint
+import com.example.byokchat.browser.closeTab
+import com.example.byokchat.browser.currentTitle
+import com.example.byokchat.browser.currentUrl
+import com.example.byokchat.browser.dragPoint
+import com.example.byokchat.browser.focusedField
+import com.example.byokchat.browser.freshRef
+import com.example.byokchat.browser.getText
+import com.example.byokchat.browser.listTabs
+import com.example.byokchat.browser.navigate
+import com.example.byokchat.browser.newTab
+import com.example.byokchat.browser.readPage
+import com.example.byokchat.browser.requestFillApproval
+import com.example.byokchat.browser.requestScriptApproval
+import com.example.byokchat.browser.requestSendApproval
+import com.example.byokchat.browser.requestSensitiveApproval
+import com.example.byokchat.browser.requestUserScriptApproval
+import com.example.byokchat.browser.runMotion
+import com.example.byokchat.browser.runScriptApproved
+import com.example.byokchat.browser.scrollToY
+import com.example.byokchat.browser.settleAfterQuickBatch
+import com.example.byokchat.browser.stopLoading
+import com.example.byokchat.browser.swipePoint
+import com.example.byokchat.browser.switchTab
+import com.example.byokchat.browser.tapTargetAt
+import com.example.byokchat.browser.verificationPageQuiet
+import com.example.byokchat.browser.back
+import com.example.byokchat.browser.forward
+import com.example.byokchat.browser.reload
+import com.example.byokchat.browser.find
+import com.example.byokchat.browser.fill
+import com.example.byokchat.browser.select
+import com.example.byokchat.browser.scroll
+import com.example.byokchat.browser.key
+import com.example.byokchat.browser.wait
 
 data class Snapshot(
     val ok: Boolean,

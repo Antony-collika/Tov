@@ -66,6 +66,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.example.byokchat.browser.lastClosedTab
 import com.example.byokchat.browser.tabFavicon
+import com.example.byokchat.browser.closeTabByUser
+import com.example.byokchat.browser.openUserTab
+import com.example.byokchat.browser.reopenClosedTab
+import com.example.byokchat.browser.switchTabByUser
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

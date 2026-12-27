@@ -84,6 +84,8 @@ import com.example.byokchat.browser.clearBrowsingData
 import com.example.byokchat.browser.exitFullscreen
 import com.example.byokchat.browser.refreshAutoRunScripts
 import com.example.byokchat.browser.stop
+import com.example.byokchat.browser.handBack
+import com.example.byokchat.browser.openUserTab
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

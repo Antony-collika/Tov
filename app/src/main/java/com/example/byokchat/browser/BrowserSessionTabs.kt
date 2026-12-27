@@ -519,7 +519,7 @@ internal fun BrowserSession.wipeIncognitoIfUnused() {
 internal fun BrowserSession.profileKey(tab: TabState): String =
     if (tab.mode == TabMode.INCOGNITO) "incognito" else "normal"
 
-internal fun TabState.toInfo(): TabInfo = TabInfo(
+internal fun BrowserSession.toInfo(tab: TabState): TabInfo = with(tab) { TabInfo(
     id = id, url = url, title = title, isActive = id == viewedTabIdInternal,
     mode = mode, loading = loading, progress = progress,
     canGoBack = canGoBack, canGoForward = canGoForward, error = error,
@@ -527,10 +527,10 @@ internal fun TabState.toInfo(): TabInfo = TabInfo(
     isAgentActive = id == agentTabIdInternal,
     discarded = discarded,
     openerTabId = openerTabId,
-)
+) }
 
 internal fun BrowserSession.updateTabsFlow() {
-    _tabs.value = tabsMap.values.map { it.toInfo() }
+    _tabs.value = tabsMap.values.map { toInfo(it) }
     _activeTabId.value = viewedTabIdInternal
     _agentTabId.value = agentTabIdInternal
     _taskActive.value = _taskBrief.value != null
@@ -554,7 +554,7 @@ internal fun BrowserSession.showNewAgentTab(tab: TabState) {
 }
 
 fun BrowserSession.agentTabs(): List<TabInfo> =
-    tabsMap.values.filter { isAgentVisible(it) }.map { it.toInfo() }
+    tabsMap.values.filter { isAgentVisible(it) }.map { toInfo(it) }
 
 internal fun BrowserSession.isAgentVisible(tab: TabState): Boolean =
     tab.mode == TabMode.AI_COLLAB

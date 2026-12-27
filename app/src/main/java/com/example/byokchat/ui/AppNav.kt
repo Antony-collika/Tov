@@ -29,6 +29,8 @@ import com.example.byokchat.container
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.byokchat.browser.navigate
+import com.example.byokchat.browser.openUserTab
 
 @Composable
 fun AppNav() {

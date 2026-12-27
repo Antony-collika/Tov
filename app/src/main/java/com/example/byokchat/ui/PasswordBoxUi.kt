@@ -41,6 +41,8 @@ import com.example.byokchat.browser.beginManualLogin
 import com.example.byokchat.browser.dismissPasswordBox
 import com.example.byokchat.browser.neverSavePasswordBox
 import com.example.byokchat.browser.savePasswordBox
+import com.example.byokchat.browser.fillPasswordBox
+import com.example.byokchat.browser.resolveLogin
 
 @Composable
 fun PasswordBoxDialog(

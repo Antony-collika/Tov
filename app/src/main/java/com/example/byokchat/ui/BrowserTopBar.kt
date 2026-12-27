@@ -79,6 +79,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.example.byokchat.browser.reopenAfterStop
 import com.example.byokchat.browser.takeOver
+import com.example.byokchat.browser.getText
+import com.example.byokchat.browser.setTabMode
+import com.example.byokchat.browser.switchTabByUser
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

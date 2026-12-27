@@ -98,6 +98,18 @@ import com.example.byokchat.browser.isViewedWebViewVirtualHosted
 import com.example.byokchat.browser.logBlankBrowserHeal
 import com.example.byokchat.browser.onBrowserOrientationChanged
 import com.example.byokchat.browser.onBrowserScreenLeft
+import com.example.byokchat.browser.activeWebView
+import com.example.byokchat.browser.clearFind
+import com.example.byokchat.browser.evaluateForUi
+import com.example.byokchat.browser.getText
+import com.example.byokchat.browser.navigate
+import com.example.byokchat.browser.readPage
+import com.example.byokchat.browser.screenshotForUser
+import com.example.byokchat.browser.stopLoading
+import com.example.byokchat.browser.systemBack
+import com.example.byokchat.browser.back
+import com.example.byokchat.browser.forward
+import com.example.byokchat.browser.reload
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
