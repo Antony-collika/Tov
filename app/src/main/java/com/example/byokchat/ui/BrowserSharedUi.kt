@@ -191,5 +191,3 @@ internal fun formatTypingSpeed(value: Double): String =
 
 internal fun formatVerificationSecondsSetting(value: Double): String =
     if (value % 1.0 == 0.0) value.toInt().toString() else value.toString()
-
-@Composable
