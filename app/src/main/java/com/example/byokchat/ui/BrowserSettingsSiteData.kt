@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.example.byokchat.browser.clearSiteData
 import com.example.byokchat.browser.revokePopupAllow
+import com.example.byokchat.browser.siteDataSites
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

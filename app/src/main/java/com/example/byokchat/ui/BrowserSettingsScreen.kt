@@ -83,6 +83,7 @@ import com.example.byokchat.browser.strictWhitelistHosts
 import com.example.byokchat.browser.subdomainOptIns
 import com.example.byokchat.browser.uploadGrantEntries
 import com.example.byokchat.browser.uploadGrants
+import com.example.byokchat.browser.siteDataSites
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
