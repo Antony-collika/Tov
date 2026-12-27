@@ -64,6 +64,11 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
+import androidx.compose.ui.text.input.TextFieldValue
+import com.example.byokchat.browser.BrowserSettings
+import com.example.byokchat.browser.HandbackState
+import com.example.byokchat.browser.MotionRecording
+import com.example.byokchat.browser.PickedElement
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun ColumnScope.BrowserWebArea(
