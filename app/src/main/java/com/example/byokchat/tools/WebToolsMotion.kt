@@ -1,0 +1,121 @@
+package com.example.byokchat.tools
+
+import com.example.byokchat.browser.FillApprovalItem
+import com.example.byokchat.browser.CellGrid
+
+
+internal fun WebTools.validateScrollArgs(
+    direction: String?,
+    amount: Int?,
+    targetY: Int?,
+): String? {
+    val dir = direction?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    return when {
+        targetY != null && dir != null ->
+            "Give either direction or target_y, not both. " +
+                "target_y already decides the direction from the current y."
+        targetY != null && amount != null ->
+            "Give target_y on its own, without amount. " +
+                "The app computes the distance from the current y."
+        targetY != null && targetY < 0 ->
+            "target_y cannot be negative. Give the absolute page y, 0 or more."
+        targetY != null -> null
+        dir == null ->
+            "Choose one of three: direction \"down\", direction \"up\", " +
+                "or target_y, the absolute page y to scroll to."
+        dir !in setOf("up", "down") ->
+            "Scroll direction must be up or down, or give target_y instead."
+        amount != null && amount < 0 ->
+            "Scroll amount cannot be negative."
+        else -> null
+    }
+}
+
+internal suspend fun WebTools.executeScroll(
+    session: BrowserSessionGateway,
+    direction: String?,
+    amount: Int?,
+    targetY: Int?,
+): String {
+    validateScrollArgs(direction, amount, targetY)?.let { return webError(it) }
+    return if (targetY != null) {
+        renderSnapshotForModel(session.scrollToY(targetY))
+    } else {
+        renderSnapshotForModel(
+            session.scroll(direction!!.trim().lowercase(), amount),
+        )
+    }
+}
+
+internal suspend fun WebTools.executeDrag(
+    session: BrowserSessionGateway,
+    from: String,
+    to: String,
+    checker: ActionCheckerDeps? = null,
+): String {
+    val start = when (val p = CellGrid.parse(from)) {
+        is CellGrid.Parsed.Error -> return webError("Drag start: ${p.cause}")
+        is CellGrid.Parsed.Ok -> p
+    }
+    val end = when (val p = CellGrid.parse(to)) {
+        is CellGrid.Parsed.Error -> return webError("Drag end: ${p.cause}")
+        is CellGrid.Parsed.Ok -> p
+    }
+    val target = try { session.tapTargetAt(start.centreX, start.centreY) }
+    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+    catch (e: Exception) { return webError("Could not drag from $from: ${e.message ?: e.javaClass.simpleName}") }
+    if (target.locked) return webError("That drag starts on a locked field (password, one-time code, payment or identity), so it was not performed.")
+    val destination = try { session.tapTargetAt(end.centreX, end.centreY) }
+    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+    catch (e: Exception) { return webError("Could not check the drag destination: ${e.message ?: e.javaClass.simpleName}") }
+    if (destination.locked) return webError("That drag ends on a locked field (password, one-time code, payment or identity), so it was not performed.")
+    val dragItems = listOf(target, destination)
+        .filter { it.type.lowercase() in VALUE_CLICK_TYPES }
+        .map { FillApprovalItem(it.identity, "drag") }
+    if (dragItems.isNotEmpty()) {
+        fillGate(session, dragItems)?.let { return it }
+    }
+    approvalCheckpoint(
+        session, tapActionContext(session, "click", target),
+        target.label.ifBlank { "Drag from $from to $to" },
+        checker = checker, grayAsks = false,
+    )?.let { return it }
+    approvalCheckpoint(
+        session, tapActionContext(session, "click", destination),
+        destination.label.ifBlank { "Drag from $from to $to" },
+        checker = checker, grayAsks = false,
+    )?.let { return it }
+    return renderSnapshotForModel(session.dragPoint(start.centreX, start.centreY, end.centreX, end.centreY, "from ${from.uppercase().replace(" ", "")} to ${to.uppercase().replace(" ", "")}"))
+}
+
+internal suspend fun WebTools.executeSwipe(
+    session: BrowserSessionGateway,
+    from: String,
+    direction: String,
+    checker: ActionCheckerDeps? = null,
+): String {
+    val dir = direction.lowercase()
+    if (dir !in setOf("up", "down", "left", "right")) {
+        return webError("Swipe direction must be up, down, left or right.")
+    }
+    val start = when (val p = CellGrid.parse(from)) {
+        is CellGrid.Parsed.Error -> return webError("Swipe start: ${p.cause}")
+        is CellGrid.Parsed.Ok -> p
+    }
+    val target = try { session.tapTargetAt(start.centreX, start.centreY) }
+    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+    catch (e: Exception) { return webError("Could not swipe from $from: ${e.message ?: e.javaClass.simpleName}") }
+    if (target.locked) return webError("That swipe starts on a locked field (password, one-time code, payment or identity), so it was not performed.")
+    if (target.type.lowercase() in VALUE_CLICK_TYPES) {
+        fillGate(
+            session,
+            listOf(FillApprovalItem(target.identity, "swipe")),
+        )?.let { return it }
+    }
+    approvalCheckpoint(
+        session, tapActionContext(session, "click", target),
+        target.label.ifBlank { "Swipe $dir from $from" },
+        checker = checker, grayAsks = false,
+    )?.let { return it }
+    return renderSnapshotForModel(session.swipePoint(start.centreX, start.centreY, dir, from.uppercase().replace(" ", "")))
+}
