@@ -454,23 +454,22 @@ internal suspend fun BrowserSession.runDownload(
                 suspend fun cleanupBlob() {
                     runCatching {
                         driver.evaluateJs(
-                            "(function(){delete window[${jsString(key)}];" +
-                                "delete window[${jsString(key + "_blob")}];" +
-                                "delete window[${jsString(chunkKey)}];return ''})()",
+                            JsAssets.fill(
+                                "js/blob-download-cleanup.js",
+                                "key" to (jsString(key)).toString(),
+                                "blobKey" to (jsString(key + "_blob")).toString(),
+                                "chunkKey" to (jsString(chunkKey)).toString(),
+                            ),
                             5_000,
                         )
                     }
                 }
-                val startScript = "(function(){window[${jsString(key)}]=" +
-                    "{state:'loading',size:-1,type:'',error:''};" +
-                    "fetch(${jsString(event.url)}).then(function(r){return r.blob()})" +
-                    ".then(function(b){window[${jsString(key + "_blob")}]=b;" +
-                    "window[${jsString(key)}]={state:'ready',size:b.size," +
-                    "type:b.type||'',error:''};})" +
-                    ".catch(function(e){window[${jsString(key)}]=" +
-                    "{state:'error',size:-1,type:''," +
-                    "error:String(e&&e.message||e||'read failed')};});" +
-                    "return 'started'})()"
+                val startScript = JsAssets.fill(
+                    "js/blob-download-start.js",
+                    "key" to (jsString(key)).toString(),
+                    "url" to (jsString(event.url)).toString(),
+                    "blobKey" to (jsString(key + "_blob")).toString(),
+                )
                 driver.evaluateJs(startScript, 10_000)
                 var blobSize = -1L
                 var blobMime = ""
@@ -480,8 +479,10 @@ internal suspend fun BrowserSession.runDownload(
                     delay(200)
                     val raw = unquoteJsResult(
                         driver.evaluateJs(
-                            "(function(){return JSON.stringify(" +
-                                "window[${jsString(key)}]||{state:'missing'})})()",
+                            JsAssets.fill(
+                                "js/blob-download-meta.js",
+                                "key" to (jsString(key)).toString(),
+                            ),
                             10_000,
                         ),
                     )
@@ -537,22 +538,13 @@ internal suspend fun BrowserSession.runDownload(
                                     written, blobSize,
                                 ) ?: break
                                 val (offset, end) = range
-                                val chunkScript = "(function(){" +
-                                    "window[${jsString(chunkKey)}]='';" +
-                                    "var b=window[${jsString(key + "_blob")}];" +
-                                    "if(!b){window[${jsString(chunkKey)}]=" +
-                                    "'error:the page no longer holds the file';" +
-                                    "return 'started';}" +
-                                    "b.slice($offset,$end).arrayBuffer()" +
-                                    ".then(function(buf){var bytes=new Uint8Array(buf);" +
-                                    "var bin='';var step=32768;" +
-                                    "for(var i=0;i<bytes.length;i+=step){" +
-                                    "bin+=String.fromCharCode.apply(null," +
-                                    "bytes.subarray(i,Math.min(i+step,bytes.length)));}" +
-                                    "window[${jsString(chunkKey)}]=btoa(bin);})" +
-                                    ".catch(function(e){window[${jsString(chunkKey)}]=" +
-                                    "'error:'+String(e&&e.message||e||'read failed');});" +
-                                    "return 'started'})()"
+                                val chunkScript = JsAssets.fill(
+                                    "js/blob-download-chunk.js",
+                                    "chunkKey" to (jsString(chunkKey)).toString(),
+                                    "blobKey" to (jsString(key + "_blob")).toString(),
+                                    "offset" to (offset).toString(),
+                                    "end" to (end).toString(),
+                                )
                                 driver.evaluateJs(chunkScript, 10_000)
                                 var chunkText = ""
                                 val chunkDeadline =
@@ -566,8 +558,10 @@ internal suspend fun BrowserSession.runDownload(
                                     delay(100)
                                     val value = unquoteJsResult(
                                         driver.evaluateJs(
-                                            "(function(){return window[" +
-                                                "${jsString(chunkKey)}]||''})()",
+                                            JsAssets.fill(
+                                                "js/blob-download-chunk-read.js",
+                                                "chunkKey" to (jsString(chunkKey)).toString(),
+                                            ),
                                             10_000,
                                         ),
                                     )

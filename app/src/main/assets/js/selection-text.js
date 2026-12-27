@@ -1,0 +1,1 @@
+(function(){var s=window.getSelection();return s?s.toString():'';})()

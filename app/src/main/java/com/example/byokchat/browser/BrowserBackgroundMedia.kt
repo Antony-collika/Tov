@@ -110,102 +110,41 @@ internal fun parsePageMediaProbe(
     )
 }
 
-internal const val MEDIA_PROBE_JS = """
-(function(){
-  var els=[].slice.call(document.querySelectorAll('video,audio'));
-  var best=null,bestScore=-1;
-  els.forEach(function(el){
-    if(el.ended) return;
-    var started = el.currentTime>0 || !el.paused;
-    if(!started) return;
-    var score=(el.paused?0:100000)+((el.videoWidth||0)*(el.videoHeight||0))/1000;
-    if(score>bestScore){bestScore=score;best=el;}
-  });
-  if(!best) return JSON.stringify(null);
-  window.__tovBgMediaEl=best;
-  if(!best.paused) window.__tovBgPlayError=null;
-  var md=(navigator.mediaSession&&navigator.mediaSession.metadata)||null;
-  return JSON.stringify({
-    playing:!best.paused&&!best.ended,
-    title:(md&&md.title)||document.title||'',
-    artist:(md&&md.artist)||'',
-    position:best.currentTime||0,
-    duration:(best.duration&&isFinite(best.duration))?best.duration:null,
-    hasMetadata:!!md,
-    playError:window.__tovBgPlayError||null
-  });
-})()
-"""
+internal val MEDIA_PROBE_JS: String by lazy {
+    JsAssets.load("js/media-probe.js")
+}
 
-internal fun fakeVisibilityJs(on: Boolean): String = """
-(function(on){
-  if(!window.__tovFakeVis){
-    var state={on:false};
-    window.__tovFakeVis=state;
-    var proto=Object.getPrototypeOf(document);
-    var hiddenDesc=Object.getOwnPropertyDescriptor(proto,'hidden');
-    var visDesc=Object.getOwnPropertyDescriptor(proto,'visibilityState');
-    var realHasFocus=document.hasFocus.bind(document);
-    try{Object.defineProperty(document,'hidden',{configurable:true,get:function(){
-      return state.on?false:(hiddenDesc&&hiddenDesc.get?hiddenDesc.get.call(document):false);
-    }});}catch(e){}
-    try{Object.defineProperty(document,'visibilityState',{configurable:true,get:function(){
-      return state.on?'visible':(visDesc&&visDesc.get?visDesc.get.call(document):'visible');
-    }});}catch(e){}
-    try{document.hasFocus=function(){return state.on?true:realHasFocus();};}catch(e){}
-    var swallow=function(e){if(state.on){e.stopImmediatePropagation();}};
-    document.addEventListener('visibilitychange',swallow,true);
-    window.addEventListener('visibilitychange',swallow,true);
-  }
-  window.__tovFakeVis.on=on;
-  if(on){try{document.dispatchEvent(new Event('visibilitychange'));}catch(e){}}
-  return 'ok';
-})($on)
-""".trimIndent()
+internal fun fakeVisibilityJs(on: Boolean): String =
+    JsAssets.fill(
+        "js/fake-visibility.js",
+        "on" to (on).toString(),
+    ).trimIndent()
 
 internal fun mediaControlJs(control: MediaControl, seekSec: Double? = null): String {
     val action = when (control) {
-        MediaControl.PLAY ->
-            "if(window.__tovMutedAutoplay)window.__tovMutedAutoplay.gestured=true;" +
-                "window.__tovBgPlayError=null;" +
-                "var p=el.play();" +
-                "if(p&&p.catch){p.catch(function(e){" +
-                "window.__tovBgPlayError=String((e&&e.name)||e||'play rejected');" +
-                "});}"
-        MediaControl.PAUSE, MediaControl.STOP -> "el.pause();"
+        MediaControl.PLAY -> JsAssets.load("js/media-control-play.js")
+        MediaControl.PAUSE, MediaControl.STOP ->
+            JsAssets.load("js/media-control-pause.js")
         MediaControl.NEXT, MediaControl.PREVIOUS -> ""
     }
-    val seek = if (seekSec != null) "el.currentTime=${seekSec};" else ""
-    return """
-(function(){
-  var el=window.__tovBgMediaEl;
-  if(!el||!document.contains(el)){
-    el=[].slice.call(document.querySelectorAll('video,audio'))
-      .filter(function(e){return !e.ended&&(e.currentTime>0||!e.paused);})[0]||null;
-    window.__tovBgMediaEl=el;
-  }
-  if(!el) return 'no-media';
-  $seek$action
-  return 'ok';
-})()
-""".trimIndent()
+    val seek = if (seekSec != null) {
+        JsAssets.fill(
+            "js/media-control-seek.js",
+            "seekSec" to (seekSec).toString(),
+        )
+    } else {
+        ""
+    }
+    return JsAssets.fill(
+        "js/media-control.js",
+        "seek" to (seek).toString(),
+        "action" to (action).toString(),
+    ).trimIndent()
 }
 
-internal const val MEDIA_SIGNAL_JS = """
-(function(){
-  if(window.__tovMediaSignal) return;
-  window.__tovMediaSignal=true;
-  var send=function(v){try{if(window.tovMedia)window.tovMedia.postMessage(v);}catch(e){}};
-  document.addEventListener('playing',function(){send('playing');},true);
-  document.addEventListener('play',function(){send('playing');},true);
-  document.addEventListener('pause',function(){send('stopped');},true);
-  document.addEventListener('ended',function(){send('stopped');},true);
-  document.addEventListener('emptied',function(){send('stopped');},true);
-  document.addEventListener('loadedmetadata',function(e){
-    if(e.target&&!e.target.paused)send('metadata');
-  },true);
-})()
-"""
+internal val MEDIA_SIGNAL_JS: String by lazy {
+    JsAssets.load("js/media-signal.js")
+}
 
 class BrowserBackgroundMedia(
     private val context: Context,

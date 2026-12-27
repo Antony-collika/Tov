@@ -108,85 +108,24 @@ object UploadTargeting {
         "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     )
 
-    val PICK_HOOK_JS: String = """
-        (function() {
-          if (window.__tovFilePickHook) return 'already';
-          window.__tovFilePickHook = true;
-          function pathOf(el) {
-            var parts = [];
-            var n = el;
-            while (n && n.nodeType === 1 && parts.length < 12) {
-              var tag = n.tagName.toLowerCase();
-              if (n.id) { parts.unshift(tag + '#' + n.id); break; }
-              var i = 1, sib = n.previousElementSibling;
-              while (sib) { if (sib.tagName === n.tagName) i++; sib = sib.previousElementSibling; }
-              parts.unshift(tag + ':nth-of-type(' + i + ')');
-              n = n.parentElement;
-            }
-            return parts.join(' > ');
-          }
-          document.addEventListener('click', function(e) {
-            try {
-              var t = (e.composedPath && e.composedPath()[0]) || e.target;
-              var input = null;
-              if (t && t.tagName === 'INPUT' &&
-                  (t.getAttribute('type') || '').toLowerCase() === 'file') {
-                input = t;
-              } else if (t && t.closest) {
-                var lab = t.closest('label');
-                if (lab) {
-                  input = lab.control ||
-                    (lab.htmlFor ? document.getElementById(lab.htmlFor) : null);
-                  if (input && (input.tagName !== 'INPUT' ||
-                      (input.getAttribute('type') || '').toLowerCase() !== 'file')) {
-                    input = null;
-                  }
-                }
-              }
-              if (input) window.__tovPendingFileInput = pathOf(input);
-            } catch (err) {}
-          }, true);
-          return 'installed';
-        })()
-    """.trimIndent()
+        val PICK_HOOK_JS: String by lazy {
+        JsAssets.load("js/upload-pick-hook.js").trimIndent()
+    }
 
-    val READ_PENDING_JS: String =
-        "(function(){var s=window.__tovPendingFileInput||'';" +
-            "window.__tovPendingFileInput='';return s;})()"
+        val READ_PENDING_JS: String by lazy {
+        JsAssets.load("js/upload-read-pending.js")
+    }
 
-    val CLEAR_PENDING_JS: String =
-        "(function(){window.__tovPendingFileInput='';return '';})()"
+        val CLEAR_PENDING_JS: String by lazy {
+        JsAssets.load("js/upload-clear-pending.js")
+    }
 
-    fun probeJs(selector: String): String = """
-        (function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});
-          if (!el) return JSON.stringify({exists:false});
-          var isFile = el.tagName === 'INPUT' &&
-            (el.getAttribute('type') || '').toLowerCase() === 'file';
-          var r = el.getBoundingClientRect();
-          var cs = window.getComputedStyle(el);
-          var hidden = r.width <= 0 || r.height <= 0 ||
-            cs.display === 'none' || cs.visibility === 'hidden';
-          var label = el.getAttribute('aria-label') || '';
-          if (!label && el.id) {
-            var root = el.getRootNode ? el.getRootNode() : document;
-            var lab = root.querySelector
-              ? root.querySelector('label[for="' + el.id + '"]') : null;
-            if (lab) label = lab.textContent || '';
-          }
-          if (!label && el.closest) {
-            var wrap = el.closest('label');
-            if (wrap) label = wrap.innerText || wrap.textContent || '';
-          }
-          if (!label) label = el.getAttribute('name') || el.id || '';
-          label = label.replace(/\s+/g, ' ').trim().slice(0, 120);
-          return JSON.stringify({
-            exists: true, isFile: isFile,
-            disabled: !!el.disabled || (el.matches && el.matches(':disabled')),
-            accept: el.getAttribute('accept') || '',
-            multiple: !!el.multiple, hidden: hidden, label: label
-          });
-        })()
-    """.trimIndent()
+    fun probeJs(selector: String): String =
+        JsAssets.fill(
+            "js/upload-probe.js",
+            "resolveJs" to (RESOLVE_JS).toString(),
+            "selector" to (jsString(selector)).toString(),
+        ).trimIndent()
 
     fun attachJs(
         selector: String,
@@ -194,22 +133,12 @@ object UploadTargeting {
         mimeType: String,
         base64: String,
     ): String =
-        "(function(){$RESOLVE_JS var input=__tovResolve(${jsString(selector)});" +
-            "if(!input) return 'not-found';" +
-            "if(input.tagName!=='INPUT'||" +
-            "(input.getAttribute('type')||'').toLowerCase()!=='file') return 'not-file';" +
-            "if(input.disabled||(input.matches&&input.matches(':disabled'))) return 'disabled';" +
-            "try{" +
-            "var bin=atob(${jsString(base64)});var arr=new Uint8Array(bin.length);" +
-            "for(var i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);" +
-            "var file=new File([arr],${jsString(fileName)},{type:${jsString(mimeType)}});" +
-            "var dt=new DataTransfer();dt.items.add(file);input.files=dt.files;" +
-            "input.dispatchEvent(new Event('input',{bubbles:true}));" +
-            "input.dispatchEvent(new Event('change',{bubbles:true}));" +
-            "var r=input.getBoundingClientRect();" +
-            "var cs=window.getComputedStyle(input);" +
-            "var hidden=(r.width<=0||r.height<=0||cs.display==='none'||" +
-            "cs.visibility==='hidden')?1:0;" +
-            "return 'ok:'+input.files.length+':'+hidden+':'+(input.multiple?1:0);" +
-            "}catch(e){return 'error:'+(e&&e.message?e.message:e);}})()"
+        JsAssets.fill(
+            "js/upload-attach.js",
+            "resolveJs" to (RESOLVE_JS).toString(),
+            "selector" to (jsString(selector)).toString(),
+            "base64" to (jsString(base64)).toString(),
+            "fileName" to (jsString(fileName)).toString(),
+            "mimeType" to (jsString(mimeType)).toString(),
+        )
 }

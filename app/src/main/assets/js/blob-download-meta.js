@@ -1,0 +1,1 @@
+(function(){return JSON.stringify(window[${key}]||{state:'missing'})})()

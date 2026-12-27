@@ -1,0 +1,1 @@
+(function(){var all=window.__tovDownloads||{};var s=all[${token}];if(s){s.cancelled=true;if(s.reader){try{s.reader.cancel();}catch(e){}}delete all[${token}];}return ''})()

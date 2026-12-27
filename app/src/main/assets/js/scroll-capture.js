@@ -1,0 +1,1 @@
+(function(){return JSON.stringify({x:Math.round(window.scrollX||0),y:Math.round(window.scrollY||0),fields:[]});})()

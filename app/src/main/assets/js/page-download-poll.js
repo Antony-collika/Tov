@@ -1,0 +1,1 @@
+(function(){var s=window[${key}];if(!s)return JSON.stringify({state:'missing'});return JSON.stringify({state:s.state,status:s.status,total:s.total,type:s.type,disposition:s.disposition,error:s.error,done:s.done,chunk:s.queue.splice(0,s.queue.length).join('')});})()

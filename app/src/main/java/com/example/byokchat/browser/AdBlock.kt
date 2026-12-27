@@ -47,34 +47,14 @@ object CloudflareChallenge {
             "cf-turnstile" in low && "challenges.cloudflare.com" in low
     }
 
-    const val JS_CHECK: String =
-        "(location.hostname==='challenges.cloudflare.com'" +
-            "||location.pathname.indexOf('/cdn-cgi/challenge-platform/')>=0" +
-            "||!!document.querySelector('#challenge-form,.cf-turnstile," +
-            "input[name=\"cf-turnstile-response\"]," +
-            "script[src*=\"challenges.cloudflare.com\"]'))"
+        val JS_CHECK: String by lazy {
+        JsAssets.load("js/cloudflare-check.js")
+    }
 
-    val JS_GUARD: String = """
-        (function(){
-          var started=Date.now();
-          function check(){
-            try{
-              if($JS_CHECK){
-                var e=document.getElementById('tov-cosmetic');
-                if(e)e.remove();
-                return true;
-              }
-            }catch(e){}
-            return false;
-          }
-          if(check())return;
-          try{
-            var mo=new MutationObserver(function(){
-              if(check()||Date.now()-started>30000)mo.disconnect();
-            });
-            mo.observe(document.documentElement,{subtree:true,childList:true});
-            setTimeout(function(){mo.disconnect();},30000);
-          }catch(e){}
-        })();
-    """.trimIndent()
+        val JS_GUARD: String by lazy {
+        JsAssets.fill(
+            "js/cloudflare-guard.js",
+            "cloudflareCheck" to (JS_CHECK).toString(),
+        ).trimIndent()
+    }
 }

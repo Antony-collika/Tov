@@ -1,0 +1,1 @@
+(function(){${sensitiveFunction}${lockedFields}return JSON.stringify(__tovLockedFields().map(__tovLockedEntry));})()

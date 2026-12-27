@@ -1,0 +1,1 @@
+(function(){var s=window[${key}];if(s){s.cancelled=true;if(s.reader){try{s.reader.cancel();}catch(e){}}}return ''})()

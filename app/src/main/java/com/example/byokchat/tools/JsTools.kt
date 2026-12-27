@@ -2,6 +2,7 @@ package com.example.byokchat.tools
 
 import android.content.Context
 import androidx.javascriptengine.JavaScriptSandbox
+import com.example.byokchat.browser.JsAssets
 import com.example.byokchat.util.humanSize
 import com.google.common.util.concurrent.ListenableFuture
 import java.nio.ByteBuffer
@@ -133,21 +134,20 @@ object JsTools {
     }
 
     internal fun buildScript(code: String, input: String?): String {
-        val prefix = if (input != null) "const input = ${JsonPrimitive(input)};\n" else ""
+        val prefix = if (input != null) {
+            JsAssets.fill(
+                "js/js-run-input-prefix.js",
+                "input" to (JsonPrimitive(input)).toString(),
+            )
+        } else {
+            ""
+        }
         val codeJson = JsonPrimitive(code).toString()
-        return "(function() {\n" +
-            prefix +
-            "  function __stringify(v) {\n" +
-            "    if (typeof v === 'string') return v;\n" +
-            "    try { var j = JSON.stringify(v); return j === undefined ? String(v) : j; }\n" +
-            "    catch (e) { return String(v); }\n" +
-            "  }\n" +
-            "  var __result = eval($codeJson);\n" +
-            "  if (__result !== null && (typeof __result === 'object' || typeof __result === 'function') && typeof __result.then === 'function') {\n" +
-            "    return __result.then(__stringify, function(e) { throw e; });\n" +
-            "  }\n" +
-            "  return __stringify(__result);\n" +
-            "})()"
+        return JsAssets.fill(
+            "js/js-run.js",
+            "prefix" to (prefix).toString(),
+            "codeJson" to (codeJson).toString(),
+        )
     }
 
     internal fun mapEvaluationError(e: Throwable, timeoutMs: Long): ToolException {

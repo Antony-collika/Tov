@@ -1,0 +1,1 @@
+(function(){${resolveJs} var el=__tovResolve(${selector});if(!el) return 'gone';return (!el.paused && !el.muted) ? 'playing' : 'not';})()

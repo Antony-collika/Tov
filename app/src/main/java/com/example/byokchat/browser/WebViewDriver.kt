@@ -379,27 +379,9 @@ interface BrowserDriver {
     suspend fun clearFind() {}
 }
 
-internal const val RESOLVE_JS = """
-    function __tovResolve(sel) {
-      var parts = sel.split(' >>> ');
-      var root = document;
-      var el = null;
-      for (var i = 0; i < parts.length; i++) {
-        var part = parts[i];
-        var nth = 0;
-        var m = part.match(/::tov-nth\((\d+)\)$/);
-        if (m) { nth = parseInt(m[1], 10); part = part.slice(0, m.index); }
-        var found = root.querySelectorAll(part);
-        el = found[nth] || null;
-        if (!el) return null;
-        if (i < parts.length - 1) {
-          root = el.shadowRoot || el.contentDocument || null;
-          if (!root) return null;
-        }
-      }
-      return el;
-    }
-"""
+internal val RESOLVE_JS: String by lazy {
+    JsAssets.load("js/resolve.js")
+}
 
 internal fun jsString(value: String): String {
     val sb = StringBuilder("\"")
@@ -430,18 +412,13 @@ internal fun parseScrollAndForm(raw: String): Triple<Int, Int, String?> {
 internal fun restoredScrollAndFormJs(state: SavedTabState): String {
     val fields = state.formJson
         ?.takeIf { it.startsWith("[") && it.endsWith("]") } ?: "[]"
-    return "(function(){try{" +
-        SensitiveFieldClassifier.jsFunction("__tovSensitive") +
-        "var items=" + fields + ";" +
-        "for(var k=0;k<items.length;k++){var item=items[k];" +
-        "var el=null;try{el=document.querySelector(item.s);}catch(e){}" +
-        "if(!el||__tovSensitive(el)!==null)continue;" +
-        "if('c' in item){el.checked=!!item.c;}" +
-        "else if('v' in item){el.value=item.v;}" +
-        "el.dispatchEvent(new Event('input',{bubbles:true}));" +
-        "el.dispatchEvent(new Event('change',{bubbles:true}));}" +
-        "window.scrollTo(" + state.scrollX + "," + state.scrollY + ");" +
-        "return 'ok';}catch(e){return 'error';}})()"
+    return JsAssets.fill(
+        "js/restored-scroll-form.js",
+        "sensitiveFunction" to (SensitiveFieldClassifier.jsFunction("__tovSensitive")).toString(),
+        "fields" to (fields).toString(),
+        "scrollX" to (state.scrollX).toString(),
+        "scrollY" to (state.scrollY).toString(),
+    )
 }
 
 internal fun unquoteJsResult(result: String?): String {
@@ -579,7 +556,9 @@ class TovWebView(context: Context) : WebView(context) {
 
     private companion object {
         const val MENU_SEND_TO_AI = 0x7e01
-        const val SELECTION_TEXT_JS = "(function(){var s=window.getSelection();return s?s.toString():'';})()"
+                val SELECTION_TEXT_JS: String by lazy {
+            JsAssets.load("js/selection-text.js")
+        }
     }
 }
 
@@ -940,27 +919,12 @@ class WebViewDriver(
         }
     }
 
-    private fun userMediaTouchJs(fx: Float, fy: Float): String = """
-        (function(){
-          var vv = window.visualViewport;
-          var px = (vv ? vv.offsetLeft : 0) + $fx * (vv ? vv.width : window.innerWidth);
-          var py = (vv ? vv.offsetTop : 0) + $fy * (vv ? vv.height : window.innerHeight);
-          var hit = document.elementFromPoint(px, py);
-          if (!hit) return 'none';
-          var media = document.querySelectorAll('video,audio');
-          for (var i = 0; i < media.length; i++) {
-            var el = media[i];
-            var scope = el.parentElement || el;
-            if (hit === el || el.contains(hit) || scope.contains(hit)) {
-              var r = el.getBoundingClientRect();
-              if (px < r.x - 8 || px > r.x + r.width + 8 ||
-                  py < r.y - 8 || py > r.y + r.height + 8) continue;
-              return (!el.paused && !el.muted) ? 'user-playing' : 'user-paused';
-            }
-          }
-          return 'none';
-        })()
-    """.trimIndent()
+    private fun userMediaTouchJs(fx: Float, fy: Float): String =
+        JsAssets.fill(
+            "js/user-media-touch.js",
+            "fx" to (fx).toString(),
+            "fy" to (fy).toString(),
+        ).trimIndent()
 
     private var cosmeticHandler: ScriptHandler? = null
     private var mediaSignalHandler: ScriptHandler? = null
@@ -2289,15 +2253,16 @@ class WebViewDriver(
         WebDomDistiller.parse(evaluateJs(WebDomDistiller.DISTILLER_JS))
 
     override suspend fun getPageText(): String =
-        unquoteJsResult(evaluateJs("(function(){return document.body ? (document.body.innerText || '') : '';})()"))
+        unquoteJsResult(evaluateJs(JsAssets.load("js/page-text.js"))))
 
     override suspend fun getElementText(selector: String): String =
         unquoteJsResult(
             evaluateJs(
-                "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-                    "if (!el) return '';" +
-                    "if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return el.value || '';" +
-                    "return el.innerText || el.textContent || '';})()",
+                JsAssets.fill(
+                    "js/element-text.js",
+                    "resolveJs" to (RESOLVE_JS).toString(),
+                    "selector" to (jsString(selector)).toString(),
+                ),
             ),
         )
 
@@ -2384,45 +2349,21 @@ class WebViewDriver(
         )
     }
 
-    private fun probeElementJs(selector: String): String = """
-        (function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});
-          if(!el) return JSON.stringify({state:'not-found'});
-          if(el.disabled) return JSON.stringify({state:'disabled'});
-          var isMedia=(el.tagName==='VIDEO'||el.tagName==='AUDIO');
-          if(isMedia) return JSON.stringify({state:(!el.paused&&!el.muted)?'media-playing':'media-gated'});
-          var r=el.getBoundingClientRect();
-          var vv=window.visualViewport;
-          var vw=vv?vv.width:window.innerWidth, vh=vv?vv.height:window.innerHeight;
-          var vox=vv?vv.offsetLeft:0, voy=vv?vv.offsetTop:0;
-          var cx=r.x+r.width/2, cy=r.y+r.height/2;
-          var obscured=false;
-          if(cx>=vox&&cx<vox+vw&&cy>=voy&&cy<voy+vh){
-            var hit=document.elementFromPoint(cx,cy);
-            obscured=!!hit&&hit!==el&&!el.contains(hit)&&!hit.contains(el);
-          }
-          var sticky=false, node=el;
-          while(node&&node!==document.body){
-            var pos=window.getComputedStyle(node).position;
-            if(pos==='fixed'||pos==='sticky'){sticky=true;break;}
-            node=node.parentElement;
-          }
-          return JSON.stringify({state:'ok',x:r.x,y:r.y,w:r.width,h:r.height,
-            vox:vox,voy:voy,vw:vw,vh:vh,obscured:obscured,sticky:sticky});
-        })()
-    """.trimIndent()
+    private fun probeElementJs(selector: String): String =
+        JsAssets.fill(
+            "js/probe-element.js",
+            "resolveJs" to (RESOLVE_JS).toString(),
+            "selector" to (jsString(selector)).toString(),
+        ).trimIndent()
 
     private suspend fun scrollCentreToMiddle(selector: String) {
         runCatching {
             evaluateJs(
-                "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-                    "if(!el) return 'gone';" +
-                    "var r=el.getBoundingClientRect();" +
-                    "var vv=window.visualViewport;" +
-                    "var vh=vv?vv.height:window.innerHeight;" +
-                    "var voy=vv?vv.offsetTop:0;" +
-                    "var delta=(r.y+r.height/2)-(voy+vh/2);" +
-                    "window.scrollBy({top:delta,left:0,behavior:'smooth'});" +
-                    "return 'ok';})()",
+                JsAssets.fill(
+                    "js/scroll-centre.js",
+                    "resolveJs" to (RESOLVE_JS).toString(),
+                    "selector" to (jsString(selector)).toString(),
+                ),
             )
         }
     }
@@ -2430,12 +2371,11 @@ class WebViewDriver(
     private suspend fun codeClick(selector: String) {
         beginAgentInput()
         val result = unquoteJsResult(evaluateJs(
-            "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-                "if(!el) return 'not-found';" +
-                "if(el.disabled) return 'disabled';" +
-                "el.scrollIntoView({block:'center'});" +
-                "if(el.focus) el.focus();" +
-                "el.click(); return 'ok';})()",
+            JsAssets.fill(
+                "js/code-click.js",
+                "resolveJs" to (RESOLVE_JS).toString(),
+                "selector" to (jsString(selector)).toString(),
+            ),
         ))
         when (result) {
             "ok" -> Unit
@@ -2537,9 +2477,11 @@ class WebViewDriver(
 
     private suspend fun mediaPlayingWithSound(selector: String): Boolean = try {
         unquoteJsResult(evaluateJs(
-            "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-                "if(!el) return 'gone';" +
-                "return (!el.paused && !el.muted) ? 'playing' : 'not';})()",
+            JsAssets.fill(
+                "js/media-playing.js",
+                "resolveJs" to (RESOLVE_JS).toString(),
+                "selector" to (jsString(selector)).toString(),
+            ),
         )) == "playing"
     } catch (e: CancellationException) {
         throw e
@@ -2547,45 +2489,12 @@ class WebViewDriver(
         false
     }
 
-    private fun measureElementJs(selector: String): String = """
-        (function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});
-          if (!el) return JSON.stringify({state:'not-found'});
-          var r = el.getBoundingClientRect();
-          var isMedia = (el.tagName === 'VIDEO' || el.tagName === 'AUDIO');
-          var vr = {x:r.x, y:r.y, w:r.width, h:r.height};
-          if (el.tagName === 'VIDEO' || el.tagName === 'AUDIO') {
-            var scope = el.parentElement || el;
-            var btns = scope.querySelectorAll('button,[role="button"]');
-            var playBtn = null;
-            for (var i = 0; i < btns.length; i++) {
-              var lab = ((btns[i].getAttribute('aria-label') || '') + ' ' +
-                (btns[i].getAttribute('title') || '')).toLowerCase();
-              if (/play|unmute|tap to/.test(lab)) {
-                var br = btns[i].getBoundingClientRect();
-                if (br.width > 0 && br.height > 0 &&
-                    br.x >= r.x - 4 && br.y >= r.y - 4 &&
-                    br.x + br.width <= r.x + r.width + 4 &&
-                    br.y + br.height <= r.y + r.height + 4) { playBtn = br; break; }
-              }
-            }
-            if (playBtn) { r = playBtn; }
-            else {
-              r = { x: r.x + r.width * 0.3, y: r.y + r.height * 0.35,
-                    width: r.width * 0.4, height: r.height * 0.3 };
-            }
-          }
-          var vv = window.visualViewport;
-          var vw = vv ? vv.width : window.innerWidth;
-          var vh = vv ? vv.height : window.innerHeight;
-          var vox = vv ? vv.offsetLeft : 0;
-          var voy = vv ? vv.offsetTop : 0;
-          return JSON.stringify({state: 'ok',
-            x:r.x, y:r.y, w:r.width, h:r.height, vox:vox, voy:voy, vw:vw, vh:vh,
-            isMedia:isMedia, paused:isMedia ? !!el.paused : false,
-            muted:isMedia ? !!el.muted : false,
-            vx:vr.x, vy:vr.y, vwid:vr.w, vhei:vr.h});
-        })()
-    """.trimIndent()
+    private fun measureElementJs(selector: String): String =
+        JsAssets.fill(
+            "js/measure-element.js",
+            "resolveJs" to (RESOLVE_JS).toString(),
+            "selector" to (jsString(selector)).toString(),
+        ).trimIndent()
 
     override suspend fun tapRelativePoint(x: Int, y: Int) {
         beginAgentInput()
@@ -2784,35 +2693,14 @@ class WebViewDriver(
         x to y
     }
 
-    private fun autoCatchJs(x: Int, y: Int): String = """
-        (function() {
-          var vv = window.visualViewport;
-          var vw = vv ? vv.width : window.innerWidth;
-          var vh = vv ? vv.height : window.innerHeight;
-          var vox = vv ? vv.offsetLeft : 0, voy = vv ? vv.offsetTop : 0;
-          var px = vox + $x / 1000 * vw, py = voy + $y / 1000 * vh;
-          var hit = document.elementFromPoint(px, py);
-          var hitInteractive = hit && hit.closest('a,button,input,select,textarea,[role="button"],[role="link"],label');
-          if (hitInteractive) return JSON.stringify({caught:false});
-          var els = document.querySelectorAll('a,button,input,select,textarea,[role="button"],[role="link"],label');
-          var best = null, bestD = 1e9, secondD = 1e9, bestCx = 0, bestCy = 0;
-          for (var i = 0; i < els.length; i++) {
-            var el = els[i], r = el.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0 || el.disabled) continue;
-            var cx = r.x + r.width / 2, cy = r.y + r.height / 2;
-            if (cx < vox || cx >= vox + vw || cy < voy || cy >= voy + vh) continue;
-            var d = Math.hypot(px - cx, py - cy);
-            if (d < bestD) { secondD = bestD; bestD = d; best = el; bestCx = cx; bestCy = cy; }
-            else if (d < secondD) { secondD = d; }
-          }
-          var caught = best && bestD <= ${AutoCatch.RADIUS_DP} &&
-            (secondD > ${AutoCatch.RADIUS_DP} || secondD >= bestD + ${AutoCatch.CLEAR_MARGIN_DP});
-          if (!caught) return JSON.stringify({caught:false});
-          return JSON.stringify({caught:true,
-            x: Math.round((bestCx - vox) / vw * 1000),
-            y: Math.round((bestCy - voy) / vh * 1000)});
-        })()
-    """.trimIndent()
+    private fun autoCatchJs(x: Int, y: Int): String =
+        JsAssets.fill(
+            "js/auto-catch.js",
+            "x" to (x).toString(),
+            "y" to (y).toString(),
+            "radiusDp" to (AutoCatch.RADIUS_DP).toString(),
+            "clearMarginDp" to (AutoCatch.CLEAR_MARGIN_DP).toString(),
+        ).trimIndent()
 
     override suspend fun tapTargetAt(x: Int, y: Int): TapTarget {
         if (!isValidRelativePoint(x, y)) {
@@ -2860,25 +2748,12 @@ class WebViewDriver(
     }
 
     override suspend fun probeRefElement(selector: String): RefElementProbe {
-        val js = "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-            "if(!el) return JSON.stringify({exists:false});" +
-            SensitiveFieldClassifier.jsFunction("__tovSensitive") +
-            "var tag=(el.tagName||'').toLowerCase();" +
-            "var type=tag==='input'?(el.getAttribute('type')||'text').toLowerCase():tag;" +
-            "var kind=__tovSensitive(el);" +
-            "var label=el.getAttribute('aria-label')||el.getAttribute('title')||'';" +
-            "if(!label&&tag==='input'){" +
-            "if(type==='submit'||type==='button')label=el.value||'';" +
-            "else label=__tovFieldLabel(el);}" +
-            "if(!label&&tag!=='input'&&tag!=='textarea'&&tag!=='select')" +
-            "label=(el.innerText||el.textContent||'');" +
-            "label=label.replace(/\\s+/g,' ').trim().slice(0,200);" +
-            "return JSON.stringify({exists:true,label:label,type:type," +
-            "locked:kind!==null,sensitiveKind:kind," +
-            "placeholder:el.getAttribute('placeholder')||''," +
-            "fieldName:el.getAttribute('name')||'',fieldId:el.id||''," +
-            "ariaLabel:el.getAttribute('aria-label')||''," +
-            "autocomplete:(el.getAttribute('autocomplete')||'').toLowerCase()});})()"
+        val js = JsAssets.fill(
+            "js/probe-ref-element.js",
+            "resolveJs" to (RESOLVE_JS).toString(),
+            "selector" to (jsString(selector)).toString(),
+            "sensitiveFunction" to (SensitiveFieldClassifier.jsFunction("__tovSensitive")).toString(),
+        )
         val result = try {
             org.json.JSONObject(unquoteJsResult(evaluateJs(js)))
         } catch (e: CancellationException) {
@@ -2912,27 +2787,10 @@ class WebViewDriver(
     }
 
     override suspend fun focusedField(): FieldIdentity? {
-        val js = "(function(){" +
-            SensitiveFieldClassifier.jsFunction("__tovSensitive") +
-            "var el=document.activeElement;" +
-            "for(var i=0;i<8&&el;i++){" +
-            "if(el.shadowRoot&&el.shadowRoot.activeElement)" +
-            "{el=el.shadowRoot.activeElement;continue;}" +
-            "if(el.tagName==='IFRAME'){try{" +
-            "if(el.contentDocument&&el.contentDocument.activeElement)" +
-            "{el=el.contentDocument.activeElement;continue;}" +
-            "}catch(e){return JSON.stringify({unknown:true});}}" +
-            "break;}" +
-            "if(!el||el===document.body)return JSON.stringify({none:true});" +
-            "var tag=(el.tagName||'').toLowerCase();" +
-            "var type=el.isContentEditable?'contenteditable':" +
-            "tag==='input'?(el.getAttribute('type')||'text').toLowerCase():tag;" +
-            "return JSON.stringify({label:__tovFieldLabel(el)," +
-            "placeholder:el.getAttribute('placeholder')||''," +
-            "fieldName:el.getAttribute('name')||'',fieldId:el.id||''," +
-            "ariaLabel:el.getAttribute('aria-label')||''," +
-            "autocomplete:(el.getAttribute('autocomplete')||'').toLowerCase()," +
-            "type:type,sensitiveKind:__tovSensitive(el)});})()"
+        val js = JsAssets.fill(
+            "js/focused-field.js",
+            "sensitiveFunction" to (SensitiveFieldClassifier.jsFunction("__tovSensitive")).toString(),
+        )
         val result = org.json.JSONObject(unquoteJsResult(evaluateJs(js, 3_000)))
         if (result.optBoolean("none", false)) return null
         if (result.optBoolean("unknown", false)) {
@@ -3186,206 +3044,74 @@ class WebViewDriver(
     }
 
     private fun fillMeasureJs(selector: String, scroll: Boolean): String =
-        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-            "if(!el) return JSON.stringify({state:'not-found'});" +
-            "if(el.disabled) return JSON.stringify({state:'disabled'});" +
-            SensitiveFieldClassifier.jsFunction("__tovSensitive") +
-            "if(__tovSensitive(el)!==null) return JSON.stringify({state:'locked'});" +
-            "try {" +
-            "var inputType = el.tagName==='INPUT' ? (el.type||'text').toLowerCase() : '';" +
-            "var textLike = el.isContentEditable || el.tagName==='TEXTAREA' ||" +
-            "['text','search','url','email','tel','password','number',''].indexOf(inputType)>=0;" +
-            "if(!textLike) return JSON.stringify({state:'direct'});" +
-            (if (scroll) {
-                "el.scrollIntoView({block:'center',behavior:'instant'});"
+        JsAssets.fill(
+            "js/fill-measure.js",
+            "resolveJs" to (RESOLVE_JS).toString(),
+            "selector" to (jsString(selector)).toString(),
+            "sensitiveFunction" to (SensitiveFieldClassifier.jsFunction("__tovSensitive")).toString(),
+            "scrollChunk" to if (scroll) {
+                JsAssets.load("js/fill-measure-scroll.js")
             } else {
                 ""
-            }) +
-            "var r = el.getBoundingClientRect();" +
-            "var vv = window.visualViewport;" +
-            "var vw = vv ? vv.width : window.innerWidth;" +
-            "var vh = vv ? vv.height : window.innerHeight;" +
-            "var vox = vv ? vv.offsetLeft : 0;" +
-            "var voy = vv ? vv.offsetTop : 0;" +
-            "return JSON.stringify({state:'ok',x:r.x,y:r.y," +
-            "w:r.width,h:r.height,vox:vox,voy:voy,vw:vw,vh:vh});" +
-            "} catch(e) { return JSON.stringify({state:'error'," +
-            "error:String(e.message||e)}); }})()"
+            },
+        )
 
     private fun fillHitJs(selector: String, x: Double, y: Double): String =
-        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-            "if(!el) return 'gone';" +
-            "var hit = document.elementFromPoint($x, $y);" +
-            "var node = hit;" +
-            "while(node){" +
-            "if(node===el) return 'hit';" +
-            "if(node.tagName==='LABEL' && node.contains(el)) return 'hit';" +
-            "node = node.parentElement;" +
-            "}" +
-            "return 'covered';})()"
+        JsAssets.fill(
+            "js/fill-hit.js",
+            "resolveJs" to (RESOLVE_JS).toString(),
+            "selector" to (jsString(selector)).toString(),
+            "x" to (x).toString(),
+            "y" to (y).toString(),
+        )
 
     private fun fillPrepareJs(selector: String): String =
-        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-            "if(!el) return 'not-found';" +
-            "if(el.disabled) return 'disabled';" +
-            "try {" +
-            "if(document.activeElement!==el && el.focus) el.focus();" +
-            "var inputType = el.tagName==='INPUT' ? (el.type||'text').toLowerCase() : '';" +
-            "var textLike = el.isContentEditable || el.tagName==='TEXTAREA' ||" +
-            "['text','search','url','email','tel','password','number',''].indexOf(inputType)>=0;" +
-            "if(!textLike) return 'direct';" +
-            "var old = el.isContentEditable ? (el.textContent||'') : (el.value||'');" +
-            "if(old){" +
-            "el.dispatchEvent(new KeyboardEvent('keydown',{key:'Backspace',bubbles:true,cancelable:true}));" +
-            "var bi=new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'deleteContentBackward',data:null});" +
-            "if(el.dispatchEvent(bi)){" +
-            "if(el.isContentEditable){el.textContent='';}" +
-            "else{var win=el.ownerDocument.defaultView;" +
-            "var setter=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set;" +
-            "if(el.tagName==='TEXTAREA') setter=Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,'value').set;" +
-            "setter.call(el,'');}" +
-            "el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'deleteContentBackward',data:null}));" +
-            "}" +
-            "el.dispatchEvent(new KeyboardEvent('keyup',{key:'Backspace',bubbles:true,cancelable:true}));" +
-            "}" +
-            "return 'ok';" +
-            "} catch(e) { return 'error:'+(e.message||e); }})()"
+        JsAssets.fill(
+            "js/fill-prepare.js",
+            "resolveJs" to (RESOLVE_JS).toString(),
+            "selector" to (jsString(selector)).toString(),
+        )
 
     private fun fillDirectJs(selector: String, value: String): String =
-        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-            "if(!el) return 'not-found';" +
-            "if(el.disabled) return 'disabled';" +
-            SensitiveFieldClassifier.jsFunction("__tovSensitive") +
-            "if(__tovSensitive(el)!==null) return 'error:locked field';" +
-            "try {" +
-            "el.scrollIntoView({block:'center'}); if(el.focus) el.focus();" +
-            "if(el.isContentEditable){el.textContent=${jsString(value)};}" +
-            "else if(el.type==='checkbox'||el.type==='radio'){" +
-            "var want=${jsString(value)}.toLowerCase();" +
-            "el.checked=['true','checked','yes','on','1'].indexOf(want)>=0;}" +
-            "else{var win=el.ownerDocument.defaultView;" +
-            "var proto = el.tagName==='TEXTAREA' ? win.HTMLTextAreaElement.prototype" +
-            " : (el.tagName==='SELECT' ? win.HTMLSelectElement.prototype" +
-            " : win.HTMLInputElement.prototype);" +
-            "var setter=Object.getOwnPropertyDescriptor(proto,'value').set;" +
-            "setter.call(el, ${jsString(value)});}" +
-            "el.dispatchEvent(new Event('input',{bubbles:true}));" +
-            "el.dispatchEvent(new Event('change',{bubbles:true}));" +
-            "var v = el.isContentEditable ? (el.textContent||'')" +
-            " : (el.type==='checkbox'||el.type==='radio') ? String(!!el.checked)" +
-            " : (el.value==null?'':String(el.value));" +
-            "return JSON.stringify({s:'ok',v:v});" +
-            "} catch(e) { return 'error:'+(e.message||e); }})()"
+        JsAssets.fill(
+            "js/fill-direct.js",
+            "resolveJs" to (RESOLVE_JS).toString(),
+            "selector" to (jsString(selector)).toString(),
+            "sensitiveFunction" to (SensitiveFieldClassifier.jsFunction("__tovSensitive")).toString(),
+            "value" to (jsString(value)).toString(),
+        )
 
     private fun fillCharJs(selector: String, ch: String): String =
-        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-            "if(!el) return 'not-found';" +
-            "try {" +
-            "if(document.activeElement!==el && el.focus) el.focus();" +
-            "var data=${jsString(ch)};" +
-            "var key = data==='\\n' ? 'Enter' : (data==='\\t' ? 'Tab' : data);" +
-            "var kd=new KeyboardEvent('keydown',{key:key,bubbles:true,cancelable:true});" +
-            "if(!el.dispatchEvent(kd)) return 'prevented';" +
-            "el.dispatchEvent(new KeyboardEvent('keypress',{key:key,bubbles:true,cancelable:true}));" +
-            "var singleLine = el.tagName==='INPUT';" +
-            "if((data==='\\n' && singleLine) || data==='\\t'){" +
-            "el.dispatchEvent(new KeyboardEvent('keyup',{key:key,bubbles:true,cancelable:true}));" +
-            "return 'ok';}" +
-            "var bi=new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'insertText',data:data});" +
-            "if(!el.dispatchEvent(bi)){" +
-            "el.dispatchEvent(new KeyboardEvent('keyup',{key:key,bubbles:true,cancelable:true}));" +
-            "return 'prevented';}" +
-            "if(el.isContentEditable){" +
-            "var done=false;" +
-            "try{done=document.execCommand('insertText',false,data);}catch(e){}" +
-            "if(!done){var sel=window.getSelection();" +
-            "if(sel && sel.rangeCount){var range=sel.getRangeAt(0);range.deleteContents();" +
-            "var node=document.createTextNode(data);range.insertNode(node);" +
-            "range.setStartAfter(node);range.collapse(true);sel.removeAllRanges();sel.addRange(range);}" +
-            "else{el.textContent=(el.textContent||'')+data;}}" +
-            "}else{" +
-            "var win=el.ownerDocument.defaultView;" +
-            "var setter=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set;" +
-            "if(el.tagName==='TEXTAREA') setter=Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,'value').set;" +
-            "var cur=el.value||'';" +
-            "var start=(typeof el.selectionStart==='number')?el.selectionStart:cur.length;" +
-            "var end=(typeof el.selectionEnd==='number')?el.selectionEnd:cur.length;" +
-            "setter.call(el,cur.slice(0,start)+data+cur.slice(end));" +
-            "try{el.setSelectionRange(start+data.length,start+data.length);}catch(e){}" +
-            "}" +
-            "el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:data}));" +
-            "el.dispatchEvent(new KeyboardEvent('keyup',{key:key,bubbles:true,cancelable:true}));" +
-            "return 'ok';" +
-            "} catch(e) { return 'error:'+(e.message||e); }})()"
+        JsAssets.fill(
+            "js/fill-char.js",
+            "resolveJs" to (RESOLVE_JS).toString(),
+            "selector" to (jsString(selector)).toString(),
+            "ch" to (jsString(ch)).toString(),
+        )
 
     private fun fillReplaceJs(selector: String, base: String, final: String): String =
-        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-            "if(!el) return 'not-found';" +
-            "try {" +
-            "if(document.activeElement!==el && el.focus) el.focus();" +
-            "var base=${jsString(base)}; var data=${jsString(final)};" +
-            "var kd=new KeyboardEvent('keydown',{key:data,bubbles:true,cancelable:true});" +
-            "if(!el.dispatchEvent(kd)) return 'prevented';" +
-            "var bi=new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'insertText',data:data});" +
-            "if(!el.dispatchEvent(bi)){" +
-            "el.dispatchEvent(new KeyboardEvent('keyup',{key:data,bubbles:true,cancelable:true}));" +
-            "return 'prevented';}" +
-            "if(el.isContentEditable){" +
-            "var t=el.textContent||'';" +
-            "if(t.slice(t.length-base.length)===base){el.textContent=t.slice(0,t.length-base.length)+data;}" +
-            "else{el.textContent=t+data;}" +
-            "var sel=window.getSelection();" +
-            "if(sel){var range=document.createRange();range.selectNodeContents(el);range.collapse(false);sel.removeAllRanges();sel.addRange(range);}" +
-            "}else{" +
-            "var win=el.ownerDocument.defaultView;" +
-            "var setter=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set;" +
-            "if(el.tagName==='TEXTAREA') setter=Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,'value').set;" +
-            "var cur=el.value||'';" +
-            "var start=(typeof el.selectionStart==='number')?el.selectionStart:cur.length;" +
-            "if(start>=base.length && cur.slice(start-base.length,start)===base){" +
-            "setter.call(el,cur.slice(0,start-base.length)+data+cur.slice(start));" +
-            "try{el.setSelectionRange(start-base.length+data.length,start-base.length+data.length);}catch(e){}" +
-            "}else{" +
-            "setter.call(el,cur.slice(0,start)+data+cur.slice(start));" +
-            "try{el.setSelectionRange(start+data.length,start+data.length);}catch(e){}" +
-            "}}" +
-            "el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:data}));" +
-            "el.dispatchEvent(new KeyboardEvent('keyup',{key:data,bubbles:true,cancelable:true}));" +
-            "return 'ok';" +
-            "} catch(e) { return 'error:'+(e.message||e); }})()"
+        JsAssets.fill(
+            "js/fill-replace.js",
+            "resolveJs" to (RESOLVE_JS).toString(),
+            "selector" to (jsString(selector)).toString(),
+            "base" to (jsString(base)).toString(),
+            "final" to (jsString(final)).toString(),
+        )
 
     private fun fillPasteJs(selector: String, text: String): String =
-        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-            "if(!el) return 'not-found';" +
-            "try {" +
-            "if(document.activeElement!==el && el.focus) el.focus();" +
-            "var data=${jsString(text)};" +
-            "var pe;" +
-            "try{pe=new ClipboardEvent('paste',{bubbles:true,cancelable:true});}catch(e){pe=new Event('paste',{bubbles:true,cancelable:true});}" +
-            "if(!el.dispatchEvent(pe)) return 'prevented';" +
-            "var bi=new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'insertFromPaste',data:data});" +
-            "if(!el.dispatchEvent(bi)) return 'prevented';" +
-            "if(el.isContentEditable){el.textContent=(el.textContent||'')+data;}" +
-            "else{" +
-            "var win=el.ownerDocument.defaultView;" +
-            "var setter=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set;" +
-            "if(el.tagName==='TEXTAREA') setter=Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,'value').set;" +
-            "var cur=el.value||'';" +
-            "var start=(typeof el.selectionStart==='number')?el.selectionStart:cur.length;" +
-            "var end=(typeof el.selectionEnd==='number')?el.selectionEnd:cur.length;" +
-            "setter.call(el,cur.slice(0,start)+data+cur.slice(end));" +
-            "try{el.setSelectionRange(start+data.length,start+data.length);}catch(e){}" +
-            "}" +
-            "el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste',data:data}));" +
-            "return 'ok';" +
-            "} catch(e) { return 'error:'+(e.message||e); }})()"
+        JsAssets.fill(
+            "js/fill-paste.js",
+            "resolveJs" to (RESOLVE_JS).toString(),
+            "selector" to (jsString(selector)).toString(),
+            "text" to (jsString(text)).toString(),
+        )
 
     private fun fillFinishJs(selector: String): String =
-        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-            "if(!el) return 'not-found';" +
-            "try { el.dispatchEvent(new Event('change',{bubbles:true})); } catch(e) {}" +
-            "var v = el.isContentEditable ? (el.textContent||'') : (el.value==null?'':String(el.value));" +
-            "return JSON.stringify({s:'ok',v:v});})()"
+        JsAssets.fill(
+            "js/fill-finish.js",
+            "resolveJs" to (RESOLVE_JS).toString(),
+            "selector" to (jsString(selector)).toString(),
+        )
 
     override suspend fun fillSavedLoginField(selector: String, value: String) {
         val result = unquoteJsResult(
@@ -3406,41 +3132,24 @@ class WebViewDriver(
     }
 
     private fun fillSavedLoginJs(selector: String, value: String): String =
-        "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-            "if(!el) return 'not-found';" +
-            "if(el.disabled) return 'disabled';" +
-            "try {" +
-            "var win=el.ownerDocument.defaultView;" +
-            "var setter=Object.getOwnPropertyDescriptor(" +
-            "win.HTMLInputElement.prototype,'value').set;" +
-            "setter.call(el, ${jsString(value)});" +
-            "el.dispatchEvent(new Event('input',{bubbles:true}));" +
-            "el.dispatchEvent(new Event('change',{bubbles:true}));" +
-            "return 'ok';" +
-            "} catch(e) { return 'error'; }})()"
+        JsAssets.fill(
+            "js/fill-saved-login.js",
+            "resolveJs" to (RESOLVE_JS).toString(),
+            "selector" to (jsString(selector)).toString(),
+            "value" to (jsString(value)).toString(),
+        )
 
     override suspend fun selectOptions(selector: String, values: List<String>) {
         beginAgentInput()
         val valuesJson = values.joinToString(",", "[", "]") { jsString(it) }
         val result = evaluateJs(
-            "(function(){$RESOLVE_JS var el=__tovResolve(${jsString(selector)});" +
-                "if(!el || !el.options) return 'not-found';" +
-                "if(el.disabled) return 'disabled';" +
-                SensitiveFieldClassifier.jsFunction("__tovSensitive") +
-                "if(__tovSensitive(el)!==null) return 'locked';" +
-                "var want=$valuesJson;" +
-                "var valid=[]; for(var i=0;i<el.options.length;i++){" +
-                "valid.push(el.options[i].text||el.options[i].value);}" +
-                "var missing=want.filter(function(w){" +
-                "for(var i=0;i<el.options.length;i++){" +
-                "if(el.options[i].value===w||el.options[i].text===w) return false;} return true;});" +
-                "if(missing.length) return 'invalid:'+missing.join(', ')+'|'+valid.slice(0,30).join(', ');" +
-                "for(var i=0;i<el.options.length;i++){" +
-                "var o=el.options[i];" +
-                "o.selected = want.indexOf(o.value)!==-1 || want.indexOf(o.text)!==-1;}" +
-                "el.dispatchEvent(new Event('input',{bubbles:true}));" +
-                "el.dispatchEvent(new Event('change',{bubbles:true}));" +
-                "return 'ok';})()",
+            JsAssets.fill(
+                "js/select-options.js",
+                "resolveJs" to (RESOLVE_JS).toString(),
+                "selector" to (jsString(selector)).toString(),
+                "sensitiveFunction" to (SensitiveFieldClassifier.jsFunction("__tovSensitive")).toString(),
+                "valuesJson" to (valuesJson).toString(),
+            ),
         )
         val r = unquoteJsResult(result)
         when {
@@ -3678,10 +3387,10 @@ class WebViewDriver(
             return
         }
         evaluateJs(
-            "(function(){var t=document.activeElement||document.body;" +
-                "['keydown','keypress','keyup'].forEach(function(type){" +
-                "t.dispatchEvent(new KeyboardEvent(type,{key:${jsString(keys)},bubbles:true,cancelable:true}));});" +
-                "return 'ok';})()",
+            JsAssets.fill(
+                "js/press-keys.js",
+                "keys" to (jsString(keys)).toString(),
+            ),
         )
     }
 
@@ -3978,7 +3687,7 @@ class WebViewDriver(
         runCatching {
             withTimeoutOrNull(1_500) {
                 evaluateJs(
-                    "requestAnimationFrame(function(){requestAnimationFrame(function(){})}); 'scheduled'",
+                    JsAssets.load("js/await-visual-frame.js"),
                     1_500,
                 )
             }
@@ -4794,407 +4503,57 @@ class WebViewDriver(
         }
     }
 
-    private fun tapTargetJs(x: Int, y: Int): String = """
-        (function() {
-          var vv = window.visualViewport;
-          var px = (vv ? vv.offsetLeft : 0) + $x / 1000 * (vv ? vv.width : window.innerWidth);
-          var py = (vv ? vv.offsetTop : 0) + $y / 1000 * (vv ? vv.height : window.innerHeight);
-          var el = document.elementFromPoint(px, py);
-          var interactive = el ? el.closest('a,button,input,select,textarea,[role="button"],[role="link"],label') : null;
-          if (!interactive) {
-            var els = document.querySelectorAll('a,button,input,select,textarea,[role="button"],[role="link"],label');
-            var best = null, bestD = 1e9, secondD = 1e9;
-            for (var i = 0; i < els.length; i++) {
-              var cand = els[i], r = cand.getBoundingClientRect();
-              if (r.width <= 0 || r.height <= 0 || cand.disabled) continue;
-              var cx = r.x + r.width / 2, cy = r.y + r.height / 2;
-              var d = Math.hypot(px - cx, py - cy);
-              if (d < bestD) { secondD = bestD; bestD = d; best = cand; }
-              else if (d < secondD) { secondD = d; }
-            }
-            if (best && bestD <= 12 && (secondD > 12 || secondD >= bestD + 8)) {
-              el = best; interactive = best;
-            }
-          }
-          if (!el) return JSON.stringify({ label: '', locked: false });
-          var hit = interactive || el;
-          var control = hit;
-          if (hit.tagName === 'LABEL') {
-            control = hit.control ||
-              hit.querySelector('input,select,textarea,[contenteditable]') || hit;
-          }
-          ${SensitiveFieldClassifier.jsFunction("__tovSensitive")}
-          var label = hit.getAttribute('aria-label') || hit.getAttribute('title') || '';
-          if (!label && hit.tagName === 'INPUT') {
-            var t = (hit.getAttribute('type') || 'text').toLowerCase();
-            if (t === 'submit' || t === 'button') label = hit.value || '';
-            else label = __tovFieldLabel(hit);
-          }
-          if (!label && interactive) label = (hit.innerText || hit.textContent || '');
-          label = label.replace(/\s+/g, ' ').trim().slice(0, 200);
-          var form = control.form || (control.closest ? control.closest('form') : null);
-          var formAction = '';
-          if (form) {
-            try {
-              var u = new URL(form.action || location.href, location.href);
-              formAction = u.host + u.pathname;
-            } catch (e) {}
-          }
-          var kinds = [];
-          if (form) {
-            var fields = form.querySelectorAll('input,textarea,select');
-            for (var fi = 0; fi < fields.length && fi < 100; fi++) {
-              var f = fields[fi];
-              var ft = (f.getAttribute('type') || '').toLowerCase();
-              var fac = (f.getAttribute('autocomplete') || '').toLowerCase();
-              var kind = __tovSensitive(f) || 'ordinary';
-              if (kind === 'ordinary' &&
-                  (ft === 'email' || ft === 'tel' ||
-                   fac.split(/\s+/).indexOf('username') !== -1 ||
-                   fac.split(/\s+/).indexOf('email') !== -1)) {
-                kind = 'personal';
-              }
-              if (kinds.indexOf(kind) === -1) kinds.push(kind);
-            }
-          }
-          var scopeText = '';
-          try {
-            scopeText = ((form || hit).innerText || '').slice(0, 2000);
-          } catch (e) {}
-          var amountMatch = scopeText.match(/(?:[$\u20ac\u00a3\u00a5]|USD|EUR|GBP|VND|VN\u0110|\u0111)\s?[\d][\d.,]*|[\d][\d.,]*\s?(?:[$\u20ac\u00a3\u00a5]|USD|EUR|GBP|VND|VN\u0110|\u0111)\b/i);
-          var hitType = control.tagName === 'INPUT'
-            ? (control.getAttribute('type') || 'text').toLowerCase()
-            : control.tagName.toLowerCase();
-          var hitRole = (control.getAttribute('role') || '').toLowerCase();
-          if (!hitRole) {
-            hitRole = control.tagName === 'A' ? 'link'
-              : (control.tagName === 'BUTTON' || hitType === 'submit' ||
-                 hitType === 'button') ? 'button' : '';
-          }
-          return JSON.stringify({ label: label, locked: __tovSensitive(control) !== null,
-            sensitiveKind: __tovSensitive(control),
-            placeholder: control.getAttribute('placeholder') || '',
-            fieldName: control.getAttribute('name') || '',
-            fieldId: control.id || '',
-            ariaLabel: control.getAttribute('aria-label') || '',
-            role: hitRole, type: hitType,
-            autocomplete: (control.getAttribute('autocomplete') || '').toLowerCase(),
-            formAction: formAction,
-            nearbyAmount: amountMatch ? amountMatch[0].trim().slice(0, 40) : '',
-            sameFormFieldKinds: kinds, inForm: !!form });
-        })()
-    """.trimIndent()
+    private fun tapTargetJs(x: Int, y: Int): String =
+        JsAssets.fill(
+            "js/tap-target.js",
+            "x" to (x).toString(),
+            "y" to (y).toString(),
+            "sensitiveFunction" to (SensitiveFieldClassifier.jsFunction("__tovSensitive")).toString(),
+        ).trimIndent()
 
     private companion object {
-        const val ENTER_SEND_JS = """
-            (function(){
-              var t = document.activeElement;
-              if (!t || t === document.body) return 'no-focus';
-              var tag = (t.tagName || '').toLowerCase();
-              var editable = t.isContentEditable || tag === 'textarea' ||
-                (tag === 'input' && ['text','search','email','url','tel','password',''].indexOf((t.type||'').toLowerCase()) >= 0);
-              if (!editable) return 'no-focus';
-              function valueOf(el){
-                if (el.isContentEditable) return (el.innerText || el.textContent || '').trim();
-                return (el.value || '').trim();
-              }
-              var before = valueOf(t);
-              ['keydown','keypress','keyup'].forEach(function(type){
-                t.dispatchEvent(new KeyboardEvent(type,{
-                  key:'Enter', code:'Enter', keyCode:13, which:13,
-                  bubbles:true, cancelable:true
-                }));
-              });
-              if (before && !valueOf(t)) return 'sent-by-enter';
-              var form = t.form || (t.closest ? t.closest('form') : null);
-              if (form) {
-                if (form.requestSubmit) form.requestSubmit(); else form.submit();
-                return 'submitted';
-              }
-              function labelOf(el){
-                return ((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) ||
-                  el.innerText || el.textContent || el.value || '')
-                  .replace(/\s+/g,' ').trim().toLowerCase();
-              }
-              function isSend(el){
-                if (!el || el.disabled) return false;
-                if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') return false;
-                var r = el.getBoundingClientRect();
-                if (r.width <= 0 || r.height <= 0) return false;
-                var st = window.getComputedStyle(el);
-                if (st.display === 'none' || st.visibility === 'hidden') return false;
-                if ((el.type || '').toLowerCase() === 'submit') return true;
-                var label = labelOf(el);
-                return label === 'send' || label === 'send message' ||
-                  label === 'submit' || label.indexOf('send ') === 0 ||
-                  label === 'gửi' || label === 'gửi tin nhắn';
-              }
-              var selector = 'button, [role="button"], input[type="submit"], input[type="button"]';
-              var node = t;
-              for (var depth = 0; depth < 8 && node; depth++) {
-                node = node.parentElement;
-                if (!node || !node.querySelectorAll) break;
-                var near = node.querySelectorAll(selector);
-                for (var i = 0; i < near.length; i++) {
-                  if (isSend(near[i])) { near[i].click(); return 'clicked-send'; }
-                }
-              }
-              var all = document.querySelectorAll(selector);
-              var found = null, count = 0;
-              for (var j = 0; j < all.length; j++) {
-                if (isSend(all[j])) { found = all[j]; count++; }
-              }
-              if (count === 1 && found) { found.click(); return 'clicked-send'; }
-              return 'no-send';
-            })()
-        """
+                val ENTER_SEND_JS: String by lazy {
+            JsAssets.load("js/enter-send.js")
+        }
 
-        const val FIND_GATED_MEDIA_JS = """
-            (function(){
-              var media = document.querySelectorAll('video,audio');
-              var best = null, bestScore = -1, anyPlaying = false;
-              for (var i = 0; i < media.length; i++) {
-                var el = media[i];
-                if (el.ended) continue;
-                if (!el.paused && !el.muted) { anyPlaying = true; continue; }
-                var r = el.getBoundingClientRect();
-                var vw = window.innerWidth, vh = window.innerHeight;
-                var visW = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
-                var visH = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
-                var visArea = visW * visH;
-                if (visArea <= 0) continue;
-                var gated = (!el.paused && el.muted) ||
-                  (el.paused && el.currentTime < 2 &&
-                   (el.currentSrc || el.src) &&
-                   (el.tagName === 'AUDIO' || visArea >= vw * vh * 0.08));
-                if (!gated) continue;
-                var score = visArea + (!el.paused ? vw * vh : 0);
-                if (score > bestScore) { bestScore = score; best = el; }
-              }
-              if (!best) return anyPlaying ? 'playing' : 'none';
-              best.id = '__tov_auto_media';
-              return 'gated';
-            })()
-        """
+                val FIND_GATED_MEDIA_JS: String by lazy {
+            JsAssets.load("js/find-gated-media.js")
+        }
 
-        val SCREENSHOT_METRICS_JS: String = """
-            (function() {
-              ${SensitiveFieldClassifier.jsFunction("sensitive")}
-              function hasValue(el) {
-                if (el.isContentEditable) return !!(el.innerText || '').trim();
-                return !!el.value;
-              }
-              var rects = [];
-              var uninspectable = 0;
-              function collect(root, offsetX, offsetY, depth) {
-                if (!root || depth > 4) return;
-                var fields;
-                try {
-                  fields = root.querySelectorAll(
-                    'input,textarea,select,[contenteditable]:not([contenteditable="false"])');
-                } catch (e) { return; }
-                for (var i = 0; i < fields.length; i++) {
-                  var el = fields[i];
-                  if (sensitive(el) === null || !hasValue(el)) continue;
-                  var r = el.getBoundingClientRect();
-                  if (r.width <= 0 || r.height <= 0) continue;
-                  var x = r.x + offsetX, y = r.y + offsetY;
-                  if (y + r.height <= 0 || y >= window.innerHeight) continue;
-                  if (x + r.width <= 0 || x >= window.innerWidth) continue;
-                  var cs = window.getComputedStyle(el);
-                  if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-                  rects.push({ x: x, y: y, w: r.width, h: r.height });
-                }
-                var all;
-                try { all = root.querySelectorAll('*'); } catch (e) { return; }
-                for (var j = 0; j < all.length && j < 3000; j++) {
-                  var host = all[j];
-                  if (host.shadowRoot) collect(host.shadowRoot, offsetX, offsetY, depth + 1);
-                  if (host.tagName === 'IFRAME') {
-                    var fr = host.getBoundingClientRect();
-                    var visible = fr.width > 0 && fr.height > 0 &&
-                      fr.bottom > 0 && fr.top < window.innerHeight &&
-                      fr.right > 0 && fr.left < window.innerWidth;
-                    var doc = null;
-                    try { doc = host.contentDocument; } catch (e) { doc = null; }
-                    if (doc) {
-                      collect(doc, offsetX + fr.x, offsetY + fr.y, depth + 1);
-                    } else if (visible) {
-                      uninspectable++;
-                    }
-                  }
-                }
-              }
-              collect(document, 0, 0, 0);
-              var imgLoading = 0;
-              var imgs = document.images;
-              for (var j = 0; j < imgs.length; j++) {
-                var img = imgs[j];
-                var pending = !img.complete &&
-                  !!(img.currentSrc || img.getAttribute('src') ||
-                     img.getAttribute('srcset'));
-                if (!pending && !img.currentSrc &&
-                    (img.getAttribute('data-src') ||
-                     img.getAttribute('data-srcset'))) {
-                  pending = true;
-                }
-                if (!pending) continue;
-                var ir = img.getBoundingClientRect();
-                if (ir.width <= 0 || ir.height <= 0) continue;
-                if (ir.bottom <= 0 || ir.top >= window.innerHeight) continue;
-                if (ir.right <= 0 || ir.left >= window.innerWidth) continue;
-                imgLoading++;
-              }
-              var vv = window.visualViewport;
-              var de = document.documentElement;
-              return JSON.stringify({
-                w: window.innerWidth, h: window.innerHeight,
-                dpr: window.devicePixelRatio || 1,
-                scale: vv ? vv.scale : 1,
-                scrollX: window.scrollX || 0,
-                scrollY: window.scrollY || 0,
-                docW: de ? de.scrollWidth : window.innerWidth,
-                imgLoading: imgLoading,
-                uninspectableFrames: uninspectable,
-                rects: rects
-              });
-            })()
-        """
+                val SCREENSHOT_METRICS_JS: String by lazy {
+            JsAssets.fill(
+                "js/screenshot-metrics.js",
+                "sensitiveFunction" to (SensitiveFieldClassifier.jsFunction("sensitive")).toString(),
+            )
+        }
 
-        const val SCROLL_POSITION_JS = """
-            (function() {
-              var de = document.documentElement;
-              return JSON.stringify({
-                x: Math.round(window.scrollX || 0),
-                y: Math.round(window.scrollY || 0),
-                vw: window.innerWidth || 0,
-                vh: window.innerHeight || 0,
-                dw: Math.max(de ? de.scrollWidth : 0, document.body ? document.body.scrollWidth : 0),
-                dh: Math.max(de ? de.scrollHeight : 0, document.body ? document.body.scrollHeight : 0)
-              });
-            })()
-        """
+                val SCROLL_POSITION_JS: String by lazy {
+            JsAssets.load("js/scroll-position.js")
+        }
 
-        const val ACTION_PROBE_JS = """
-            (function() {
-              var media = document.querySelectorAll('video,audio');
-              var playing = null;
-              var mediaState = null;
-              var muted = null;
-              var volume = null;
-              if (media.length) {
-                playing = false;
-                var primary = media[0], primaryArea = -1;
-                for (var i = 0; i < media.length; i++) {
-                  var r = media[i].getBoundingClientRect();
-                  var area = Math.max(0, r.width) * Math.max(0, r.height);
-                  if (!media[i].paused && !media[i].ended) { primary = media[i]; playing = true; break; }
-                  if (area > primaryArea) { primaryArea = area; primary = media[i]; }
-                }
-                mediaState = primary.error ? 'error'
-                  : (primary.networkState === 3 ||
-                     (!primary.currentSrc && !primary.src && primary.readyState === 0)
-                    ? 'not initialized'
-                    : (primary.ended ? 'ended'
-                      : (!primary.paused && primary.readyState >= 2 ? 'playing'
-                        : (!primary.paused || primary.readyState < 2 ? 'loading' : 'paused'))));
-                playing = mediaState === 'playing';
-                muted = !!primary.muted;
-                volume = (typeof primary.volume === 'number' && isFinite(primary.volume))
-                  ? Math.round(primary.volume * 100) : null;
-              }
-              var a = document.activeElement;
-              var focus = '';
-              if (a && a !== document.body) {
-                focus = (a.getAttribute('aria-label') || a.getAttribute('placeholder') ||
-                  a.tagName || '').toString().slice(0, 60);
-              }
-              var files = 0;
-              var inputs = document.querySelectorAll('input[type=file]');
-              for (var j = 0; j < inputs.length; j++) {
-                if (inputs[j].files) files += inputs[j].files.length;
-              }
-              return JSON.stringify({ playing: playing, mediaState: mediaState,
-                muted: muted, volume: volume, fullscreen: !!document.fullscreenElement,
-                focus: focus, files: files,
-                scrollX: Math.round(window.scrollX || 0), scrollY: Math.round(window.scrollY || 0) });
-            })()
-        """
+                val ACTION_PROBE_JS: String by lazy {
+            JsAssets.load("js/action-probe.js")
+        }
 
-        const val VIEWPORT_METRICS_JS = """
-            (function() {
-              var vv = window.visualViewport;
-              return JSON.stringify({
-                w: window.innerWidth, h: window.innerHeight,
-                dpr: window.devicePixelRatio || 1,
-                scale: vv ? vv.scale : 1
-              });
-            })()
-        """
+                val VIEWPORT_METRICS_JS: String by lazy {
+            JsAssets.load("js/viewport-metrics.js")
+        }
 
         val TRANSPARENT_GIF: ByteArray = android.util.Base64.decode(
             "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
             android.util.Base64.DEFAULT,
         )
 
-        const val SCROLL_CAPTURE_JS =
-            "(function(){return JSON.stringify({x:Math.round(window.scrollX||0)," +
-                "y:Math.round(window.scrollY||0),fields:[]});})()"
+                val SCROLL_CAPTURE_JS: String by lazy {
+            JsAssets.load("js/scroll-capture.js")
+        }
 
-        val FORM_AND_SCROLL_CAPTURE_JS: String = """
-            (function(){try{
-              ${SensitiveFieldClassifier.jsFunction("__tovSensitive")}
-              function esc(id){return (window.CSS&&CSS.escape)?CSS.escape(id):id.replace(/[^a-zA-Z0-9_-]/g,'\\$&');}
-              function path(el){var parts=[];var n=el;
-                while(n&&n.nodeType===1&&parts.length<8){
-                  var tag=n.tagName.toLowerCase();
-                  if(n.id){parts.unshift(tag+'#'+esc(n.id));break;}
-                  var p=n.parentElement;
-                  if(!p){parts.unshift(tag);break;}
-                  var i=1,s=n;
-                  while((s=s.previousElementSibling)!=null){if(s.tagName===n.tagName)i++;}
-                  parts.unshift(tag+':nth-of-type('+i+')');n=p;}
-                return parts.join('>');}
-              var els=document.querySelectorAll(
-                'input,textarea,select,[contenteditable]:not([contenteditable="false"])');
-              var groups=[];
-              function groupFor(el){
-                var f=el.form||(el.closest?el.closest('form'):null);
-                for(var i=0;i<groups.length;i++){
-                  if(groups[i].form===f)return groups[i];
-                }
-                var g={form:f,sensitive:false,items:[]};
-                groups.push(g);return g;
-              }
-              for(var k=0;k<els.length;k++){
-                var g=groupFor(els[k]);
-                if(__tovSensitive(els[k])!==null)g.sensitive=true;
-                g.items.push(els[k]);
-              }
-              var out=[];
-              for(var gi=0;gi<groups.length&&out.length<100;gi++){
-                if(groups[gi].sensitive)continue;
-                var items=groups[gi].items;
-                for(var j=0;j<items.length&&out.length<100;j++){
-                  var el=items[j];
-                  if(el.isContentEditable)continue;
-                  var type=(el.type||'').toLowerCase();
-                  if(type==='password'||type==='hidden'||type==='file'||
-                     type==='submit'||type==='button'||type==='reset'||
-                     type==='image')continue;
-                  var item={s:path(el)};
-                  if(type==='checkbox'||type==='radio'){item.c=!!el.checked;}
-                  else if(el.tagName==='SELECT'){item.v=el.value;}
-                  else{if(!el.value)continue;item.v=String(el.value).slice(0,2000);}
-                  out.push(item);
-                }
-              }
-              return JSON.stringify({x:Math.round(window.scrollX||0),
-                y:Math.round(window.scrollY||0),fields:out});
-            }catch(e){return JSON.stringify({
-              x:Math.round(window.scrollX||0),
-              y:Math.round(window.scrollY||0),fields:[]});}})()
-        """
+                val FORM_AND_SCROLL_CAPTURE_JS: String by lazy {
+            JsAssets.fill(
+                "js/form-scroll-capture.js",
+                "sensitiveFunction" to (SensitiveFieldClassifier.jsFunction("__tovSensitive")).toString(),
+            )
+        }
 
         val REAL_KEYS = mapOf(
             "enter" to KeyEvent.KEYCODE_ENTER,

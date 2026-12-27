@@ -1,0 +1,1 @@
+(function(){${resolveJs} var el=__tovResolve(${selector});if(!el) return 'not-found';if(el.disabled) return 'disabled';el.scrollIntoView({block:'center'});if(el.focus) el.focus();el.click(); return 'ok';})()

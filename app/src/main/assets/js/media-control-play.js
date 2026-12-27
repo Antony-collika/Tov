@@ -1,0 +1,1 @@
+if(window.__tovMutedAutoplay)window.__tovMutedAutoplay.gestured=true;window.__tovBgPlayError=null;var p=el.play();if(p&&p.catch){p.catch(function(e){window.__tovBgPlayError=String((e&&e.name)||e||'play rejected');});}

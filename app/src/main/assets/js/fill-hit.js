@@ -1,0 +1,1 @@
+(function(){${resolveJs} var el=__tovResolve(${selector});if(!el) return 'gone';var hit = document.elementFromPoint(${x}, ${y});var node = hit;while(node){if(node===el) return 'hit';if(node.tagName==='LABEL' && node.contains(el)) return 'hit';node = node.parentElement;}return 'covered';})()

@@ -55,53 +55,25 @@ object AsyncScriptRun {
         data object Missing : Poll
     }
 
-    fun harnessJs(code: String, runId: String): String = """
-(function () {
-  function stringify(v) {
-    if (v === undefined || v === null) return "null";
-    if (typeof v === "object") {
-      try { return JSON.stringify(v); } catch (e) { return String(v); }
-    }
-    return String(v);
-  }
-  function messageOf(e) {
-    return (e && e.message) ? String(e.message) : String(e);
-  }
-  if (window.__tovRecordedContinueFor !== ${JsonPrimitive(runId)}) {
-    window.__tovRecordedStartAt = 0;
-  }
-  window.__tovRecordedContinueFor = null;
-  window.__tovRecordedProgress = null;
-  var slot = { id: ${JsonPrimitive(runId)}, state: "running", value: "", error: "" };
-  window.__tovScriptRun = slot;
-  try {
-    var result = ($code);
-    if (result && typeof result.then === "function") {
-      result.then(function (v) {
-        slot.state = "done"; slot.value = stringify(v);
-      }, function (e) {
-        slot.state = "error"; slot.error = messageOf(e);
-      });
-    } else {
-      slot.state = "done"; slot.value = stringify(result);
-    }
-  } catch (e) {
-    slot.state = "error"; slot.error = messageOf(e);
-  }
-  return "started";
-})()
-""".trimIndent()
+    fun harnessJs(code: String, runId: String): String =
+        JsAssets.fill(
+            "js/async-script-harness.js",
+            "runId" to (JsonPrimitive(runId)).toString(),
+            "code" to (code).toString(),
+        ).trimIndent()
 
     fun startAtJs(completedSteps: Int, runId: String): String =
-        "window.__tovRecordedStartAt = $completedSteps;" +
-            "window.__tovRecordedContinueFor = ${JsonPrimitive(runId)}; 'ok'"
+        JsAssets.fill(
+            "js/async-script-start-at.js",
+            "completedSteps" to (completedSteps).toString(),
+            "runId" to (JsonPrimitive(runId)).toString(),
+        )
 
     fun pollJs(runId: String): String =
-        "(function(){var s=window.__tovScriptRun;" +
-            "if(!s||s.id!==${JsonPrimitive(runId)})" +
-            "return JSON.stringify({state:\"missing\"});" +
-            "return JSON.stringify({state:s.state,value:s.value,error:s.error," +
-            "progress:window.__tovRecordedProgress||null});})()"
+        JsAssets.fill(
+            "js/async-script-poll.js",
+            "runId" to (JsonPrimitive(runId)).toString(),
+        )
 
     fun parsePoll(json: String): Poll {
         val o = runCatching { Json.parseToJsonElement(json) as? JsonObject }
@@ -133,18 +105,25 @@ object AsyncScriptRun {
 object MotionBridge {
     data class Request(val name: String, val paramsJson: String)
 
-    val POLL_JS: String =
-        "(function(){var q=window.__tovMotionQueue||[];" +
-            "if(!q.length||q[0].__tovTaken)return '';" +
-            "q[0].__tovTaken=true;" +
-            "return JSON.stringify({name:q[0].name,params:q[0].params||{}});})()"
+        val POLL_JS: String by lazy {
+        JsAssets.load("js/motion-bridge-poll.js")
+    }
 
     fun resolveJs(ok: Boolean, message: String): String =
-        "(function(){var q=window.__tovMotionQueue||[];var r=q.shift();" +
-            "if(!r)return 'none';" +
-            if (ok) "r.resolve(" + JsonPrimitive(message) + ");"
-            else "r.reject(new Error(" + JsonPrimitive(message) + "));" +
-            "return 'done';})()"
+        JsAssets.fill(
+            "js/motion-bridge-resolve.js",
+            "branch" to if (ok) {
+                JsAssets.fill(
+                    "js/motion-bridge-resolve-ok.js",
+                    "message" to (JsonPrimitive(message)).toString(),
+                )
+            } else {
+                JsAssets.fill(
+                    "js/motion-bridge-resolve-error.js",
+                    "message" to (JsonPrimitive(message)).toString(),
+                )
+            },
+        )
 
     fun parseRequest(json: String): Request? {
         if (json.isBlank()) return null

@@ -1,0 +1,1 @@
+(location.hostname==='challenges.cloudflare.com'||location.pathname.indexOf('/cdn-cgi/challenge-platform/')>=0||!!document.querySelector('#challenge-form,.cf-turnstile,input[name="cf-turnstile-response"],script[src*="challenges.cloudflare.com"]'))

@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import com.example.byokchat.browser.AdBlockManager
 import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.browser.BrowserSession
+import com.example.byokchat.browser.JsAssets
 import com.example.byokchat.browser.BrowserSessionGatewayAdapter
 import com.example.byokchat.chat.AppVisibility
 import com.example.byokchat.ai.RequestLog
@@ -56,6 +57,7 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        JsAssets.init(this)
         container = AppContainer(this)
         AdBlockManager.init(this)
         val browserSettings = container.browserSession.browserSettings()

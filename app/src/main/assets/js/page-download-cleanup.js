@@ -1,0 +1,1 @@
+(function(){delete window[${key}];return ''})()

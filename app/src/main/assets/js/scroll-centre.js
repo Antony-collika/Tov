@@ -1,0 +1,1 @@
+(function(){${resolveJs} var el=__tovResolve(${selector});if(!el) return 'gone';var r=el.getBoundingClientRect();var vv=window.visualViewport;var vh=vv?vv.height:window.innerHeight;var voy=vv?vv.offsetTop:0;var delta=(r.y+r.height/2)-(voy+vh/2);window.scrollBy({top:delta,left:0,behavior:'smooth'});return 'ok';})()

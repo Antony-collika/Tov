@@ -1,0 +1,1 @@
+(function(){var t=document.activeElement||document.body;['keydown','keypress','keyup'].forEach(function(type){t.dispatchEvent(new KeyboardEvent(type,{key:${keys},bubbles:true,cancelable:true}));});return 'ok';})()

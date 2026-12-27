@@ -302,56 +302,22 @@ object ScriptApproval {
 
 object LockedFieldGuard {
     fun snapshotJs(): String =
-        "(function(){" +
-            SensitiveFieldClassifier.jsFunction("__tovSensitive") +
-            lockedFieldsJs() +
-            "return JSON.stringify(__tovLockedFields().map(__tovLockedEntry));})()"
+        JsAssets.fill(
+            "js/locked-field-snapshot.js",
+            "sensitiveFunction" to (SensitiveFieldClassifier.jsFunction("__tovSensitive")).toString(),
+            "lockedFields" to (lockedFieldsJs()).toString(),
+        )
 
     fun clearChangedJs(beforeJson: String): String =
-        "(function(){" +
-            SensitiveFieldClassifier.jsFunction("__tovSensitive") +
-            lockedFieldsJs() +
-            "var before=[];try{before=JSON.parse(" +
-            JsonPrimitive(beforeJson).toString() +
-            ");}catch(e){}" +
-            "var now=__tovLockedFields();" +
-            "var changed=0;" +
-            "function sameIdentity(a,b){return a.tag===b.tag&&a.type===b.type&&" +
-            "a.name===b.name&&a.id===b.id&&a.ac===b.ac;}" +
-            "function clear(el){try{if(el.isContentEditable){el.textContent='';}" +
-            "else{var win=el.ownerDocument.defaultView;" +
-            "var proto=el.tagName==='TEXTAREA'?win.HTMLTextAreaElement.prototype:" +
-            "el.tagName==='SELECT'?win.HTMLSelectElement.prototype:" +
-            "win.HTMLInputElement.prototype;" +
-            "Object.getOwnPropertyDescriptor(proto,'value').set.call(el,'');" +
-            "if(el.type==='checkbox'||el.type==='radio')el.checked=false;}" +
-            "el.dispatchEvent(new Event('input',{bubbles:true}));" +
-            "el.dispatchEvent(new Event('change',{bubbles:true}));}catch(e){}}" +
-            "for(var i=0;i<now.length;i++){var entry=__tovLockedEntry(now[i]);" +
-            "var old=null;for(var j=0;j<before.length;j++){" +
-            "if(sameIdentity(before[j],entry)){old=before[j];break;}}" +
-            "if((!old&&entry.len>0)||(old&&old.hash!==entry.hash)){" +
-            "clear(now[i]);changed++;}}" +
-            "return String(changed);})()"
+        JsAssets.fill(
+            "js/locked-field-clear-changed.js",
+            "sensitiveFunction" to (SensitiveFieldClassifier.jsFunction("__tovSensitive")).toString(),
+            "lockedFields" to (lockedFieldsJs()).toString(),
+            "beforeJson" to (JsonPrimitive(beforeJson).toString()).toString(),
+        )
 
     private fun lockedFieldsJs(): String =
-        "function __tovLockedValue(el){return el.isContentEditable?" +
-            "(el.innerText||el.textContent||''):" +
-            "(el.value==null?'':String(el.value));}" +
-            "function __tovLockedHash(s){var h=2166136261;" +
-            "for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);" +
-            "h=Math.imul(h,16777619);}return String(h>>>0);}" +
-            "function __tovLockedFields(){var out=[];" +
-            "var all=document.querySelectorAll('input,textarea,select,[contenteditable]');" +
-            "for(var i=0;i<all.length;i++){try{" +
-            "if(__tovSensitive(all[i])!==null)out.push(all[i]);}catch(e){}}" +
-            "return out;}" +
-            "function __tovLockedEntry(el){var v=__tovLockedValue(el);" +
-            "return{tag:(el.tagName||'').toLowerCase()," +
-            "type:(el.getAttribute('type')||'').toLowerCase()," +
-            "name:el.getAttribute('name')||'',id:el.id||''," +
-            "ac:(el.getAttribute('autocomplete')||'').toLowerCase()," +
-            "hash:__tovLockedHash(v+'\\u0000'+(!!el.checked)),len:v.length};}"
+        JsAssets.load("js/locked-fields.js")
 }
 
 object KeyGate {

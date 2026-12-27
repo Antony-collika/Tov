@@ -1,0 +1,1 @@
+(function(){${resolveJs} var el=__tovResolve(${selector});if (!el) return '';if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return el.value || '';return el.innerText || el.textContent || '';})()

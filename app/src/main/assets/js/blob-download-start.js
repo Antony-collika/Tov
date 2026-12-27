@@ -1,0 +1,1 @@
+(function(){window[${key}]={state:'loading',size:-1,type:'',error:''};fetch(${url}).then(function(r){return r.blob()}).then(function(b){window[${blobKey}]=b;window[${key}]={state:'ready',size:b.size,type:b.type||'',error:''};}).catch(function(e){window[${key}]={state:'error',size:-1,type:'',error:String(e&&e.message||e||'read failed')};});return 'started'})()

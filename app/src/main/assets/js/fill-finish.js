@@ -1,0 +1,1 @@
+(function(){${resolveJs} var el=__tovResolve(${selector});if(!el) return 'not-found';try { el.dispatchEvent(new Event('change',{bubbles:true})); } catch(e) {}var v = el.isContentEditable ? (el.textContent||'') : (el.value==null?'':String(el.value));return JSON.stringify({s:'ok',v:v});})()

@@ -1,0 +1,1 @@
+(function(){var q=window.__tovMotionQueue||[];if(!q.length||q[0].__tovTaken)return '';q[0].__tovTaken=true;return JSON.stringify({name:q[0].name,params:q[0].params||{}});})()

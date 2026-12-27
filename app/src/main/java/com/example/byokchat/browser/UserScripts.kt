@@ -315,12 +315,11 @@ object UserScripts {
     }
 
     fun wrapCode(script: UserScript, values: JsonObject): String =
-        "(async function (args) {\n" +
-            "var motion = function (name, params) { return new Promise(function (resolve, reject) {" +
-            "window.__tovMotionQueue = window.__tovMotionQueue || [];" +
-            "window.__tovMotionQueue.push({name: String(name), params: params || {}, resolve: resolve, reject: reject});" +
-            "}); };\n" +
-            "${script.code}\n})(${values})"
+        JsAssets.fill(
+            "js/user-script-wrap.js",
+            "code" to (script.code).toString(),
+            "values" to (values).toString(),
+        )
 
     fun formatParams(params: List<UserScriptParam>): String =
         params.joinToString("\n") { param ->

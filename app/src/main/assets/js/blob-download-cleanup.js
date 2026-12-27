@@ -1,0 +1,1 @@
+(function(){delete window[${key}];delete window[${blobKey}];delete window[${chunkKey}];return ''})()
