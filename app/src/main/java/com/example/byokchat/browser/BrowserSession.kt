@@ -1688,9 +1688,12 @@ class BrowserSession(
             driver.setMediaAutoplayPolicy(
                 mediaAutoplayPolicy(tab.mode, browserSettings().videoAutoplay),
             )
-            driver.setAgentDriving(
-                _ownership.value == BrowserOwnership.AgentDriving ||
-                    _ownership.value == BrowserOwnership.CheckingChanges,
+            driver.setKeyboardLocked(
+                KeyboardLockPolicy.isLocked(
+                    _ownership.value,
+                    tab.id,
+                    agentTabIdInternal,
+                ),
             )
             if (driver is WebViewDriver) {
                 val settings = browserSettings()
@@ -2753,6 +2756,7 @@ class BrowserSession(
         _agentTabId.value = agentTabIdInternal
         _taskActive.value = _taskBrief.value != null
         _takeoverActiveFlow.value = takeoverActive
+        syncKeyboardGate()
     }
 
     private fun setAgentTab(tab: TabState?) {
@@ -4348,9 +4352,37 @@ class BrowserSession(
             (stoppedForRunKey!!.isEmpty() || stoppedForRunKey == lastAgentRunKey)
 
     private fun syncKeyboardGate() {
-        val agentDriving = _ownership.value == BrowserOwnership.AgentDriving ||
-            _ownership.value == BrowserOwnership.CheckingChanges
-        drivers.values.forEach { it.setAgentDriving(agentDriving) }
+        drivers.entries.forEach { (tabId, driver) ->
+            driver.setKeyboardLocked(
+                KeyboardLockPolicy.isLocked(
+                    _ownership.value,
+                    tabId,
+                    agentTabIdInternal,
+                ),
+            )
+        }
+    }
+
+    fun onRealUserTapOnViewedTab(
+        xPx: Float,
+        yPx: Float,
+        widthPx: Int,
+        heightPx: Int,
+    ) {
+        val tab = viewedTab() ?: return
+        if (widthPx <= 0 || heightPx <= 0) return
+        if (KeyboardLockPolicy.isLocked(
+                _ownership.value,
+                tab.id,
+                agentTabIdInternal,
+            )
+        ) return
+        drivers[tab.id]?.onRealUserTap(xPx / widthPx, yPx / heightPx)
+    }
+
+    fun noteForwardedTouchOnViewedTab() {
+        val tab = viewedTab() ?: return
+        drivers[tab.id]?.onForwardedTouch()
     }
 
     private suspend fun awaitAgentDriving(): String? {
@@ -6375,15 +6407,13 @@ class BrowserSession(
     }
 
     suspend fun systemBack(): SystemBackAction {
-        val agentDrivingWeb =
-            _ownership.value == BrowserOwnership.AgentDriving ||
-                _ownership.value == BrowserOwnership.CheckingChanges
         val tab = viewedTab()
-            ?: return if (agentDrivingWeb) {
-                SystemBackAction.BLOCKED_AGENT_DRIVING
-            } else {
-                SystemBackAction.GO_TO_CHAT
-            }
+            ?: return SystemBackAction.GO_TO_CHAT
+        val agentDrivingWeb = KeyboardLockPolicy.isLocked(
+            _ownership.value,
+            tab.id,
+            agentTabIdInternal,
+        )
         val driver = drivers[tab.id]
         val canGoBack = if (driver != null) {
             driverCanGoBack(driver)

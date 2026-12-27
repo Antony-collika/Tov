@@ -343,7 +343,11 @@ interface BrowserDriver {
 
     fun setMediaAutoplayPolicy(policy: MediaAutoplayPolicy) {}
 
-    fun setAgentDriving(agentDriving: Boolean) {}
+    fun setKeyboardLocked(locked: Boolean) {}
+
+    fun onRealUserTap(fx: Float, fy: Float) {}
+
+    fun onForwardedTouch() {}
 
     suspend fun ensureViewport() {}
 
@@ -823,18 +827,25 @@ class WebViewDriver(
 
     private val keyboardGate = AgentKeyboardGate()
 
-    private fun beginAgentInput() = keyboardGate.beginAgentAction()
+    private fun beginAgentInput() {
+        if (keyboardGate.beginAgentAction()) hideKeyboardForAgent()
+    }
 
-    override fun setAgentDriving(agentDriving: Boolean) {
-        keyboardGate.setAgentDriving(agentDriving)
-        if (agentDriving) {
-            mainHandler.post {
-                runCatching {
-                    val wv = webView ?: return@post
-                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE)
-                        as? InputMethodManager
-                    imm?.hideSoftInputFromWindow(wv.windowToken, 0)
-                }
+    override fun setKeyboardLocked(locked: Boolean) {
+        if (keyboardGate.setLocked(locked)) hideKeyboardForAgent()
+    }
+
+    override fun onForwardedTouch() {
+        keyboardGate.onForwardedTouch()
+    }
+
+    private fun hideKeyboardForAgent() {
+        mainHandler.post {
+            runCatching {
+                val wv = webView ?: return@post
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE)
+                    as? InputMethodManager
+                imm?.hideSoftInputFromWindow(wv.windowToken, 0)
             }
         }
     }
@@ -848,47 +859,52 @@ class WebViewDriver(
     var onAgentTap: ((Int, Int) -> Unit)? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private fun restoreKeyboardForUserTap(wv: WebView, event: MotionEvent) {
-        if (wv.width <= 0 || wv.height <= 0) return
-        val fx = event.x / wv.width
-        val fy = event.y / wv.height
+    private val keyboardRestoreGeneration = AtomicInteger(0)
+
+    override fun onRealUserTap(fx: Float, fy: Float) {
+        if (!keyboardGate.onRealUserTouch()) return
+        val wv = webView ?: return
+        val generation = keyboardRestoreGeneration.incrementAndGet()
+        restoreKeyboardAttempt(wv, fx, fy, generation, attempt = 0)
+    }
+
+    private fun restoreKeyboardAttempt(
+        wv: WebView,
+        fx: Float,
+        fy: Float,
+        generation: Int,
+        attempt: Int,
+    ) {
         mainHandler.postDelayed({
+            if (generation != keyboardRestoreGeneration.get()) return@postDelayed
+            if (keyboardGate.isSuppressed()) return@postDelayed
             runCatching {
-                wv.evaluateJavascript(editableHitJs(fx, fy)) { raw ->
+                wv.evaluateJavascript(EditableHit.js(fx, fy)) { raw ->
+                    if (generation != keyboardRestoreGeneration.get()) {
+                        return@evaluateJavascript
+                    }
+                    if (keyboardGate.isSuppressed()) {
+                        return@evaluateJavascript
+                    }
                     if (unquoteJsResult(raw ?: "") == "editable") {
                         runCatching {
-                            val imm = wv.context.getSystemService(Context.INPUT_METHOD_SERVICE)
+                            wv.requestFocus()
+                            val imm = wv.context
+                                .getSystemService(Context.INPUT_METHOD_SERVICE)
                                 as? InputMethodManager
                             imm?.restartInput(wv)
-                            imm?.showSoftInput(wv, InputMethodManager.SHOW_IMPLICIT)
+                            imm?.showSoftInput(
+                                wv,
+                                InputMethodManager.SHOW_IMPLICIT,
+                            )
                         }
+                    } else if (attempt == 0) {
+                        restoreKeyboardAttempt(wv, fx, fy, generation, 1)
                     }
                 }
             }
-        }, 90)
+        }, if (attempt == 0) 90L else 230L)
     }
-
-    private fun editableHitJs(fx: Float, fy: Float): String = """
-        (function(){
-          var vv = window.visualViewport;
-          var px = (vv ? vv.offsetLeft : 0) + $fx * (vv ? vv.width : window.innerWidth);
-          var py = (vv ? vv.offsetTop : 0) + $fy * (vv ? vv.height : window.innerHeight);
-          var el = document.elementFromPoint(px, py);
-          while (el) {
-            var tag = el.tagName || '';
-            if (el.isContentEditable) return 'editable';
-            if (tag === 'TEXTAREA') return 'editable';
-            if (tag === 'INPUT') {
-              var t = (el.type || 'text').toLowerCase();
-              if (['text','search','url','email','tel','number','password'].indexOf(t) >= 0)
-                return 'editable';
-              return 'other';
-            }
-            el = el.parentElement;
-          }
-          return 'other';
-        })()
-    """.trimIndent()
 
     private fun trackUserMediaTouch(event: MotionEvent) {
         if (agentTouchActive) return
@@ -1525,7 +1541,6 @@ class WebViewDriver(
         wv.setOnTouchListener { _, event ->
             if (!agentTouchActive && event.actionMasked == MotionEvent.ACTION_DOWN) {
                 lastUserTouchAtMs = System.currentTimeMillis()
-                if (keyboardGate.onUserTouch()) restoreKeyboardForUserTap(wv, event)
             }
             trackUserMediaTouch(event)
             captureMotionTouch(event)

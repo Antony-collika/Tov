@@ -37,6 +37,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -84,7 +85,7 @@ internal fun ColumnScope.BrowserWebArea(
     currentUrl: String,
     currentTitle: String?,
     activeMode: TabMode,
-    agentDriving: Boolean,
+    agentDrivingViewedTab: Boolean,
     pasteUserDriving: Boolean,
     agentWaitingPasswordBox: com.example.byokchat.browser.PasswordBox?,
     webViewState: MutableState<WebView?>,
@@ -150,9 +151,59 @@ internal fun ColumnScope.BrowserWebArea(
     var shortcutTick by shortcutTickState
     var shortcutDraft by shortcutDraftState
     var shortcutMenuFor by shortcutMenuForState
+    val realTapEnabled by rememberUpdatedState(
+        !agentDrivingViewedTab && !selecting && !capturing,
+    )
     Box(
     Modifier.weight(1f).fillMaxWidth()
         .onSizeChanged { webAreaSize = it }
+        .pointerInput(webView) {
+            awaitPointerEventScope {
+                while (true) {
+                    val downEvent = awaitPointerEvent(
+                        PointerEventPass.Initial,
+                    )
+                    val down = downEvent.changes
+                        .firstOrNull { it.changedToDown() }
+                        ?: continue
+                    val downPos = down.position
+                    val downTime = down.uptimeMillis
+                    var maxDistance = 0f
+                    var upPos: Offset? = null
+                    var upTime = 0L
+                    while (true) {
+                        val event = awaitPointerEvent(
+                            PointerEventPass.Initial,
+                        )
+                        val change = event.changes
+                            .firstOrNull { it.id == down.id }
+                            ?: break
+                        maxDistance = maxOf(
+                            maxDistance,
+                            (change.position - downPos).getDistance(),
+                        )
+                        if (change.changedToUp()) {
+                            upPos = change.position
+                            upTime = change.uptimeMillis
+                            break
+                        }
+                        if (!change.pressed) break
+                    }
+                    val up = upPos
+                    if (up != null && realTapEnabled &&
+                        maxDistance <= viewConfiguration.touchSlop * 2 &&
+                        upTime - downTime < 600
+                    ) {
+                        session.onRealUserTapOnViewedTab(
+                            up.x,
+                            up.y,
+                            size.width,
+                            size.height,
+                        )
+                    }
+                }
+            }
+        }
         .pointerInput(pullEnabled, webView, activeTab?.loading) {
             if (!pullEnabled) {
                 pullDyPx = 0f
@@ -266,7 +317,7 @@ internal fun ColumnScope.BrowserWebArea(
             wv.addOnAttachStateChangeListener(listener)
             onDispose { wv.removeOnAttachStateChangeListener(listener) }
         }
-        LaunchedEffect(agentDriving, wv) {
+        LaunchedEffect(agentDrivingViewedTab, wv) {
             wv.onResume()
             wv.post { wv.invalidate() }
         }
@@ -355,7 +406,7 @@ internal fun ColumnScope.BrowserWebArea(
                 }
             }
         }
-        if (TouchLockPolicy.shouldShow(agentDriving, selecting, viewedVirtualHosted)) {
+        if (TouchLockPolicy.shouldShow(agentDrivingViewedTab, selecting, viewedVirtualHosted)) {
             Box(
                 Modifier.fillMaxSize().pointerInput(wv) {
                     awaitPointerEventScope {
@@ -386,6 +437,7 @@ internal fun ColumnScope.BrowserWebArea(
                                     if (!forwarding) {
                                         forwarding = true
                                         pinch = true
+                                        session.noteForwardedTouchOnViewedTab()
                                         val first = pressed.first()
                                         dispatchTouch(
                                             wv, MotionEvent.ACTION_DOWN,
@@ -443,6 +495,7 @@ internal fun ColumnScope.BrowserWebArea(
                                     viewConfiguration.touchSlop
                                 ) {
                                     forwarding = true
+                                    session.noteForwardedTouchOnViewedTab()
                                     dispatchTouch(
                                         wv, MotionEvent.ACTION_DOWN,
                                         downTime, downTime, downPos,

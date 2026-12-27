@@ -11,27 +11,6 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.random.Random
 
-class AgentKeyboardGate {
-    @Volatile
-    private var suppressed: Boolean = false
-
-    fun beginAgentAction() {
-        suppressed = true
-    }
-
-    fun setAgentDriving(agentDriving: Boolean) {
-        suppressed = agentDriving
-    }
-
-    fun isSuppressed(): Boolean = suppressed
-
-    fun onUserTouch(): Boolean {
-        val was = suppressed
-        suppressed = false
-        return was
-    }
-}
-
 enum class TypingAction { INSERT, REPLACE_LAST, PASTE }
 
 data class TypingStep(

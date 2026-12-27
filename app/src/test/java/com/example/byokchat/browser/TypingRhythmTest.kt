@@ -10,23 +10,6 @@ import kotlin.random.Random
 class TypingRhythmTest {
 
     @Test
-    fun keyboardGateSuppressesForWholeAgentDrivingStateUntilUserTouch() {
-        val gate = AgentKeyboardGate()
-        assertFalse(gate.isSuppressed())
-        gate.beginAgentAction()
-        assertTrue(gate.isSuppressed())
-        gate.setAgentDriving(true)
-        assertTrue(gate.isSuppressed())
-        assertTrue(gate.onUserTouch())
-        assertFalse(gate.isSuppressed())
-        assertFalse(gate.onUserTouch())
-        gate.setAgentDriving(true)
-        assertTrue(gate.isSuppressed())
-        gate.setAgentDriving(false)
-        assertFalse(gate.isSuppressed())
-    }
-
-    @Test
     fun plannerReleasesCharactersWithVaryingDelays() {
         val text = "hello world, this is a longer sentence to type."
         val first = TypingPlanner.plan(text, Random(7))
