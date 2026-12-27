@@ -47,6 +47,7 @@ import androidx.compose.runtime.State
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import com.example.byokchat.browser.setStrictWhitelistHost
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

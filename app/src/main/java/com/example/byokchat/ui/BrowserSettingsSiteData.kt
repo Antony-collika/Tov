@@ -35,6 +35,8 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import com.example.byokchat.browser.clearSiteData
+import com.example.byokchat.browser.revokePopupAllow
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

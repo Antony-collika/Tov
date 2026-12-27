@@ -88,6 +88,16 @@ import java.io.File
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import com.example.byokchat.browser.browserSettings
+import com.example.byokchat.browser.captureViewedFavicon
+import com.example.byokchat.browser.clearNotice
+import com.example.byokchat.browser.consumeSelectedTextForAi
+import com.example.byokchat.browser.exitFullscreen
+import com.example.byokchat.browser.exitRotationImmersive
+import com.example.byokchat.browser.isViewedWebViewVirtualHosted
+import com.example.byokchat.browser.logBlankBrowserHeal
+import com.example.byokchat.browser.onBrowserOrientationChanged
+import com.example.byokchat.browser.onBrowserScreenLeft
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

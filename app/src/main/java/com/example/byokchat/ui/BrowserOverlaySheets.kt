@@ -80,6 +80,10 @@ import androidx.compose.runtime.State
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import com.example.byokchat.browser.clearBrowsingData
+import com.example.byokchat.browser.exitFullscreen
+import com.example.byokchat.browser.refreshAutoRunScripts
+import com.example.byokchat.browser.stop
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

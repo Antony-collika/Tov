@@ -97,6 +97,12 @@ import androidx.compose.runtime.State
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import com.example.byokchat.browser.alwaysAllowPopupsFromCard
+import com.example.byokchat.browser.clearNotice
+import com.example.byokchat.browser.ignorePopupCard
+import com.example.byokchat.browser.openNotice
+import com.example.byokchat.browser.openPopupCard
+import com.example.byokchat.browser.stopMotionRecording
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

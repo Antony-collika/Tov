@@ -24,6 +24,9 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import com.example.byokchat.browser.agentLogBytes
+import com.example.byokchat.browser.agentLogEntries
+import com.example.byokchat.browser.clearAgentLog
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

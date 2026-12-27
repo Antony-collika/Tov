@@ -48,6 +48,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import com.example.byokchat.browser.browserSettings
+import com.example.byokchat.browser.endAgentRun
 
 class App : Application() {
     lateinit var container: AppContainer

@@ -64,6 +64,8 @@ import androidx.compose.runtime.State
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import com.example.byokchat.browser.lastClosedTab
+import com.example.byokchat.browser.tabFavicon
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

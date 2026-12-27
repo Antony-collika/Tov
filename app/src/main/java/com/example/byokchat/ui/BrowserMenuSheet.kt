@@ -115,6 +115,15 @@ import androidx.compose.runtime.State
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import com.example.byokchat.browser.blockedCountOnActivePage
+import com.example.byokchat.browser.browserSettings
+import com.example.byokchat.browser.isAdBlockAllowlisted
+import com.example.byokchat.browser.pageLogText
+import com.example.byokchat.browser.setAdBlockAllowlisted
+import com.example.byokchat.browser.setStrictWhitelistHost
+import com.example.byokchat.browser.startMotionRecording
+import com.example.byokchat.browser.stopMotionRecording
+import com.example.byokchat.browser.strictWhitelistHosts
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

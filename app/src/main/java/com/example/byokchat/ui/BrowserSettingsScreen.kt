@@ -64,6 +64,25 @@ import java.io.ByteArrayOutputStream
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import com.example.byokchat.browser.agentUseGrantEntries
+import com.example.byokchat.browser.approvedHosts
+import com.example.byokchat.browser.browserSettings
+import com.example.byokchat.browser.currentSiteHost
+import com.example.byokchat.browser.ensureFilterListsReady
+import com.example.byokchat.browser.fieldFillingRules
+import com.example.byokchat.browser.fillGrantEntries
+import com.example.byokchat.browser.fillGrants
+import com.example.byokchat.browser.knownHosts
+import com.example.byokchat.browser.popupAllowGrantEntries
+import com.example.byokchat.browser.popupAllowSites
+import com.example.byokchat.browser.saveBrowserSettings
+import com.example.byokchat.browser.sendGrantEntries
+import com.example.byokchat.browser.sendGrants
+import com.example.byokchat.browser.sharedCacheBytes
+import com.example.byokchat.browser.strictWhitelistHosts
+import com.example.byokchat.browser.subdomainOptIns
+import com.example.byokchat.browser.uploadGrantEntries
+import com.example.byokchat.browser.uploadGrants
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable

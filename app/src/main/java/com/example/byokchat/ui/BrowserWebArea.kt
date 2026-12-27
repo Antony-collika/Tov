@@ -70,6 +70,11 @@ import com.example.byokchat.browser.BrowserSettings
 import com.example.byokchat.browser.HandbackState
 import com.example.byokchat.browser.MotionRecording
 import com.example.byokchat.browser.PickedElement
+import com.example.byokchat.browser.isViewedWebViewVirtualHosted
+import com.example.byokchat.browser.logBlankBrowserHeal
+import com.example.byokchat.browser.noteForwardedTouchOnViewedTab
+import com.example.byokchat.browser.onRealUserTapOnViewedTab
+import com.example.byokchat.browser.parkWebViewForPlayback
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun ColumnScope.BrowserWebArea(

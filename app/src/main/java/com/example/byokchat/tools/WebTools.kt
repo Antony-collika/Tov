@@ -52,6 +52,14 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import java.net.URI
+import com.example.byokchat.browser.actionCheckerEnabled
+import com.example.byokchat.browser.autoScreenshotAfterMotionConfig
+import com.example.byokchat.browser.cancelQuickBatch
+import com.example.byokchat.browser.currentRefs
+import com.example.byokchat.browser.fieldFillingRules
+import com.example.byokchat.browser.hasFillGrant
+import com.example.byokchat.browser.hasSendGrant
+import com.example.byokchat.browser.quickBatchActionEnabled
 
 data class Snapshot(
     val ok: Boolean,

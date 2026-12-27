@@ -55,6 +55,16 @@ import com.example.byokchat.browser.UserScriptApprovalDecision
 import com.example.byokchat.browser.UserScripts
 import com.example.byokchat.container
 import kotlinx.coroutines.launch
+import com.example.byokchat.browser.clearExternalLink
+import com.example.byokchat.browser.resolveFileChooser
+import com.example.byokchat.browser.resolveGeolocationAsk
+import com.example.byokchat.browser.resolveJsDialog
+import com.example.byokchat.browser.resolvePermissionAsk
+import com.example.byokchat.browser.resolveSafeBrowsingAsk
+import com.example.byokchat.browser.resolveScriptApproval
+import com.example.byokchat.browser.resolveSensitiveApproval
+import com.example.byokchat.browser.resolveSiteApproval
+import com.example.byokchat.browser.resolveUserScriptApproval
 
 internal val AgentPromptDialogProperties = DialogProperties(
     dismissOnBackPress = false,
