@@ -107,11 +107,23 @@ class BrowserViewportTest {
     }
 
     @Test
-    fun userDownloadTakesStandardRouteFirstAgentKeepsPageFirst() {
+    fun userDownloadRoutesPageGeneratedFirstAndFallsBack() {
+        assertEquals(
+            listOf(
+                PageDownload.Route.PAGE,
+                PageDownload.Route.SYSTEM_MANAGER,
+                PageDownload.Route.HTTP,
+            ),
+            PageDownload.routeOrder(
+                userInitiated = true, pageAvailable = true,
+                systemManagerAvailable = true, pageFirst = true,
+            ),
+        )
         assertEquals(
             listOf(
                 PageDownload.Route.SYSTEM_MANAGER,
                 PageDownload.Route.PAGE,
+                PageDownload.Route.HTTP,
             ),
             PageDownload.routeOrder(
                 userInitiated = true, pageAvailable = true,
@@ -123,6 +135,16 @@ class BrowserViewportTest {
             PageDownload.routeOrder(
                 userInitiated = true, pageAvailable = true,
                 systemManagerAvailable = false,
+            ),
+        )
+        assertEquals(
+            listOf(
+                PageDownload.Route.SYSTEM_MANAGER,
+                PageDownload.Route.HTTP,
+            ),
+            PageDownload.routeOrder(
+                userInitiated = true, pageAvailable = false,
+                systemManagerAvailable = true,
             ),
         )
         assertEquals(
@@ -147,6 +169,32 @@ class BrowserViewportTest {
             ),
         )
         assertTrue(PageDownload.FIRST_RESPONSE_MS <= 3_000L)
+        assertTrue(PageDownload.likelyPageGenerated(
+            "attachment; filename=report.csv", 18_000L,
+        ))
+        assertTrue(PageDownload.likelyPageGenerated(
+            "attachment; filename=report.csv", -1L,
+        ))
+        assertFalse(PageDownload.likelyPageGenerated("", 18_000L))
+        assertTrue(PageDownload.likelyPageGenerated(
+            "attachment; filename=empty.csv", 0L,
+        ))
+        assertFalse(PageDownload.likelyPageGenerated(
+            "inline; filename=attachment.pdf", 18_000L,
+        ))
+        assertFalse(PageDownload.likelyPageGenerated(
+            "attachment; filename=video.mp4", 100_000_000L,
+        ))
+        assertFalse(PageDownload.likelyPageGenerated("", -1L))
+        assertFalse(PageDownload.standardFirstByteTimedOut(
+            1_000L, 8_999L, 0L,
+        ))
+        assertTrue(PageDownload.standardFirstByteTimedOut(
+            1_000L, 9_000L, 0L,
+        ))
+        assertFalse(PageDownload.standardFirstByteTimedOut(
+            1_000L, 30_000L, 1L,
+        ))
     }
 
     @Test

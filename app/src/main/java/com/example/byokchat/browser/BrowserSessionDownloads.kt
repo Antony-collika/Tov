@@ -671,10 +671,17 @@ internal suspend fun BrowserSession.runDownload(
                             tab?.mode != TabMode.INCOGNITO &&
                             android.os.Build.VERSION.SDK_INT >=
                                 android.os.Build.VERSION_CODES.Q
+                    val pageFirst = entry.owner == DownloadOwner.USER &&
+                        pageDriver != null &&
+                        PageDownload.likelyPageGenerated(
+                            event.contentDisposition,
+                            event.contentLength,
+                        )
                     val routes = PageDownload.routeOrder(
                         userInitiated = entry.owner == DownloadOwner.USER,
                         pageAvailable = pageDriver != null,
                         systemManagerAvailable = systemManagerAvailable,
+                        pageFirst = pageFirst,
                     )
                     var routeWritten = 0L
                     var headersAtMs: Long? = null
@@ -733,6 +740,11 @@ internal suspend fun BrowserSession.runDownload(
                                 PageDownload.Route.PAGE -> downloadInPage(
                                     pageDriver!!, event, entry, ctx, folder,
                                     deadlineMs = deadlineMs,
+                                    maxPageBytes = if (pageFirst && index == 0) {
+                                        PageDownload.PAGE_FIRST_MAX_BYTES
+                                    } else {
+                                        null
+                                    },
                                     isCancelled = {
                                         downloadJob?.isCancelled == true
                                     },
@@ -754,6 +766,8 @@ internal suspend fun BrowserSession.runDownload(
                                                     .getCookie(event.url)
                                             }.getOrNull(),
                                         deadlineMs = deadlineMs,
+                                        firstByteTimeoutEnabled =
+                                            index < routes.lastIndex,
                                         isCancelled = {
                                             downloadJob?.isCancelled == true
                                         },
@@ -769,6 +783,14 @@ internal suspend fun BrowserSession.runDownload(
                                         event, entry, ctx, folder, tab,
                                         cookieProfile, cookieDriver,
                                         deadlineMs, downloadJob,
+                                        firstByteDeadlineMs =
+                                            if (index < routes.lastIndex) {
+                                                System.currentTimeMillis() +
+                                                    PageDownload
+                                                        .STANDARD_FIRST_BYTE_MS
+                                            } else {
+                                                null
+                                            },
                                         onProgress = { w, t -> progress(w, t) },
                                         onPhase = { routePhase(it) },
                                     ) { name, m, tot ->
@@ -919,6 +941,7 @@ internal fun BrowserSession.downloadHttpFallback(
     cookieDriver: BrowserDriver?,
     deadlineMs: Long,
     downloadJob: Job?,
+    firstByteDeadlineMs: Long? = null,
     onProgress: (written: Long, total: Long) -> Unit = { _, _ -> },
     onPhase: (String) -> Unit = {},
     onHeaders: (String, String, Long) -> Unit,
@@ -955,6 +978,7 @@ internal fun BrowserSession.downloadHttpFallback(
             }
         },
         isCancelled = { downloadJob?.isCancelled == true },
+        firstByteDeadlineMs = firstByteDeadlineMs,
         onProgress = { writtenNow, totalNow ->
             onProgress(writtenNow, totalNow)
         },
@@ -981,6 +1005,7 @@ internal suspend fun BrowserSession.downloadInPagePush(
     ctx: Context,
     folder: DownloadFolder,
     deadlineMs: Long,
+    maxPageBytes: Long? = null,
     isCancelled: () -> Boolean,
     onProgress: (written: Long, total: Long) -> Unit,
     onPhase: (String) -> Unit,
@@ -1030,17 +1055,21 @@ internal suspend fun BrowserSession.downloadInPagePush(
             val now = System.currentTimeMillis()
             val waitMs = minOf(
                 deadlineMs - now,
-                if (!headersSeen) {
-                    startedMs + PageDownload.FIRST_RESPONSE_MS - now
-                } else {
-                    lastChunkMs + PageDownload.INACTIVITY_MS - now
+                when {
+                    !headersSeen ->
+                        startedMs + PageDownload.FIRST_RESPONSE_MS - now
+                    written == 0L && maxPageBytes != null ->
+                        lastChunkMs + PageDownload.FIRST_RESPONSE_MS - now
+                    else -> lastChunkMs + PageDownload.INACTIVITY_MS - now
                 },
             )
             if (waitMs <= 0) {
                 runCatching {
                     driver.evaluateJs(PageDownload.pushCancelJs(token), 5_000)
                 }
-                if (!headersSeen) {
+                if (!headersSeen ||
+                    (written == 0L && maxPageBytes != null)
+                ) {
                     throw PageDownloadUnavailable(
                         "The page did not answer the download in time.",
                     )
@@ -1066,6 +1095,11 @@ internal suspend fun BrowserSession.downloadInPagePush(
                     headersSeen = true
                     lastChunkMs = System.currentTimeMillis()
                     val headerTotal = text("total").toLongOrNull() ?: -1L
+                    if (maxPageBytes != null && headerTotal > maxPageBytes) {
+                        throw PageDownloadUnavailable(
+                            "The file is too large for the page route.",
+                        )
+                    }
                     if (headerTotal > 0) total = headerTotal
                     if (text("type").isNotBlank()) mime = text("type")
                     val fromHeader = DownloadNames
@@ -1154,6 +1188,7 @@ internal suspend fun BrowserSession.downloadWithSystemManager(
     pageUrl: String,
     cookieHeader: String?,
     deadlineMs: Long,
+    firstByteTimeoutEnabled: Boolean = false,
     isCancelled: () -> Boolean,
     onProgress: (written: Long, total: Long) -> Unit,
     onPhase: (String) -> Unit,
@@ -1192,6 +1227,7 @@ internal suspend fun BrowserSession.downloadWithSystemManager(
         request.addRequestHeader("Referer", it)
     }
     onPhase("Connecting")
+    val startedMs = System.currentTimeMillis()
     val systemId = manager.enqueue(request)
     val target = DownloadTarget(
         displayName = fileName,
@@ -1201,6 +1237,8 @@ internal suspend fun BrowserSession.downloadWithSystemManager(
         onAbort = { runCatching { manager.remove(systemId) } },
     )
     onTarget(target)
+    var lastStatus = Int.MIN_VALUE
+    var lastReason = Int.MIN_VALUE
     try {
         while (true) {
             if (isCancelled()) {
@@ -1253,8 +1291,69 @@ internal suspend fun BrowserSession.downloadWithSystemManager(
                     }
                 }
             }
+            val nowMs = System.currentTimeMillis()
+            val waitingForNetwork =
+                status == android.app.DownloadManager.STATUS_PAUSED &&
+                    reason in setOf(
+                        android.app.DownloadManager.PAUSED_WAITING_FOR_NETWORK,
+                        android.app.DownloadManager.PAUSED_QUEUED_FOR_WIFI,
+                    )
+            val firstByteTimedOut = firstByteTimeoutEnabled &&
+                !waitingForNetwork &&
+                status != android.app.DownloadManager.STATUS_SUCCESSFUL &&
+                status != android.app.DownloadManager.STATUS_FAILED &&
+                PageDownload.standardFirstByteTimedOut(
+                    startedMs, nowMs, downloaded,
+                )
+            if ((status != lastStatus || reason != lastReason) &&
+                !firstByteTimedOut &&
+                status != android.app.DownloadManager.STATUS_SUCCESSFUL &&
+                status != android.app.DownloadManager.STATUS_FAILED
+            ) {
+                lastStatus = status
+                lastReason = reason
+                auditLog.log(
+                    sessionId, "download_system_status",
+                    mapOf(
+                        "status" to status.toString(),
+                        "reason" to reason.toString(),
+                        "bytes" to downloaded.toString(),
+                        "elapsedMs" to (nowMs - startedMs).toString(),
+                        "outcome" to "status",
+                    ),
+                )
+            }
+            if (firstByteTimedOut) {
+                auditLog.log(
+                    sessionId, "download_system_status",
+                    mapOf(
+                        "status" to status.toString(),
+                        "reason" to reason.toString(),
+                        "bytes" to downloaded.toString(),
+                        "elapsedMs" to (nowMs - startedMs).toString(),
+                        "outcome" to "first_byte_timeout",
+                    ),
+                )
+                runCatching { manager.remove(systemId) }
+                throw IllegalStateException(
+                    "The system download did not send the first byte " +
+                        "in time (status $status, reason $reason).",
+                )
+            }
             when (status) {
                 android.app.DownloadManager.STATUS_SUCCESSFUL -> {
+                    auditLog.log(
+                        sessionId, "download_system_status",
+                        mapOf(
+                            "status" to status.toString(),
+                            "reason" to reason.toString(),
+                            "bytes" to downloaded.toString(),
+                            "elapsedMs" to
+                                (System.currentTimeMillis() - startedMs)
+                                    .toString(),
+                            "outcome" to "successful",
+                        ),
+                    )
                     onHeaders(fileName, mime, total)
                     onProgress(downloaded, total)
                     val done = DownloadTarget(
@@ -1268,6 +1367,18 @@ internal suspend fun BrowserSession.downloadWithSystemManager(
                     return done to downloaded
                 }
                 android.app.DownloadManager.STATUS_FAILED -> {
+                    auditLog.log(
+                        sessionId, "download_system_status",
+                        mapOf(
+                            "status" to status.toString(),
+                            "reason" to reason.toString(),
+                            "bytes" to downloaded.toString(),
+                            "elapsedMs" to
+                                (System.currentTimeMillis() - startedMs)
+                                    .toString(),
+                            "outcome" to "failed",
+                        ),
+                    )
                     onProgress(downloaded, total)
                     throw IllegalStateException(
                         if (reason in 400..599) {
@@ -1301,6 +1412,7 @@ internal suspend fun BrowserSession.downloadInPage(
     ctx: Context,
     folder: DownloadFolder,
     deadlineMs: Long,
+    maxPageBytes: Long? = null,
     isCancelled: () -> Boolean,
     onProgress: (written: Long, total: Long) -> Unit,
     onPhase: (String) -> Unit,
@@ -1310,7 +1422,8 @@ internal suspend fun BrowserSession.downloadInPage(
     if (driver.pageDownloadBridgeSupported) {
         return downloadInPagePush(
             driver, event, entry, ctx, folder, deadlineMs,
-            isCancelled, onProgress, onPhase, onHeaders, onTarget,
+            maxPageBytes, isCancelled, onProgress, onPhase,
+            onHeaders, onTarget,
         )
     }
     val key = "__tovDownload_" + entry.id
@@ -1339,6 +1452,14 @@ internal suspend fun BrowserSession.downloadInPage(
                 )
             }
             if (!headersSeen && now - startedMs > PageDownload.FIRST_RESPONSE_MS) {
+                runCatching { driver.evaluateJs(PageDownload.cancelJs(key), 5_000) }
+                throw PageDownloadUnavailable(
+                    "The page did not answer the download in time.",
+                )
+            }
+            if (headersSeen && written == 0L && maxPageBytes != null &&
+                now - lastChunkMs > PageDownload.FIRST_RESPONSE_MS
+            ) {
                 runCatching { driver.evaluateJs(PageDownload.cancelJs(key), 5_000) }
                 throw PageDownloadUnavailable(
                     "The page did not answer the download in time.",
@@ -1394,6 +1515,14 @@ internal suspend fun BrowserSession.downloadInPage(
                     headersSeen = true
                     lastChunkMs = System.currentTimeMillis()
                     val headerTotal = text("total").toLongOrNull() ?: -1L
+                    if (maxPageBytes != null && headerTotal > maxPageBytes) {
+                        runCatching {
+                            driver.evaluateJs(PageDownload.cancelJs(key), 5_000)
+                        }
+                        throw PageDownloadUnavailable(
+                            "The file is too large for the page route.",
+                        )
+                    }
                     if (headerTotal > 0) total = headerTotal
                     val headerType = text("type")
                     if (headerType.isNotBlank()) mime = headerType
@@ -1465,6 +1594,7 @@ internal fun BrowserSession.downloadHttp(
     cookieProvider: (String) -> String?,
     storeCookies: (String, List<String>) -> Unit,
     isCancelled: () -> Boolean = { false },
+    firstByteDeadlineMs: Long? = null,
     onProgress: (written: Long, total: Long) -> Unit = { _, _ -> },
     deadlineMs: Long = System.currentTimeMillis() + PageDownload.DEADLINE_MS,
     onPhase: (String) -> Unit = {},
@@ -1522,6 +1652,10 @@ internal fun BrowserSession.downloadHttp(
             var attemptStatus: Int? = null
             var attemptProtocol: String? = null
             var attemptLogged = false
+            val firstByteSeen =
+                java.util.concurrent.atomic.AtomicBoolean(written > 0L)
+            val firstByteTimedOut =
+                java.util.concurrent.atomic.AtomicBoolean(false)
             fun logAttempt(outcome: String, errorType: String? = null) {
                 if (attemptLogged) return
                 attemptLogged = true
@@ -1546,6 +1680,14 @@ internal fun BrowserSession.downloadHttp(
                 )
             }
             try {
+                if (firstByteDeadlineMs != null && written == 0L &&
+                    System.currentTimeMillis() >= firstByteDeadlineMs
+                ) {
+                    logAttempt("first_byte_timeout")
+                    throw IllegalStateException(
+                        "The site did not send the first byte in time.",
+                    )
+                }
                 val builder = Request.Builder().url(event.url)
                 if (event.userAgent.isNotBlank()) {
                     builder.header("User-Agent", event.userAgent)
@@ -1579,6 +1721,28 @@ internal fun BrowserSession.downloadHttp(
                     .build()
                 val call = client.newCall(builder.build())
                 downloadCalls[entry.id] = call
+                if (firstByteDeadlineMs != null && written == 0L) {
+                    Thread {
+                        try {
+                            Thread.sleep(
+                                (firstByteDeadlineMs -
+                                    System.currentTimeMillis())
+                                    .coerceAtLeast(0L),
+                            )
+                        } catch (e: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            return@Thread
+                        }
+                        if (!firstByteSeen.get() && !isCancelled()) {
+                            firstByteTimedOut.set(true)
+                            call.cancel()
+                        }
+                    }.apply {
+                        isDaemon = true
+                        name = "tov-download-first-byte"
+                        start()
+                    }
+                }
                 onPhase("Waiting for site")
                 try {
                 call.execute().use { response ->
@@ -1663,7 +1827,11 @@ internal fun BrowserSession.downloadHttp(
                                 )
                             }
                             val read = input.read(buffer)
-                            if (read < 0) break
+                            if (read < 0) {
+                                firstByteSeen.set(true)
+                                break
+                            }
+                            if (read > 0) firstByteSeen.set(true)
                             try {
                                 out.write(buffer, 0, read)
                             } catch (e: java.io.IOException) {
@@ -1712,6 +1880,12 @@ internal fun BrowserSession.downloadHttp(
                 logAttempt("failed", e.javaClass.simpleName)
                 throw e
             } catch (e: java.io.IOException) {
+                if (firstByteTimedOut.get() && written == 0L) {
+                    logAttempt("first_byte_timeout", e.javaClass.simpleName)
+                    throw IllegalStateException(
+                        "The site did not send the first byte in time.",
+                    )
+                }
                 if (isCancelled()) {
                     logAttempt("cancelled", e.javaClass.simpleName)
                     throw CancellationException("Download cancelled.")

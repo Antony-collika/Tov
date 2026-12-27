@@ -6,24 +6,50 @@ object PageDownload {
 
     const val FIRST_RESPONSE_MS = 3_000L
 
+    const val STANDARD_FIRST_BYTE_MS = 8_000L
+
+    const val PAGE_FIRST_MAX_BYTES = 10L * 1024L * 1024L
+
     const val INACTIVITY_MS = 60_000L
 
     enum class Route { SYSTEM_MANAGER, HTTP, PAGE }
+
+    fun likelyPageGenerated(
+        contentDisposition: String,
+        contentLength: Long,
+    ): Boolean {
+        val attachment = contentDisposition.substringBefore(';')
+            .trim().equals("attachment", ignoreCase = true)
+        return attachment &&
+            (contentLength < 0L || contentLength <= PAGE_FIRST_MAX_BYTES)
+    }
+
+    fun standardFirstByteTimedOut(
+        startedMs: Long,
+        nowMs: Long,
+        downloadedBytes: Long,
+    ): Boolean = downloadedBytes == 0L &&
+        nowMs - startedMs >= STANDARD_FIRST_BYTE_MS
 
     fun routeOrder(
         userInitiated: Boolean,
         pageAvailable: Boolean,
         systemManagerAvailable: Boolean,
+        pageFirst: Boolean = false,
     ): List<Route> {
         val standard =
             if (systemManagerAvailable) Route.SYSTEM_MANAGER else Route.HTTP
+        val afterSystem =
+            if (systemManagerAvailable) listOf(Route.HTTP) else emptyList()
         return when {
-            userInitiated ->
-                listOf(standard) +
-                    if (pageAvailable) listOf(Route.PAGE) else emptyList()
+            userInitiated && pageAvailable && pageFirst ->
+                listOf(Route.PAGE, standard) + afterSystem
+            userInitiated && pageAvailable ->
+                listOf(standard, Route.PAGE) + afterSystem
+            userInitiated -> listOf(standard) + afterSystem
             pageAvailable -> listOf(Route.PAGE, Route.HTTP)
             else -> listOf(standard)
-        }
+        }.distinct()
     }
 
     fun sameOrigin(pageUrl: String, downloadUrl: String): Boolean {
