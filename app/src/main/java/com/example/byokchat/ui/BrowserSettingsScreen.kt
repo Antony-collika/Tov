@@ -500,7 +500,7 @@ internal fun BrowserSettingsOverlay(
                                         title = "Save your downloads to",
                                         folderPath = settingsFolder?.relativePath,
                                         onChooseFolder = {
-                                            chooseDownloadFolder(owner = DownloadOwner.USER)
+                                            chooseDownloadFolder(DownloadOwner.USER)
                                         },
                                     )
                                     SettingsRowDivider()
@@ -508,7 +508,7 @@ internal fun BrowserSettingsOverlay(
                                         title = "Save agent downloads to",
                                         folderPath = agentSettingsFolder?.relativePath,
                                         onChooseFolder = {
-                                            chooseDownloadFolder(owner = DownloadOwner.AGENT)
+                                            chooseDownloadFolder(DownloadOwner.AGENT)
                                         },
                                     )
                                 }
@@ -668,7 +668,7 @@ internal fun BrowserSettingsOverlay(
                             }
                             BrowserSettingsPage.AGENT_DOWNLOADS -> {
                                 BrowserAgentDownloadsSettingsPage(
-                                    chooseDownloadFolder = ::chooseDownloadFolder,
+                                    chooseDownloadFolder = chooseDownloadFolder,
                                     agentSettingsFolder = agentSettingsFolder,
                                 )
                             }

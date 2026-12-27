@@ -24,6 +24,7 @@ import kotlin.math.roundToInt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
+@Composable
 internal fun Modifier.swipeToDismissHeadsUp(
     key: Any?,
     onDismiss: () -> Unit,
@@ -90,8 +91,6 @@ internal fun dispatchTouchMulti(
         ev.recycle()
     }
 }
-
-@Composable
 
 @Composable
 internal fun Modifier.browserSwipe(

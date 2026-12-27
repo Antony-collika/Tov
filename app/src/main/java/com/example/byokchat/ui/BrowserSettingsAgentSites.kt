@@ -315,7 +315,7 @@ internal fun ColumnScope.BrowserAgentDownloadsSettingsPage(
             title = "Save agent downloads to",
             folderPath = agentSettingsFolder?.relativePath,
             onChooseFolder = {
-                chooseDownloadFolder(owner = DownloadOwner.AGENT)
+                chooseDownloadFolder(DownloadOwner.AGENT)
             },
         )
     }
