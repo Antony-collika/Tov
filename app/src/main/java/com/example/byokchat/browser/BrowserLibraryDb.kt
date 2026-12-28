@@ -45,7 +45,7 @@ internal class BrowserLibraryDb(context: Context) {
         DATABASE_VERSION,
     ) {
         override fun onConfigure(db: SQLiteDatabase) {
-            db.setWriteAheadLoggingEnabled(true)
+            setWriteAheadLoggingEnabled(true)
         }
 
         override fun onCreate(db: SQLiteDatabase) {
