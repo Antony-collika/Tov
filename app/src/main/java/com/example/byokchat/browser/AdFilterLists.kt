@@ -839,7 +839,7 @@ object CosmeticBridge {
             .map { it.trim() }
             .filter {
                 it.isNotEmpty() && it.length <= 512 &&
-                    it.none { c -> c == '{' || c == '}' || c == '<' || c == '>' || c == '\n' }
+                    it.none { c -> c == '{' || c == '}' || c == '<' || c == '\n' }
             }
             .filterNot { ROOT_ONLY_SELECTOR.matches(it) }
             .distinct()

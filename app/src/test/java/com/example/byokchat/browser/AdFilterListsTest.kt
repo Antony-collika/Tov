@@ -376,6 +376,14 @@ class AdFilterListsTest {
     }
 
     @Test
+    fun hideCssKeepsChildCombinatorSelectors() {
+        val css = CosmeticBridge.buildHideCss(
+            listOf("lazy-list > ad-slot-renderer", ".evil{display:block}", "<script>"),
+        )
+        assertEquals("lazy-list > ad-slot-renderer{display:none!important}", css)
+    }
+
+    @Test
     fun hideCssNeverTargetsPageRoot() {
         val css = CosmeticBridge.buildHideCss(
             listOf("body", "html", ":root", "*", "body.dark", "body .ad", ".ad"),
