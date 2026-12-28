@@ -1,3 +1,5 @@
 <resources>
-    <style name="Theme.ByokChat" parent="Theme.Material3.DayNight.NoActionBar" />
+    <style name="Theme.ByokChat" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="alertDialogTheme">@style/Theme.AppCompat.DayNight.Dialog.Alert</item>
+    </style>
 </resources>
