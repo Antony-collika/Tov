@@ -159,3 +159,23 @@ class BrowserVaultTest {
         assertTrue(BrowserVault(store).getLogins("example.com").isEmpty())
     }
 }
+
+class LazyBrowserVaultStoreTest {
+
+    @Test
+    fun `store opens on first use and only once`() {
+        var opens = 0
+        val backing = FakeBrowserVaultStore()
+        val store = LazyBrowserVaultStore {
+            opens++
+            backing
+        }
+        assertEquals(0, opens)
+        store.putString("login_example.com", "value")
+        assertEquals(1, opens)
+        assertEquals("value", store.getString("login_example.com"))
+        assertEquals(setOf("login_example.com"), store.keys())
+        store.remove("login_example.com")
+        assertEquals(1, opens)
+    }
+}

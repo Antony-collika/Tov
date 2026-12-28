@@ -80,6 +80,26 @@ interface BrowserVaultStore {
     fun keys(): Set<String>
 }
 
+internal class LazyBrowserVaultStore(
+    private val factory: () -> BrowserVaultStore,
+) : BrowserVaultStore {
+    private val delegate: BrowserVaultStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        factory()
+    }
+
+    override fun getString(key: String): String? = delegate.getString(key)
+
+    override fun putString(key: String, value: String) {
+        delegate.putString(key, value)
+    }
+
+    override fun remove(key: String) {
+        delegate.remove(key)
+    }
+
+    override fun keys(): Set<String> = delegate.keys()
+}
+
 class EncryptedBrowserVaultStore(context: Context) : BrowserVaultStore {
     private val prefs: SharedPreferences = createVaultPrefs(context.applicationContext)
 
@@ -245,6 +265,6 @@ class BrowserVault(private val store: BrowserVaultStore) {
             NEVER_PREFIX + normalizedHost
 
         fun create(context: Context): BrowserVault =
-            BrowserVault(EncryptedBrowserVaultStore(context))
+            BrowserVault(LazyBrowserVaultStore { EncryptedBrowserVaultStore(context) })
     }
 }
