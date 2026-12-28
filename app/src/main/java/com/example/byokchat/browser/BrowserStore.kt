@@ -9,14 +9,20 @@ import org.json.JSONObject
 
 class BrowserStore(context: Context) : UserScriptStore {
 
+    private val appContext: Context = context.applicationContext
+
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val faviconFiles = FaviconFileStore(
-        File(context.applicationContext.noBackupFilesDir, "favicons"),
+        File(appContext.noBackupFilesDir, "favicons"),
     )
 
     private var legacyFaviconsMigrated = false
+
+    private val libraryDb by lazy { BrowserLibraryDb(appContext) }
+
+    private var libraryReady = false
 
     private val lock = Any()
 
@@ -46,58 +52,48 @@ class BrowserStore(context: Context) : UserScriptStore {
     fun addHistory(url: String, title: String) {
         if (url.isBlank()) return
         synchronized(lock) {
-            writeHistory(mergeHistory(readHistory(), url, title, System.currentTimeMillis()))
+            library().addHistory(url, title, System.currentTimeMillis(), HISTORY_CAP)
         }
     }
 
-    fun history(): List<HistoryEntry> = synchronized(lock) { readHistory() }
+    fun history(): List<HistoryEntry> = synchronized(lock) { library().history() }
 
     fun searchHistory(q: String): List<HistoryEntry> = synchronized(lock) {
-        filterHistory(readHistory(), q)
+        filterHistory(library().history(), q)
     }
 
     fun deleteHistory(url: String, visitedAt: Long) {
-        synchronized(lock) {
-            writeHistory(readHistory().filterNot { it.url == url && it.visitedAt == visitedAt })
-        }
+        synchronized(lock) { library().deleteHistory(url, visitedAt) }
     }
 
     fun clearHistory(sinceMs: Long) {
-        synchronized(lock) { writeHistory(historyAfterClear(readHistory(), sinceMs)) }
+        synchronized(lock) { library().clearHistory(sinceMs) }
     }
 
     fun deleteHistoryForHosts(hosts: Collection<String>) {
         if (hosts.isEmpty()) return
-        synchronized(lock) {
-            writeHistory(
-                SiteDataPolicy.historyAfterClearingHosts(readHistory(), hosts),
-            )
-        }
+        synchronized(lock) { library().deleteHistoryForHosts(hosts) }
     }
 
-    fun bookmarks(): List<BookmarkEntry> = synchronized(lock) { readBookmarks() }
+    fun bookmarks(): List<BookmarkEntry> = synchronized(lock) { library().bookmarks() }
 
     fun addBookmark(url: String, title: String) {
         if (url.isBlank()) return
         synchronized(lock) {
-            writeBookmarks(upsertBookmark(readBookmarks(), url, title, System.currentTimeMillis()))
+            library().addBookmark(url, title, System.currentTimeMillis())
         }
     }
 
     fun removeBookmark(url: String) {
-        synchronized(lock) { writeBookmarks(readBookmarks().filterNot { it.url == url }) }
+        synchronized(lock) { library().removeBookmark(url) }
     }
 
     fun renameBookmark(url: String, newTitle: String) {
-        synchronized(lock) {
-            writeBookmarks(readBookmarks().map {
-                if (it.url == url) it.copy(title = newTitle) else it
-            })
-        }
+        synchronized(lock) { library().renameBookmark(url, newTitle) }
     }
 
     fun isBookmarked(url: String): Boolean = synchronized(lock) {
-        readBookmarks().any { it.url == url }
+        library().isBookmarked(url)
     }
 
     fun shortcuts(): List<ShortcutEntry> = synchronized(lock) { readShortcuts() }
@@ -172,18 +168,18 @@ class BrowserStore(context: Context) : UserScriptStore {
         }
     }
 
-    fun downloads(): List<DownloadEntry> = synchronized(lock) { readDownloads() }
+    fun downloads(): List<DownloadEntry> = synchronized(lock) { library().downloads() }
 
     fun upsertDownload(e: DownloadEntry) {
-        synchronized(lock) { writeDownloads(upsertDownloadEntry(readDownloads(), e)) }
+        synchronized(lock) { library().upsertDownload(e) }
     }
 
     fun removeDownload(id: String) {
-        synchronized(lock) { writeDownloads(readDownloads().filterNot { it.id == id }) }
+        synchronized(lock) { library().removeDownload(id) }
     }
 
     fun clearFinishedDownloads() {
-        synchronized(lock) { writeDownloads(downloadsAfterClearFinished(readDownloads())) }
+        synchronized(lock) { library().clearFinishedDownloads() }
     }
 
     fun downloadFolder(owner: DownloadOwner = DownloadOwner.USER): DownloadFolder? =
@@ -659,12 +655,31 @@ class BrowserStore(context: Context) : UserScriptStore {
 
     fun clearBrowsingData(history: Boolean, cookiesNote: Boolean = false) {
         synchronized(lock) {
-            if (history) writeHistory(emptyList())
+            if (history) library().clearHistory(0L)
         }
     }
 
     fun clearDownloadsList() {
-        synchronized(lock) { writeDownloads(emptyList()) }
+        synchronized(lock) { library().clearDownloads() }
+    }
+
+    private fun library(): BrowserLibraryDb {
+        if (!libraryReady) {
+            libraryDb.ensureMigrated {
+                LegacyBrowserLists(
+                    history = readLegacyHistory(),
+                    bookmarks = readLegacyBookmarks(),
+                    downloads = readLegacyDownloads(),
+                )
+            }
+            prefs.edit()
+                .remove(LEGACY_KEY_HISTORY)
+                .remove(LEGACY_KEY_BOOKMARKS)
+                .remove(LEGACY_KEY_DOWNLOADS)
+                .commit()
+            libraryReady = true
+        }
+        return libraryDb
     }
 
     private fun readArray(key: String): JSONArray {
@@ -749,8 +764,8 @@ class BrowserStore(context: Context) : UserScriptStore {
         writeArray(KEY_SESSION_TABS, array)
     }
 
-    private fun readHistory(): List<HistoryEntry> {
-        val array = readArray(KEY_HISTORY)
+    private fun readLegacyHistory(): List<HistoryEntry> {
+        val array = readArray(LEGACY_KEY_HISTORY)
         val result = mutableListOf<HistoryEntry>()
         for (i in 0 until array.length()) {
             val o = array.optJSONObject(i) ?: continue
@@ -767,21 +782,8 @@ class BrowserStore(context: Context) : UserScriptStore {
         return result
     }
 
-    private fun writeHistory(entries: List<HistoryEntry>) {
-        val array = JSONArray()
-        for (entry in entries) {
-            array.put(
-                JSONObject()
-                    .put("url", entry.url)
-                    .put("title", entry.title)
-                    .put("visitedAt", entry.visitedAt)
-            )
-        }
-        writeArray(KEY_HISTORY, array)
-    }
-
-    private fun readBookmarks(): List<BookmarkEntry> {
-        val array = readArray(KEY_BOOKMARKS)
+    private fun readLegacyBookmarks(): List<BookmarkEntry> {
+        val array = readArray(LEGACY_KEY_BOOKMARKS)
         val result = mutableListOf<BookmarkEntry>()
         for (i in 0 until array.length()) {
             val o = array.optJSONObject(i) ?: continue
@@ -796,19 +798,6 @@ class BrowserStore(context: Context) : UserScriptStore {
             )
         }
         return result
-    }
-
-    private fun writeBookmarks(entries: List<BookmarkEntry>) {
-        val array = JSONArray()
-        for (entry in entries) {
-            array.put(
-                JSONObject()
-                    .put("url", entry.url)
-                    .put("title", entry.title)
-                    .put("createdAt", entry.createdAt)
-            )
-        }
-        writeArray(KEY_BOOKMARKS, array)
     }
 
     private fun readShortcuts(): List<ShortcutEntry> {
@@ -911,8 +900,8 @@ class BrowserStore(context: Context) : UserScriptStore {
         writeArray(LEGACY_KEY_FAVICONS, array)
     }
 
-    private fun readDownloads(): List<DownloadEntry> {
-        val array = readArray(KEY_DOWNLOADS)
+    private fun readLegacyDownloads(): List<DownloadEntry> {
+        val array = readArray(LEGACY_KEY_DOWNLOADS)
         val result = mutableListOf<DownloadEntry>()
         for (i in 0 until array.length()) {
             val o = array.optJSONObject(i) ?: continue
@@ -941,27 +930,6 @@ class BrowserStore(context: Context) : UserScriptStore {
             result.add(entry)
         }
         return result
-    }
-
-    private fun writeDownloads(entries: List<DownloadEntry>) {
-        val array = JSONArray()
-        for (entry in entries) {
-            array.put(
-                JSONObject()
-                    .put("id", entry.id)
-                    .put("url", entry.url)
-                    .put("fileName", entry.fileName)
-                    .put("status", entry.status.name)
-                    .put("path", entry.path)
-                    .put("createdAt", entry.createdAt)
-                    .put("totalBytes", entry.totalBytes)
-                    .put("downloadedBytes", entry.downloadedBytes)
-                    .put("mimeType", entry.mimeType)
-                    .put("error", entry.error)
-                    .put("owner", entry.owner.name)
-            )
-        }
-        writeArray(KEY_DOWNLOADS, array)
     }
 
     private fun readPermissions(): List<SitePermissionEntry> {
@@ -1150,12 +1118,12 @@ class BrowserStore(context: Context) : UserScriptStore {
         private const val PREFS_NAME = "browser_store"
 
         private const val KEY_SESSION_TABS = "v1_session_tabs"
-        private const val KEY_HISTORY = "v1_history"
-        private const val KEY_BOOKMARKS = "v1_bookmarks"
+        private const val LEGACY_KEY_HISTORY = "v1_history"
+        private const val LEGACY_KEY_BOOKMARKS = "v1_bookmarks"
         private const val KEY_SHORTCUTS = "v1_shortcuts"
         private const val LEGACY_KEY_FAVICONS = "v1_favicons"
         private const val MAX_LEGACY_BASE64_CHARS = 45_000
-        private const val KEY_DOWNLOADS = "v1_downloads"
+        private const val LEGACY_KEY_DOWNLOADS = "v1_downloads"
         private const val KEY_DOWNLOAD_FOLDER_KIND = "v1_download_folder_kind"
         private const val KEY_DOWNLOAD_FOLDER_URI = "v1_download_folder_uri"
         private const val KEY_DOWNLOAD_FOLDER_LABEL = "v1_download_folder_label"
@@ -1213,50 +1181,10 @@ class BrowserStore(context: Context) : UserScriptStore {
             }
         }
 
-        internal fun mergeHistory(
-            existing: List<HistoryEntry>,
-            url: String,
-            title: String,
-            now: Long,
-            cap: Int = HISTORY_CAP,
-        ): List<HistoryEntry> {
-            val newest = existing.firstOrNull()
-            val merged = if (newest != null && newest.url == url) {
-                val updated = newest.copy(
-                    title = if (title.isNotBlank()) title else newest.title,
-                    visitedAt = now,
-                )
-                listOf(updated) + existing.drop(1)
-            } else {
-                listOf(HistoryEntry(url = url, title = title, visitedAt = now)) + existing
-            }
-            return merged.take(cap)
-        }
-
         internal fun filterHistory(entries: List<HistoryEntry>, query: String): List<HistoryEntry> {
             val q = query.trim().lowercase()
             if (q.isEmpty()) return entries
             return entries.filter { q in it.url.lowercase() || q in it.title.lowercase() }
-        }
-
-        internal fun historyAfterClear(
-            entries: List<HistoryEntry>,
-            sinceMs: Long,
-        ): List<HistoryEntry> =
-            if (sinceMs <= 0L) emptyList() else entries.filter { it.visitedAt < sinceMs }
-
-        internal fun upsertBookmark(
-            existing: List<BookmarkEntry>,
-            url: String,
-            title: String,
-            now: Long,
-        ): List<BookmarkEntry> {
-            if (existing.none { it.url == url }) {
-                return listOf(BookmarkEntry(url = url, title = title, createdAt = now)) + existing
-            }
-            return existing.map {
-                if (it.url == url && title.isNotBlank()) it.copy(title = title) else it
-            }
         }
 
         internal fun upsertDownloadEntry(
