@@ -45,7 +45,10 @@ data class ConversationEntity(
         childColumns = ["conversationId"],
         onDelete = ForeignKey.CASCADE,
     )],
-    indices = [Index("conversationId"), Index("turnId")],
+    indices = [
+        Index("conversationId", "seq"),
+        Index("conversationId", "turnId", "seq"),
+    ],
 )
 data class MessageEntity(
     @PrimaryKey val id: String,
