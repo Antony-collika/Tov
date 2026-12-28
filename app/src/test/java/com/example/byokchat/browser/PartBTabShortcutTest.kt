@@ -172,23 +172,6 @@ class PartBTabShortcutTest {
         )
     }
 
-    @Test
-    fun `favicon cache is bounded and clears by host`() {
-        var cache = FaviconCache.upsert(emptyList(), "www.a.example", "AAA", 1)
-        cache = FaviconCache.upsert(cache, "b.example", "BBB", 2)
-        cache = FaviconCache.upsert(cache, "www.a.example", "CCC", 3)
-        assertEquals(2, cache.size)
-        assertEquals("CCC", FaviconCache.forUrl(cache, "https://a.example/x")?.pngBase64)
-        val oversized = FaviconCache.upsert(
-            cache, "big.example", "x".repeat(FaviconCache.MAX_BASE64_CHARS + 1), 4,
-        )
-        assertEquals(cache, oversized)
-        assertEquals(
-            listOf("b.example"),
-            FaviconCache.withoutHosts(cache, listOf("a.example")).map { it.host },
-        )
-    }
-
     private class HistoryDriver : BrowserDriver {
         val stack = mutableListOf<String>()
         var index = -1

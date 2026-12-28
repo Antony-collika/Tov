@@ -2,6 +2,8 @@ package com.example.byokchat.browser
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Base64
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -9,6 +11,12 @@ class BrowserStore(context: Context) : UserScriptStore {
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val faviconFiles = FaviconFileStore(
+        File(context.applicationContext.noBackupFilesDir, "favicons"),
+    )
+
+    private var legacyFaviconsMigrated = false
 
     private val lock = Any()
 
@@ -128,30 +136,40 @@ class BrowserStore(context: Context) : UserScriptStore {
         Shortcuts.byUrl(readShortcuts(), url)
     }
 
-    fun faviconForUrl(url: String): FaviconEntry? = synchronized(lock) {
-        FaviconCache.forUrl(readFavicons(), url)
+    fun faviconPngForUrl(url: String): ByteArray? = synchronized(lock) {
+        migrateLegacyFaviconsLocked()
+        faviconFiles.readForUrl(url)
     }
 
-    fun saveFavicon(host: String, pngBase64: String) {
+    fun saveFavicon(host: String, png: ByteArray) {
         synchronized(lock) {
-            writeFavicons(
-                FaviconCache.upsert(
-                    readFavicons(), host, pngBase64,
-                    System.currentTimeMillis(),
-                ),
-            )
+            migrateLegacyFaviconsLocked()
+            faviconFiles.save(host, png, System.currentTimeMillis())
         }
     }
 
     fun deleteFaviconsForHosts(hosts: Collection<String>) {
         if (hosts.isEmpty()) return
         synchronized(lock) {
-            writeFavicons(FaviconCache.withoutHosts(readFavicons(), hosts))
+            migrateLegacyFaviconsLocked()
+            faviconFiles.deleteHosts(hosts)
+            if (prefs.contains(LEGACY_KEY_FAVICONS)) {
+                val bare = hosts.map { HostFamily.bare(it) }.toSet()
+                writeLegacyFavicons(
+                    readLegacyFavicons().filterNot {
+                        HostFamily.bare(it.host) in bare
+                    },
+                )
+            }
         }
     }
 
     fun clearFavicons() {
-        synchronized(lock) { writeFavicons(emptyList()) }
+        synchronized(lock) {
+            faviconFiles.clear()
+            prefs.edit().remove(LEGACY_KEY_FAVICONS).apply()
+            legacyFaviconsMigrated = true
+        }
     }
 
     fun downloads(): List<DownloadEntry> = synchronized(lock) { readDownloads() }
@@ -828,25 +846,59 @@ class BrowserStore(context: Context) : UserScriptStore {
         writeArray(KEY_SHORTCUTS, array)
     }
 
-    private fun readFavicons(): List<FaviconEntry> {
-        val array = readArray(KEY_FAVICONS)
-        val result = mutableListOf<FaviconEntry>()
+    private data class LegacyFavicon(
+        val host: String,
+        val pngBase64: String,
+        val updatedAt: Long,
+    )
+
+    private fun migrateLegacyFaviconsLocked() {
+        if (legacyFaviconsMigrated) return
+        if (!prefs.contains(LEGACY_KEY_FAVICONS)) {
+            legacyFaviconsMigrated = true
+            return
+        }
+        var allWritten = true
+        for (entry in readLegacyFavicons()) {
+            val png = runCatching {
+                Base64.decode(entry.pngBase64, Base64.NO_WRAP)
+            }.getOrNull() ?: continue
+            if (!FaviconFiles.isAcceptable(entry.host, png.size)) continue
+            if (!faviconFiles.saveMigrated(entry.host, png, entry.updatedAt)) {
+                allWritten = false
+            }
+        }
+        faviconFiles.prune()
+        if (allWritten) {
+            prefs.edit().remove(LEGACY_KEY_FAVICONS).apply()
+            legacyFaviconsMigrated = true
+        }
+    }
+
+    private fun readLegacyFavicons(): List<LegacyFavicon> {
+        val array = readArray(LEGACY_KEY_FAVICONS)
+        val result = mutableListOf<LegacyFavicon>()
         for (i in 0 until array.length()) {
             val o = array.optJSONObject(i) ?: continue
             val host = o.optString("host")
             val data = o.optString("png")
             if (host.isBlank() || data.isBlank() ||
-                data.length > FaviconCache.MAX_BASE64_CHARS
+                data.length > MAX_LEGACY_BASE64_CHARS
             ) {
                 continue
             }
             if (result.any { it.host == host }) continue
-            result.add(FaviconEntry(host, data, o.optLong("updatedAt", 0L)))
+            result.add(LegacyFavicon(host, data, o.optLong("updatedAt", 0L)))
         }
-        return result.take(FaviconCache.CAP)
+        return result.take(FaviconFiles.CAP)
     }
 
-    private fun writeFavicons(entries: List<FaviconEntry>) {
+    private fun writeLegacyFavicons(entries: List<LegacyFavicon>) {
+        if (entries.isEmpty()) {
+            prefs.edit().remove(LEGACY_KEY_FAVICONS).apply()
+            legacyFaviconsMigrated = true
+            return
+        }
         val array = JSONArray()
         for (entry in entries) {
             array.put(
@@ -856,7 +908,7 @@ class BrowserStore(context: Context) : UserScriptStore {
                     .put("updatedAt", entry.updatedAt),
             )
         }
-        writeArray(KEY_FAVICONS, array)
+        writeArray(LEGACY_KEY_FAVICONS, array)
     }
 
     private fun readDownloads(): List<DownloadEntry> {
@@ -1101,7 +1153,8 @@ class BrowserStore(context: Context) : UserScriptStore {
         private const val KEY_HISTORY = "v1_history"
         private const val KEY_BOOKMARKS = "v1_bookmarks"
         private const val KEY_SHORTCUTS = "v1_shortcuts"
-        private const val KEY_FAVICONS = "v1_favicons"
+        private const val LEGACY_KEY_FAVICONS = "v1_favicons"
+        private const val MAX_LEGACY_BASE64_CHARS = 45_000
         private const val KEY_DOWNLOADS = "v1_downloads"
         private const val KEY_DOWNLOAD_FOLDER_KIND = "v1_download_folder_kind"
         private const val KEY_DOWNLOAD_FOLDER_URI = "v1_download_folder_uri"

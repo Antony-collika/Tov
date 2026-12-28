@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -101,10 +100,7 @@ internal fun storedFavicon(
     store: com.example.byokchat.browser.BrowserStore?,
     url: String,
 ): Bitmap? {
-    val entry = store?.faviconForUrl(url) ?: return null
-    val bytes = runCatching {
-        Base64.decode(entry.pngBase64, Base64.NO_WRAP)
-    }.getOrNull() ?: return null
+    val bytes = store?.faviconPngForUrl(url) ?: return null
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 }
 

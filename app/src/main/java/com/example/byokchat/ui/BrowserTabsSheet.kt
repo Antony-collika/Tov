@@ -184,7 +184,11 @@ internal fun BoxScope.BrowserTabsSheet(
                         items(shownTabs, key = { it.id }) { tab ->
                             val favicon = remember(tab.id, tab.url, libraryTick) {
                                 session.tabFavicon(tab.id)
-                                    ?: storedFavicon(session.store, tab.url)
+                                    ?: if (tab.mode == TabMode.INCOGNITO) {
+                                        null
+                                    } else {
+                                        storedFavicon(session.store, tab.url)
+                                    }
                             }
                             Surface(
                                 color = MaterialTheme.colorScheme

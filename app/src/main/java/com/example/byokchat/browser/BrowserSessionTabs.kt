@@ -1028,12 +1028,7 @@ fun BrowserSession.captureViewedFavicon() {
         scaled.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
     }.getOrDefault(false)
     if (!ok || out.size() == 0) return
-    store?.saveFavicon(
-        host,
-        android.util.Base64.encodeToString(
-            out.toByteArray(), android.util.Base64.NO_WRAP,
-        ),
-    )
+    store?.saveFavicon(host, out.toByteArray())
 }
 
 suspend fun BrowserSession.setTabMode(id: String, mode: TabMode): BrowserSnapshot {
