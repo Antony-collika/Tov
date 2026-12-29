@@ -524,7 +524,7 @@ class BrowserSessionTest {
         assertTrue(session.takeoverActiveFlow.value)
         session.handBack()
         val blocked = withTimeoutOrNull(1_000) { waiting.await() }
-        assertTrue(blocked!!.contains("Another agent task"))
+        assertTrue(blocked!!.contains("The browser is held by Main"))
     }
 
     @Test
@@ -1807,7 +1807,7 @@ class BrowserSessionTest {
         assertNull(session.beginAgentRun("main:1", "chat-a"))
         session.navigate("https://example.com")
         val blocked = session.beginAgentRun("sub:web:2", "chat-b")
-        assertTrue(blocked!!.contains("Another agent task"))
+        assertTrue(blocked!!.contains("The browser is held by Main"))
         session.endAgentRun("main:1", AgentRunEnd.NORMAL)
         assertNull(session.beginAgentRun("sub:web:2", "chat-b"))
     }
