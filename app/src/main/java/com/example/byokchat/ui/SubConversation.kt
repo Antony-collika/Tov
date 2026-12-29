@@ -71,22 +71,22 @@ private fun buildConversation(
         }
         if (!mainInbox) {
             decodeDirectOrderRecords(run.directOrdersJson)
-                .forEachIndexed { idx, order ->
-                    val text = order.text.ifBlank {
-                        when (order.kind) {
+                .forEachIndexed { idx, direct ->
+                    val text = direct.text.ifBlank {
+                        when (direct.kind) {
                             "SCREENSHOT" -> "[Screenshot of the current page]"
-                            else -> order.pageContent.orEmpty()
+                            else -> direct.pageContent.orEmpty()
                         }
                     }
                     if (text.isNotBlank()) {
                         timed += Timed(
-                            order.at, order++,
+                            direct.at, order++,
                             SubConversationItem(
                                 "run-${run.id}-direct-$idx",
                                 senderId = "user",
                                 senderName = "You",
                                 toName = run.agentName,
-                                text = if (order.delivered) text
+                                text = if (direct.delivered) text
                                 else "$text\n(not delivered — the run " +
                                     "ended before ${run.agentName} " +
                                     "could read it)",
