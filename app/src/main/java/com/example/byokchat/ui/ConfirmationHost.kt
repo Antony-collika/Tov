@@ -44,7 +44,7 @@ fun ConfirmationHost() {
     AlertDialog(
         onDismissRequest = { },
         properties = AgentPromptDialogProperties,
-        title = { Text(if (danger) "${req.agentName} wants to DELETE data" else "${req.agentName} wants to do something") },
+        title = { Text(if (danger) "${req.agentName} wants to DELETE data" else "${req.agentName} asks to use ${req.toolName}") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("Tool: ${req.toolName}", style = MaterialTheme.typography.labelLarge)
@@ -68,9 +68,9 @@ fun ConfirmationHost() {
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("Delete") }
                     } else {
-                        Button(onClick = { broker.resolve(req, true) }, modifier = Modifier.fillMaxWidth()) { Text("Allow") }
-                        OutlinedButton(onClick = { broker.allowAllInRound(req) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Allow all in this round")
+                        Button(onClick = { broker.resolve(req, true) }, modifier = Modifier.fillMaxWidth()) { Text("Allow once") }
+                        OutlinedButton(onClick = { broker.allowAllInScope(req) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(req.allowAllLabel)
                         }
                         TextButton(
                             onClick = {
@@ -78,13 +78,21 @@ fun ConfirmationHost() {
                                 broker.resolve(req, true)
                             },
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Always allow this tool") }
+                        ) {
+                            Text(
+                                if (container.registry.tool(req.uid)?.isGrouped == true) {
+                                    "Always allow this tool group for all agents"
+                                } else {
+                                    "Always allow this tool for all agents"
+                                },
+                            )
+                        }
                     }
                     TextButton(onClick = { denying = true }, modifier = Modifier.fillMaxWidth()) { Text("Deny") }
                 }
                 if (!danger) {
                     Text(
-                        "\u201CAlways allow\u201D can be undone in Settings \u2192 Tools. Deleting is always asked.",
+                        "Always allow applies to every agent and can be undone in Settings \u2192 Tools. Deleting is always asked.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 8.dp),

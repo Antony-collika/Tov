@@ -19,9 +19,16 @@ class ConfirmRequest(
     val detail: String,
     val turnId: String = "",
     val agentName: String = "Main",
-    val roundId: String = "",
+    val scopeId: String = "",
 ) {
-    val scopeKey: String get() = roundId.ifBlank { turnId }
+    val scopeKey: String get() = scopeId.ifBlank { turnId }
+
+    val allowAllLabel: String
+        get() = if (scopeId.startsWith("sub:")) {
+            "Allow all tools by $agentName in this run"
+        } else {
+            "Allow all tools by $agentName in this turn"
+        }
     val result = CompletableDeferred<ApprovalOutcome>()
     val id: Int = nextId.incrementAndGet()
 
@@ -40,10 +47,10 @@ class ConfirmationBroker {
     @Volatile
     var onFinished: ((ConfirmRequest) -> Unit)? = null
 
-    private val roundAllowed: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val scopeAllowed: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     suspend fun ask(req: ConfirmRequest): ApprovalOutcome {
-        if (req.risk != Risk.DELETE && req.scopeKey.isNotEmpty() && req.scopeKey in roundAllowed) return ApprovalOutcome.Approved
+        if (req.risk != Risk.DELETE && req.scopeKey.isNotEmpty() && req.scopeKey in scopeAllowed) return ApprovalOutcome.Approved
         _pending.update { it + req }
         onRequested?.invoke(req)
         try {
@@ -61,23 +68,23 @@ class ConfirmationBroker {
         )
     }
 
-    fun allowAllInRound(req: ConfirmRequest) {
+    fun allowAllInScope(req: ConfirmRequest) {
         if (req.risk == Risk.DELETE || req.scopeKey.isEmpty()) {
             resolve(req, true)
             return
         }
-        roundAllowed.add(req.scopeKey)
+        scopeAllowed.add(req.scopeKey)
         resolve(req, true)
         _pending.value.filter { it.scopeKey == req.scopeKey && it.risk != Risk.DELETE }.forEach { resolve(it, true) }
     }
 
     fun endTurn(turnId: String) {
-        roundAllowed.remove(turnId)
-        roundAllowed.remove("main:$turnId")
+        scopeAllowed.remove(turnId)
+        scopeAllowed.remove("main:$turnId")
     }
 
-    fun endRun(roundId: String) {
-        roundAllowed.remove(roundId)
+    fun endRun(scopeId: String) {
+        scopeAllowed.remove(scopeId)
     }
 
     fun resolveById(id: Int, allowed: Boolean) {

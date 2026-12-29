@@ -14,14 +14,14 @@ class ConfirmationBrokerTest {
         turn: String = "t1",
         agent: String = "Main",
         round: String = "main:t1",
-    ) = ConfirmRequest("tool", "x.y", risk, "detail", turn, agentName = agent, roundId = round)
+    ) = ConfirmRequest("tool", "x.y", risk, "detail", turn, agentName = agent, scopeId = round)
 
-    @Test fun allowAllCoversLaterRequestsOfTheSameRound() = runBlocking {
+    @Test fun allowAllCoversLaterRequestsOfTheSameScope() = runBlocking {
         val b = ConfirmationBroker()
         val first = req(Risk.WRITE)
         val answer = async { b.ask(first) }
         yield()
-        b.allowAllInRound(first)
+        b.allowAllInScope(first)
         assertTrue(answer.await().isApproved)
         assertTrue(b.ask(req(Risk.WRITE)).isApproved)
         assertTrue(b.pending.value.isEmpty())
@@ -35,7 +35,7 @@ class ConfirmationBrokerTest {
         val a2 = async { b.ask(second) }
         yield()
         assertEquals(2, b.pending.value.size)
-        b.allowAllInRound(first)
+        b.allowAllInScope(first)
         assertTrue(a1.await().isApproved)
         assertTrue(a2.await().isApproved)
     }
@@ -45,7 +45,7 @@ class ConfirmationBrokerTest {
         val first = req(Risk.WRITE)
         val a1 = async { b.ask(first) }
         yield()
-        b.allowAllInRound(first)
+        b.allowAllInScope(first)
         a1.await()
 
         val del = req(Risk.DELETE)
@@ -57,12 +57,12 @@ class ConfirmationBrokerTest {
         assertEquals(ApprovalOutcome.Denied(), a2.await())
     }
 
-    @Test fun otherRoundsAreNotCovered() = runBlocking {
+    @Test fun otherScopesAreNotCovered() = runBlocking {
         val b = ConfirmationBroker()
         val first = req(Risk.WRITE, agent = "Bob", round = "sub:bob:111")
         val a1 = async { b.ask(first) }
         yield()
-        b.allowAllInRound(first)
+        b.allowAllInScope(first)
         a1.await()
 
         val other = req(Risk.WRITE, agent = "Bob", round = "sub:bob:222")
@@ -78,7 +78,7 @@ class ConfirmationBrokerTest {
         val first = req(Risk.WRITE, agent = "Bob", round = "sub:bob:111")
         val a1 = async { b.ask(first) }
         yield()
-        b.allowAllInRound(first)
+        b.allowAllInScope(first)
         a1.await()
 
         val other = req(Risk.WRITE, agent = "Danny", round = "sub:danny:111")
@@ -94,7 +94,7 @@ class ConfirmationBrokerTest {
         val first = req(Risk.WRITE)
         val a1 = async { b.ask(first) }
         yield()
-        b.allowAllInRound(first)
+        b.allowAllInScope(first)
         a1.await()
         b.endTurn("t1")
 
@@ -111,7 +111,7 @@ class ConfirmationBrokerTest {
         val first = req(Risk.WRITE, agent = "Bob", round = "sub:bob:111")
         val a1 = async { b.ask(first) }
         yield()
-        b.allowAllInRound(first)
+        b.allowAllInScope(first)
         a1.await()
         b.endRun("sub:bob:111")
 
@@ -136,6 +136,17 @@ class ConfirmationBrokerTest {
         )
         assertEquals("User denied.", ApprovalOutcome.Denied().resultText())
         assertEquals("User denied.", ApprovalOutcome.Denied("  ").resultText())
+    }
+
+    @Test fun allowAllLabelNamesTheAgentAndScope() {
+        assertEquals(
+            "Allow all tools by Main in this turn",
+            req(Risk.WRITE).allowAllLabel,
+        )
+        assertEquals(
+            "Allow all tools by Bob in this run",
+            req(Risk.WRITE, agent = "Bob", round = "sub:bob:111").allowAllLabel,
+        )
     }
 
     @Test fun requestNamesTheAskingAgent() {

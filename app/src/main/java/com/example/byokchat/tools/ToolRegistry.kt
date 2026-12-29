@@ -320,10 +320,10 @@ class ToolRegistry(
             val agentName = callerId?.let { id ->
                 teamProvider().firstOrNull { it.id == id }?.name ?: id
             } ?: "Main"
-            val roundId = currentRunKey() ?: "main:$turnId"
+            val scopeId = currentRunKey() ?: "main:$turnId"
             activityStatus.setPhase(statusId, ActiveToolPhase.WAITING_APPROVAL)
             val approval = confirmations.ask(
-                ConfirmRequest(displayName, tool.uid, tool.riskFor(args), detail, turnId, agentName = agentName, roundId = roundId),
+                ConfirmRequest(displayName, tool.uid, tool.riskFor(args), detail, turnId, agentName = agentName, scopeId = scopeId),
             )
             activityStatus.setPhase(statusId, ActiveToolPhase.RUNNING)
             approval.resultText()?.let { deniedText ->
