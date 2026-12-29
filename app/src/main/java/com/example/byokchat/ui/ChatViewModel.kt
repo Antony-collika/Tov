@@ -17,6 +17,7 @@ import com.example.byokchat.chat.AssembledRequest
 import com.example.byokchat.chat.ContextBuilder
 import com.example.byokchat.chat.HistoryExporter
 import com.example.byokchat.chat.HistorySync
+import com.example.byokchat.chat.ModelFacingText
 import com.example.byokchat.chat.PendingTextFile
 import com.example.byokchat.chat.RepairMode
 import com.example.byokchat.chat.RequestAssembler
@@ -248,7 +249,10 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             com.example.byokchat.tools.ParsedTool(uid, def.name, def.description)
         }
         val toolDefs = defsForUids.map { it.second }
-        val system = layout.systemText(vars)
+        val system = ModelFacingText.systemWithAvailableTools(
+            layout.systemText(vars),
+            toolDefs.map { it.name },
+        )
         val budget = ContextBuilder.budget(
             cfg, modelName, system,
             toolDefs.sumOf { TokenEstimator.text(it.name + it.description + it.schema.toString()) },

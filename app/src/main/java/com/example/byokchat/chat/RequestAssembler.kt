@@ -133,7 +133,10 @@ object RequestAssembler {
             )
         }
 
-        val systemParts = layout.systemParts(vars)
+        val systemParts = layout.systemParts(vars) + SystemPart(
+            ModelFacingText.availableToolsPrompt(toolDefs.map { it.name }),
+            SystemSource.APP_ADDED,
+        )
         val system = systemParts.joinToString("\n\n") { it.text }
 
         val messages = mutableListOf<AssembledMessage>()

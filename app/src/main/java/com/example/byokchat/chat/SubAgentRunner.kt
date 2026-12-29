@@ -295,12 +295,16 @@ class SubAgentRunner(
                     val defs = tools.definitionsForSub(liveAgent)
                     val exposed = defs.map { (uid, def) -> ParsedTool(uid, def.name, def.description) }
                     val toolDefs = defs.map { it.second }
+                    val requestSystem = ModelFacingText.systemWithAvailableTools(
+                        system,
+                        toolDefs.map { it.name },
+                    )
                     val compactedMessages = ContextBuilder.compactOldScreenshots(subMessages)
                     if (compactedMessages != subMessages) {
                         subMessages.clear()
                         subMessages.addAll(compactedMessages)
                     }
-                    val estimate = TokenEstimator.text(system) +
+                    val estimate = TokenEstimator.text(requestSystem) +
                         subMessages.sumOf { TokenEstimator.message(it) } +
                         toolDefs.sumOf { TokenEstimator.text(it.name + it.description + it.schema.toString()) }
                     tokensUsed = maxOf(tokensUsed, estimate)
@@ -324,7 +328,7 @@ class SubAgentRunner(
                         break
                     }
                     val request = AiRequest(
-                        model, system, subMessages.toList(), toolDefs,
+                        model, requestSystem, subMessages.toList(), toolDefs,
                         cfg.maxOutputTokens, settings.metadata.value,
                         sessionId = conversationId, turnNo = turnNo,
                     )

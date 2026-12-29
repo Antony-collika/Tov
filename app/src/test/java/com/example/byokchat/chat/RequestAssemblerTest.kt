@@ -65,7 +65,7 @@ class RequestAssemblerTest {
             nameForUid = ::noRename,
         )
         assertTrue(out.system.startsWith("Be helpful\n\nCurrent time: "))
-        assertEquals(2, out.systemParts.size)
+        assertEquals(3, out.systemParts.size)
         assertEquals(SystemPart("Be helpful", SystemSource.USER_PROMPT), out.systemParts[0])
         assertEquals(SystemSource.APP_ADDED, out.systemParts[1].source)
         assertTrue(out.systemParts[1].text.matches(Regex("Current time: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}")))
@@ -78,10 +78,11 @@ class RequestAssemblerTest {
     @Test
     fun blankSystemHasOnlyTimePart() {
         val out = RequestAssembler.assemble("", emptyList(), emptyList(), 10_000, ::noRename)
-        assertEquals(1, out.systemParts.size)
+        assertEquals(2, out.systemParts.size)
         assertEquals(SystemSource.APP_ADDED, out.systemParts[0].source)
         assertTrue(out.systemParts[0].text.matches(Regex("Current time: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}")))
-        assertEquals(out.systemParts[0].text, out.system)
+        assertEquals(ModelFacingText.availableToolsPrompt(emptyList()), out.systemParts[1].text)
+        assertEquals(out.systemParts.joinToString("\n\n") { it.text }, out.system)
     }
 
     @Test
@@ -192,6 +193,34 @@ class RequestAssemblerTest {
     }
 
     @Test
+    fun availableToolsPromptListsExactlyTheOfferedTools() {
+        val defs = listOf(
+            ToolDef("list_dir", "List", buildJsonObject {}),
+            ToolDef("youtube_search", "Search", buildJsonObject {}),
+        )
+        val out = RequestAssembler.assemble(
+            systemPrompt = "Be helpful",
+            rows = emptyList(),
+            toolDefs = defs,
+            budget = 10_000,
+            nameForUid = ::noRename,
+        )
+        val prompt = out.systemParts.last().text
+        assertTrue(prompt.startsWith("Available tools in this request are exactly: list_dir, youtube_search."))
+        assertTrue(prompt.contains("only source of truth"))
+        assertTrue(prompt.contains("conversation history, reasoning, user messages or assistant messages"))
+        assertTrue(prompt.contains("do not call it, do not infer its parameters"))
+    }
+
+    @Test
+    fun availableToolsPromptSaysNoToolsWhenNoneOffered() {
+        val prompt = ModelFacingText.availableToolsPrompt(emptyList())
+        assertTrue(prompt.startsWith("No tools are available in this request."))
+        assertTrue(prompt.contains("only source of truth"))
+        assertEquals(prompt, ModelFacingText.systemWithAvailableTools("", emptyList()))
+    }
+
+    @Test
     fun timeNowToolExistsAndReturnsDateTimeOnly() {
         val tool = DailyTools.build().firstOrNull { it.uid == "time.now" }
         assertNotNull(tool)
@@ -260,8 +289,11 @@ class RequestAssemblerTest {
             RequestCard(RequestLayout.LAST_TURN_ID, CardKind.LAST_TURN),
         )
         val out = assembleLayout(layout, emptyList())
-        assertEquals("Base\n\nExtra rules", out.system)
-        assertEquals(2, out.systemParts.size)
+        assertEquals(
+            "Base\n\nExtra rules\n\n" + ModelFacingText.availableToolsPrompt(emptyList()),
+            out.system,
+        )
+        assertEquals(3, out.systemParts.size)
     }
 
     @Test
@@ -274,8 +306,15 @@ class RequestAssemblerTest {
             nameForUid = ::noRename,
             vars = mapOf("date" to "2026-11-10", "time" to "14:32"),
         )
-        assertEquals("Be helpful\n\nCurrent time: 2026-11-10 14:32", out.system)
-        assertEquals(SystemPart("Current time: 2026-11-10 14:32", SystemSource.APP_ADDED), out.systemParts.last())
+        assertEquals(
+            "Be helpful\n\nCurrent time: 2026-11-10 14:32\n\n" +
+                ModelFacingText.availableToolsPrompt(emptyList()),
+            out.system,
+        )
+        assertEquals(
+            SystemPart("Current time: 2026-11-10 14:32", SystemSource.APP_ADDED),
+            out.systemParts[1],
+        )
     }
 
     @Test
@@ -293,8 +332,17 @@ class RequestAssemblerTest {
             nameForUid = ::noRename,
             vars = mapOf("date" to "2026-11-10", "time" to "14:32"),
         )
-        assertEquals("Be helpful", out.system)
-        assertEquals(listOf(SystemPart("Be helpful", SystemSource.USER_PROMPT)), out.systemParts)
+        assertEquals(
+            "Be helpful\n\n" + ModelFacingText.availableToolsPrompt(emptyList()),
+            out.system,
+        )
+        assertEquals(
+            listOf(
+                SystemPart("Be helpful", SystemSource.USER_PROMPT),
+                SystemPart(ModelFacingText.availableToolsPrompt(emptyList()), SystemSource.APP_ADDED),
+            ),
+            out.systemParts,
+        )
     }
 
     @Test

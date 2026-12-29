@@ -270,7 +270,10 @@ class ChatEngine(
                 }
                 val toolDefs = if (repair == RepairMode.NO_TOOLS) emptyList()
                 else defsForUids.map { it.second }
-                val system = layout.systemText(vars)
+                val system = ModelFacingText.systemWithAvailableTools(
+                    layout.systemText(vars),
+                    toolDefs.map { it.name },
+                )
                 val budget = ContextBuilder.budget(
                     cfg, model, system,
                     toolDefs.sumOf { TokenEstimator.text(it.name + it.description + it.schema.toString()) },
