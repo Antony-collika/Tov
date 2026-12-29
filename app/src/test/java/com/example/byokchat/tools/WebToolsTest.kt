@@ -188,7 +188,10 @@ class WebToolsTest {
 
         override suspend fun requestFillApproval(
             host: String,
+            actionLabel: String,
+            detail: String,
             items: List<com.example.byokchat.browser.FillApprovalItem>,
+            formApproval: Boolean,
             formPreApproved: Boolean,
         ): ApprovalOutcome {
             fillApprovalItems += items
@@ -196,7 +199,7 @@ class WebToolsTest {
                 fieldRules.any { rule ->
                     rule.action == com.example.byokchat.browser
                         .FieldRuleAction.NEVER_FILL &&
-                        rule.matches(item.identity)
+                        com.example.byokchat.browser.FieldFillingRules.matches(rule.label, item.identity)
                 }
             }
             if (never) {
@@ -209,13 +212,13 @@ class WebToolsTest {
                 fieldRules.any { rule ->
                     rule.action == com.example.byokchat.browser
                         .FieldRuleAction.ASK_EVERY_TIME &&
-                        rule.matches(item.identity)
+                        com.example.byokchat.browser.FieldFillingRules.matches(rule.label, item.identity)
                 }
             }
-            if (!ask && !formPreApproved && fillThisSite) {
+            if (!ask && !formApproval && !formPreApproved && fillThisSite) {
                 return ApprovalOutcome.Approved
             }
-            fillApprovalCalls += Triple(host, "", formPreApproved)
+            fillApprovalCalls += Triple(host, actionLabel, formApproval || formPreApproved)
             return fillApprovalAnswer
         }
 
@@ -343,7 +346,7 @@ class WebToolsTest {
             reason: String?,
             code: String,
             host: String,
-            scriptName: String?,
+            scriptName: String,
         ): ApprovalOutcome {
             approvalCalls += ApprovalCall(explanation, verdictClean, reason, code)
             return approvalAnswer

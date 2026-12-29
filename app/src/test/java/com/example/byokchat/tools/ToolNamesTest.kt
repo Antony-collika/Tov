@@ -58,6 +58,8 @@ class ToolNamesTest {
             verdictClean: Boolean,
             reason: String?,
             code: String,
+            host: String,
+            scriptName: String,
         ) = ApprovalOutcome.Approved
     }
 

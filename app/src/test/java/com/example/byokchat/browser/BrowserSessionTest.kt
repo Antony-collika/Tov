@@ -885,7 +885,8 @@ class BrowserSessionTest {
         )
         assertTrue(
             session.requestFillApproval(
-                "example.com", email, formPreApproved = false,
+                "example.com", "Fill Email", "",
+                items = email, formPreApproved = false,
             ).isApproved,
         )
         assertNull(session.pendingSensitiveApproval.value)
@@ -905,8 +906,8 @@ class BrowserSessionTest {
         )
         val job = async {
             session.requestFillApproval(
-                "example.com",
-                listOf(
+                "example.com", "Fill Name", "",
+                items = listOf(
                     FillApprovalItem(
                         FieldIdentity(label = "Name"), "fill",
                     ),

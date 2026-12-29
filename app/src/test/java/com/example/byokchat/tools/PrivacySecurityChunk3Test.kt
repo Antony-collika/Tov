@@ -373,7 +373,7 @@ class PrivacySecurityChunk3Test {
             reason: String?,
             code: String,
             host: String,
-            scriptName: String?,
+            scriptName: String,
         ) = ApprovalOutcome.Approved
         override suspend fun requestClickOrSendApproval(
             ctx: ActionContext,
@@ -385,7 +385,10 @@ class PrivacySecurityChunk3Test {
         }
         override suspend fun requestFillApproval(
             host: String,
-            items: List<FillApprovalItem>,
+            actionLabel: String,
+            detail: String,
+            items: List<com.example.byokchat.browser.FillApprovalItem>,
+            formApproval: Boolean,
             formPreApproved: Boolean,
         ): ApprovalOutcome = ApprovalOutcome.Approved
         override suspend fun requestUserScriptApproval(
