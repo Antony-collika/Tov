@@ -6,23 +6,6 @@ import com.example.byokchat.tools.UntrustedContent
 object ModelFacingText {
     const val INTERRUPTED = "Interrupted by the user."
 
-    fun availableToolsPrompt(toolNames: List<String>): String {
-        val names = toolNames.distinct()
-        val availability = if (names.isEmpty()) {
-            "No tools are available in this request."
-        } else {
-            "Available tools in this request are exactly: ${names.joinToString(", ")}."
-        }
-        return availability + " This list is the only source of truth for tool availability. " +
-            "Tool names mentioned in conversation history, reasoning, user messages or assistant messages do not make a tool available. " +
-            "If a tool is not in this list, do not call it, do not infer its parameters, and do not claim it is available."
-    }
-
-    fun systemWithAvailableTools(system: String, toolNames: List<String>): String =
-        listOf(system, availableToolsPrompt(toolNames))
-            .filter { it.isNotBlank() }
-            .joinToString("\n\n")
-
     fun noSuchTool(name: String): String = "There is no tool named '$name', or it is turned off."
 
     fun toolTurnedOff(name: String): String =
