@@ -381,13 +381,15 @@ class BrowserSession(
 
     internal var browserOwnerRunKey: String? = null
 
+    @Volatile internal var lastTaskEndKind: AgentRunEnd? = null
+
     val operationMutex = Mutex()
 
     @Volatile internal var taskGeneration = 0
 
     internal val approvalMutex = Mutex()
 
-    var onUserStopBrowser: ((String?) -> Unit)? = null
+    var onUserStopBrowser: (suspend (String?) -> Boolean)? = null
 
     var onAgentActionExecuted: ((String?) -> Unit)? = null
 

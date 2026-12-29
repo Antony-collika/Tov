@@ -56,7 +56,14 @@ object SubAgentTools {
                 ?: ((env.db.messages().maxTurnNo(conversationId) ?: 0) + 1)
             val callerId = currentCallerAgentId()
             val callerName = callerId?.let { id -> team.firstOrNull { it.id == id }?.name ?: id } ?: "Main"
-            runner.startRun(agent, title, brief, conversationId, turnId, callerId ?: "main", callerName)
+            val callerScope = currentRunScope()
+            runner.startRun(
+                agent, title, brief, conversationId, turnId, callerId ?: "main",
+                callerName,
+                explicitUserTask = callerId == null &&
+                    callerScope?.explicitUserTask == true,
+                taskStartedAtMs = callerScope?.taskStartedAtMs ?: 0L,
+            )
                 ?: throw ToolException("Sub-agent '${agent.name}' is already running a task. Wait for it to finish, or stop it first with stop_subagent.")
             buildSubRunStartedReceipt(agent.name, agent.id, title, turnNo)
         },

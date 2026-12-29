@@ -150,11 +150,11 @@ class AppContainer(val context: Context) {
         }
         browserSession.onUserStopBrowser = { runKey ->
             when {
-                runKey == null -> Unit
-                runKey.startsWith("sub:") ->
-                    subRunner.stopAgentById(runKey.removePrefix("sub:").substringBefore(':'))
+                runKey == null -> true
+                runKey.startsWith("sub:") -> subRunner.stopRunKey(runKey)
                 runKey.startsWith("main:") ->
-                    engine.stopTurn(runKey.removePrefix("main:"))
+                    engine.stopTurnAndAwait(runKey.removePrefix("main:"))
+                else -> true
             }
         }
         registry.onMainWakeText = { conv, text -> engine.requestWakeText(conv, text) }

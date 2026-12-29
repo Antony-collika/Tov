@@ -266,6 +266,23 @@ class ToolRegistry(
             return ToolOutcome(tool.uid, ModelFacingText.invalidArgsJson(e.message), true)
         }
 
+        if (tool.uid == SubAgentTools.STOP_TOOL_UID) {
+            val paused = browserDeps?.session?.takeoverPausedSubAgent()
+            val target = args.str("agent")?.takeIf { it.isNotBlank() }
+            val callerScope = currentRunScope()
+            val explicitNewTask = callerScope?.explicitUserTask == true &&
+                paused != null && callerScope.taskStartedAtMs > paused.second
+            if (paused != null && target == paused.first && !explicitNewTask) {
+                return ToolOutcome(
+                    tool.uid,
+                    "The user has taken over the browser from '$target', so " +
+                        "that sub-agent is paused and was not stopped. Wait for " +
+                        "the user to hand back, or for a new user message.",
+                    true,
+                )
+            }
+        }
+
         val marker = args.str("marker")?.trim()?.takeIf { it.isNotEmpty() }
         if (marker != null && args.keys.all { it in setOf("action", "marker", "offset") }) {
             val scope = (conversationId ?: currentConversationId())?.let { cid ->

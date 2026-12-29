@@ -215,10 +215,16 @@ class BrowserSessionGatewayAdapter(
         runKey: String?,
         conversationId: String?,
         explicitUserTask: Boolean,
-    ): String? = session.beginAgentRun(runKey, conversationId, explicitUserTask)
+        taskStartedAtMs: Long,
+    ): String? = session.beginAgentRun(
+        runKey, conversationId, explicitUserTask, taskStartedAtMs,
+    )
 
     override suspend fun awaitTakeoverResumed(runKey: String): Long =
         session.awaitTakeoverResumed(runKey)
+
+    override fun takeoverPausedSubAgent(): Pair<String, Long>? =
+        session.takeoverPausedSubAgent()
 
     override suspend fun <T> withBrowserOperation(block: suspend () -> T): T {
         if (!session.operationMutex.tryLock()) {

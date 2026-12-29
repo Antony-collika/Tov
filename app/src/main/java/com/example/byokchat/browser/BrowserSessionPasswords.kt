@@ -241,6 +241,12 @@ fun BrowserSession.beginManualLogin() {
     if (passwordController.agentWaitingBox() == null) return
     _loginManualTyping.value = true
     takeoverActive = true
+    if (takeoverPause == null) {
+        takeoverPause = TakeoverPause(
+            browserOwnerRunKey ?: lastAgentRunKey,
+            manualLogin = true,
+        )
+    }
     _ownership.value = BrowserOwnership.UserDriving
     auditLog.log(sessionId, "login_manual_typing", emptyMap())
 }
@@ -282,6 +288,11 @@ suspend fun BrowserSession.fillPasswordBox(tabId: String, username: String): Str
     )
     if (box.agentWaiting) {
         completeLoginGate(LoginResolution.Filled, tab.url, tabId)
+        val pause = takeoverPause
+        if (pause != null && !pause.manualLogin) {
+            return null
+        }
+        if (pause?.manualLogin == true) takeoverPause = null
         if (_ownership.value == BrowserOwnership.UserDriving &&
             _taskBrief.value != null && takeoverPause == null
         ) {
@@ -335,6 +346,7 @@ fun BrowserSession.dismissPasswordBox(tabId: String) {
 }
 
 internal fun BrowserSession.restoreAgentDrivingAfterBox() {
+    if (takeoverPause?.manualLogin == true) takeoverPause = null
     if (_ownership.value == BrowserOwnership.UserDriving &&
         _taskBrief.value != null && takeoverPause == null
     ) {
@@ -346,6 +358,13 @@ internal fun BrowserSession.restoreAgentDrivingAfterBox() {
 suspend fun BrowserSession.resolveLogin(resolution: LoginResolution): BrowserSnapshot {
     val tab = agentTab()
     completeLoginGate(resolution, tab?.url, tab?.id)
+    val pause = takeoverPause
+    if (pause != null && !pause.manualLogin) {
+        return errorSnapshot(
+            "The user is driving the browser, so the page was not read. " +
+                "Hand back to let the agent continue.",
+        )
+    }
     auditLog.log(
         sessionId, "login_resolved",
         mapOf("resolution" to resolution.name),

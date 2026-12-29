@@ -44,6 +44,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -181,6 +182,15 @@ class ChatEngine(
         stop(conversationId)
     }
 
+    suspend fun stopTurnAndAwait(turnId: String): Boolean {
+        val conversationId = turnIds.entries.firstOrNull { it.value == turnId }?.key
+            ?: return true
+        val job = jobs[conversationId]
+        stop(conversationId)
+        if (job == null) return true
+        return withTimeoutOrNull(120_000L) { job.join() } != null
+    }
+
     suspend fun awaitSettled() {
         settleMutex.withLock { }
     }
@@ -191,8 +201,10 @@ class ChatEngine(
         val turnNo = wakeTurnNo ?: msgDao.getTurn(conversationId, turnId)
             .firstOrNull { it.role == "user" }?.turnNo ?: 0
         val runReasoningEpoch = db.conversations().get(conversationId)?.reasoningEpoch ?: 0
-        val firstUserText = msgDao.getTurn(conversationId, turnId)
-            .firstOrNull { it.role == "user" }?.text.orEmpty()
+        val userMessage = msgDao.getTurn(conversationId, turnId)
+            .firstOrNull { it.role == "user" }
+        val firstUserText = userMessage?.text.orEmpty()
+        val taskStartedAtMs = userMessage?.createdAt ?: 0L
         val titleAtTurnStart = db.conversations().get(conversationId)?.title ?: DEFAULT_TITLE
         val autoNameEligible = settings.autoNameConversations.value &&
             wakeText == null && turnNo == 1 &&
@@ -480,7 +492,13 @@ class ChatEngine(
                     val callAction = ToolErrorBlocker.actionOf(call.argsJson)
                     errorBlocker.refusalFor(toolUid, call.name, callAction)?.let { refusal ->
                         ToolOutcome(toolUid, refusal, false)
-                    } ?: withContext(RunScope("main:$turnId", explicitUserTask = wakeText == null)) {
+                    } ?: withContext(
+                        RunScope(
+                            "main:$turnId",
+                            explicitUserTask = wakeText == null,
+                            taskStartedAtMs = taskStartedAtMs,
+                        ),
+                    ) {
                         tools.execute(call, turnId, exposed, conversationId)
                     }
                         .also { errorBlocker.recordOutcome(toolUid, callAction, it.classification) }

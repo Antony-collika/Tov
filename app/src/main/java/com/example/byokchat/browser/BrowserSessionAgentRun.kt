@@ -44,6 +44,7 @@ fun BrowserSession.autoScreenshotAfterMotionConfig(): AutoScreenshotAfterMotionC
     AutoScreenshotAfterMotionPolicy.config(browserSettings())
 
 suspend fun BrowserSession.verificationPageQuiet(): Boolean {
+    if (takeoverPause != null) return true
     val tab = agentTab() ?: return false
     val state = probePageState(tab) ?: return false
     return SnapshotReadiness.settled(
@@ -133,7 +134,9 @@ suspend fun BrowserSession.settleAfterQuickBatch(): BrowserSnapshot {
         ) {
             when (requestSiteApproval(hostAfter)) {
                 SiteApproval.Denied -> {
-                    runCatching { driverFor(tab).goBack() }
+                    if (awaitAgentDriving() == null) {
+                        runCatching { driverFor(tab).goBack() }
+                    }
                     return errorSnapshot(
                         "The batch was delivered and led to " +
                             "$hostAfter. " + siteDeniedMessage(hostAfter),
@@ -142,6 +145,7 @@ suspend fun BrowserSession.settleAfterQuickBatch(): BrowserSnapshot {
                 else -> Unit
             }
         }
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
         val navigated = context == null ||
             (urlAfter.isNotBlank() && urlAfter != context.urlBefore)
         val mediaNote = if (navigated) {
@@ -815,12 +819,19 @@ suspend fun BrowserSession.awaitTakeoverResumed(runKey: String): Long {
     val startedAt = System.currentTimeMillis()
     awaitingUser {
         combine(_takeoverPause, _ownership, _taskBrief) { pause, ownership, task ->
-            pause?.runKey != runKey || task == null ||
-                ownership == BrowserOwnership.AgentDriving ||
-                ownership == BrowserOwnership.Stopped
+            pause == null || (pause.runKey != null && pause.runKey != runKey) ||
+                task == null || ownership == BrowserOwnership.Stopped
         }.first { it }
     }
     return System.currentTimeMillis() - startedAt
+}
+
+fun BrowserSession.takeoverPausedSubAgent(): Pair<String, Long>? {
+    val pause = takeoverPause ?: return null
+    val runKey = pause.runKey ?: return null
+    if (!runKey.startsWith("sub:")) return null
+    val agentId = runKey.removePrefix("sub:").substringBefore(':')
+    return agentId to pause.startedAtMs
 }
 
 internal suspend fun BrowserSession.awaitAgentDriving(): String? {
@@ -829,6 +840,20 @@ internal suspend fun BrowserSession.awaitAgentDriving(): String? {
         when {
             _ownership.value == BrowserOwnership.Stopped || stopGuardActive() ->
                 return STOPPED_MESSAGE
+            takeoverPause != null && _taskBrief.value != null -> {
+                waited = true
+                awaitingUser {
+                    combine(_takeoverPause, _ownership, _taskBrief) { pause, ownership, task ->
+                        pause == null || task == null ||
+                            ownership == BrowserOwnership.Stopped
+                    }.first { it }
+                }
+                if (_taskBrief.value == null ||
+                    _ownership.value == BrowserOwnership.Stopped
+                ) {
+                    return STOPPED_MESSAGE
+                }
+            }
             _ownership.value == BrowserOwnership.CheckingChanges -> {
                 waited = true
                 awaitingUser {
@@ -844,17 +869,10 @@ internal suspend fun BrowserSession.awaitAgentDriving(): String? {
                 (_taskBrief.value != null || takeoverActive) -> {
                 waited = true
                 val generation = taskGeneration
-                val userTakeover = takeoverPause != null
                 val next = awaitingUser {
-                    if (userTakeover) {
+                    withTimeoutOrNull(approvalTimeoutMs) {
                         _ownership.first {
                             it != BrowserOwnership.UserDriving
-                        }
-                    } else {
-                        withTimeoutOrNull(approvalTimeoutMs) {
-                            _ownership.first {
-                                it != BrowserOwnership.UserDriving
-                            }
                         }
                     }
                 } ?: return "The agent waited ${approvalTimeoutMs / 60000} " +
@@ -867,15 +885,9 @@ internal suspend fun BrowserSession.awaitAgentDriving(): String? {
                     _takeoverExpired.value
                 ) {
                     val after = awaitingUser {
-                        if (takeoverPause != null) {
+                        withTimeoutOrNull(approvalTimeoutMs) {
                             _ownership.first {
                                 it != BrowserOwnership.Paused
-                            }
-                        } else {
-                            withTimeoutOrNull(approvalTimeoutMs) {
-                                _ownership.first {
-                                    it != BrowserOwnership.Paused
-                                }
                             }
                         }
                     } ?: return "The takeover timed out and the agent " +
@@ -901,8 +913,73 @@ suspend fun BrowserSession.beginAgentRun(
     runKey: String?,
     conversationId: String? = null,
     explicitUserTask: Boolean = false,
+    taskStartedAtMs: Long = 0L,
 ): String? {
     val ownerKey = conversationId?.let { "conversation:$it" } ?: runKey
+    var waitedForTakeover = false
+    while (true) {
+        val pause = takeoverPause
+        if (pause == null || _taskBrief.value == null) break
+        if (runKey != null && runKey == pause.runKey) {
+            awaitTakeoverResumed(runKey)
+            if (_taskBrief.value == null ||
+                _ownership.value == BrowserOwnership.Stopped
+            ) {
+                return STOPPED_MESSAGE
+            }
+            continue
+        }
+        val explicitNewTask = explicitUserTask &&
+            taskStartedAtMs > pause.startedAtMs &&
+            ownerKey != null && ownerKey == browserOwnerKey
+        if (!explicitNewTask) {
+            waitedForTakeover = true
+            awaitingUser {
+                _takeoverPause.first { it == null }
+            }
+            continue
+        }
+        val pausedRunKey = pause.runKey
+        val previousRunKey = lastAgentRunKey
+        val previousOwnerRunKey = browserOwnerRunKey
+        if (runKey != null) {
+            lastAgentRunKey = runKey
+            browserOwnerRunKey = runKey
+        }
+        val stopped = if (pausedRunKey == null || pausedRunKey == runKey) {
+            true
+        } else {
+            try {
+                onUserStopBrowser?.invoke(pausedRunKey) ?: true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
+        }
+        if (!stopped) {
+            lastAgentRunKey = previousRunKey
+            browserOwnerRunKey = previousOwnerRunKey
+            return "The previous web agent did not stop, so this web action " +
+                "was not run. The user is still driving the browser; do not " +
+                "retry in a loop."
+        }
+        if (takeoverPause == pause) {
+            takeoverPause = null
+            takeoverActive = false
+            timerJob?.cancel()
+            _takeoverExpired.value = false
+            _loginManualTyping.value = false
+            _ownership.value = BrowserOwnership.AgentDriving
+            updateTabsFlow()
+        }
+        break
+    }
+    if (waitedForTakeover && _taskBrief.value == null &&
+        lastTaskEndKind == AgentRunEnd.USER_STOP
+    ) {
+        return STOPPED_MESSAGE
+    }
     if (browserOwnerKey != null && ownerKey != null &&
         browserOwnerKey != ownerKey && _taskBrief.value != null
     ) {
@@ -921,18 +998,6 @@ suspend fun BrowserSession.beginAgentRun(
     if (isNewRun && runKey != stoppedForRunKey) {
         val wasStopped = _ownership.value == BrowserOwnership.Stopped
         stoppedForRunKey = null
-        if (runKey.startsWith("main:") && explicitUserTask && takeoverActive) {
-            val pausedRunKey = takeoverPause?.runKey
-            takeoverPause = null
-            takeoverActive = false
-            timerJob?.cancel()
-            _takeoverExpired.value = false
-            _ownership.value = BrowserOwnership.AgentDriving
-            updateTabsFlow()
-            if (pausedRunKey != null && pausedRunKey != runKey) {
-                onUserStopBrowser?.invoke(pausedRunKey)
-            }
-        }
         if (wasStopped) startTask("Browsing task")
     }
     return null
@@ -1068,7 +1133,9 @@ internal suspend fun BrowserSession.act(
             when (requestSiteApproval(hostNow)) {
                 SiteApproval.Denied -> {
                     clipboardWatch.stop()
-                    runCatching { driverFor(tab).goBack() }
+                    if (awaitAgentDriving() == null) {
+                        runCatching { driverFor(tab).goBack() }
+                    }
                     return errorSnapshot(
                         "The $action was delivered and led to " +
                             "$hostNow. " + siteDeniedMessage(hostNow),
@@ -1110,7 +1177,9 @@ internal suspend fun BrowserSession.act(
     if (hostAfter.isNotBlank() && hostAfter != hostBefore && !isHostApproved(hostAfter)) {
         when (requestSiteApproval(hostAfter)) {
             SiteApproval.Denied -> {
-                runCatching { driverFor(tab).goBack() }
+                if (awaitAgentDriving() == null) {
+                    runCatching { driverFor(tab).goBack() }
+                }
                 return errorSnapshot(
                     "The $action was delivered and led to $hostAfter. " +
                         siteDeniedMessage(hostAfter),
@@ -1118,6 +1187,10 @@ internal suspend fun BrowserSession.act(
             }
             else -> Unit
         }
+    }
+    awaitAgentDriving()?.let {
+        clipboardWatch.stop()
+        return errorSnapshot(it)
     }
     val navigated = reportNavigation &&
         urlAfterAction.isNotBlank() && urlAfterAction != urlBefore
@@ -1330,6 +1403,7 @@ fun BrowserSession.endAgentRun(runKey: String?, kind: AgentRunEnd) {
 }
 
 internal fun BrowserSession.closeBrowserTask(kind: AgentRunEnd) {
+    lastTaskEndKind = kind
     _lastTaskFinishedAt.value =
         if (kind == AgentRunEnd.NORMAL) System.currentTimeMillis() else null
     taskGeneration++
@@ -1377,14 +1451,20 @@ internal fun BrowserSession.closeBrowserTask(kind: AgentRunEnd) {
 }
 
 fun BrowserSession.takeOver() {
-    if (_taskBrief.value == null || _ownership.value == BrowserOwnership.UserDriving ||
-        _ownership.value == BrowserOwnership.Stopped
+    if (_taskBrief.value == null || _ownership.value == BrowserOwnership.Stopped ||
+        _ownership.value == BrowserOwnership.CheckingChanges
+    ) return
+    val existingPause = takeoverPause
+    if (_ownership.value == BrowserOwnership.UserDriving &&
+        existingPause != null && !existingPause.manualLogin
     ) return
     pausedStepIndex = stepCounter
     pausedUrl = agentTab()?.url ?: ""
     pausedTitle = agentTab()?.title ?: ""
     takeoverActive = true
-    takeoverPause = TakeoverPause(browserOwnerRunKey ?: lastAgentRunKey)
+    takeoverPause = TakeoverPause(
+        existingPause?.runKey ?: browserOwnerRunKey ?: lastAgentRunKey,
+    )
     _takeoverSecondsRemaining.value = TAKEOVER_SECONDS
     _takeoverExpired.value = false
     _ownership.value = BrowserOwnership.UserDriving
@@ -1435,12 +1515,28 @@ suspend fun BrowserSession.handBack(): HandbackState {
             summary = "No live agent task is waiting, so there is nothing to hand back.",
         )
     }
+    val pauseAtStart = takeoverPause
     timerJob?.cancel()
     _takeoverExpired.value = false
     takeoverActive = false
     agentTab()?.let { setAgentTab(it) }
     _ownership.value = BrowserOwnership.CheckingChanges
     val snap = scanCurrentTab(null)
+    if (takeoverPause != pauseAtStart ||
+        _ownership.value != BrowserOwnership.CheckingChanges
+    ) {
+        return HandbackState(
+            urlBefore = beforeUrl,
+            urlAfter = snap.url,
+            titleBefore = beforeTitle,
+            titleAfter = snap.title,
+            samePage = sameUrl(snap.url, beforeUrl),
+            loginDetected = snap.snapshotText.contains("[locked]"),
+            resumedStepIndex = stepCounter,
+            summary = "The browsing task changed while handing back, so " +
+                "the agent was not put back in control.",
+        )
+    }
     val same = sameUrl(snap.url, beforeUrl)
     val loginDetected = snap.snapshotText.contains("[locked]")
     val summary = buildString {
@@ -1472,7 +1568,7 @@ suspend fun BrowserSession.handBack(): HandbackState {
 fun BrowserSession.stop() {
     takeoverActive = false
     takeoverPause = null
-    val runKey = lastAgentRunKey
+    val runKey = browserOwnerRunKey ?: lastAgentRunKey
     stoppedForRunKey = runKey ?: ""
     closeBrowserTask(AgentRunEnd.USER_STOP)
     _noChangeRepeatCount.value = 0
@@ -1485,5 +1581,5 @@ fun BrowserSession.stop() {
         tab.failureCount = 0
     }
     auditLog.log(sessionId, "task_stopped", emptyMap())
-    onUserStopBrowser?.invoke(runKey)
+    scope.launch { runCatching { onUserStopBrowser?.invoke(runKey) } }
 }

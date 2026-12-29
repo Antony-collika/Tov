@@ -426,7 +426,7 @@ internal fun BrowserSession.onRedirectHeld(tab: TabState, url: String) {
                         sessionId, "redirect_approved",
                         mapOf("host" to host),
                     )
-                    if (tab.id in tabsMap) {
+                    if (awaitAgentDriving() == null && tab.id in tabsMap) {
                         runCatching { driverFor(tab).loadUrl(url) }
                     }
                 }

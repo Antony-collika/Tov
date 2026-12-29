@@ -25,9 +25,9 @@ class ConfirmRequest(
 
     val allowAllLabel: String
         get() = if (scopeId.startsWith("sub:")) {
-            "Allow all tools by $agentName in this run"
+            "Allow Ask-first tools by $agentName in this run"
         } else {
-            "Allow all tools by $agentName in this turn"
+            "Allow Ask-first tools by $agentName in this turn"
         }
     val result = CompletableDeferred<ApprovalOutcome>()
     val id: Int = nextId.incrementAndGet()

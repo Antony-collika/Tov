@@ -140,11 +140,11 @@ class ConfirmationBrokerTest {
 
     @Test fun allowAllLabelNamesTheAgentAndScope() {
         assertEquals(
-            "Allow all tools by Main in this turn",
+            "Allow Ask-first tools by Main in this turn",
             req(Risk.WRITE).allowAllLabel,
         )
         assertEquals(
-            "Allow all tools by Bob in this run",
+            "Allow Ask-first tools by Bob in this run",
             req(Risk.WRITE, agent = "Bob", round = "sub:bob:111").allowAllLabel,
         )
     }

@@ -81,7 +81,11 @@ class CallerScope(val agentId: String) : CoroutineContext.Element {
 
 suspend fun currentCallerAgentId(): String? = currentCoroutineContext()[CallerScope]?.agentId
 
-class RunScope(val runKey: String, val explicitUserTask: Boolean = false) : CoroutineContext.Element {
+class RunScope(
+    val runKey: String,
+    val explicitUserTask: Boolean = false,
+    val taskStartedAtMs: Long = 0L,
+) : CoroutineContext.Element {
     companion object Key : CoroutineContext.Key<RunScope>
 
     override val key: CoroutineContext.Key<*> get() = Key
@@ -91,6 +95,11 @@ suspend fun currentRunKey(): String? = currentCoroutineContext()[RunScope]?.runK
 
 suspend fun currentRunExplicitUserTask(): Boolean =
     currentCoroutineContext()[RunScope]?.explicitUserTask == true
+
+suspend fun currentRunTaskStartedAtMs(): Long =
+    currentCoroutineContext()[RunScope]?.taskStartedAtMs ?: 0L
+
+suspend fun currentRunScope(): RunScope? = currentCoroutineContext()[RunScope]
 
 class ToolImageScope : CoroutineContext.Element {
     companion object Key : CoroutineContext.Key<ToolImageScope>

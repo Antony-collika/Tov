@@ -63,9 +63,12 @@ interface BrowserSessionGateway {
         runKey: String?,
         conversationId: String? = null,
         explicitUserTask: Boolean = false,
+        taskStartedAtMs: Long = 0L,
     ): String? = null
 
     suspend fun awaitTakeoverResumed(runKey: String): Long = 0L
+
+    fun takeoverPausedSubAgent(): Pair<String, Long>? = null
 
     suspend fun <T> withBrowserOperation(block: suspend () -> T): T = block()
 

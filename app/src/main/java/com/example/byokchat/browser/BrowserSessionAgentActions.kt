@@ -62,6 +62,7 @@ suspend fun BrowserSession.navigate(url: String, agentDriven: Boolean = true): B
             SiteApproval.Denied -> return errorSnapshot(siteDeniedMessage(host))
             else -> Unit
         }
+        awaitAgentDriving()?.let { return errorSnapshot(it) }
     }
     val driver = ensureTabLive(
         tab, agentDriven = agentDriven,
@@ -120,8 +121,10 @@ suspend fun BrowserSession.navigate(url: String, agentDriven: Boolean = true): B
     if (agentDriven && finalHost.isNotBlank() && finalHost != host && !isHostApproved(finalHost)) {
         when (requestSiteApproval(finalHost)) {
             SiteApproval.Denied -> {
-                runCatching {
-                    if (previousUrl.isNotBlank()) driver.loadUrl(previousUrl) else driver.loadBlank()
+                if (awaitAgentDriving() == null) {
+                    runCatching {
+                        if (previousUrl.isNotBlank()) driver.loadUrl(previousUrl) else driver.loadBlank()
+                    }
                 }
                 return errorSnapshot(siteDeniedMessage(finalHost))
             }

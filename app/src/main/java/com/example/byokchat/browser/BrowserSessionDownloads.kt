@@ -220,7 +220,9 @@ internal fun BrowserSession.startDownload(tab: TabState, event: DriverEvent.Down
     )
     if (owner == DownloadOwner.AGENT) {
         scope.launch {
-            if (requestDownloadApproval(tab, event, fileName, warning)) {
+            if (requestDownloadApproval(tab, event, fileName, warning) &&
+                awaitAgentDriving() == null
+            ) {
                 beginDownload(tab, event, fileName, owner = owner)
             } else {
                 val host = downloadHost(tab, event)

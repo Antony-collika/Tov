@@ -108,6 +108,7 @@ class SubAgentRunner(
     private val runJobs = ConcurrentHashMap<SubRunKey, Job>()
     private val runSubJobs = ConcurrentHashMap<SubRunKey, Job>()
     private val runResults = ConcurrentHashMap<SubRunKey, CompletableDeferred<SubRunResult>>()
+    private val runKeysByKey = ConcurrentHashMap<SubRunKey, String>()
     private val stopRequested = ConcurrentHashMap<SubRunKey, SubStopSource>()
     private val userStoppedRuns = ConcurrentHashMap.newKeySet<SubRunKey>()
     private val greetingTickets = ConcurrentHashMap<String, AtomicInteger>()
@@ -134,15 +135,21 @@ class SubAgentRunner(
         turnId: String,
         startedBy: String = "main",
         startedByName: String = "Main",
+        explicitUserTask: Boolean = false,
+        taskStartedAtMs: Long = 0L,
     ): SubRunKey? {
         val key = SubRunKey(conversationId, agent.id)
         val deferred = CompletableDeferred<SubRunResult>()
         if (runResults.putIfAbsent(key, deferred) != null) return null
         runTickets[key] = greetingTickets.getOrPut(conversationId) { AtomicInteger(0) }.getAndIncrement()
         val runKey = "sub:${agent.id}:${UUID.randomUUID()}"
+        runKeysByKey[key] = runKey
         val job = runScope.launch {
             try {
-                val result = run(agent, title, brief, conversationId, turnId, startedBy, startedByName, runKey)
+                val result = run(
+                    agent, title, brief, conversationId, turnId, startedBy,
+                    startedByName, runKey, explicitUserTask, taskStartedAtMs,
+                )
                 deferred.complete(result)
                 runCatching { noteRunFinished(key, result) }
             } catch (e: CancellationException) {
@@ -152,6 +159,7 @@ class SubAgentRunner(
             } finally {
                 runJobs.remove(key)
                 runResults.remove(key)
+                runKeysByKey.remove(key, runKey)
                 runCatching { tools.endRun(runKey) }
             }
         }
@@ -175,9 +183,19 @@ class SubAgentRunner(
         }
     }
 
-    fun stopAgentById(agentId: String) {
-        runResults.keys.filter { it.agentId == agentId }
-            .forEach { stopSub(it.conversationId, it.agentId) }
+    suspend fun stopRunKey(runKey: String): Boolean {
+        val key = runKeysByKey.entries.firstOrNull { it.value == runKey }?.key
+            ?: return true
+        val deferred = runResults[key] ?: return true
+        stopRequested[key] = SubStopSource.USER
+        runSubJobs[key]?.cancel()
+        return try {
+            withTimeoutOrNull(STOP_AWAIT_TIMEOUT_MS) { deferred.await() } != null
+        } catch (e: CancellationException) {
+            if (currentCoroutineContext().isActive) false else throw e
+        } catch (e: Exception) {
+            true
+        }
     }
 
     fun stopSub(conversationId: String, agentId: String) {
@@ -227,6 +245,8 @@ class SubAgentRunner(
         startedBy: String = "main",
         startedByName: String = "Main",
         runKey: String = "sub:${agent.id}:${UUID.randomUUID()}",
+        explicitUserTask: Boolean = false,
+        taskStartedAtMs: Long = 0L,
     ): SubRunResult {
         val startedAt = System.currentTimeMillis()
         val msgDao = db.messages()
@@ -411,7 +431,11 @@ class SubAgentRunner(
                                 val callAction = ToolErrorBlocker.actionOf(call.argsJson)
                                 val result = errorBlocker.refusalFor(toolUid, call.name, callAction)?.let { refusal ->
                                     ToolOutcome(toolUid, refusal, false)
-                                } ?: withContext(CallerScope(agent.id) + RunScope(runKey)) {
+                                } ?: withContext(
+                                    CallerScope(agent.id) + RunScope(
+                                        runKey, explicitUserTask, taskStartedAtMs,
+                                    ),
+                                ) {
                                     tools.execute(call, turnId, exposed, conversationId)
                                 }.also { errorBlocker.recordOutcome(toolUid, callAction, it.classification) }
                                 runCatching {

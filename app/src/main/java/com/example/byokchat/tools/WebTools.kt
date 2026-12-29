@@ -160,17 +160,17 @@ object WebTools {
                     verificationChain.isEligible(runKey, uid, args)
                 val attachedImagesBefore = currentToolAttachedImageCount()
                 try {
-                    session.withBrowserOperation {
-                        val blocked = session.beginAgentRun(
-                            currentRunKey() ?: currentTurnId()?.let { "main:$it" },
-                            currentConversationId(),
-                            currentRunExplicitUserTask(),
-                        )
-                        val result = if (blocked != null) {
-                            webError(blocked)
-                        } else {
-                            run(env, args)
-                        }
+                    val blocked = session.beginAgentRun(
+                        currentRunKey() ?: currentTurnId()?.let { "main:$it" },
+                        currentConversationId(),
+                        currentRunExplicitUserTask(),
+                        currentRunTaskStartedAtMs(),
+                    )
+                    if (blocked != null) {
+                        verificationChain.recordResult(runKey, sentImage = false)
+                        webError(blocked)
+                    } else session.withBrowserOperation {
+                        val result = run(env, args)
                         val finalResult = if (verificationEligible) {
                             appendVerificationScreenshot(
                                 session = session,

@@ -92,7 +92,7 @@ fun ConfirmationHost() {
                 }
                 if (!danger) {
                     Text(
-                        "Always allow applies to every agent and can be undone in Settings \u2192 Tools. Deleting is always asked.",
+                        "Allow Ask-first covers only tools set to Ask first in this turn or run. It does not cover deleting, browser approvals, or Android permissions. Always allow applies to every agent and can be undone in Settings \u2192 Tools. Deleting is always asked.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 8.dp),

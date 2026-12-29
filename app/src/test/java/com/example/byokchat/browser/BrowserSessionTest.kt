@@ -467,17 +467,38 @@ class BrowserSessionTest {
         val session = newSession()
         approveExample(session)
         var stoppedRun: String? = null
-        session.onUserStopBrowser = { stoppedRun = it }
+        session.onUserStopBrowser = { stoppedRun = it; true }
         session.beginAgentRun("sub:web:1", "chat-a")
         session.navigate("https://example.com")
         session.takeOver()
 
-        assertNull(session.beginAgentRun("main:wake", "chat-a", explicitUserTask = false))
+        val wake = async {
+            session.beginAgentRun("main:wake", "chat-a", explicitUserTask = false)
+        }
+        delay(100)
+        assertFalse(wake.isCompleted)
         assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
         assertTrue(session.takeoverActiveFlow.value)
         assertNull(stoppedRun)
 
-        assertNull(session.beginAgentRun("main:new", "chat-a", explicitUserTask = true))
+        val oldTask = async {
+            session.beginAgentRun(
+                "main:old", "chat-a", explicitUserTask = true,
+                taskStartedAtMs = 1L,
+            )
+        }
+        delay(100)
+        assertFalse(oldTask.isCompleted)
+        assertNull(stoppedRun)
+
+        assertNull(
+            session.beginAgentRun(
+                "main:new", "chat-a", explicitUserTask = true,
+                taskStartedAtMs = System.currentTimeMillis() + 1_000L,
+            ),
+        )
+        assertNull(withTimeoutOrNull(1_000) { wake.await() })
+        assertNull(withTimeoutOrNull(1_000) { oldTask.await() })
         assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
         assertFalse(session.takeoverActiveFlow.value)
         assertEquals("sub:web:1", stoppedRun)
@@ -491,10 +512,19 @@ class BrowserSessionTest {
         session.navigate("https://example.com")
         session.takeOver()
 
-        val blocked = session.beginAgentRun("main:2", "chat-b", explicitUserTask = true)
-        assertTrue(blocked!!.contains("Another agent task"))
+        val waiting = async {
+            session.beginAgentRun(
+                "main:2", "chat-b", explicitUserTask = true,
+                taskStartedAtMs = System.currentTimeMillis() + 1_000L,
+            )
+        }
+        delay(100)
+        assertFalse(waiting.isCompleted)
         assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
         assertTrue(session.takeoverActiveFlow.value)
+        session.handBack()
+        val blocked = withTimeoutOrNull(1_000) { waiting.await() }
+        assertTrue(blocked!!.contains("Another agent task"))
     }
 
     @Test
@@ -610,7 +640,11 @@ class BrowserSessionTest {
         delay(200)
         assertFalse("manual typing must keep the gate shut", job.isCompleted)
         assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        session.takeOver()
         session.resolveLogin(LoginResolution.Manual)
+        delay(200)
+        assertFalse("takeover during manual login must keep the agent paused", job.isCompleted)
+        session.handBack()
         withTimeoutOrNull(2000) { job.join() }
         assertTrue("click must resume after login resolution", job.isCompleted)
         assertEquals(listOf("button:nth-of-type(1)"), fakeDriver.clicks)
@@ -1334,11 +1368,12 @@ class BrowserSessionTest {
         val session = newSession()
         approveExample(session)
         var notified: String? = "unset"
-        session.onUserStopBrowser = { notified = it }
+        session.onUserStopBrowser = { notified = it; true }
         session.beginAgentRun("sub:web:123")
         session.startTask("browse")
         session.navigate("https://example.com")
         session.stop()
+        delay(100)
         assertEquals("sub:web:123", notified)
         assertEquals(BrowserOwnership.Paused, session.ownership.value)
     }
